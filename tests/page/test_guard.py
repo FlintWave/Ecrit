@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QTextCursor,
     QTextDocument,
 )
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from ecrit._core import CoreRefusal, Session
@@ -85,6 +86,14 @@ CHANGES = {
 }
 
 
+def swap_break(writer) -> None:
+    """Takes a paragraph break and the words behind it, and puts a break back."""
+    cursor_over(writer, 0, 3, 1, 2).insertText("\n")
+
+
+CHANGES[swap_break] = ["one", "o", "three"]
+
+
 @pytest.fixture
 def script(open_page):
     writer = open_page(("scene_heading", "one"), ("character", "two"), ("dialogue", "three"))
@@ -122,6 +131,67 @@ def test_an_outside_change_is_kept_otherwise(script, caplog, change, after: list
     assert script.session.labels()[0] is None
     script.check()
     script.check_look()
+
+
+def test_every_small_change_of_the_text_is_noticed(open_page) -> None:
+    """Every range of a small script, and what can take its place. Qt says where a change was, and
+    the paragraph that starts right behind it may have changed too."""
+    writer = open_page("ab", "", "cd", "e")
+    page = writer.page
+    page.strict = False
+    last = page.document().characterCount() - 1
+    for start in range(last + 1):
+        for end in range(start, last + 1):
+            for text in ("", "\n", "x", "x\n", "\nx", "\n\n", "a", "cd\n", "b\n\nc"):
+                cursor = QTextCursor(page.document())
+                cursor.setPosition(start)
+                cursor.setPosition(end, KEEP)
+                cursor.insertText(text)
+                shown = page.toPlainText().split("\n")
+                assert (shown == writer.texts) or page._outside, (start, end, text)
+                QApplication.processEvents()
+                writer.check()
+                # Over whole lines the core keeps the last break, as when someone types over them.
+                assert "".join(writer.texts) == "".join(shown), (start, end, text)
+                while writer.session.labels()[0]:
+                    page.undo()
+
+
+@pytest.mark.parametrize("rows", [(8, 0, 4), (0, 8), (4, 8, 0), (4, 0)])
+def test_look_changes_far_apart_are_all_put_right(open_page, rows: tuple[int, ...]) -> None:
+    writer = open_page(*(f"line {n}" for n in range(9)))
+    writer.page.strict = False
+    bold = QTextCharFormat()
+    bold.setFontWeight(QFont.Weight.Black)
+    for row in rows:
+        cursor_over(writer, row, 0, row, 2).mergeCharFormat(bold)
+    QApplication.processEvents()
+
+    writer.check()
+    writer.check_look()
+
+
+def test_an_outside_change_is_a_step_of_its_own(open_page) -> None:
+    writer = open_page("")
+    writer.page.strict = False
+    writer.type("ab")
+    writer.page.textCursor().insertText("XY")
+    QApplication.processEvents()
+    writer.type("cd")
+    assert writer.texts == ["abXYcd"]
+
+    for left in ("abXY", "ab", ""):
+        writer.page.undo()
+        assert writer.texts == [left]
+
+
+def test_the_window_hears_of_an_outside_change(script, signals) -> None:
+    heard = signals(script.page, "changed")
+    script.page.strict = False
+    insert(script)
+    QApplication.processEvents()
+
+    assert heard == [()]
 
 
 def test_a_table_loses_its_frame_and_keeps_its_words(script) -> None:
@@ -204,6 +274,48 @@ def test_an_outside_change_takes_away_what_was_being_composed_over(script) -> No
     script.page.undo()
 
     assert script.texts == ["one", "two", "three"]
+
+
+def replace_all(page, how: str) -> None:
+    reader = QAccessible.queryAccessibleInterface(page)
+    count = reader.textInterface().characterCount()
+    match how:
+        case "value":
+            reader.setText(QAccessible.Text.Value, "all new")
+        case "replace":
+            reader.editableTextInterface().replaceText(0, count, "all new")
+        case "delete":
+            reader.editableTextInterface().deleteText(0, count)
+        case "clear":
+            page.document().clear()
+        case "break":
+            cursor = page.textCursor()
+            cursor.setPosition(cursor.block().position())
+            cursor.insertText("X\nY\n")
+        case "table":
+            page.insertHtml("<table><tr><td>A</td></tr></table>")
+
+
+@pytest.mark.parametrize("over", [False, True])
+@pytest.mark.parametrize("how", ["value", "replace", "delete", "clear", "break", "table"])
+def test_an_outside_change_during_a_composition_far_down(open_page, how: str, over: bool) -> None:
+    """Qt forgets the paragraph with the unfinished text, and using it after that crashes."""
+    writer = open_page(*(f"line {n}" for n in range(4_200)))
+    writer.page.strict = False
+    before = writer.session.paragraphs()
+    writer.place(2_000, 1, *((2_001, 3) if over else (None,)))
+    writer.compose("ni")
+    replace_all(writer.page, how)
+    QApplication.processEvents()
+    writer.check()
+
+    assert writer.composing == ""
+    assert writer.page.extraSelections() == []
+    writer.type("Z")
+    writer.page.undo()
+    writer.page.undo()
+    assert writer.session.paragraphs() == before
+    writer.check()
 
 
 def test_several_outside_changes_in_a_row_are_one_step(script) -> None:
@@ -331,9 +443,93 @@ def test_a_core_that_stops_at_an_outside_change(script) -> None:
     cursor_over(script, 0, 1, 2, 0).insertText("X\nY\nZ\nZ")
     QApplication.processEvents()
 
+    # The core never got the words, so the page is the only place that has them.
     assert script.page.isReadOnly()
+    assert script.page.toPlainText() == "oX\nY\nZ\nZthree"
+    script.page.selectAll()
+    script.page.copy()
+    assert QApplication.clipboard().text() == "oX\nY\nZ\nZthree"
+    assert QApplication.clipboard().mimeData().formats() == ["text/plain"]
+    for key in (Qt.Key.Key_End, Qt.Key.Key_Delete, Qt.Key.Key_Up):
+        QTest.keyClick(script.page, key)
+    font = script.page.font()
+    font.setPixelSize(24)
+    script.page.setFont(font)
+    assert script.page.toPlainText() == "oX\nY\nZ\nZthree"
+
+    script.page.set_session(script.session)
     script.check()
     script.check_look()
+    assert not script.page.isReadOnly()
+
+
+# When another script is shown
+
+
+@pytest.fixture
+def other(open_page):
+    return open_page(("note", "other script"))
+
+
+def test_a_composition_is_finished_in_the_script_that_is_left(script, other, input_method) -> None:
+    old = script.session
+    script.place(2, 1, 0, 1)
+    input_method.compose(script, "ni")
+    script.page.set_session(other.session)
+
+    assert [text for _, _, text in old.paragraphs()] == ["onihree"]
+    assert script.page.toPlainText() == "other script"
+    assert script.page.extraSelections() == []
+
+
+def test_a_composition_that_cannot_be_finished_ends_with_its_script(
+    script, other, input_method
+) -> None:
+    old = script.session
+    script.place(2, 1, 0, 1)
+    input_method.finishes = False
+    input_method.compose(script, "ni")
+    script.page.set_session(other.session)
+
+    # It has to be told, or the next key would go on with it in the new script.
+    assert input_method.unfinished == ""
+    assert [text for _, _, text in old.paragraphs()] == ["one", "two", "three"]
+    assert script.page.toPlainText() == "other script"
+    assert script.page.extraSelections() == []
+
+
+def test_an_outside_change_is_kept_in_the_script_that_is_left(script, other) -> None:
+    old = script.session
+    script.page.strict = False
+    insert(script)
+    script.page.set_session(other.session)
+    QApplication.processEvents()
+
+    assert [text for _, _, text in old.paragraphs()] == ["one", "tXY", "Zwo", "three"]
+    assert other.texts == ["other script"]
+    assert script.page.ids == other.ids
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_what_is_pending_is_dropped_if_the_core_has_stopped(
+    script, other, signals, input_method, over: bool
+) -> None:
+    heard = signals(script.page, "stopped")
+    script.page.strict = False
+    script.place(0, 1, *((1, 1) if over else (None,)))
+    input_method.compose(script, "ni")
+    insert(script)
+    script.page._session = Broken(script.session, "stopped")
+    script.page.set_session(other.session)
+    QApplication.processEvents()
+
+    assert heard == []
+    assert input_method.unfinished == ""
+    assert script.page.toPlainText() == "other script"
+    assert script.page.extraSelections() == []
+    assert not script.page.isReadOnly()
+    QTest.keyClick(script.page, "X")
+    assert other.texts == ["Xother script"]
 
 
 def test_a_core_that_had_stopped_before(script, signals) -> None:

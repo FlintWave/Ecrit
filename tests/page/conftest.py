@@ -17,7 +17,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication
 
 from ecrit._core import Session
-from ecrit.ui.page import ScriptPage
+from ecrit.ui.page import ScriptPage, script_page
 from ecrit.ui.page.look import KIND
 
 Key = Qt.Key
@@ -90,8 +90,11 @@ class Writer:
         ]
 
     def check(self) -> None:
-        """The page and the core hold the same script."""
+        """The page and the core hold the same script, and the next edit goes to the cursor."""
         assert self.shown() == self.session.paragraphs()
+        cursor, page = self.page.textCursor(), self.page
+        told = [page._places.position(place) for place in page._selected]
+        assert told == [cursor.anchor(), cursor.position()]
 
     def check_look(self) -> None:
         """The page looks as if it had just been opened."""
@@ -251,9 +254,8 @@ class _Mouse:
     def press(self, at: QPoint, button: Qt.MouseButton = Qt.MouseButton.LeftButton) -> None:
         self._send(QEvent.Type.MouseButtonPress, at, button, button)
 
-    def move(self, at: QPoint) -> None:
-        left = Qt.MouseButton.LeftButton
-        self._send(QEvent.Type.MouseMove, at, Qt.MouseButton.NoButton, left)
+    def move(self, at: QPoint, held: Qt.MouseButton = Qt.MouseButton.LeftButton) -> None:
+        self._send(QEvent.Type.MouseMove, at, Qt.MouseButton.NoButton, held)
 
     def release(self, at: QPoint, button: Qt.MouseButton = Qt.MouseButton.LeftButton) -> None:
         self._send(QEvent.Type.MouseButtonRelease, at, button, Qt.MouseButton.NoButton)
@@ -301,6 +303,43 @@ def open_page(qapp: QApplication) -> Iterator[Callable[..., Writer]]:
         page.close()
         page.deleteLater()
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+class InputMethod:
+    """Finishes at once when the page asks it to, as real ones do. The offscreen system has none."""
+
+    def __init__(self) -> None:
+        self.page: ScriptPage | None = None
+        self.unfinished = ""
+        self.finishes = True
+
+    def compose(self, writer: Writer, letters: str) -> None:
+        self.page, self.unfinished = writer.page, letters
+        writer.compose(letters)
+
+    def commit(self) -> None:
+        letters, self.unfinished = self.unfinished, ""
+        if self.finishes and letters:
+            event = QInputMethodEvent("", [])
+            event.setCommitString(letters)
+            QApplication.sendEvent(self.page, event)
+        else:
+            self.unfinished = letters
+
+    def reset(self) -> None:
+        self.unfinished = ""
+
+
+@pytest.fixture
+def input_method(monkeypatch: pytest.MonkeyPatch) -> InputMethod:
+    method = InputMethod()
+
+    class Application:
+        clipboard = staticmethod(QApplication.clipboard)
+        inputMethod = staticmethod(lambda: method)
+
+    monkeypatch.setattr(script_page, "QGuiApplication", Application)
+    return method
 
 
 @pytest.fixture

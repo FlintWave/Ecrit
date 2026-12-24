@@ -4,8 +4,8 @@
 from collections.abc import Callable, Iterator
 
 import pytest
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QFontInfo
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QFontInfo, QTextCursor, QWheelEvent
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QWidget
 
 import ecrit.app.typing_test as module
@@ -92,6 +92,62 @@ def test_the_line_type_box_follows_the_cursor_and_changes_the_line(open_window, 
     assert window.page.kind == window.kinds.currentData() == "character"
     assert window.undo.text() == "Undo Change Type"
     assert window.kinds.hasFocus()
+
+
+def test_the_line_type_is_that_of_the_first_selected_line(open_window, qtbot) -> None:
+    """A triple click also takes the break, and so leaves the cursor in the line below."""
+    script = [(None, "action", "mara"), (None, "dialogue", "It was."), (None, "note", "end")]
+    window = open_window(Session(script))
+    page = window.page
+    qtbot.keyClick(page, Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+    assert page.textCursor().selectedText() == "mara\u2029"
+    assert (window.kinds.currentText(), page.kind) == ("Action", "action")
+    assert "Action" in page.accessibleDescription()
+
+    window.kinds.setCurrentIndex(window.kinds.findData("character"))
+    window.kinds.activated.emit(window.kinds.currentIndex())
+    assert [kind for _, kind, _ in page.session.paragraphs()] == ["character", "dialogue", "note"]
+    assert window.kinds.currentText() == "Character"
+    assert "Character" in page.accessibleDescription()
+
+    # Only the other end of the selection moves here, and the cursor stays.
+    cursor = page.textCursor()
+    end = cursor.position()
+    cursor.setPosition(end + 10)
+    cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+    page.setTextCursor(cursor)
+    assert window.kinds.currentText() == "Dialogue"
+
+
+def roll(box: QWidget) -> bool:
+    """Turns the mouse wheel over a box and says whether the box took it."""
+    at = QPoint(5, 5)
+    event = QWheelEvent(
+        QPointF(at),
+        QPointF(box.mapToGlobal(at)),
+        QPoint(0, -120),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(box, event)
+    return event.isAccepted()
+
+
+@pytest.mark.parametrize("name", ["kinds", "sizes"])
+def test_the_mouse_wheel_changes_a_box_only_when_it_has_the_keyboard(open_window, name) -> None:
+    window = open_window()
+    box = getattr(window, name)
+    first = box.currentIndex()
+    assert not roll(box)
+    assert box.currentIndex() == first
+    assert window.page.session.labels() == (None, None)
+
+    box.setFocus()
+    roll(box)
+    assert box.currentIndex() == first + 1
 
 
 def test_undo_and_redo_name_the_step(open_window, qtbot) -> None:

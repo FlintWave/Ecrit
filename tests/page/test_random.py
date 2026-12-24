@@ -11,9 +11,10 @@ from collections import deque
 
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, Qt
-from PySide6.QtGui import QKeySequence, QTextCursor
+from PySide6.QtGui import QDrag, QInputMethodEvent, QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication
 
+from ecrit._core import Session
 from ecrit.ui.page.clipboard import FORMAT
 from ecrit.ui.page.look import KINDS
 
@@ -21,6 +22,8 @@ Key = Qt.Key
 Mod = Qt.KeyboardModifier
 Drop = Qt.DropAction
 Standard = QKeySequence.StandardKey
+Attribute = QInputMethodEvent.Attribute
+AttributeType = QInputMethodEvent.AttributeType
 
 SEEDS = range(*(int(end) for end in os.environ.get("ECRIT_SEEDS", "1-6").split("-")))
 EDITS = 2_000
@@ -186,8 +189,15 @@ class Chance:
         dice = self.dice
         for _ in range(dice.randint(1, 3)):
             letters = dice.choice(["n", "ni", "ni hao", "´"])
-            self.note(f"compose {letters!r}")
-            self.writer.compose(letters)
+            marks = []
+            if dice.random() < 0.2:
+                start, length = dice.randint(0, 12), dice.choice([0, 1, 3, -2, 40])
+                marks = [Attribute(AttributeType.Selection, start, length, None)]
+            self.note(f"compose {letters!r}{f' and mark {length} from {start}' if marks else ''}")
+            before = self.writer.session.version
+            self.writer.compose(letters, attributes=marks)
+            assert self.writer.session.version == before
+            assert self.writer.composing == letters
         match dice.randrange(5):
             case 0:
                 self.note("give up")
@@ -225,6 +235,23 @@ class Chance:
             return
         to = self.place_in_view()
         self.note(f"drag to {to}, {action.name}")
+        if self.dice.random() < 0.15:
+            self.note("something changes on the way")
+            before = page.textCursor().selectedText()
+
+            def carry(drag: QDrag) -> Drop:
+                page.strict = False
+                QTextCursor(page.document()).insertText("Q")
+                QApplication.processEvents()
+                page.strict = True
+                now = self.writer.session.paragraphs()
+                done = self.writer.drop(*to, drag.mimeData(), action)
+                assert (done, self.writer.session.paragraphs()) == (Drop.IgnoreAction, now)
+                assert page.textCursor().selectedText() == before
+                return done
+
+            self.writer.drag(carry)
+            return
         self.writer.drag_to(*to, action)
 
     def move_far(self) -> None:
@@ -252,7 +279,16 @@ class Chance:
         count = page.document().characterCount()
         start = dice.randrange(count)
         end = min(count - 1, start + dice.choice([0, 0, 1, 2, 5, 90]))
-        text = dice.choice(["", self.text(5)])
+        text = dice.choice(["", self.text(5), "\n", self.text(3) + "\n"])
+        if dice.random() < 0.3:
+            # The end of one paragraph and the start of the next become something that ends in a
+            # break. Only the paragraph behind the change shows that words are gone.
+            row = dice.randrange(page.document().blockCount())
+            block = page.document().findBlockByNumber(row)
+            start = block.position() + block.length() - 1 - dice.choice([0, 0, 1])
+            start = max(block.position(), start)
+            end = min(count - 1, block.position() + block.length() + dice.choice([0, 1, 2, 4]))
+            text = dice.choice(["\n", "\n", "x\n", "\n\n"])
         self.note(f"outside, {start} to {end} becomes {text!r}")
         cursor.setPosition(start)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
@@ -264,6 +300,37 @@ class Chance:
         else:
             QApplication.processEvents()
         page.strict = True
+
+    def show_again(self) -> None:
+        """Another script is shown and then this one again, with things still pending."""
+        page = self.writer.page
+        page.strict = False
+        if self.dice.random() < 0.5:
+            self.note("outside, at the start")
+            QTextCursor(page.document()).insertText(self.text(3))
+        self.note("show another script, and this one again")
+        page.set_session(Session([(None, "note", "another")]))
+        assert page.toPlainText() == "another"
+        page.set_session(self.writer.session)
+        page.strict = True
+
+    def cut_and_put_back(self) -> None:
+        """Words from inside one paragraph come back exactly, with their line breaks."""
+        writer, page = self.writer, self.writer.page
+        block = page.document().findBlockByNumber(self.dice.randrange(len(page.ids)))
+        most = block.length() - 1
+        ends = sorted(self.dice.randint(0, most) for _ in range(2))
+        row = block.blockNumber()
+        page._finish_composing()
+        writer.place(row, ends[0], row, ends[1])
+        if not page.textCursor().hasSelection() or page.textCursor().selectedText().strip() == "":
+            return
+        self.note(f"cut {ends} of row {row} and put it back")
+        before = writer.session.paragraphs()
+        writer.standard(Standard.Cut)
+        writer.standard(Standard.Paste)
+        assert writer.session.paragraphs()[:row] == before[:row]
+        assert [text for _, _, text in writer.session.paragraphs()] == [t for _, _, t in before]
 
     def change_kind(self) -> None:
         kind = self.dice.choice(KINDS)
@@ -309,7 +376,9 @@ class Chance:
             self.drag: 4,
             self.move_far: 3,
             self.drop: 3,
-            self.outside: 3,
+            self.outside: 4,
+            self.show_again: 1,
+            self.cut_and_put_back: 2,
             self.change_kind: 5,
             self.move: 4,
             self.undo: 5,

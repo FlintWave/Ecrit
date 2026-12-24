@@ -16,6 +16,7 @@ from typing import NamedTuple
 from PySide6.QtCore import QMimeData
 from PySide6.QtGui import QTextDocumentFragment
 
+from ecrit._core import Session
 from ecrit.ui.page.look import is_kind
 
 FORMAT = "application/x-ecrit-paragraphs"
@@ -31,8 +32,25 @@ class Copied(NamedTuple):
     paras: Sequence[tuple[str | None, str, str]]
     """An ID, a kind and a text each. Only a paragraph that was selected whole has an ID."""
     lines: bool
-    """A paragraph break was selected too. Without one, these are the words of one paragraph, and
+    """A paragraph break was selected too. Without one, these are words of a single paragraph, and
     can also be put among other words."""
+
+    @property
+    def is_whole(self) -> bool:
+        """The first paragraph was selected whole."""
+        return self.paras[0][0] is not None
+
+    @property
+    def words(self) -> str:
+        return self.paras[0][2]
+
+    def has_words(self) -> bool:
+        """Whether the core would find anything to keep in the texts."""
+        texts = (text for _, _, text in self.paras)
+        if any(letter.isprintable() for text in texts for letter in text):
+            return True
+        # Only the core knows which of the letters that nobody can see it drops.
+        return any(text for _, _, text in Session(self.paras).paragraphs())
 
 
 def pack(copied: Copied) -> bytes:
@@ -55,7 +73,9 @@ def unpack(source: QMimeData) -> Copied | None:
         paras = [_para(para["id"], para["kind"], para["text"]) for para in given["paragraphs"]]
     except (ValueError, KeyError, TypeError, RecursionError):
         return None
-    return Copied(paras, given["lines"]) if paras else None
+    if not paras or (len(paras) > 1 and not given["lines"]):
+        return None
+    return Copied(paras, given["lines"])
 
 
 def _para(para: object, kind: object, text: object) -> tuple[str | None, str, str]:
@@ -63,7 +83,8 @@ def _para(para: object, kind: object, text: object) -> tuple[str | None, str, st
         raise ValueError("not an ID")
     if not (isinstance(kind, str) and is_kind(kind) and isinstance(text, str)):
         raise ValueError("not a paragraph")
-    return para, kind, clean(text)
+    # As in the core, any line feed here is a line break inside the paragraph.
+    return para, kind, clean(text).replace("\r\n", "\r").replace("\n", "\u2028")
 
 
 def clean(text: str) -> str:

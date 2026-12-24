@@ -2,16 +2,21 @@
 """Every way a writer can change the text. `Writer` compares the page with the core after each."""
 
 import pytest
-from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
 from PySide6.QtGui import (
+    QAccessible,
     QAction,
+    QDragEnterEvent,
     QInputMethodEvent,
     QKeyEvent,
     QKeySequence,
+    QTextBlock,
     QTextCharFormat,
     QTextCursor,
 )
 from PySide6.QtWidgets import QApplication
+
+from ecrit._core import Session
 
 Key = Qt.Key
 Mod = Qt.KeyboardModifier
@@ -123,6 +128,11 @@ def test_other_keys_are_left_to_the_window(open_page) -> None:
 # Erasing
 
 
+def blocks_of(writer) -> list[QTextBlock]:
+    document = writer.page.document()
+    return [document.findBlockByNumber(row) for row in range(document.blockCount())]
+
+
 def units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
@@ -153,6 +163,18 @@ def test_what_looks_like_one_letter_is_one_letter(open_page, before: str, letter
     writer.page.undo()
     assert writer.texts == [f"{before}{letter}b"]
     assert writer.selection == (0, behind, 0, behind)
+
+
+@pytest.mark.parametrize("key", [Key.Key_Backspace, Key.Key_Delete])
+def test_the_cursor_does_not_stay_inside_a_flag_that_erasing_made(open_page, key: Key) -> None:
+    writer = open_page("a\U0001f1e8X\U0001f1e6b")
+    writer.place(0, 4 if key == Key.Key_Backspace else 3)
+    writer.press(key)
+    assert writer.texts == ["a🇨🇦b"]
+    assert writer.selection[3] in (1, 5)
+    writer.type("Z")
+
+    assert writer.texts[0] in ("aZ🇨🇦b", "a🇨🇦Zb")
 
 
 def test_only_one_of_two_flags_goes(open_page) -> None:
@@ -530,6 +552,67 @@ def test_text_that_changed_while_it_was_dragged_out_stays(open_page) -> None:
     assert writer.texts == ["one two"]
 
 
+def speak(writer) -> None:
+    """An accessibility tool writes in the paragraph that is being dragged from."""
+    QAccessible.queryAccessibleInterface(writer.page).editableTextInterface().insertText(
+        0, "SPOKEN "
+    )
+    QApplication.processEvents()
+
+
+@pytest.mark.parametrize("action", [Drop.MoveAction, Drop.CopyAction])
+@pytest.mark.parametrize("change", ["words", "session"])
+def test_a_drop_is_refused_if_the_script_changed_on_the_way(
+    open_page, change: str, action: Drop
+) -> None:
+    writer = open_page("one two three", "target")
+    writer.page.strict = False
+    paras = [(para, kind, text.upper()) for para, kind, text in writer.session.paragraphs()]
+    writer.place(0, 4, 0, 7)
+
+    def carry(drag) -> Drop:
+        if change == "words":
+            speak(writer)
+        else:
+            writer.session = Session(paras)
+            writer.page.set_session(writer.session)
+        before = writer.session.paragraphs()
+        assert writer.drop(1, 3, drag.mimeData(), action) == Drop.IgnoreAction
+        assert writer.session.paragraphs() == before
+        return action
+
+    writer.drag(carry)
+    assert writer.texts[1].lower() == "target"
+    assert len(writer.texts[0]) == (20 if change == "words" else 13)
+
+
+def test_another_script_shown_during_a_drag_out_loses_nothing(open_page) -> None:
+    writer = open_page("one two three")
+    paras = [(para, kind, text.upper()) for para, kind, text in writer.session.paragraphs()]
+    writer.place(0, 4, 0, 7)
+
+    def other_program(drag) -> Drop:
+        writer.session = Session(paras)
+        writer.page.set_session(writer.session)
+        return Drop.MoveAction
+
+    writer.drag(other_program)
+    assert writer.texts == ["ONE TWO THREE"]
+
+
+def test_a_mouse_button_let_go_unseen_does_not_start_a_drag(open_page, mouse) -> None:
+    writer = open_page("one two")
+    writer.place(0, 0, 0, 7)
+    writer.page.carry = lambda drag: pytest.fail("a drag started")
+    start = writer.grip()
+    hand = mouse(writer)
+    hand.press(start)
+    hand.move(start + QPoint(2, 0), held=Qt.MouseButton.NoButton)
+    hand.move(start + QPoint(40, 0))
+
+    assert writer.texts == ["one two"]
+
+
 def test_a_click_on_the_selection_puts_the_cursor_there(open_page, mouse) -> None:
     writer = open_page("one two")
     writer.place(0, 0, 0, 7)
@@ -583,6 +666,20 @@ def test_finished_text_with_a_line_ending(open_page) -> None:
     writer.compose("x", "two\n")
 
     assert (writer.texts, writer.composing) == (["onetwo", ""], "x")
+
+
+@pytest.mark.parametrize("ends", [(0, 1, 1, 2), (1, 2, 0, 1)])
+def test_unfinished_text_is_shown_behind_the_selection(open_page, ends: tuple[int, ...]) -> None:
+    """In front of it, the marking would cover the unfinished text instead of the last letters."""
+    writer = open_page("one", "two")
+    writer.place(*ends)
+    writer.compose("ni")
+    [first, second] = blocks_of(writer)
+
+    assert first.layout().preeditAreaText() == ""
+    assert (second.layout().preeditAreaText(), second.layout().preeditAreaPosition()) == ("ni", 2)
+    [marking] = writer.page.extraSelections()
+    assert marking.cursor.selectedText() == "ne\u2029tw"
 
 
 def test_composing_over_a_selection(open_page) -> None:
@@ -656,7 +753,9 @@ def test_losing_the_keyboard_drops_what_was_not_finished(open_page) -> None:
     assert (writer.texts, writer.composing) == (["one"], "")
 
 
-@pytest.mark.parametrize("what", ["key", "enter", "undo", "paste", "kind", "move", "arrow", "drop"])
+@pytest.mark.parametrize(
+    "what", ["key", "enter", "undo", "paste", "cut", "kind", "move", "arrow", "drop"]
+)
 def test_anything_else_ends_the_composition_first(open_page, what: str) -> None:
     writer = open_page("one", "two")
     writer.place(1, 1, 1, 3)
@@ -673,6 +772,10 @@ def test_anything_else_ends_the_composition_first(open_page, what: str) -> None:
         case "paste":
             writer.paste("X\nY")
             assert writer.texts == ["one", "tX", "Y"]
+        case "cut":
+            writer.standard(Standard.Cut)
+            assert writer.texts == ["one", "t"]
+            assert QApplication.clipboard().text() == "wo"
         case "kind":
             writer.page.change_kind("dialogue")
             assert writer.paras[1] == ("dialogue", "two")
@@ -686,6 +789,44 @@ def test_anything_else_ends_the_composition_first(open_page, what: str) -> None:
             assert writer.texts == ["Xone", "two"]
     writer.check()
     assert writer.composing == ""
+    assert writer.page.extraSelections() == []
+
+
+def test_a_drag_that_enters_ends_the_composition(open_page, input_method) -> None:
+    writer = open_page("one", "two")
+    writer.place(1, 3)
+    input_method.compose(writer, "ni")
+    mime = QMimeData()
+    mime.setText("X")
+    held, none = Qt.MouseButton.LeftButton, Mod.NoModifier
+    point = QPointF(writer.point(0, 0))
+    event = QDragEnterEvent(point, Drop.CopyAction, mime, held, none)
+    QApplication.sendEvent(writer.page.viewport(), event)
+    writer.check()
+
+    assert event.isAccepted()
+    assert (writer.texts, writer.composing) == (["one", "twoni"], "")
+
+
+def test_an_input_method_that_will_not_finish_is_told_to_stop(open_page, input_method) -> None:
+    writer = open_page("one")
+    input_method.finishes = False
+    input_method.compose(writer, "ni")
+    writer.page.undo()
+
+    assert (input_method.unfinished, writer.composing, writer.texts) == ("", "", ["one"])
+
+
+def test_an_edit_from_elsewhere_ends_the_composition(open_page, input_method) -> None:
+    """The page did not ask for this edit, and it takes away the very lines to compose over."""
+    writer = open_page("one", "two", "three")
+    writer.place(0, 1, 1, 2)
+    input_method.compose(writer, "ni")
+    start, end = (writer.ids[0], 0), (writer.ids[2], 0)
+    writer.page.apply(writer.session.replace(start, end, "", "co_writer", 0, start, start))
+    writer.check()
+
+    assert (writer.texts, writer.composing, input_method.unfinished) == (["three"], "", "")
     assert writer.page.extraSelections() == []
 
 
@@ -737,6 +878,91 @@ def test_jumping_away_from_a_composition_erases_nothing(open_page, over: bool, j
     assert writer.selection == here
 
 
+def mark(start: int, length: int) -> list[Attribute]:
+    return [Attribute(Type.Selection, start, length, None)]
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+def test_giving_up_does_not_erase_what_the_input_method_marked(open_page, goes_on: bool) -> None:
+    writer = open_page("one two three")
+    writer.place(0, 3)
+    writer.compose("ni", attributes=mark(4, 3))
+    assert writer.composing == "ni"
+    if goes_on:
+        writer.compose("nih")
+    writer.compose("")
+
+    assert writer.texts == ["one two three"]
+    assert writer.composing == ""
+    assert writer.page.textCursor().selectedText() == "two"
+    assert writer.session.labels() == (None, None)
+
+
+@pytest.mark.parametrize("length", [3, -3])
+def test_finished_text_replaces_what_the_input_method_marked(open_page, length: int) -> None:
+    writer = open_page("one two three")
+    writer.compose("ni", attributes=mark(4 if length > 0 else 7, length))
+    writer.compose("", "你")
+    assert writer.texts == ["one 你 three"]
+    writer.page.undo()
+    assert writer.texts == ["one two three"]
+
+
+def test_an_input_method_that_marks_other_words_than_the_selected_ones(open_page) -> None:
+    writer = open_page("one two three")
+    writer.place(0, 3, 0, 0)
+    writer.compose("ni")
+    writer.compose("nih", attributes=mark(4, 3))
+    writer.compose("niha")
+    writer.compose("")
+    assert writer.texts == ["one two three"]
+    assert writer.page.extraSelections() == []
+
+
+def test_an_input_method_that_moves_the_cursor_ends_the_step(open_page) -> None:
+    writer = open_page("")
+    writer.type("one")
+    writer.compose(attributes=mark(0, 0))
+    writer.compose(attributes=mark(3, 0))
+    writer.type("two")
+    writer.page.undo()
+
+    assert writer.texts == ["one"]
+
+
+def test_marking_the_place_of_the_cursor_keeps_the_selection_to_replace(open_page) -> None:
+    writer = open_page("one two three")
+    writer.place(0, 0, 0, 3)
+    writer.compose("ni")
+    writer.compose("nih", attributes=mark(3, 0))
+    writer.compose("", "你")
+
+    assert writer.texts == ["你 two three"]
+
+
+@pytest.mark.parametrize(("start", "length"), [(-50, 3), (4, 900), (900, 2), (2, 1)])
+def test_an_input_method_that_marks_a_place_that_is_not_there(
+    open_page, start: int, length: int
+) -> None:
+    writer = open_page("a😀b", "two")
+    writer.compose("ni", attributes=mark(start, length))
+    writer.compose("")
+
+    assert writer.texts == ["a😀b", "two"]
+
+
+def test_marking_words_keeps_the_style_of_the_unfinished_text(open_page) -> None:
+    writer = open_page("one two")
+    style = QTextCharFormat()
+    style.setFontUnderline(True)
+    marks = [*mark(4, 3), Attribute(Type.TextFormat, 0, 2, style)]
+    writer.compose("ni", attributes=marks)
+    [block] = blocks_of(writer)
+    [first, *_] = [piece for piece in block.layout().formats() if piece.format.fontUnderline()]
+
+    assert (first.start, first.length) == (7, 2)
+
+
 def test_the_input_method_may_style_and_select(open_page) -> None:
     writer = open_page("one two")
     writer.place(0, 7)
@@ -754,6 +980,21 @@ def test_the_input_method_may_style_and_select(open_page) -> None:
 
 
 # Other
+
+
+@pytest.mark.parametrize("ends", [(1, 6), (6, 1), (2, 5), (5, 2)])
+def test_a_selection_that_begins_or_ends_inside_a_letter(open_page, ends: tuple[int, int]) -> None:
+    """An accessibility tool can select any range. Half an emoji cannot be copied, so cutting it
+    would lose the whole."""
+    writer = open_page("😀b🇨🇦z")
+    reader = QAccessible.queryAccessibleInterface(writer.page).textInterface()
+    reader.setSelection(0, *ends)
+    assert {writer.selection[1], writer.selection[3]} <= {0, 2, 3, 7}
+    before = writer.texts
+    writer.standard(Standard.Cut)
+    writer.standard(Standard.Paste)
+
+    assert writer.texts == before
 
 
 def test_a_cursor_inside_a_letter_does_not_lose_what_is_typed(open_page) -> None:
@@ -790,6 +1031,34 @@ def test_a_line_selected_down_to_the_next_does_not_include_the_next(open_page) -
     assert writer.paras == [("dialogue", "one"), ("action", "two"), ("action", "three")]
 
 
+def is_in_view(writer) -> bool:
+    page = writer.page
+    return page.viewport().rect().contains(page.cursorRect().center())
+
+
+@pytest.mark.parametrize("edit", ["type", "enter", "erase", "paste", "compose", "kind"])
+def test_an_edit_scrolls_to_the_cursor(open_page, edit: str) -> None:
+    writer = open_page(*(f"line {n}" for n in range(300)))
+    writer.place(150, 2)
+    writer.page.verticalScrollBar().setValue(0)
+    assert not is_in_view(writer)
+    match edit:
+        case "type":
+            writer.type("X")
+        case "enter":
+            writer.type("\n")
+        case "erase":
+            writer.press(Key.Key_Backspace)
+        case "paste":
+            writer.paste("X\nY")
+        case "compose":
+            writer.compose("", "你")
+        case "kind":
+            writer.page.change_kind("dialogue")
+
+    assert is_in_view(writer)
+
+
 @pytest.mark.parametrize("copies", [False, True])
 def test_undo_scrolls_to_what_it_changed(open_page, copies: bool) -> None:
     writer = open_page(*(f"line {n}" for n in range(300)))
@@ -807,7 +1076,13 @@ def test_undo_scrolls_to_what_it_changed(open_page, copies: bool) -> None:
     page.undo()
     writer.check()
     row = 299 if copies else 1
-    block = page.document().findBlockByNumber(row)
 
-    top = page.cursorRect(QTextCursor(block)).top()
-    assert 0 <= top < page.viewport().height()
+    def top(row: int) -> int:
+        return page.cursorRect(QTextCursor(page.document().findBlockByNumber(row))).top()
+
+    assert 0 <= top(row) < page.viewport().height()
+
+    page.verticalScrollBar().setValue(0)
+    page.redo()
+    writer.check()
+    assert 0 <= top(299 if copies else 298) < page.viewport().height()

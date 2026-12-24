@@ -9,7 +9,13 @@ from collections.abc import Callable, Iterator
 from itertools import cycle, islice
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleAnnouncementEvent,
+    QKeySequence,
+    QShortcut,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -31,6 +37,20 @@ PARAGRAPHS_PER_PAGE = 35
 SIZES = (100, 125, 150, 175, 200)
 
 
+class Box(QComboBox):
+    """The mouse wheel changes it only when it has the keyboard, and not in passing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
 class TypingTest(QWidget):
     def __init__(self, session: Session) -> None:
         super().__init__()
@@ -38,7 +58,7 @@ class TypingTest(QWidget):
         self._slowest = 0.0
 
         self.page = ScriptPage()
-        self.kinds = QComboBox()
+        self.kinds = Box()
         self.kinds.setAccessibleName("Line type")
         for kind in KINDS:
             self.kinds.addItem(name_of(kind), kind)
@@ -47,12 +67,10 @@ class TypingTest(QWidget):
         self.down = self._button("Move Down", self.page.move_down)
         self.undo = self._button("", self.page.undo)
         self.redo = self._button("", self.page.redo)
-        self.sizes = QComboBox()
+        self.sizes = Box()
         self.sizes.setAccessibleName("Text size")
         for size in SIZES:
             self.sizes.addItem(f"{size}%", size)
-        for box in (self.kinds, self.sizes):
-            box.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.times = QLabel()
         self.times.setMinimumWidth(1)
         self._stopped = self._message()
@@ -86,6 +104,7 @@ class TypingTest(QWidget):
         self.sizes.currentIndexChanged.connect(lambda _: self._resize_text())
         self.page.changed.connect(self._refresh)
         self.page.cursorPositionChanged.connect(self._show_kind)
+        self.page.selectionChanged.connect(self._show_kind)
         self.page.key_painted.connect(self.show_time)
         self.page.stopped.connect(self._stop)
         QShortcut(QKeySequence(Qt.Key.Key_F6), self, self._switch)

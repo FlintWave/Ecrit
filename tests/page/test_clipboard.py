@@ -5,7 +5,7 @@ import json
 
 import pytest
 from PySide6.QtCore import QMimeData, Qt
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication
 
 from ecrit.ui.page import clipboard
@@ -31,10 +31,6 @@ def script(open_page):
 
 def copied() -> dict:
     return json.loads(QApplication.clipboard().mimeData().data(FORMAT).data())
-
-
-def holds_only_words() -> bool:
-    return QApplication.clipboard().mimeData().formats() == ["text/plain"]
 
 
 def copy(writer, *ends: int) -> None:
@@ -70,11 +66,15 @@ def test_whole_paragraphs_are_copied_twice(script) -> None:
     }
 
 
-@pytest.mark.parametrize("ends", [(1, 2, 1, 6), (1, 0, 1, 6), (1, 6, 1, 14), (0, 5, 0, 1)])
-def test_part_of_one_paragraph_is_only_words(script, ends: tuple[int, ...]) -> None:
+@pytest.mark.parametrize("ends", [(3, 3, 3, 11), (3, 0, 3, 11), (3, 3, 3, 16), (3, 11, 3, 3)])
+def test_part_of_one_paragraph_is_words_without_an_id(script, ends: tuple[int, ...]) -> None:
     copy(script, *ends)
 
-    assert holds_only_words()
+    [para] = copied()["paragraphs"]
+    start, end = sorted((ends[1], ends[3]))
+    assert para == {"id": None, "kind": "dialogue", "text": "It was.\u2028It left."[start:end]}
+    assert copied()["lines"] is False
+    assert QApplication.clipboard().text() == para["text"].replace("\u2028", "\n")
 
 
 def test_paragraphs_selected_in_part_have_no_id(script) -> None:
@@ -102,6 +102,15 @@ def test_selecting_alone_is_quick_and_gives_only_words(script) -> None:
 
 
 # Cut and copy
+
+
+def test_a_line_break_alone_is_pasted_as_one(open_page) -> None:
+    for place, after in (((0, 1), ["o", "ne", "two"]), ((0, 1, 1, 2), ["o", "o"])):
+        writer = open_page("one", "two")
+        copy(writer, 0, 3, 1, 0)
+        assert QApplication.clipboard().mimeData().formats() == ["text/plain"]
+        paste(writer, *place)
+        assert writer.texts == after
 
 
 def test_a_scene_that_is_cut_and_pasted_is_the_same_scene(script) -> None:
@@ -218,6 +227,66 @@ def test_the_words_of_one_paragraph_keep_their_kind_on_a_line_of_their_own(scrip
     assert script.paras[1] == ("character", "Mara")
 
 
+@pytest.mark.parametrize("ends", [(4, 26), (0, 19), (18, 20), (0, 31)])
+def test_a_line_break_in_copied_words_survives(open_page, ends: tuple[int, int]) -> None:
+    writer = open_page(("lyric", "Row the light home,\u2028row it slow"), ("dialogue", "So  then"))
+    before = writer.session.paragraphs()
+    start, end = ends
+    cut(writer, 0, start, 0, end)
+    writer.standard(Standard.Paste)
+    assert writer.session.paragraphs() == before
+    writer.check_look()
+
+    paste(writer, 1, 3)
+    words = before[0][2][start:end]
+    assert writer.paras[1] == ("dialogue", f"So {words} then")
+    assert len(writer.texts) == 2
+
+
+def test_part_of_a_paragraph_stays_words_on_an_empty_line(script) -> None:
+    copy(script, 2, 0, 2, 3)
+    paste(script, 5, 0)
+
+    assert script.paras[5] == ("action", "Mar")
+
+
+@pytest.mark.parametrize("ends", [(0, 14), (0, 5), (5, 14)])
+def test_a_name_is_a_line_of_its_own_only_over_a_whole_line(script, ends: tuple[int, int]) -> None:
+    copy(script, 2, 0, 2, 4)
+    paste(script, 1, ends[0], 1, ends[1])
+
+    words = "A lamp swings."
+    whole = ends == (0, 14)
+    line = "Mara" if whole else words[: ends[0]] + "Mara" + words[ends[1] :]
+    assert script.paras[1] == ("character" if whole else "action", line)
+
+
+def test_cut_and_copy_take_in_an_outside_change_first(open_page) -> None:
+    for command in (Standard.Copy, Standard.Cut):
+        writer = open_page("one", "two")
+        writer.page.strict = False
+        QApplication.clipboard().setText("old")
+        cursor = QTextCursor(writer.page.document())
+        cursor.insertText("A\nB\n")
+        writer.page.selectAll()
+        writer.standard(command)
+        assert [para["text"] for para in copied()["paragraphs"]] == ["A", "B", "one", "two"]
+        assert writer.texts == (["A", "B", "one", "two"] if command == Standard.Copy else [""])
+
+
+@pytest.mark.parametrize("text", ["", "\ufffc", "\u200b", "\0\u2060"])
+def test_paragraphs_with_nothing_in_them(open_page, text: str) -> None:
+    """Over a selection they are refused, as such plain text is. Empty lines alone are fine."""
+    paras = [{"id": None, "kind": kind, "text": text} for kind in ("note", "lyric")]
+    writer = open_page("one", "two")
+    paste_data(writer, changed(paragraphs=paras))
+    assert writer.texts == ["one", "two"]
+    assert writer.session.labels() == (None, None)
+
+    paste(writer, 1, 3)
+    assert writer.paras == [("action", "one"), ("action", "two"), ("note", ""), ("lyric", "")]
+
+
 # Dragging
 
 
@@ -237,6 +306,21 @@ def test_dragging_words_with_ctrl_among_words(script) -> None:
     script.drag_to(1, 2, Drop.CopyAction)
 
     assert script.texts[1] == "A Maralamp swings."
+
+
+@pytest.mark.parametrize("action", [Drop.CopyAction, Drop.MoveAction])
+def test_words_dropped_at_the_end_of_a_line_become_a_line(script, action: Drop) -> None:
+    script.place(2, 0, 2, 4)
+    script.drag_to(1, 14, action)
+
+    assert script.paras[1:3] == [SCRIPT[1], SCRIPT[2]]
+
+
+def test_part_of_a_paragraph_dragged_with_ctrl_keeps_its_line_break(script) -> None:
+    script.place(3, 3, 3, 11)
+    script.drag_to(1, 14, Drop.CopyAction)
+
+    assert script.texts[1] == "A lamp swings.was.\u2028It "
 
 
 def test_paragraphs_dragged_in_from_another_window_keep_their_kinds(script, open_page) -> None:
@@ -282,6 +366,7 @@ DAMAGED = {
     "no paragraphs": changed(paragraphs=[]),
     "paragraphs of the wrong type": changed(paragraphs="abc"),
     "lines of the wrong type": changed(lines="yes"),
+    "several paragraphs without a break": changed(paragraphs=good()["paragraphs"] * 2, lines=False),
     "a paragraph of the wrong type": changed(paragraphs=[["a", "b", "c"]]),
     "an unknown kind": with_para(kind="opera"),
     "a section too deep": with_para(kind="section_256"),

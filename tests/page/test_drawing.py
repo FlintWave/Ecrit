@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The page draws what the core answers, and nothing else."""
 
+import time
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
@@ -121,6 +123,18 @@ def test_a_new_text_size_reaches_every_kind(open_page) -> None:
     assert writer.page.document().findBlockByNumber(2).blockFormat().leftMargin() > 1.8 * margin
     writer.check()
     writer.check_look()
+
+
+def test_a_new_width_leaves_no_layout_for_later(open_page) -> None:
+    """Qt would go on laying out a long script in steps, and a key press would have to wait."""
+    writer = open_page(*("one two three four five six seven " * 5 for _ in range(2_000)))
+    start = time.perf_counter()
+    writer.page.resize(500, 700)
+    resized = time.perf_counter()
+    writer.page.document().documentLayout().documentSize()  # Finishes whatever is left.
+    finished = time.perf_counter()
+
+    assert finished - resized < resized - start
 
 
 def test_a_page_without_a_script_ignores_the_keyboard(qtbot) -> None:
