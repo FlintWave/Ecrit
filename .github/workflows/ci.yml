@@ -144,6 +144,11 @@ jobs:
       - name: Rust toolchain
         run: rustup default stable
 
+      # cargo test downloads only what this system needs, but the boundary test
+      # reads the full dependency list offline.
+      - name: Fetch every crate
+        run: cargo fetch --locked
+
       - name: Test the core
         run: cargo test --workspace --locked
 
