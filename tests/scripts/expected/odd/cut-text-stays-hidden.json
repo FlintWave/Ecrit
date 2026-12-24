@@ -1,0 +1,8 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["action", "A."],
+    ["cut_text", "\u2028Cut scene.\u2028"],
+    ["action", "B /* aside */ C."]
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["section_1", "One"],
+    ["synopsis", "First."],
+    ["note", "Why?"],
+    ["scene_heading", "INT. A - DAY"],
+    ["lyric", "La la."],
+    ["centered", "MIDDLE"],
+    ["transition", "Fade."],
+    ["character", "NELL"],
+    ["page_break", ""],
+    ["cut_text", " Gone. "],
+    ["section_2", "Two"],
+    ["character", "nell"],
+    ["parenthetical", "(low)"],
+    ["lyric", "Hum."],
+    ["dialogue", "Words."]
+  ]
+}

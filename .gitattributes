@@ -1,0 +1,3 @@
+# Sample scripts whose bytes matter: git must never convert their line endings.
+tests/scripts/odd/** -text
+tests/scripts/**/*.fountain -text
