@@ -142,6 +142,8 @@ class ScriptPage(QTextEdit):
         font.setPixelSize(16)
         self.setFont(font)
         self.setCursorWidth(2)
+        # A scroll bar that appears makes the page narrower, and Qt lays out the whole script again.
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.setAcceptRichText(False)
         self.setUndoRedoEnabled(False)
         self.setReadOnly(True)
