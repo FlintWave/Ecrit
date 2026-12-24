@@ -32,6 +32,8 @@ From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`):
 - **Step 7:** a screen reader says nothing after Move Up, Move Down, Undo, Redo, Enter and Tab. It has to say what was
   undone, where a paragraph went, and the type of a new line. Arrow keys in the closed line type box change the script at
   every step.
+- **Steps 7 and 9:** the Orca screen reader still skips a change between types with similar names: Comic Page and Comic
+  Panel, and the section depths. An announcement of its own would get through.
 - **Step 8:** repeat the desktop check with emoji pickers, KDE, X11, a touchpad, high contrast and a real core failure.
 
 ## After that
