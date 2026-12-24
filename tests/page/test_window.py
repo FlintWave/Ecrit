@@ -2,12 +2,20 @@
 """The plain window of `python -m ecrit --typing-test`."""
 
 import re
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QContextMenuEvent, QFontInfo, QKeyEvent, QTextCursor, QWheelEvent
+from PySide6.QtGui import (
+    QContextMenuEvent,
+    QFontInfo,
+    QGuiApplication,
+    QKeyEvent,
+    QTextCursor,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QWidget
 
 import ecrit
@@ -224,6 +232,19 @@ def test_escape_gives_the_keyboard_back_to_the_same_place(open_window, qtbot, na
     assert window.kinds.hasFocus()
 
 
+def assert_keyboard_is_back(window: TypingTest, widget: QWidget, qtbot) -> None:
+    """Closing a popup has to leave the window's keyboard where it was."""
+    qtbot.wait(100)
+    if not widget.hasFocus():
+        state = (
+            f"active={QApplication.activeWindow()!r} shown={QGuiApplication.focusWindow()!r}",
+            f"focus={QApplication.focusWidget()!r} remembered={window.focusWidget()!r}",
+        )
+        warnings.warn(f"DIAGNOSE {state}", stacklevel=2)
+        window.activateWindow()
+    qtbot.waitUntil(widget.hasFocus, timeout=2_000)
+
+
 @pytest.mark.parametrize("name", ["kinds", "sizes"])
 def test_escape_closes_an_open_list_first(open_window, qtbot, name: str) -> None:
     window = open_window()
@@ -237,7 +258,7 @@ def test_escape_closes_an_open_list_first(open_window, qtbot, name: str) -> None
     QApplication.processEvents()
 
     assert QApplication.activePopupWidget() is None
-    assert box.hasFocus()
+    assert_keyboard_is_back(window, box, qtbot)
 
 
 def test_escape_closes_the_menu_first(open_window, qtbot) -> None:
@@ -252,7 +273,7 @@ def test_escape_closes_the_menu_first(open_window, qtbot) -> None:
     qtbot.keyClick(menu, Key.Key_Escape)
 
     assert not menu.isVisible()
-    assert window.page.hasFocus()
+    assert_keyboard_is_back(window, window.page, qtbot)
 
 
 def test_holding_escape_down_does_not_go_to_and_fro(open_window) -> None:

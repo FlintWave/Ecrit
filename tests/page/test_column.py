@@ -3,6 +3,7 @@
 look, and the mouse works beside the column as if it were at the nearest place in the text."""
 
 from collections.abc import Callable
+from itertools import pairwise
 
 import pytest
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
@@ -12,6 +13,9 @@ from PySide6.QtGui import (
     QDragLeaveEvent,
     QDragMoveEvent,
     QDropEvent,
+    QFont,
+    QFontDatabase,
+    QFontInfo,
     QMouseEvent,
     QTextBlock,
     QWheelEvent,
@@ -159,6 +163,78 @@ def test_the_input_method_is_told_where_the_cursor_is_in_the_window(open_page) -
     there = page.cursorRect().translated(page.viewport().pos())
 
     assert told.left() == pytest.approx(there.left(), abs=1)
+
+
+# The script font
+
+
+@pytest.mark.parametrize("percent", SIZES)
+def test_the_page_is_written_in_courier_prime(open_page, percent: int) -> None:
+    page = open_page(*SCRIPT).page
+    set_size(page, percent)
+    used = QFontInfo(page.font())
+
+    assert used.family() == "Courier Prime"
+    assert used.pixelSize() == 16 * percent // 100
+    assert letter(page) == pytest.approx(0.6 * used.pixelSize(), abs=0.02)
+
+
+def test_a_computer_without_a_fixed_width_font_has_the_same_page(open_page, monkeypatch) -> None:
+    proportional = QFont("serif")
+    proportional.setPixelSize(16)
+    monkeypatch.setattr(QFontDatabase, "systemFont", lambda _: QFont(proportional))
+    writer = open_page(("action", "i" * 200), ("dialogue", "W" * 200))
+    resize(writer.page, 1400)
+
+    assert [line_lengths(row(writer.page, n))[0] for n in (0, 1)] == [61, 35]
+
+
+def baselines(page: ScriptPage, number: int) -> list[float]:
+    """How far down the page the letters of each line of a paragraph stand."""
+    block = row(page, number)
+    top = page.document().documentLayout().blockBoundingRect(block).top()
+    layout = block.layout()
+    lines = [layout.lineAt(n) for n in range(layout.lineCount())]
+    return [top + line.y() + line.ascent() for line in lines]
+
+
+@pytest.mark.parametrize("percent", SIZES)
+def test_lines_stand_one_and_a_half_sizes_apart(open_page, percent: int) -> None:
+    writer = open_page(
+        ("action", "one\u2028two\u2028three " + "word " * 40),
+        ("character", "Mara"),
+        ("dialogue", "Yes.\u2028No."),
+        ("action", "After."),
+    )
+    resize(writer.page, 1600)
+    set_size(writer.page, percent)
+    pitch = 1.5 * 16 * percent // 100
+    lines = [y for number in range(4) for y in baselines(writer.page, number)]
+    steps = [below - above for above, below in pairwise(lines)]
+    long = len(baselines(writer.page, 0))
+    # One line more between paragraphs, but none inside a speech.
+    expected = [pitch] * (long - 1) + [2 * pitch, pitch, pitch, 2 * pitch]
+
+    assert steps == pytest.approx(expected, abs=0.5)
+    writer.check_look()
+
+
+@pytest.mark.parametrize("percent", SIZES)
+def test_every_line_is_inside_its_paragraph(open_page, percent: int) -> None:
+    """Qt paints a changed paragraph anew only inside its own rectangle. What stands below it would
+    be cut off at the end of the script, and would stay behind after erasing."""
+    words = "gjpqy\u2028gjpqy 😀 日本\u2028gjpqy"
+    writer = open_page(*((kind, words) for kind in WIDE), ("action", "gjpqy"))
+    resize(writer.page, 1600)
+    set_size(writer.page, percent)
+    layout = writer.page.document().documentLayout()
+    for number in range(len(WIDE) + 1):
+        block = row(writer.page, number)
+        lines = block.layout()
+        lowest = max(lines.lineAt(n).rect().bottom() for n in range(lines.lineCount()))
+        assert lowest <= layout.blockBoundingRect(block).height() + 0.5, number
+        for above, below in pairwise(baselines(writer.page, number)):
+            assert below - above >= 1.5 * 16 * percent // 100 - 0.5, number
 
 
 # A narrow window
@@ -505,11 +581,15 @@ def test_the_scroll_bar_is_not_part_of_the_text(wide) -> None:
     mime.setText("X")
     before = writer.paras
     both = Action.CopyAction | Action.MoveAction
-    for kind in (QDragEnterEvent, QDragMoveEvent, QDropEvent):
-        event = kind(QPointF(at), both, mime, Button.LeftButton, Mod.NoModifier)
-        event.setAccepted(False)
-        QApplication.sendEvent(page, event)
-        assert not event.isAccepted(), kind
+    try:
+        for kind in (QDragEnterEvent, QDragMoveEvent, QDropEvent):
+            event = kind(QPointF(at), both, mime, Button.LeftButton, Mod.NoModifier)
+            event.setAccepted(False)
+            QApplication.sendEvent(page, event)
+            assert not event.isAccepted(), kind
+    finally:
+        # A drag left hovering over a page that is then deleted crashes a later test.
+        QApplication.sendEvent(page.viewport(), QDragLeaveEvent())
     writer.check()
 
     assert writer.paras == before

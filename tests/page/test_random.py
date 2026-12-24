@@ -168,7 +168,8 @@ class Chance:
         how = dice.choice([Standard.Copy, Standard.Cut])
         self.note(f"{how.name} rows {first} to {last}")
         writer.standard(how)
-        data = bytearray(QApplication.clipboard().mimeData().data(FORMAT).data())
+        held = QApplication.clipboard().mimeData()  # None until something has been copied.
+        data = bytearray(held.data(FORMAT).data() if held else b"")
         if data and dice.random() < 0.2:
             self.note("damage the clipboard")
             mime = QMimeData()

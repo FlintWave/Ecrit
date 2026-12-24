@@ -35,7 +35,6 @@ from PySide6.QtGui import (
     QDragMoveEvent,
     QDropEvent,
     QFocusEvent,
-    QFontDatabase,
     QGuiApplication,
     QInputMethodEvent,
     QKeyEvent,
@@ -52,6 +51,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QMenu, QTextEdit, QWidget
 
 from ecrit._core import CoreRefusal
+from ecrit.fonts import script_font
 from ecrit.ui.page.clipboard import FORMAT, Copied, clean, pack, plain_text, unpack
 from ecrit.ui.page.drawing import Drawing
 from ecrit.ui.page.look import Look, kind_of, name_of
@@ -177,7 +177,7 @@ class ScriptPage(QTextEdit):
         self._kind = ""
         self._blank = QTextEdit()
 
-        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font = script_font()
         font.setPixelSize(16)
         self.setFont(font)
         self.setCursorWidth(2)

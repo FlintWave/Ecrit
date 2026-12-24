@@ -86,6 +86,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install "$RUNNER_TEMP"/dist/*.whl
           cd /
           "$RUNNER_TEMP/venv/bin/python" -m ecrit --self-check
+          # The self-check has found the fonts. Their license has to travel with them.
+          "$RUNNER_TEMP/venv/bin/python" -c 'from ecrit.fonts import FOLDER; (FOLDER / "OFL.txt").read_bytes()'
 
   documents:
     runs-on: ubuntu-24.04

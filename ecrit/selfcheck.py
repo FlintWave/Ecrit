@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Proves that a finished package contains the core that belongs to it."""
+"""Proves that a finished package contains the core that belongs to it, and the script font."""
 
-from ecrit import __version__
+from ecrit import __version__, fonts
 
 CORE_MISSING = "The Écrit core is missing. Reinstall the app."
 
@@ -15,6 +15,10 @@ def core_version() -> str | None:
 
 
 def check() -> list[str]:
+    return _core_problems() + fonts.problems()
+
+
+def _core_problems() -> list[str]:
     core = core_version()
     if core is None:
         return [CORE_MISSING]

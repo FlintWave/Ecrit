@@ -18,6 +18,7 @@ KINDS = (
 KIND = 0x100001
 """The property of a block's format that holds its kind. Numbers from 0x100000 are free to use."""
 
+LEADING = 1.5
 COLUMN = 61
 """How many letters a line of action holds. This is the width of the text on a script page, where a
 letter is a tenth of an inch."""
@@ -69,7 +70,12 @@ class Look:
         self.letter = metrics.horizontalAdvance("0")
         self.narrow = narrow
         self._indents = _NARROW_INDENTS if narrow else _INDENTS
-        self._line = metrics.lineSpacing()
+        # Lines stand one and a half times the size of the letters apart.
+        self._line = round(LEADING * font.pixelSize())
+        # What Qt adds under each line. A fixed line height would do as much for the script font,
+        # but Qt then draws the last line of a paragraph outside of the paragraph.
+        natural = math.ceil(metrics.ascent() + metrics.descent() + metrics.leading())
+        self._below = self._line - natural
         self.block = cache(self._block)
         self.letters = cache(self._letters)
 
@@ -80,6 +86,7 @@ class Look:
         look.setLeftMargin(left * self.letter)
         look.setRightMargin(right * self.letter)
         look.setTopMargin(0 if kind in _NO_SPACE_ABOVE else self._line)
+        look.setLineHeight(self._below, QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
         look.setAlignment(_ALIGNMENTS.get(kind, Qt.AlignmentFlag.AlignLeft))
         return look
 
