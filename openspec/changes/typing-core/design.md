@@ -85,6 +85,9 @@ panics halfway, reading returns that script.
 One script is shown by one page. A second page on the same session is not supported until something needs it. Whether the
 words parted from the middle of a heading stay a heading is settled with the Enter table in step 7.
 
+From the co-writer trial, for step 3: `Record.step` becomes optional, because an edit from outside belongs to no undo step.
+Drawing such an edit must not scroll the page or move the writer's line, which `apply` does today.
+
 A page break can still hold typed text. Step 2, `fountain-file`, decides how one is typed around and written. It also
 reads pasted plain text as Fountain, so that headings and names in it are recognised. Until then the rules in D14 decide.
 

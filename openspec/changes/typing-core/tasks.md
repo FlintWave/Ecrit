@@ -85,6 +85,6 @@
 ## 5. Proof
 
 - [x] 5.1 Opus reviews try to make the page and the core disagree, and to lose or duplicate text: the core (done 2026-12-24, nothing lost), then the page (done 2026-12-24, ordinary editing lost nothing, rare faults fixed in 4.8).
-- [ ] 5.2 On a throwaway branch `trial/co-writer`, Loro runs beside the document while a simulated co-writer sends edits, splits, deletes and type changes during typing. Record in `openspec/research/` whether the cursor jumps, all copies end equal, and undo removes only the writer's own work. Delete the branch.
+- [x] 5.2 On a throwaway branch `trial/co-writer`, Loro runs beside the document while a simulated co-writer sends edits, splits, deletes and type changes during typing. Record in `openspec/research/` whether the cursor jumps, all copies end equal, and undo removes only the writer's own work. Delete the branch. Done 2026-12-24: Loro can be attached later and no stored format has to change. Undo of one's own work and speed need work then (`openspec/research/2026-12-24-co-writer-trial.md`).
 - [ ] 5.3 In a virtual machine with its own desktop: a real input method, real drag and drop, and the Orca screen reader reading the page. Record the result, or say plainly what could not be tested.
 - [ ] 5.4 CI is green, the roadmap and umbrella change are ticked, and this change is archived.
