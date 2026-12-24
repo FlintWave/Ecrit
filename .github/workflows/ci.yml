@@ -61,12 +61,12 @@ jobs:
           ruff check .
           ruff format --check .
 
-      # sudo drops LD_LIBRARY_PATH, which the setup-python interpreter may need,
-      # so it is handed back through env. The inner script is single-quoted and
-      # must not contain a single quote.
+      # sudo clears the environment and the outer one sets root's HOME, so every
+      # value the tests need is handed over through env. The inner script is
+      # single-quoted and must not contain a single quote.
       - name: Test, with the network off
         run: |
-          sudo unshare --net -- sudo -u "$USER" --preserve-env=PATH,HOME,QT_QPA_PLATFORM,CARGO_TERM_COLOR env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" bash -euo pipefail -c '
+          sudo unshare --net -- sudo -u "$USER" env "HOME=$HOME" "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "QT_QPA_PLATFORM=$QT_QPA_PLATFORM" "CARGO_TERM_COLOR=$CARGO_TERM_COLOR" bash -euo pipefail -c '
           if curl -sS --max-time 5 https://github.com >/dev/null 2>&1; then echo "The network is still on."; exit 1; fi
           cargo test --workspace --offline --locked | tee /tmp/cargo.txt
           if grep -qE "[1-9][0-9]* ignored" /tmp/cargo.txt; then echo "Ignored tests count as failures here."; exit 1; fi
