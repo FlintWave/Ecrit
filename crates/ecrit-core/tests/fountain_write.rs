@@ -294,6 +294,15 @@ fn space_that_would_mean_something_else_now() {
         "BOB\n~la\n  \n\n> x <\n\nTwo."
     );
     assert_eq!(edit(file, |desk| desk.delete(0)), "~la\n\n  \nTwo.");
+    // A blank line loses the spaces that held it when it is not in a speech any more.
+    let mut desk = Desk::open("");
+    desk.insert(0, &[(Character, "BOB")]);
+    desk.insert(2, &[(Dialogue, "Hi.")]);
+    assert_eq!(desk.saves(), "@BOB\n  \nHi.\n");
+    desk.delete(2);
+    assert_eq!(desk.saves(), "@BOB\n\n\n");
+    desk.delete(0);
+    assert_eq!(desk.saves(), "");
     // A lyric that became part of a speech does not take the line below it along.
     assert_eq!(
         edit("So.\n~la\n> Fade.", |desk| desk.change_kind(0, Character)),

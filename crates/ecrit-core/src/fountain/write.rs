@@ -608,6 +608,8 @@ impl<'a> Writer<'a> {
             if part.way == Way::Opened && part.joined == OpenMarks::default() && !self.is_clean {
                 continue;
             }
+            // How a blank line has to be spelled depends only on what is around it.
+            let is_blank = matches!(part.role, Role::Blank | Role::Held);
             last.insert(
                 part.para.id,
                 Kept {
@@ -615,7 +617,7 @@ impl<'a> Writer<'a> {
                     text: part.para.text.clone(),
                     written: part.written.clone().into_owned(),
                     space: None,
-                    may_copy: is_same || part.way <= Way::Last,
+                    may_copy: !is_blank && (is_same || part.way <= Way::Last),
                 },
             );
         }

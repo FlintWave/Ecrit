@@ -176,7 +176,8 @@ fn change(writer: &mut Writer, random: &mut Random) {
 /// How many characters there are that make a file look like something other than text.
 fn odd_characters(file: &[u8]) -> usize {
     let file = String::from_utf8_lossy(file);
-    file.chars().filter(|letter| letter.is_control()).count()
+    let odd = |letter: &char| letter.is_control() && !matches!(letter, '\t' | '\n' | '\r');
+    file.chars().filter(odd).count()
 }
 
 /// The file that was written last counts, whether or not it was ever opened.
