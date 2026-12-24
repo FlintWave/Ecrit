@@ -58,6 +58,10 @@ BREAKS = [
     "\ufeff",
 ]
 WORDS = ["你好", "日本語", "한국어", "é", "the", "😀", "two\n", ""]
+SCRIPT_LINES = [
+    *("", "", "INT. HUT - DAY", "JUN", "(low)", "Hi 😀 there.", "CUT TO:", "> FADE OUT:"),
+    *("Title: é", "MILK", "# Act", "= so", "[[why]]", "/* cut */", "===", "~ la", ".PIER", "  "),
+]
 MOVES = [
     *(Key.Key_Left, Key.Key_Right, Key.Key_Up, Key.Key_Down),
     *(Key.Key_Home, Key.Key_End, Key.Key_PageUp, Key.Key_PageDown),
@@ -149,6 +153,29 @@ class Chance:
         text = self.text(12) * self.dice.choice([1, 1, 5, 20] if is_short else [1, 1, 1, 8])
         self.note(f"paste {text!r}")
         self.writer.paste(text)
+
+    def paste_a_script(self) -> None:
+        """Pastes or drops what can arrive as a script, which one undo takes back whole."""
+        writer = self.writer
+        lines = self.dice.choices(SCRIPT_LINES, k=self.dice.randint(2, 9))
+        text = self.dice.choice(["\n", "\n", "\r\n", "\u2029"]).join(lines)
+        writer.page._finish_composing()
+        if self.dice.random() < 0.8:
+            self.select() if self.dice.random() < 0.3 else self.click()
+        before, version = writer.session.paragraphs(), writer.session.version
+        if self.dice.random() < 0.8:
+            self.note(f"paste {text!r}")
+            writer.paste(text)
+        else:
+            to = self.place_in_view()
+            self.note(f"drop {text!r} at {to}")
+            writer.drop(*to, text)
+        if writer.session.version != version:
+            after = writer.session.paragraphs()
+            writer.standard(Standard.Undo)
+            assert writer.session.paragraphs() == before
+            writer.standard(Standard.Redo)
+            assert writer.session.paragraphs() == after
 
     def cut_and_paste(self) -> None:
         self.note("cut, move and paste")
@@ -384,6 +411,7 @@ class Chance:
             self.select: 10,
             self.select_everything: 0.15,
             self.paste: 6,
+            self.paste_a_script: 4,
             self.cut_and_paste: 2,
             self.carry_lines: 5,
             self.compose: 6,
