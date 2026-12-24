@@ -2,9 +2,12 @@
 //! Helpers shared by the tests. Each test program uses only some of them.
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use ecrit_core::{DraftId, Notice, ParaId, ParaKind, Paragraph, Place, Selection};
+use ecrit_core::{
+    Command, Document, DraftId, Notice, ParaId, ParaKind, Paragraph, Place, Selection,
+};
 
 pub const DRAFT: DraftId = DraftId::from_u128(0xd);
 
@@ -169,4 +172,192 @@ impl Random {
     pub fn pick<'a, T>(&mut self, from: &'a [T]) -> &'a T {
         &from[self.below(from.len())]
     }
+}
+
+/// Pieces of text that are easy to cut in the wrong place.
+pub const PIECES: [&str; 14] = [
+    "a",
+    "b ",
+    "Rain",
+    ". ",
+    "?\u{201d} ",
+    "\n",
+    "\t",
+    "é",
+    "e\u{301}",
+    "😀",
+    "🇨🇦",
+    "👩\u{200d}🚀",
+    "漢字",
+    "",
+];
+
+pub const KINDS: [ParaKind; 8] = [
+    ParaKind::Action,
+    ParaKind::Dialogue,
+    ParaKind::Character,
+    ParaKind::SceneHeading,
+    ParaKind::Section(1),
+    ParaKind::Section(2),
+    ParaKind::PageBreak,
+    ParaKind::Note,
+];
+
+/// Raw numbers that become a command once there is a document to aim it at. Most of the commands
+/// fit the document. About one in ten is refused.
+#[derive(Clone, Debug)]
+pub struct Op {
+    pub what: usize,
+    pub a: usize,
+    pub b: usize,
+    pub c: usize,
+    pub id: u128,
+}
+
+impl Op {
+    pub fn random(random: &mut Random) -> Self {
+        Self {
+            what: random.below(1 << 16),
+            a: random.below(1 << 16),
+            b: random.below(1 << 16),
+            c: random.below(1 << 16),
+            id: u128::from(random.next()) << 64 | u128::from(random.next()),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        [self.b, self.c, self.what / 16]
+            .iter()
+            .take(self.b % 3 + 1)
+            .map(|n| PIECES[n / 7 % PIECES.len()])
+            .collect()
+    }
+
+    pub fn kind(&self) -> ParaKind {
+        KINDS[self.c % KINDS.len()]
+    }
+
+    /// A place that exists.
+    pub fn place(&self, document: &Document, row: usize, at: usize) -> Place {
+        let para = &document.paragraphs()[row % document.paragraphs().len()];
+        Place {
+            para: para.id,
+            at: at % (para.text.chars().count() + 1),
+        }
+    }
+
+    pub fn command(&self, document: &Document) -> Command {
+        let draft = document.draft();
+        let paras = document.paragraphs();
+        let row = self.a % paras.len();
+        let run = 1 + self.b % 3;
+        let ids: Vec<ParaId> = paras[row..].iter().take(run).map(|p| p.id).collect();
+        let other = self.c % (paras.len() + 1);
+        let after = other.checked_sub(1).map(|row| paras[row].id);
+        let at = self.place(document, row, self.b);
+        match self.what % 16 {
+            0..=3 => Command::InsertText {
+                draft,
+                at,
+                text: self.text(),
+            },
+            4 | 5 => {
+                let to = self.place(document, row, self.c);
+                Command::DeleteText {
+                    draft,
+                    para: at.para,
+                    start: at.at.min(to.at),
+                    end: at.at.max(to.at),
+                }
+            }
+            6 | 7 => Command::Split {
+                draft,
+                at,
+                new_id: ParaId::from_u128(self.id),
+                new_kind: self.kind(),
+            },
+            8 | 9 => Command::Join {
+                draft,
+                first: at.para,
+                second: paras[(row + 1) % paras.len()].id,
+            },
+            10 => Command::ChangeKind {
+                draft,
+                para: at.para,
+                kind: self.kind(),
+            },
+            11 => Command::InsertParas {
+                draft,
+                after,
+                paras: (0..run as u128)
+                    .map(|n| Paragraph {
+                        id: ParaId::from_u128(self.id.wrapping_add(n)),
+                        kind: self.kind(),
+                        text: self.text(),
+                    })
+                    .collect(),
+            },
+            12 => Command::DeleteParas { draft, ids },
+            13 | 14 => Command::MoveParas { draft, ids, after },
+            _ => self.wrong_command(document, at, ids),
+        }
+    }
+
+    /// A command that has to be refused.
+    fn wrong_command(&self, document: &Document, at: Place, mut ids: Vec<ParaId>) -> Command {
+        let draft = document.draft();
+        let unknown = ParaId::from_u128(self.id);
+        match self.c % 7 {
+            0 => Command::InsertText {
+                draft,
+                at: Place {
+                    at: usize::MAX - self.b,
+                    ..at
+                },
+                text: "lost".to_owned(),
+            },
+            1 => Command::DeleteText {
+                draft,
+                para: at.para,
+                start: at.at,
+                end: at.at + 1_000_000,
+            },
+            2 => Command::Split {
+                draft,
+                at,
+                new_id: ids[0],
+                new_kind: ParaKind::Action,
+            },
+            3 => Command::Join {
+                draft,
+                first: at.para,
+                second: at.para,
+            },
+            4 => {
+                ids.push(unknown);
+                Command::DeleteParas { draft, ids }
+            }
+            5 => {
+                ids.push(ids[0]);
+                Command::MoveParas {
+                    draft,
+                    ids,
+                    after: None,
+                }
+            }
+            _ => Command::ChangeKind {
+                draft: DraftId::from_u128(self.id),
+                para: at.para,
+                kind: ParaKind::Lyric,
+            },
+        }
+    }
+}
+
+/// The promises every document keeps: at least one paragraph, and no ID twice.
+pub fn assert_sound(document: &Document) {
+    let paras = document.paragraphs();
+    let ids: HashSet<ParaId> = paras.iter().map(|p| p.id).collect();
+    assert!(!paras.is_empty(), "a script must keep one paragraph");
+    assert_eq!(ids.len(), paras.len(), "two paragraphs share an ID");
 }
