@@ -4,6 +4,7 @@
 use crate::command::{Command, Origin, Record, Refusal};
 use crate::document::Document;
 use crate::edit;
+use crate::fountain;
 use crate::ids::{DraftId, ParaId, SessionId};
 use crate::notice::Notice;
 use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
@@ -205,6 +206,27 @@ impl Session {
         let (commands, cursor) =
             edit::insert_paras(&self.document, draft, start, end, paras, new_ids)?;
         self.run(commands, origin, now_ms, before, Selection::cursor(cursor))
+    }
+
+    /// Puts in text from outside, over everything between two places. With the shape of a script it
+    /// arrives as the paragraphs it reads as, and otherwise as [`Session::replace_range`] puts it in.
+    /// Either way it is one step. The rule for what has a shape is in `fountain/paste.rs`.
+    pub fn paste(
+        &mut self,
+        before: Selection,
+        start: Place,
+        end: Place,
+        text: &str,
+        origin: Origin,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        let first = self.document.row(start.para)?;
+        let first = first.min(self.document.row(end.para)?);
+        let into = self.document.paragraphs()[first].kind;
+        match fountain::as_script(text, into) {
+            Some(paras) => self.insert_paras(before, start, end, paras, origin, now_ms),
+            None => self.replace_range_from(before, start, end, text, origin, now_ms),
+        }
     }
 
     /// Starts a new paragraph of the given kind, as Enter does. See [`edit::split`]. Enter at the spot

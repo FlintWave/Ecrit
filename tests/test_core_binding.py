@@ -32,6 +32,15 @@ ORIGINS = [
 ]
 
 
+SCRIPTS = [
+    "INT. HUT 😀\n\nRain.",
+    "JUN\n(low)\nHi.",
+    "One.\n\n\n\nTwo.",
+    "Title: A\n\nCUT TO:\n\nx",
+    "MILK\nEGGS",
+]
+
+
 def units(text: str) -> bytes:
     """Text as Qt counts it: two bytes for each position."""
     return text.encode("utf-16-le")
@@ -348,6 +357,38 @@ def test_insert_paras_over_a_range() -> None:
     assert page.copy == before
 
 
+def test_pasted_text_with_the_shape_of_a_script_arrives_as_one() -> None:
+    page = Page("😀one")
+    [(first, _, _)] = page.copy
+    page.anchor = page.cursor = (first, 3)
+    outcome = page.do(
+        "paste", page.anchor, page.cursor, "INT. HUT 😀\r\n\r\nJUN\r\nHi 😀.", "paste"
+    )
+    assert [(kind, text) for _, kind, text in page.copy] == [
+        ("action", "😀o"),
+        ("scene_heading", "INT. HUT 😀"),
+        ("character", "JUN"),
+        ("dialogue", "Hi 😀."),
+        ("action", "ne"),
+    ]
+    assert outcome.cursor == (page.copy[3][0], 6)
+    assert page.do("undo").label == "Paste"
+    assert page.texts == ["😀one"]
+
+
+def test_pasted_text_without_a_shape_is_words() -> None:
+    page = Page("", kind="character")
+    page.do("paste", page.anchor, page.cursor, "Jun\nHi.", "drop")
+    assert [(kind, text) for _, kind, text in page.copy] == [
+        ("character", "Jun"),
+        ("dialogue", "Hi."),
+    ]
+    assert page.do("undo").label == "Drop"
+    assert refusal(lambda: page.do("paste", page.anchor, page.cursor, "\0", "paste")).reason == (
+        "nothing"
+    )
+
+
 def test_enter_gives_back_what_backspace_joined() -> None:
     page = Page("Hello.", "EXT. FIELD")
     first, second = (para for para, _, _ in page.copy)
@@ -412,6 +453,9 @@ def test_a_copy_follows_random_edits(seed: int) -> None:
             lambda: page.put(pick.choice(pieces)),
             lambda: page.put(pick.choice(pieces)),
             lambda: page.do("move_range", page.anchor, page.cursor, place()),
+            lambda: page.do(
+                "paste", page.anchor, page.cursor, pick.choice(SCRIPTS), pick.choice(ORIGINS)
+            ),
             lambda: page.do("split", page.cursor, pick.choice(KINDS)),
             lambda ids=ids: page.do("change_kind", ids, pick.choice(KINDS)),
             lambda ids=ids, after=after: page.do("move", ids, after),
@@ -497,7 +541,7 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
         empty = inspect.Parameter.empty
         return [(p.name, p.default is not empty) for p in found if p.name != "self"]
 
-    for name in ("Outcome", "Session"):
+    for name in ("FountainSource", "OpenedScript", "Outcome", "Session", "WrittenScript"):
         real = getattr(_core, name)
         methods = {node.name: node for node in described[name].body if hasattr(node, "args")}
         assert {method for method in methods if method != "__new__"} == {
@@ -509,7 +553,8 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
             assert is_property == inspect.isdatadescriptor(found), method
             if not is_property:
                 assert parameters(node) == signature(found), method
-    assert parameters(described["core_version"]) == signature(_core.core_version)
+    for name in ("core_version", "read_fountain", "write_fountain"):
+        assert parameters(described[name]) == signature(getattr(_core, name))
 
 
 def holds_only_tuples(value: object) -> bool:
@@ -652,6 +697,7 @@ def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
         lambda: session.replace(here, here, "x", "typing", 0, here, here),
         lambda: session.move_range((first, 0), (first, 1), here, 0, here, here),
         lambda: session.insert_paras(here, here, [(None, "note", "x")], "paste", 0, here, here),
+        lambda: session.paste(here, here, "INT. A\nx", "paste", 0, here, here),
         lambda: session.split(here, "note", 0, here, here),
         lambda: session.change_kind([first], "note", 0, here, here),
         lambda: session.move([first], None, 0, here, here),
@@ -665,11 +711,34 @@ def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
         assert caught.value.__cause__ is None
     session.end_step()
     assert session.paragraphs() == script
+    written = core.write_fountain(session, core.FountainSource())
+    assert written.file == b"one two\n\nthree xy\n\n[[four]]\n"
 
     # Only that session has stopped.
     other = core.Session()
     here = (other.paragraphs()[0][0], 0)
     assert other.replace(here, here, "x", "typing", 0, here, here).version == 1
+
+
+@pytest.mark.parametrize("after", [1, 2])
+def test_a_script_whose_core_stopped_is_saved_whole(
+    core_that_panics: ModuleType, after: int
+) -> None:
+    core = core_that_panics
+    data = (ROOT / "tests" / "scripts" / "odd" / "kinds-side-by-side.fountain").read_bytes()
+    script = core.read_fountain(b"Title: Low Water\r\n\r\n\t" + data)
+    session = core.Session(script.paragraphs)
+    first, last = session.paragraphs()[0][0], session.paragraphs()[-1][0]
+    here = (first, 0)
+    session.replace(here, here, "New words ", "typing", 0, here, here)
+    whole = core.write_fountain(session, script.source).file
+    assert whole.count(b"New words") == 1
+
+    # A paste over everything takes all the words out before it puts new ones in.
+    core.panic_after_for_test(after)
+    with pytest.raises(core.CoreRefusal, match="The script core stopped"):
+        session.replace(here, (last, 0), "gone\nx", "paste", 0, here, here)
+    assert core.write_fountain(session, script.source).file == whole
 
 
 def test_a_panic_during_undo_keeps_the_words(core_that_panics: ModuleType) -> None:

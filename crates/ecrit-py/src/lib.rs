@@ -3,6 +3,7 @@
 //! Python's values into the core's and back. `ecrit/_core.pyi` describes the result.
 
 mod convert;
+mod fountain;
 mod session;
 
 #[pyo3::pymodule]
@@ -11,6 +12,10 @@ mod _core {
 
     #[pymodule_export]
     use crate::convert::CoreRefusal;
+    #[pymodule_export]
+    use crate::fountain::{
+        FountainSource, OpenedScript, WrittenScript, read_fountain, write_fountain,
+    };
     #[pymodule_export]
     use crate::session::{Outcome, Session};
 

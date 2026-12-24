@@ -5,6 +5,7 @@
 mod command;
 mod document;
 pub mod edit;
+pub mod fountain;
 mod ids;
 mod notice;
 mod paragraph;

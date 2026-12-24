@@ -1,0 +1,9 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["action", "One\u2028two in one line."],
+    ["character", "NELL"],
+    ["dialogue", "Three\u2028four."],
+    ["action", "Five\u2028six\u2028seven\u2028eight."]
+  ]
+}

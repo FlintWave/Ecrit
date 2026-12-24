@@ -93,6 +93,11 @@ impl Session {
         }
     }
 
+    /// The script as it is now, or as it was before an edit that failed.
+    pub fn snapshot(&self, py: Python<'_>) -> Snapshot {
+        self.read(py, Document::snapshot)
+    }
+
     /// Makes one edit. Unless `is_small` says that it is over in no time, Python's other threads run
     /// meanwhile. A single letter does not let them. It takes about a microsecond, but getting Python's
     /// lock back takes five milliseconds when another thread is busy.
@@ -123,7 +128,7 @@ impl Session {
 }
 
 /// What a panic said.
-fn said(panic: &(dyn Any + Send)) -> String {
+pub fn said(panic: &(dyn Any + Send)) -> String {
     let fixed = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
     let made = || panic.downcast_ref::<String>().cloned();
     fixed.or_else(made).unwrap_or_default()
@@ -184,7 +189,7 @@ impl Session {
     }
 
     fn paragraphs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let snapshot = self.read(py, Document::snapshot);
+        let snapshot = self.snapshot(py);
         let list = PyList::empty(py);
         for para in snapshot.paragraphs() {
             list.append(para_out(py, para)?)?;
@@ -234,6 +239,29 @@ impl Session {
                 let before = selection(core, anchor, cursor)?;
                 let (start, end) = (start.find(core.document())?, end.find(core.document())?);
                 Ok(core.replace_range_from(before, start, end, text, origin.0, now_ms)?)
+            },
+        )
+    }
+
+    fn paste(
+        &self,
+        py: Python<'_>,
+        start: WidePlace,
+        end: WidePlace,
+        text: &Bound<'_, PyString>,
+        origin: Source,
+        now_ms: u64,
+        anchor: WidePlace,
+        cursor: WidePlace,
+    ) -> PyResult<Outcome> {
+        let text = text_in(text)?;
+        self.edit(
+            py,
+            |core| start.para == end.para && is_small_text(text) && is_small_para(core, start.para),
+            |core| {
+                let before = selection(core, anchor, cursor)?;
+                let (start, end) = (start.find(core.document())?, end.find(core.document())?);
+                Ok(core.paste(before, start, end, text, origin.0, now_ms)?)
             },
         )
     }

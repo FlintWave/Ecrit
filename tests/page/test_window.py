@@ -382,7 +382,7 @@ def test_the_option_opens_the_window(monkeypatch, given: list[str], pages: int) 
     assert asked == [pages]
 
 
-@pytest.mark.parametrize("pages", ["0", "-1", "many", "100000"])
+@pytest.mark.parametrize("pages", ["0", "-1", "100000"])
 def test_a_senseless_number_of_pages_is_refused(pages: str, capsys) -> None:
     with pytest.raises(SystemExit):
         main(["--typing-test", pages])
@@ -401,3 +401,108 @@ def test_run_opens_the_window_and_ends_when_it_closes(qapp, monkeypatch) -> None
     [window] = [window for window in opened if window.isVisible()]
     assert len(window.page.ids) == 35
     window.close()
+
+
+# A script of one's own
+
+
+SCRIPT = b"Title: Own\r\n\r\nINT. HUT - DAY\r\n\r\nJUN\r\nHi.\r\n"
+
+
+def state(path: Path) -> tuple:
+    content = path.read_bytes()
+    stat = path.stat()
+    return content, stat.st_mtime_ns, stat.st_ctime_ns, sorted(path.parent.iterdir())
+
+
+def opened_with(monkeypatch, path: Path, act: Callable[[TypingTest], None]) -> int:
+    """Runs the option on a file, does something in the window, and closes it."""
+
+    def use() -> int:
+        [window] = [
+            widget
+            for widget in QApplication.topLevelWidgets()
+            if isinstance(widget, TypingTest) and widget.isVisible()
+        ]
+        act(window)
+        window.close()
+        window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        return 0
+
+    monkeypatch.setattr(QApplication, "exec", staticmethod(use))
+    return main(["--typing-test", str(path)])
+
+
+def test_a_file_is_opened_in_the_window_and_stays_as_it_is(
+    qapp, qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    path = tmp_path / "Low Water.fountain"
+    path.write_bytes(SCRIPT)
+    before = state(path)
+    seen = {}
+
+    def write(window: TypingTest) -> None:
+        seen["title"], seen["words"] = window.windowTitle(), words(window)
+        seen["paras"] = [(kind, text) for _, kind, text in window.page.session.paragraphs()]
+        window.page.setFocus()
+        qtbot.keyClicks(window.page, "typed over it ")
+        qtbot.keyClick(window.page, Key.Key_Return)
+        assert "typed over it" in window.page.toPlainText()
+
+    assert opened_with(monkeypatch, path, write) == 0
+
+    assert seen["title"] == "Écrit typing test: Low Water.fountain"
+    assert "Test window. Nothing you type is saved, and the file is not changed." in seen["words"]
+    assert SAVED_NOWHERE not in seen["words"]
+    assert seen["paras"] == [
+        ("scene_heading", "INT. HUT - DAY"),
+        ("character", "JUN"),
+        ("dialogue", "Hi."),
+    ]
+    assert state(path) == before
+
+
+def test_an_empty_script_opens_with_one_empty_paragraph(qapp, tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "empty.fountain"
+    path.write_bytes(b"")
+    seen = []
+
+    def look(window: TypingTest) -> None:
+        seen.extend((kind, text) for _, kind, text in window.page.session.paragraphs())
+
+    assert opened_with(monkeypatch, path, look) == 0
+    assert seen == [("action", "")]
+
+
+def _gone() -> str:
+    """The system's own words for a file that is not there."""
+    try:
+        Path(__file__).with_name("gone.fountain").stat()
+    except OSError as error:
+        return str(error.strerror)
+    raise AssertionError("There is such a file here.")
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "said"),
+    [
+        ("gone.fountain", None, f"cannot be opened: {_gone()}."),
+        ("", None, "cannot be opened: Not a file."),
+        ("old.fountain", b"Caf\xe9.\n", "This file is not UTF-8 text."),
+        ("many", None, "cannot be opened"),
+    ],
+)
+def test_a_file_that_cannot_be_read_opens_no_window(
+    qapp, tmp_path: Path, monkeypatch, capsys, name: str, data: bytes | None, said: str
+) -> None:
+    path = tmp_path / name
+    if data is not None:
+        path.write_bytes(data)
+    monkeypatch.setattr(module, "TypingTest", None)  # Making a window would fail.
+
+    assert main(["--typing-test", str(path)]) == 1
+
+    [line] = capsys.readouterr().err.splitlines()
+    assert line.startswith(f"{path}")
+    assert said in line

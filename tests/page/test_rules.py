@@ -76,7 +76,8 @@ def test_five_megabytes_pasted_by_accident(open_page) -> None:
         ("a\nb", ["a", "b"]),
         ("a\rb", ["a", "b"]),
         ("a\r\nb", ["a", "b"]),
-        ("a\n\rb", ["a", "", "b"]),
+        # The blank line between them is their spacing: two paragraphs of prose are read as such.
+        ("a\n\rb", ["a", "b"]),
         ("a\fb\x85c", ["a", "b", "c"]),
         ("\n", ["", ""]),
         ("a\ufdd0b\ufdd1c", ["abc"]),

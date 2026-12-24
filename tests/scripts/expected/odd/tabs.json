@@ -1,0 +1,9 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["action", "\tIndented with a tab.\u2028\tAnd again."],
+    ["character", "NELL"],
+    ["parenthetical", "(softly)"],
+    ["dialogue", "Words\tapart."]
+  ]
+}

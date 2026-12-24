@@ -775,7 +775,9 @@ class ScriptPage(QTextEdit):
         """Puts in what comes from the clipboard or was dropped, as paragraphs or as words."""
         copied = unpack(source)
         if copied is None:
-            return self._insert(start, end, plain_text(source), origin)
+            # From another program. The core sees whether it has the shape of a script.
+            text = clean(plain_text(source))
+            return bool(text) and self._ask("paste", start, end, text, origin, *self._now())
         if not (copied.lines or (is_own_line and copied.is_whole)):
             return self._insert(start, end, copied.words, origin)
         if start != end and not copied.has_words():

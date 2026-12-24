@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 
+use ecrit_core::fountain::Unreadable;
 use ecrit_core::{Document, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -28,6 +29,7 @@ pub enum Refused {
     BadId,
     UnknownKind,
     UnknownOrigin,
+    Unreadable(Unreadable),
     /// The core panicked, now or earlier. The text is what it said, if that was now.
     Stopped(Option<String>),
 }
@@ -35,6 +37,12 @@ pub enum Refused {
 impl From<Refusal> for Refused {
     fn from(refusal: Refusal) -> Self {
         Self::Core(refusal)
+    }
+}
+
+impl From<Unreadable> for Refused {
+    fn from(unreadable: Unreadable) -> Self {
+        Self::Unreadable(unreadable)
     }
 }
 
@@ -46,6 +54,7 @@ impl Refused {
             Self::BadId => "That is not the ID of a paragraph.".to_owned(),
             Self::UnknownKind => "There is no such type of paragraph.".to_owned(),
             Self::UnknownOrigin => "There is no such origin of a change.".to_owned(),
+            Self::Unreadable(unreadable) => unreadable.to_string(),
             Self::Stopped(_) => "The script core stopped.".to_owned(),
         }
     }
@@ -63,6 +72,9 @@ impl Refused {
             Self::Core(Refusal::BadText) => "bad_text",
             Self::UnknownKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",
+            Self::Unreadable(Unreadable::NotUtf8 { .. }) => "not_utf8",
+            Self::Unreadable(Unreadable::NotText) => "not_text",
+            Self::Unreadable(Unreadable::TooLarge) => "too_large",
             Self::Stopped(_) => "stopped",
         }
     }
@@ -215,7 +227,7 @@ fn kind_in(name: &str) -> Option<ParaKind> {
     (kind_out(kind) == name).then_some(kind)
 }
 
-fn kind_out(kind: ParaKind) -> Cow<'static, str> {
+pub fn kind_out(kind: ParaKind) -> Cow<'static, str> {
     if let ParaKind::Section(depth) = kind {
         return Cow::Owned(format!("section_{depth}"));
     }
