@@ -117,3 +117,34 @@ One non-strict undo check with Text Editor words read as wrong once; three repea
 run did not record the text, so it was most likely a fault of the test script.
 Afterwards the same action was repeated 64,720 times offscreen in the same mode, and every undo was right.
 Not rechecked: the other findings (problems 3 to 7).
+
+## The page column, 394ba87
+Same setup, release core, fresh live VM, `ECRIT_STRICT=1`; QEMU's plain VGA was used so screenshots show the pointer.
+Core and page never differed (488 states in the last run's history), no drift error, nothing lost or doubled.
+
+**Problems**
+
+1. **A drag that enters the page over the scroll bar is refused beside the column (new).** Tile the window left, Text
+   Editor right. Drag a word from Text Editor straight left, across the scroll bar, into the empty space right of a
+   line: no drop, the word does not arrive. Same for a selection dragged from the page out to Text Editor and back.
+   Passing over the text first, or entering from above, works. The page ignores `DragEnter` over its scroll bar, and
+   Qt then sends it nothing more while the drag stays in the margin or on the bar.
+2. **One Escape during a Korean syllable also leaves the page.** With ibus-hangul's own settings, compose "한글" and
+   press Escape once: the engine commits 글 and passes Escape on, and the focus is in "Line type". Pinyin is right.
+3. **The cursor's line can go out of view.** (a) Put the cursor on the last visible line, make the window shorter, or
+   narrow it to 760 px so the footer wraps: the line is hidden until the next key. (b) Set Text size to 200% with the
+   cursor mid-screen or lower: the scroll position does not move. Probably older than this change.
+4. At 200% in half a screen the size box still reads "200", with "%" cut off.
+
+| Test | What happened | Result |
+|---|---|---|
+| Empty space: click, double, triple, selecting in and out, middle-click, right-click menu and Paste | As at the nearest end of the line; menu Paste goes to the cursor, as usual | Pass |
+| Wheel and two-finger touchpad scroll (virtual device), over margins, text, bar; select and hold below page | Same everywhere, scrolls on | Pass |
+| Pointer: I-beam in margins and text, arrow on the scroll bar | As said | Pass |
+| Drags into the margins: move, Ctrl-copy, from Text Editor, out of the window and back, Escape, Shift-move out | Correct, one undo each, no drop mark left (except problem 1) | Fail (1) |
+| Edge drag slow and fast, wavering at the threshold, tile, maximize and back | One switch each way (about 646 and 669 px), no flicker, no cut words; narrowest window 551 px | Pass |
+| Escape page and controls, open type list, held key, pinyin (also over a selection) | As said | Pass |
+| Escape during hangul | Problem 2 | Fail |
+| Pinyin candidate list | At the text | Pass |
+| Orca: entering, Escape both ways | "Script page, Escape to leave", line, type; "Line type, ..., combo box" | Pass |
+| 200% maximized and half screen: wrapping and words | Clean; problems 3b and 4 | Fail |
