@@ -152,6 +152,60 @@ def test_typing_goes_on_right_after_an_outside_change(script) -> None:
     assert script.texts == ["one", "two", "three"]
 
 
+def test_an_outside_change_behind_emoji(open_page) -> None:
+    writer = open_page("😀👨‍👩‍👧 one", "🇨🇦two")
+    writer.page.strict = False
+    cursor_over(writer, 0, 12, 1, 5).insertText("X\nY")
+    QApplication.processEvents()
+
+    assert writer.texts == ["😀👨‍👩‍👧 oX", "Ywo"]
+    writer.check()
+
+
+def test_an_outside_change_that_leaves_half_a_letter(open_page) -> None:
+    writer = open_page("a😀b", "two")
+    writer.page.strict = False
+    cursor_over(writer, 0, 1, 0, 2).removeSelectedText()
+    QApplication.processEvents()
+
+    assert writer.texts == ["ab", "two"]
+    writer.check()
+    writer.type("X")
+    writer.page.undo()
+    writer.page.undo()
+    assert writer.texts == ["a😀b", "two"]
+
+
+def test_half_a_letter_that_nobody_can_see_is_taken_out(open_page) -> None:
+    """Such a half does not change the text as Python sees it, only every position behind it."""
+    writer = open_page("a😀b")
+    writer.page.strict = False
+    cursor = cursor_over(writer, 0, 2, 0, 3)
+    cursor.insertText("")
+    cursor.removeSelectedText()
+    cursor_over(writer, 0, 1, 0, 1).insertText("😀")
+    QApplication.processEvents()
+
+    assert writer.texts == ["a😀b"]
+    writer.check()
+
+
+def test_an_outside_change_takes_away_what_was_being_composed_over(script) -> None:
+    script.page.strict = False
+    script.place(0, 1, 1, 2)
+    script.compose("ni")
+    cursor_over(script, 0, 0, 2, 0).removeSelectedText()
+    QApplication.processEvents()
+    script.check()
+    assert (script.texts, script.composing) == (["three"], "")
+    assert script.page.extraSelections() == []
+    script.compose("", "你")
+    script.page.undo()
+    script.page.undo()
+
+    assert script.texts == ["one", "two", "three"]
+
+
 def test_several_outside_changes_in_a_row_are_one_step(script) -> None:
     script.page.strict = False
     cursor_over(script, 2, 5, 2, 5).insertText("Z")
@@ -269,6 +323,17 @@ def test_a_core_that_stops_leaves_the_words_readable(script, signals) -> None:
     script.press(Qt.Key.Key_Home, Qt.KeyboardModifier.ControlModifier)
     script.press(Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
     assert script.page.textCursor().selectedText() == "o"
+
+
+def test_a_core_that_stops_at_an_outside_change(script) -> None:
+    script.page.strict = False
+    script.page._session = Broken(script.session, "stopped")
+    cursor_over(script, 0, 1, 2, 0).insertText("X\nY\nZ\nZ")
+    QApplication.processEvents()
+
+    assert script.page.isReadOnly()
+    script.check()
+    script.check_look()
 
 
 def test_a_core_that_had_stopped_before(script, signals) -> None:

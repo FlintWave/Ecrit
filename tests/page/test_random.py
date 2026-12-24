@@ -11,7 +11,8 @@ from collections import deque
 
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, Qt
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QKeySequence, QTextCursor
+from PySide6.QtWidgets import QApplication
 
 from ecrit.ui.page.look import KINDS
 
@@ -215,6 +216,26 @@ class Chance:
         mime.setText(text)
         self.writer.drop(*to, mime, self.dice.choice([Drop.MoveAction, Drop.CopyAction]))
 
+    def outside(self) -> None:
+        """Something changes the page without the core, at any position, even inside an emoji."""
+        page, dice = self.writer.page, self.dice
+        cursor = QTextCursor(page.document())
+        count = page.document().characterCount()
+        start = dice.randrange(count)
+        end = min(count - 1, start + dice.choice([0, 0, 1, 2, 5, 90]))
+        text = dice.choice(["", self.text(5)])
+        self.note(f"outside, {start} to {end} becomes {text!r}")
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        page.strict = False
+        cursor.insertText(text)
+        if dice.random() < 0.3:
+            self.note("and a key right after it")
+            self.writer.press(Key(0), text="k")
+        else:
+            QApplication.processEvents()
+        page.strict = True
+
     def change_kind(self) -> None:
         kind = self.dice.choice(KINDS)
         self.note(f"change to {kind}")
@@ -258,6 +279,7 @@ class Chance:
             self.drag: 4,
             self.move_far: 3,
             self.drop: 3,
+            self.outside: 3,
             self.change_kind: 5,
             self.move: 4,
             self.undo: 5,

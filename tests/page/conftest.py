@@ -82,6 +82,8 @@ class Writer:
     def shown(self) -> list[tuple[str, str, str]]:
         rows = list(blocks(self.page))
         assert len(self.page.ids) == len(rows)
+        for block in rows:  # Python does not see half a letter, but Qt counts it.
+            assert block.length() - 1 == len(block.text().encode("utf-16-le")) // 2
         return [
             (para, block.blockFormat().property(KIND), block.text())
             for para, block in zip(self.page.ids, rows, strict=True)

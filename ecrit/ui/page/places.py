@@ -19,6 +19,18 @@ if TYPE_CHECKING:
 _FLAG_HALVES = re.compile("[\U0001f1e6-\U0001f1ff]*$")
 
 
+def units(text: str) -> int:
+    """How long a text is, counted as Qt does."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def text_of(block: QTextBlock) -> str | None:
+    """The text of a block. `None` if half an emoji is left in it, which Qt counts and Python does
+    not see."""
+    text = block.text()
+    return text if block.length() - 1 == units(text) else None
+
+
 class Places:
     """The ID of every block, in order. The list is kept in step by whoever draws on the page.
 

@@ -43,7 +43,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QTextEdit, QWidget
 from ecrit._core import CoreRefusal
 from ecrit.ui.page.drawing import Drawing
 from ecrit.ui.page.look import Look, kind_of, name_of
-from ecrit.ui.page.places import Places
+from ecrit.ui.page.places import Places, text_of, units
 
 if TYPE_CHECKING:
     from ecrit._core import Origin, Outcome, Para, Place, Session
@@ -357,9 +357,7 @@ class ScriptPage(QTextEdit):
         if self._composing_in is not None and not self._showing:
             # Something jumped away from what was being composed. It is too late to finish it, since
             # it would land here, and Qt would erase what is selected here to make room.
-            QGuiApplication.inputMethod().reset()
-            self._hide_composing()
-            self._forget_composing_over()
+            self._drop_composing()
         position = cursor.position()
         beside = self._places.beside(position, after=position > self._stood[1])
         if beside != position:
@@ -463,6 +461,7 @@ class ScriptPage(QTextEdit):
             event.ignore()  # Qt would put finished text even into a page that is only for reading.
             return
         self._settle()
+        shows = bool(event.preeditString()) or self._is_composing()
         text, start, length = (
             event.commitString(),
             event.replacementStart(),
@@ -471,7 +470,6 @@ class ScriptPage(QTextEdit):
         if text or length:
             self._hide_composing()
             self._commit(text, start, length)
-            self._pressed_at = self._pressed_at or started
             event.setCommitString("")
             if self.isReadOnly():
                 return
@@ -491,6 +489,8 @@ class ScriptPage(QTextEdit):
         self._show_composing(event)
         if not self._is_composing():
             self._give_up_composing_over()
+        if shows or text or length:
+            self._pressed_at = self._pressed_at or started
 
     def _is_composing(self) -> bool:
         block = self._composing_in
@@ -518,6 +518,12 @@ class ScriptPage(QTextEdit):
             pen.endEditBlock()
             self._showing = False
         self._composing_in = None
+
+    def _drop_composing(self) -> None:
+        """Ends a composition whose place on the page is lost."""
+        QGuiApplication.inputMethod().reset()
+        self._hide_composing()
+        self._forget_composing_over()
 
     def _forget_composing_over(self) -> tuple[Place, Place] | None:
         selection, self._composing_over = self._composing_over, None
@@ -767,10 +773,10 @@ class ScriptPage(QTextEdit):
         while block.isValid():
             row = block.blockNumber()
             if core is None:
-                same = block.text() == self._session.text(self.ids[row])
+                same = text_of(block) == self._session.text(self.ids[row])
             else:
                 _, kind, text = core[row]
-                same = block.text() == text and self._look.fits(block, kind)
+                same = text_of(block) == text and self._look.fits(block, kind)
             if not same:
                 return False
             block = block.next()
@@ -786,6 +792,8 @@ class ScriptPage(QTextEdit):
             raise PageDrift("Something changed the page without the core.")
         changed, self._outside = self._outside, None
         log.warning("Something changed the page without the core. The change is kept.")
+        if self._composing_in is not None:
+            self._drop_composing()
         core = _BREAK.join(text for _, _, text in self._session.paragraphs())
         page = _BREAK.join(block.text() for block in self._blocks())
         same = _same(core, page)
@@ -800,16 +808,13 @@ class ScriptPage(QTextEdit):
             try:
                 self._session.replace(start, end, text, "typing", *self._now())
             except CoreRefusal as refusal:
-                if refusal.reason != "nothing":
-                    self._refused(refusal)
-                    return
+                self._refused(refusal)
             self._session.end_step()
         with self._quietly():
             self._draw_again(changed)
-            size = self.document().characterCount() - 1
             cursor = self.textCursor()
-            cursor.setPosition(min(stood[0], size))
-            cursor.setPosition(min(stood[1], size), _KEEP)
+            cursor.setPosition(self._places.beside(stood[0], after=False))
+            cursor.setPosition(self._places.beside(stood[1], after=False), _KEEP)
             self.setTextCursor(cursor)
         self._remember()
         self.changed.emit()
@@ -817,7 +822,7 @@ class ScriptPage(QTextEdit):
     def _place_after(self, text: str) -> Place:
         """The place where this much of the script ends."""
         line = text.rpartition(_BREAK)[2]
-        return self.ids[text.count(_BREAK)], len(line.encode("utf-16-le")) // 2
+        return self.ids[text.count(_BREAK)], units(line)
 
     def _blocks(self) -> Iterator[QTextBlock]:
         block = self.document().begin()
@@ -832,7 +837,7 @@ class ScriptPage(QTextEdit):
         paras: list[Para] = self._session.paragraphs()
         if document.rootFrame().childFrames():
             document.clear()  # Tables and frames cannot be taken out piece by piece.
-        rows = [(kind_of(block), block.text()) for block in self._blocks()]
+        rows = [(kind_of(block), text_of(block)) for block in self._blocks()]
         wanted = [(kind, text) for _, kind, text in paras]
         top = _same(rows, wanted)
         bottom = _same(rows[top:][::-1], wanted[top:][::-1])

@@ -121,14 +121,12 @@ def test_input_methods(long_script) -> None:
     writer = long_script
 
     def compose(n: int) -> None:
-        for letters in ("n", "ni"):
-            QApplication.sendEvent(writer.page, QInputMethodEvent(letters, []))
-            QApplication.processEvents()
-        event = QInputMethodEvent("", [])
-        event.setCommitString("你")
+        event = QInputMethodEvent(("n", "ni", "")[n % 3], [])
+        if n % 3 == 2:
+            event.setCommitString("你")
         QApplication.sendEvent(writer.page, event)
 
-    judge("three input method events", time_keys(writer, 60, compose))
+    judge("an input method", time_keys(writer, 180, compose))
     writer.check()
 
 
