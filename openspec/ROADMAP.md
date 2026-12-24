@@ -24,6 +24,16 @@ The one living list. Update it whenever work finishes, plans change or problems 
 | 12 | `plan-documents` | Plan pages | Not started |
 | 13 | `proofread-deliver` | Notes list, page preview, title page | Not started |
 
+## Found while testing, for later steps
+
+From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`):
+
+- **Step 6:** follow the system's dark style and its large text setting. At 200% in half a screen, no box may cut off its text.
+- **Step 7:** a screen reader says nothing after Move Up, Move Down, Undo, Redo, Enter and Tab. It has to say what was
+  undone, where a paragraph went, and the type of a new line. Arrow keys in the closed line type box change the script at
+  every step.
+- **Step 8:** repeat the desktop check with emoji pickers, KDE, X11, a touchpad, high contrast and a real core failure.
+
 ## After that
 
 In rough order: Final Draft files and spell check, podcast and audio play formats, stage plays, git and cloud
