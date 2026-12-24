@@ -220,6 +220,14 @@ fn erasing_the_letters_of_an_only_paragraph_keeps_its_kind() {
 }
 
 #[test]
+fn taking_back_enter_in_an_empty_script_keeps_the_kind() {
+    let two = vec![para(1, SceneHeading, ""), para(2, SceneHeading, "")];
+    let (paras, _, commands) = edit(two, place(1, 0), place(2, 0), "").unwrap();
+    assert_eq!(paras, [para(1, SceneHeading, "")]);
+    assert_eq!(commands.len(), 1);
+}
+
+#[test]
 fn typing_over_everything_keeps_the_first_id_and_kind() {
     let (paras, cursor, _) = edit(three(), place(1, 0), place(3, 12), "x").unwrap();
     assert_eq!(paras, [para(1, SceneHeading, "x")]);

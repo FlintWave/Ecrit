@@ -47,7 +47,8 @@ pub fn replace_range(
     let everything = range.len() == document.paragraphs().len()
         && start.at == 0
         && end.at == length(&range[range.len() - 1].text);
-    if everything && range.len() > 1 && kind != ParaKind::Action {
+    // One command alone is Backspace: in the only paragraph, or between two empty ones.
+    if everything && commands.len() > 1 && kind != ParaKind::Action {
         commands.push(Command::ChangeKind {
             draft,
             para: start.para,
