@@ -37,6 +37,19 @@ pub(crate) fn is_clean(text: &str) -> bool {
     !text.chars().any(is_foreign)
 }
 
+/// Text from a file without the characters that cannot stand in a paragraph. Those that end a line or a
+/// paragraph elsewhere become `\n`, so that they still keep words apart. A form feed is only dropped.
+pub(crate) fn without_foreign(text: &str) -> String {
+    if is_clean(text) {
+        return text.to_owned();
+    }
+    let letters = text.chars().filter_map(|letter| match letter {
+        '\u{b}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some('\n'),
+        _ => (!is_foreign(letter)).then_some(letter),
+    });
+    letters.collect()
+}
+
 /// Cuts text from outside into clean paragraphs. There is always at least one, which may be empty.
 /// Every kind of line ending starts a new one. U+2028 and the vertical tab, which word processors use
 /// for a line break inside a paragraph, become `\n`. Other characters that cannot stand in a paragraph
