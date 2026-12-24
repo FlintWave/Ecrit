@@ -199,4 +199,5 @@ Checked on 2026-12-24, after building.
 - **An attack** by an agent that did not write the code: 6 million random files and 11 million saves in random sessions. No
   word was lost, changed, doubled or moved. Seven smaller faults were found and fixed.
 - **Real scripts:** Big Fish, the two other fountain.io samples and the Fountain files on the owner's computer come back
-  byte for byte, also after hundreds of random edits that were undone. None of them is in the repository.
+  byte for byte. Each also went through hundreds of random edits, saved after every one and opened again after every second
+  one, without a fault. None of them is in the repository.
