@@ -26,9 +26,9 @@ def read_rust(data: bytes) -> Read:
     """The Rust reader. The only place that knows what `read_fountain` gives back."""
     from ecrit._core import read_fountain
 
-    # A guess, until the type is fixed: `paras` of (id, kind, text), `title_page` of (key, values).
+    # A guess, until the type is fixed: `paragraphs` as (id, kind, text), `title_page` as pairs.
     opened = read_fountain(data)
-    paragraphs = [(kind, text) for _, kind, text in opened.paras]
+    paragraphs = [(kind, text) for _, kind, text in opened.paragraphs]
     return paragraphs, [(key, list(values)) for key, values in opened.title_page]
 
 

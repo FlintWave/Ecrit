@@ -49,9 +49,21 @@ CLOSING = {"[[": "]]", "/*": "*/"}
 # D11, D14: the document cannot hold these (the list is D10 of typing-core), so they are taken out
 # before anything is read. A line with only a form feed or a Ctrl+Z is therefore blank. A form feed
 # does not end a paragraph.
-# CHOICE: nor do U+0085 and U+2029. A vertical tab is a line break inside a paragraph, as U+2028 is.
+# A vertical tab, U+0085 and U+2029 are line breaks inside a paragraph, as U+2028 is, so they never
+# join two words.
+BREAKS = re.compile("[\x0b\x85\u2029]")
 UNSEEN = re.compile(
-    "[\x00-\x08\x0c\x0e-\x1f\x7f-\x9f\u200b\u202a-\u202e\u2029\u2060\ufdd0\ufdd1\ufeff]"
+    "[\x00-\x08\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\u200b\u202a-\u202e\ufdd0\ufdd1\ufeff]"
+)
+# Unseen too, but it is taken out later: between the two characters of a mark, as in "[\u2060[", it
+# keeps them from being one.
+JOINER = "\u2060"
+
+# D13: the whole inside of a block of Beat's settings. With anything else in it, it is ordinary.
+BEAT_BLOCK = re.compile(
+    r"\*?\s*(If you're seeing this, you can remove the following stuff -)?\s*"
+    r"BEAT:((?!END_BEAT).)*END_BEAT\s*\*?",
+    re.DOTALL,
 )
 
 
@@ -104,7 +116,7 @@ def to_lines(data: bytes) -> list[str]:
     if is_not_text(text):
         raise ValueError("this is not text, perhaps it is UTF-16")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = UNSEEN.sub("", text).replace("\x0b", LINE_BREAK)
+    text = UNSEEN.sub("", BREAKS.sub(LINE_BREAK, text))
     lines = text.split("\n")
     if lines[-1] == "":
         lines.pop()  # the final newline does not make one more line
@@ -119,7 +131,7 @@ def title_page(lines: list[str]) -> tuple[list[tuple[str, list[str]]], int]:
     if start == len(lines):
         return [], 0
     # D14: keys start in the first column, in any case.
-    key, colon, _ = lines[start].partition(":")
+    key, colon, _ = lines[start].replace(JOINER, "").partition(":")
     if not colon or key.lower() not in TITLE_KEYS:
         return [], 0
 
@@ -127,7 +139,7 @@ def title_page(lines: list[str]) -> tuple[list[tuple[str, list[str]]], int]:
     end = start
     # D14: the block ends at the first blank line.
     while end < len(lines) and lines[end].strip(" \t") != "":
-        line = lines[end]
+        line = lines[end].replace(JOINER, "")
         indented = line.startswith(("\t", "   "))
         key, colon, value = line.partition(":")
         if colon and not indented and not line.startswith(" "):
@@ -167,6 +179,11 @@ def find_spans(text: str) -> list[Span]:
 def glue(text: str) -> list[Line]:
     """Cuts the script into lines, but never inside a note or cut text."""
     spans = find_spans(text)
+    # The marks have been found, so the joiners can go. The notes move up accordingly.
+    for span in spans:
+        span.start -= text.count(JOINER, 0, span.start)
+        span.end -= text.count(JOINER, 0, span.end)
+    text = text.replace(JOINER, "")
     breaks = [
         i for i, c in enumerate(text) if c == "\n" and not any(s.start < i < s.end for s in spans)
     ]
@@ -184,14 +201,15 @@ def glue(text: str) -> list[Line]:
         )
         line = Line(raw, seen, first=next(outside, 0), noted=bool(inside))
         if inside:
-            # D14: they do not count when the kind is judged. So the spaces left at the ends do not
-            # either, and "CUT TO: [[why]]" is still a transition.
-            line.seen = seen.strip(" \t")
-            if line.seen == "" and len(inside) == 1:
+            # D14: they do not count when the kind is judged. A space behind a colon still does,
+            # so "CUT TO: [[why]]" is action.
+            line.seen = seen
+            bare = seen.strip(" \t")
+            if bare == "" and len(inside) == 1:
                 # D14: the text is exactly what is inside.
                 kind = "note" if inside[0].mark == "[[" else "cut_text"
                 line.own = (kind, raw.strip(" \t")[2:-2])
-            elif line.seen == "":
+            elif bare == "":
                 line.seen, line.several = raw, True
         lines.append(line)
     return lines
@@ -236,18 +254,16 @@ def kind_outside_speech(lines: list[Line], i: int, blank_before: bool) -> tuple[
 
     if line.several:
         return "action", raw  # D14
-    # D14: "===" needs a blank line before. Directly under text it is text.
-    if PAGE_BREAK.fullmatch(seen):
-        # D14: a page break holds no words, so with a note beside it, it is action.
-        if blank_before and not line.noted:
-            return "page_break", ""
-        if line.noted:
-            return "action", raw
+    # D14: "===" needs a blank line before. Directly under text it is text. With anything beside
+    # it, a note too, it is not a page break but a synopsis, further down.
+    page_break = PAGE_BREAK.fullmatch(seen) and not line.noted
+    if page_break:
+        return ("page_break", "") if blank_before else ("action", raw)
     # D14: the spaces after "#", "=", "@", "~" and ">" belong to the mark.
     if section := SECTION.fullmatch(seen):
         marks = section.group(1)
         return f"section_{min(len(marks), 255)}", without(marks)
-    if seen.startswith("=") and not PAGE_BREAK.fullmatch(seen):
+    if seen.startswith("="):
         return "synopsis", without("=")
     if seen.startswith("!"):
         return "action", raw[: line.first] + raw[line.first + 1 :]
@@ -340,8 +356,7 @@ def with_empty_paragraphs(found: list[Paragraph]) -> list[tuple[str, str]]:
 
 def is_hidden_block(paragraph: Paragraph) -> bool:
     """D13: the settings that Beat keeps at the end of a file."""
-    text = paragraph.text.rstrip()
-    return paragraph.kind == "cut_text" and "BEAT:" in text and text.endswith("END_BEAT")
+    return paragraph.kind == "cut_text" and BEAT_BLOCK.fullmatch(paragraph.text) is not None
 
 
 def read(data: bytes) -> tuple[list[tuple[str, str]], list[tuple[str, list[str]]]]:
@@ -349,6 +364,6 @@ def read(data: bytes) -> tuple[list[tuple[str, str]], list[tuple[str, list[str]]
     lines = to_lines(data)
     title, taken = title_page(lines)
     found = paragraphs(glue("\n".join(lines[taken:])))
-    if found and is_hidden_block(found[-1]):
+    while found and is_hidden_block(found[-1]):
         found.pop()
     return with_empty_paragraphs(found), title

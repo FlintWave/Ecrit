@@ -6,6 +6,7 @@
     ["page_break", ""],
     ["page_break", ""],
     ["action", "Bell.\u2028==="],
-    ["action", "=== [[later]]"]
+    ["synopsis", "== [[later]]"],
+    ["synopsis", "== x"]
   ]
 }

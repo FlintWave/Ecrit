@@ -29,11 +29,12 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `utf16-big-endian.fountain`: the other byte order, refused
 - `utf16-without-byte-order-mark.fountain`: mostly control characters when read as UTF-8, refused
 - `utf16-without-byte-order-mark-cyrillic.fountain`: the same with few NUL characters
-- `nul.fountain`: NUL characters inside words
+- `nul-characters.fountain`: NUL characters inside words
 - `form-feed.fountain`: form feeds on a line of their own and inside a line
 - `ctrl-z-at-the-end.fountain`: the end-of-file mark of DOS
 - `non-breaking-spaces.fountain`: a line holding only a non-breaking space, and one inside a line
-- `line-separator-u2028.fountain`: U+2028 inside lines
+- `line-separator-u2028.fountain`: U+2028, U+2029, U+0085 and the vertical tab inside lines
+- `word-joiner-inside-marks.fountain`: U+2060 keeps `[[` and `/*` from being marks
 - `tabs.fountain`: tabs in front of action, names and speeches, and inside words
 - `trailing-spaces.fountain`: spaces at the ends of a heading, action, a name and a speech
 - `decomposed-accents.fountain`: accents written as separate characters
@@ -41,7 +42,7 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `right-to-left.fountain`: Hebrew and Arabic with right-to-left marks
 - `japanese-action-over-two-lines.fountain`: two lines without capitals that are not a name and a speech
 - `hebrew-action-over-two-lines.fountain`: the same in Hebrew
-- `cut-to-with-a-space.fountain`: `CUT TO: ` with a trailing space, which is action
+- `cut-to-with-a-space.fountain`: `CUT TO: ` with a trailing space or a note behind it, which is action
 - `ext-int-headings.fountain`: every spelling of an inside-and-outside heading
 - `heading-with-no-blank-line-after.fountain`: text directly under a heading
 - `fade-in-first.fountain`: `FADE IN:` as the first line is not a title page
@@ -49,7 +50,7 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `looks-like-something-else.fountain`: action that is nearly a heading, a transition or a name
 - `heading-directly-under-a-section.fountain`: what counts as a blank line before
 - `forced-name-with-nothing-below.fountain`: `@` makes a name even alone
-- `page-breaks.fountain`: at the start, two in a row, longer than three, directly under text and beside a note
+- `page-breaks.fountain`: at the start, two in a row, longer than three, directly under text and beside words or a note
 - `kinds-side-by-side.fountain`: many kinds with no more space between them than they need
 - `blank-lines-holding-spaces.fountain`: empty lines with no, one, two and three spaces (Beat 80)
 - `held-blank-line-in-a-speech.fountain`: two spaces keep a speech together (BetterFountain 168 and 237)
@@ -61,6 +62,7 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `note-over-several-lines.fountain`: `[[` with the text on later lines (Obsidian Fountain 43)
 - `percent-comments.fountain`: `%%x%%` is ordinary text (Fountain Editor 57)
 - `beat-settings-and-alternatives.fountain`: the hidden blocks of Beat
+- `beat-settings-more-than-once.fountain`: several blocks at the end, and one with other words in it
 
 ## licensed/
 

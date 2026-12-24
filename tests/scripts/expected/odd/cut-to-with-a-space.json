@@ -5,6 +5,8 @@
     ["action", "CUT TO: "],
     ["action", "Two."],
     ["transition", "CUT TO:"],
-    ["action", "Three."]
+    ["action", "Three."],
+    ["action", "CUT TO: [[x]]"],
+    ["action", "Four."]
   ]
 }

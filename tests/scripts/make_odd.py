@@ -58,11 +58,21 @@ FILES: dict[str, bytes] = {
     "utf16-without-byte-order-mark": UTF16.encode("utf-16-le"),
     "utf16-without-byte-order-mark-cyrillic": "Снег идёт.\n\nМИША\nДа.\n".encode("utf-16-le"),
     # Characters that are hard to see.
-    "nul": utf8("Before\x00After.", "", "NELL", "A\x00B"),
+    "nul-characters": utf8("Before\x00After.", "", "NELL", "A\x00B"),
     "form-feed": utf8("One.", "\x0c", "Two.", "", "Three\x0cFour."),
     "ctrl-z-at-the-end": utf8("The end.", "\x1a", final=False),
     "non-breaking-spaces": utf8("A\xa0space that holds.", "", "\xa0", "", "After."),
-    "line-separator-u2028": utf8("One\u2028two in one line.", "", "NELL", "Three\u2028four."),
+    "line-separator-u2028": utf8(
+        "One\u2028two in one line.",
+        "",
+        "NELL",
+        "Three\u2028four.",
+        "",
+        "Five\u2029six\x85seven\x0beight.",
+    ),
+    "word-joiner-inside-marks": utf8(
+        "A [\u2060[ not a note ]] here.", "", "[\u2060[Nor this.]]", "", "/\u2060* Kept. */"
+    ),
     "tabs": utf8(
         "\tIndented with a tab.",
         "\tAnd again.",
@@ -83,7 +93,21 @@ FILES: dict[str, bytes] = {
     # Lines that are easy to take for something else.
     "japanese-action-over-two-lines": utf8("朝。", "", "雨が降る。", "誰もいない。"),
     "hebrew-action-over-two-lines": utf8("בוקר.", "", "גשם יורד.", "אין איש."),
-    "cut-to-with-a-space": utf8("One.", "", "CUT TO: ", "", "Two.", "", "CUT TO:", "", "Three."),
+    "cut-to-with-a-space": utf8(
+        "One.",
+        "",
+        "CUT TO: ",
+        "",
+        "Two.",
+        "",
+        "CUT TO:",
+        "",
+        "Three.",
+        "",
+        "CUT TO: [[x]]",
+        "",
+        "Four.",
+    ),
     "ext-int-headings": utf8(
         "EXT/INT. CAR - DAY",
         "",
@@ -138,7 +162,7 @@ FILES: dict[str, bytes] = {
     ),
     "forced-name-with-nothing-below": utf8("@nell", "", "She waits.", "", "@McCOY"),
     "page-breaks": utf8(
-        "===", "", "A.", "", "====", "", "===", "", "Bell.", "===", "", "=== [[later]]"
+        "===", "", "A.", "", "====", "", "===", "", "Bell.", "===", "", "=== [[later]]", "", "=== x"
     ),
     "kinds-side-by-side": utf8(
         "# One",
@@ -255,6 +279,16 @@ FILES: dict[str, bytes] = {
     ),
     "percent-comments": utf8(
         "%%draft%%", "", "NELL", "Hello %%x%%.", "", "CUT TO:", "", "EXT. X - DAY"
+    ),
+    "beat-settings-more-than-once": utf8(
+        "A.",
+        "",
+        "/* My own words. BEAT: {} END_BEAT */",
+        "",
+        "/* If you're seeing this, you can remove the following stuff - ",
+        "BEAT: {} END_BEAT */",
+        "",
+        "/**BEAT:END_BEAT*/",
     ),
     "beat-settings-and-alternatives": utf8(
         "INT. A - DAY",
