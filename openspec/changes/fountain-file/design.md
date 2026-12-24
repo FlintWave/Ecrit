@@ -102,9 +102,9 @@ it is kept, it is not shown, and paragraphs added at the end of the script go in
 an ordinary paragraph.
 
 ### D14. Where the syntax page leaves it open
-- **What counts as a blank line before.** The start of the script, and a section, synopsis, page break, scene heading, or a note or
-  cut text on lines of its own. So a heading directly under `# Act One` is a heading. After action, a speech, a lyric or a
-  transition a real blank line is needed.
+- **What counts as a blank line before.** The start of the script, and a section, synopsis, page break, or a note or cut text on
+  lines of its own. So a heading directly under `# Act One` is a heading. After action, a speech, a lyric or a transition a
+  real blank line is needed. Lines directly under a scene heading are action, even in capitals.
 - **Names.** A line of capitals is a name only with text on the line below. A name forced with `@` is a name even alone, so
   that a name typed without its speech comes back as one.
 - **Headings** forced with `.` and page breaks need a blank line before, `@` does not. `===` directly under text is text.
@@ -114,12 +114,14 @@ an ordinary paragraph.
   are a paragraph whose text is exactly what is inside. Several on one line are action. They do not count when a line's kind
   is judged, so `INT. HOUSE [[check]]` is a heading.
 - **Indents.** Spaces and tabs in front of a line do not change its kind. In action they are part of the text, elsewhere not.
-  Spaces after `#`, `=`, `@`, `~` and `>` belong to the mark.
+  Spaces after `#`, `=`, `@`, `~` and `>` belong to the mark. A page break holds no words, so `=== [[later]]` is
+  action.
 - **Title page.** Keys start in the first column, in any case. A line without a key continues the value above. The first blank
   line ends the page.
 - **Consecutive lines** of action, of a lyric or of centered text are one paragraph.
 - **Characters that the document cannot hold** are ignored when a line's kind is judged. A form feed does not end a paragraph.
-- **UTF-16 without a byte order mark** can pass for UTF-8 with a NUL in every other place. It is refused too.
+- **UTF-16 without a byte order mark** can pass for UTF-8 full of control characters. A file is refused as not being text when
+  more than one character in ten is a control character other than a tab or a line ending.
 
 ## Risks
 
