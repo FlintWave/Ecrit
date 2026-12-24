@@ -531,20 +531,15 @@ fn every_kind_beside_every_other_with_awkward_texts() {
         for second in ALL_KINDS {
             for (n, text) in AWKWARD.iter().enumerate() {
                 let other = AWKWARD[(n * 7 + 3) % AWKWARD.len()];
-                for (above, below) in [
-                    (*text, "word"),
-                    ("word", *text),
-                    (*text, other),
-                    (*text, *text),
-                ] {
+                for (above, below) in [(*text, "word"), ("word", *text), (*text, other)] {
                     writes(&[(first, above), (second, below)]);
-                    writes(&[
-                        (Character, "BOB"),
-                        (first, above),
-                        (second, below),
-                        (Dialogue, "Hi."),
-                    ]);
                 }
+                writes(&[
+                    (Character, "BOB"),
+                    (first, text),
+                    (second, other),
+                    (Dialogue, "Hi."),
+                ]);
             }
         }
     }

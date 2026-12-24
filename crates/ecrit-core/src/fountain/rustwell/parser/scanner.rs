@@ -262,22 +262,18 @@ pub fn scan_from(src: &str, from: usize) -> Scan {
 /// An empty line in this context has nothing in it that can be seen, and no more
 /// than a single space.
 fn note_close(src: &str, open: usize) -> Result<usize, usize> {
-    // The `[[`'s own line cannot be the blank line that breaks a note.
-    let mut start = open + 2;
-    loop {
-        let end = src[start..].find('\n').map_or(src.len(), |i| start + i);
-        let line = &src[start..end];
-        if let Some(i) = line.find("]]") {
-            return Ok(start + i + 2);
-        }
-        if end == src.len() {
-            return Err(end);
-        }
-        start = end + 1;
-        if breaks_note(&src[start..]) {
-            return Err(start);
+    // Never further than to the first `]]`, so that many notes in one line take linear time.
+    let bytes = src.as_bytes();
+    let mut i = open + 2;
+    while i < bytes.len() {
+        match bytes[i] {
+            b']' if bytes.get(i + 1) == Some(&b']') => return Ok(i + 2),
+            // The `[[`'s own line cannot be the blank line that breaks a note.
+            b'\n' if breaks_note(&src[i + 1..]) => return Err(i + 1),
+            _ => i += 1,
         }
     }
+    Err(src.len())
 }
 
 /// Whether `src` starts with an empty line, which ends the search for the `]]` of a note.
