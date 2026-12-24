@@ -475,10 +475,19 @@ def test_an_empty_script_opens_with_one_empty_paragraph(qapp, tmp_path: Path, mo
     assert seen == [("action", "")]
 
 
+def _gone() -> str:
+    """The system's own words for a file that is not there."""
+    try:
+        Path(__file__).with_name("gone.fountain").stat()
+    except OSError as error:
+        return str(error.strerror)
+    raise AssertionError("There is such a file here.")
+
+
 @pytest.mark.parametrize(
     ("name", "data", "said"),
     [
-        ("gone.fountain", None, "cannot be opened: No such file or directory."),
+        ("gone.fountain", None, f"cannot be opened: {_gone()}."),
         ("", None, "cannot be opened: Not a file."),
         ("old.fountain", b"Caf\xe9.\n", "This file is not UTF-8 text."),
         ("many", None, "cannot be opened"),

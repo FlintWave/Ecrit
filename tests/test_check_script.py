@@ -77,10 +77,15 @@ def test_a_file_that_is_refused_gets_the_words_of_the_core(tmp_path: Path, capsy
 
 
 def test_a_file_that_is_not_there(tmp_path: Path, capsys) -> None:
-    code, [line] = check(capsys, tmp_path / "gone.fountain")
+    gone = tmp_path / "gone.fountain"
+    with pytest.raises(FileNotFoundError) as missing:
+        gone.stat()
+
+    code, [line] = check(capsys, gone)
 
     assert code == 1
-    assert line == f"{tmp_path / 'gone.fountain'}: cannot be read: No such file or directory"
+    # Each system has its own words for it.
+    assert line == f"{gone}: cannot be read: {missing.value.strerror}"
 
 
 def test_a_folder_means_the_scripts_in_it_and_below(tmp_path: Path, capsys) -> None:
