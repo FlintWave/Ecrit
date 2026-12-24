@@ -2,6 +2,7 @@
 """The review focus of `typing-core`, line by line, and the scenarios of its `page-editing` spec
 that have no file of their own. Random editing is in `test_random.py`, speed in `test_speed.py`."""
 
+import os
 import time
 
 import pytest
@@ -61,7 +62,8 @@ def test_five_megabytes_pasted_by_accident(open_page) -> None:
     assert writer.session.paragraphs() == before
     writer.check()
     writer.check_look()
-    assert max(pasted, undone) < 2
+    # Shared machines are slower, and the core that CI builds for the tests is a debug build.
+    assert max(pasted, undone) < (8 if os.environ.get("CI") else 2)
 
 
 @pytest.mark.parametrize(

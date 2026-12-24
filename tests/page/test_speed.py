@@ -73,9 +73,8 @@ def judge(name: str, taken: list[float], usual_ms: float = WORST_MS) -> None:
     if ON_CI:
         assert usual < USUAL_ON_CI_MS
     else:
-        busy = (
-            f"The load of this machine is {os.getloadavg()[0]:.0f} on {os.cpu_count()} processors."
-        )
+        load = f"{os.getloadavg()[0]:.0f}" if hasattr(os, "getloadavg") else "not known"
+        busy = f"The load of this machine is {load}, on {os.cpu_count()} processors."
         assert usual < usual_ms, busy
         assert worst < WORST_MS, busy
 
