@@ -101,6 +101,26 @@ Beat keeps its settings in cut text at the end of the file (`BEAT:` to `END_BEAT
 it is kept, it is not shown, and paragraphs added at the end of the script go in front of it. Other cut text at the end is
 an ordinary paragraph.
 
+### D14. Where the syntax page leaves it open
+- **What counts as a blank line before.** The start of the script, and a section, synopsis, page break, scene heading, or a note or
+  cut text on lines of its own. So a heading directly under `# Act One` is a heading. After action, a speech, a lyric or a
+  transition a real blank line is needed.
+- **Names.** A line of capitals is a name only with text on the line below. A name forced with `@` is a name even alone, so
+  that a name typed without its speech comes back as one.
+- **Headings** forced with `.` and page breaks need a blank line before, `@` does not. `===` directly under text is text.
+- **In a speech** only a parenthetical on a line of its own and a lyric are special. A note or cut text on lines of its own does
+  not end the speech.
+- **Notes and cut text** are not nested. After a mark that is never closed the search goes on behind it. Alone on their lines they
+  are a paragraph whose text is exactly what is inside. Several on one line are action. They do not count when a line's kind
+  is judged, so `INT. HOUSE [[check]]` is a heading.
+- **Indents.** Spaces and tabs in front of a line do not change its kind. In action they are part of the text, elsewhere not.
+  Spaces after `#`, `=`, `@`, `~` and `>` belong to the mark.
+- **Title page.** Keys start in the first column, in any case. A line without a key continues the value above. The first blank
+  line ends the page.
+- **Consecutive lines** of action, of a lyric or of centered text are one paragraph.
+- **Characters that the document cannot hold** are ignored when a line's kind is judged. A form feed does not end a paragraph.
+- **UTF-16 without a byte order mark** can pass for UTF-8 with a NUL in every other place. It is refused too.
+
 ## Risks
 
 - **The reader and the writer agree on a mistake.** The tests therefore also compare with a second reader written apart

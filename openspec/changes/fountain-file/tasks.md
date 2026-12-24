@@ -27,7 +27,7 @@ and another one attacks them.
 
 ## 4. Proof
 
-- [ ] 4.1 Our own sample scripts in `tests/scripts/`: a short screenplay that uses every element, a comic in the `.PAGE` spelling, one in Antony Johnston's style, and a folder of odd files. Openly licensed scripts from section 6 of `openspec/research/2026-12-24-fountain-files.md`, in a folder of their own with their licenses and credits. The odd files are its list of test cases and the losses that writers report in other programs.
+- [x] 4.1 Our own sample scripts in `tests/scripts/`: a short screenplay that uses every element, a comic in the `.PAGE` spelling, one in Antony Johnston's style, and a folder of odd files. Openly licensed scripts from section 6 of `openspec/research/2026-12-24-fountain-files.md`, in a folder of their own with their licenses and credits. The odd files are its list of test cases and the losses that writers report in other programs.
 - [ ] 4.2 A second reader, written by another agent from the syntax page alone, agrees with ours on all samples and on 100,000 random files, or the difference is explained in the research note.
 - [ ] 4.3 An Opus agent that did not write the code tries to lose, change or move a word. Findings fixed.
 - [ ] 4.4 Every Fountain script found on this computer and the fountain.io samples pass `--check-script`. None of them goes into the repository without an open license.
