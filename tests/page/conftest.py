@@ -100,6 +100,7 @@ class Writer:
         """The page looks as if it had just been opened."""
         fresh = ScriptPage()
         fresh.setFont(self.page.font())
+        fresh.resize(self.page.size())  # The width decides which of the two looks it has.
         fresh.set_session(self.session)
         for row, (old, new) in enumerate(zip(blocks(self.page), blocks(fresh), strict=True)):
             assert formats(old) == formats(new), f"row {row} looks different"

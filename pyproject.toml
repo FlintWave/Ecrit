@@ -8,9 +8,14 @@ name = "ecrit"
 version = "0.1.0"
 description = "A calm place to write scripts. Screenplays and comics, on your own computer."
 readme = "README.md"
-license = "GPL-3.0-or-later"
-# The core contains the parser of rustwell, whose MIT license has to come along.
-license-files = ["LICENSE", "crates/ecrit-core/src/fountain/rustwell/LICENSE"]
+# The second license is that of the script font in ecrit/fonts, the third that of the parser of
+# rustwell inside the core. Their texts have to come along.
+license = "GPL-3.0-or-later AND OFL-1.1 AND MIT"
+license-files = [
+    "LICENSE",
+    "ecrit/fonts/OFL.txt",
+    "crates/ecrit-core/src/fountain/rustwell/LICENSE",
+]
 requires-python = ">=3.12"
 authors = [
     { name = "FlintWave" },
@@ -36,6 +41,9 @@ Issues = "https://github.com/FlintWave/Ecrit/issues"
 
 [tool.setuptools.packages.find]
 include = ["ecrit*"]
+
+[tool.setuptools.package-data]
+"ecrit.fonts" = ["*.ttf", "OFL.txt", "README.md"]
 
 [[tool.setuptools-rust.ext-modules]]
 target = "ecrit._core"

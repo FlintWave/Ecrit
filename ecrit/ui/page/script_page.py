@@ -15,30 +15,43 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
-from PySide6.QtCore import QDeadlineTimer, QEvent, QMimeData, QPoint, QPointF, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QDeadlineTimer,
+    QEvent,
+    QMimeData,
+    QPoint,
+    QPointF,
+    QRect,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QClipboard,
     QContextMenuEvent,
     QDrag,
     QDragEnterEvent,
     QDragLeaveEvent,
+    QDragMoveEvent,
     QDropEvent,
     QFocusEvent,
-    QFontDatabase,
     QGuiApplication,
     QInputMethodEvent,
     QKeyEvent,
     QKeySequence,
     QMouseEvent,
     QPaintEvent,
+    QPalette,
     QResizeEvent,
     QTextBlock,
     QTextCursor,
     QTextDocument,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import QApplication, QMenu, QTextEdit, QWidget
 
 from ecrit._core import CoreRefusal
+from ecrit.fonts import script_font
 from ecrit.ui.page.clipboard import FORMAT, Copied, clean, pack, plain_text, unpack
 from ecrit.ui.page.drawing import Drawing
 from ecrit.ui.page.look import Look, kind_of, name_of
@@ -56,10 +69,16 @@ _Mod = Qt.KeyboardModifier
 _Move = QTextCursor.MoveOperation
 _Selection = QInputMethodEvent.AttributeType.Selection
 
+_Event = QEvent.Type
+
 _KEEP = QTextCursor.MoveMode.KeepAnchor
 _LEFT = Qt.MouseButton.LeftButton
 _LINE = "\u2028"
 _BREAK = "\u2029"
+# What the mouse does beside the column is passed on to the text.
+_PRESSES = (_Event.MouseButtonPress, _Event.MouseButtonDblClick, _Event.Wheel, _Event.ContextMenu)
+_DRAGS = (_Event.DragEnter, _Event.DragMove, _Event.Drop)
+_POINTED = (*_PRESSES, *_DRAGS, _Event.MouseButtonRelease, _Event.MouseMove, _Event.DragLeave)
 # Both redo on every system. Qt lists only one of them on some, such as GNOME.
 _REDO_KEYS = (QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z"))
 
@@ -121,6 +140,14 @@ class ScriptPage(QTextEdit):
         self._look: Look | None = None
         self._session: Session | None = None
         super().__init__(parent)
+        # The column has a width of its own, and the margins around the viewport put it in the
+        # middle. So a wider or narrower window moves it, and no line has to be broken anew.
+        self.setLineWrapMode(QTextEdit.LineWrapMode.FixedPixelWidth)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setAutoFillBackground(True)
+        self.setBackgroundRole(QPalette.ColorRole.Base)  # Beside the column it is the same page.
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+        self.verticalScrollBar().setCursor(Qt.CursorShape.ArrowCursor)
         self.clock: Callable[[], int] = lambda: time.monotonic_ns() // 1_000_000
         """Milliseconds. The core ends a step of typing after a pause."""
         self.carry: Callable[[QDrag], _Action] = _carry
@@ -150,7 +177,7 @@ class ScriptPage(QTextEdit):
         self._kind = ""
         self._blank = QTextEdit()
 
-        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font = script_font()
         font.setPixelSize(16)
         self.setFont(font)
         self.setCursorWidth(2)
@@ -160,7 +187,7 @@ class ScriptPage(QTextEdit):
         self.setUndoRedoEnabled(False)
         self.setReadOnly(True)
         # The way out is in the name, so that the description can be the line type alone.
-        self.setAccessibleName("Script page, F6 to leave")
+        self.setAccessibleName("Script page, Escape to leave")
         self.document().contentsChange.connect(self._watch)
         self.cursorPositionChanged.connect(self._look_where)
         self.selectionChanged.connect(self._look_where)
@@ -195,6 +222,7 @@ class ScriptPage(QTextEdit):
                 self._drop_composing()
         self._session = session
         self._outside = self._grabbed_at = self._pressed_at = None
+        self._fit_column()  # A page that was never shown has not heard of its size yet.
         with self._quietly():
             self.document().clear()
             self._draw_again((0, 0))
@@ -464,6 +492,14 @@ class ScriptPage(QTextEdit):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         started = time.perf_counter_ns()
+        if event.key() == Qt.Key.Key_Escape and self._is_composing():
+            # The input method gets it first. If it comes this far, only the composing ends here,
+            # and the window hears of the next one.
+            QGuiApplication.inputMethod().reset()
+            self._hide_composing()
+            self._give_up_composing_over()
+            event.accept()
+            return
         if self._session is None or self.isReadOnly():
             super().keyPressEvent(event)
             return
@@ -776,7 +812,8 @@ class ScriptPage(QTextEdit):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self._grabbed_at is None:
-            super().mouseMoveEvent(event)
+            # Qt goes on scrolling while the mouse is outside, so beside the column does not count.
+            super().mouseMoveEvent(_moved(event, self.viewport().rect()))
         elif not event.buttons() & _LEFT:
             self._grabbed_at = None
         else:
@@ -1037,12 +1074,108 @@ class ScriptPage(QTextEdit):
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.Type.FontChange:
-            self._look = Look(self.font())
+            look = Look(self.font())
+            if self._is_too_narrow(look, was_narrow=False):
+                look = Look(self.font(), narrow=True)
+            self._dress_in(look)
+            self._set_column()
             if self._session is not None:
-                with self._quietly(), Drawing(self._places, self._look) as drawing:
-                    for block in self._blocks():
-                        drawing.dress(block, kind_of(block))
                 self._lay_out()
+
+    def event(self, event: QEvent) -> bool:
+        kind = event.type()
+        if kind in _POINTED and self._is_beside_the_text(event):
+            return self._pass_to_the_text(event)
+        done = super().event(event)
+        if kind == _Event.Resize and self._look is not None:
+            self._fit_column()
+        return done
+
+    # The column
+
+    def _room(self) -> int:
+        """How wide the text could be, from one side of the frame to the scroll bar. The margins are
+        taken away to measure it, because those of a wider window can be wider than this one. That
+        also has Qt place the viewport of a page that is not shown yet."""
+        self.setViewportMargins(0, 0, 0, 0)
+        return self.viewport().width()
+
+    def _is_too_narrow(self, look: Look, *, was_narrow: bool) -> bool:
+        """Whether there is room for the column and half a letter on each side. To go back to the
+        wide look takes two letters more, so that a hand that wavers does not flip between them."""
+        spare = 3 if was_narrow else 1
+        return self._room() < look.column(self.document().documentMargin()) + spare * look.letter
+
+    def _fit_column(self) -> None:
+        """Gives the column the width of the window it is in now."""
+        narrow = self._is_too_narrow(self._look, was_narrow=self._look.narrow)
+        with self._holding_the_place():
+            if narrow != self._look.narrow:
+                self._dress_in(Look(self.font(), narrow=narrow))
+            self._set_column()
+
+    def _set_column(self) -> None:
+        """A wide column keeps its width and stands in the middle. A narrow one fills the room."""
+        room = self._room()
+        width = room if self._look.narrow else self._look.column(self.document().documentMargin())
+        left = (room - width) // 2
+        # Qt breaks every line anew when it is given a width, even the one it already has.
+        if width != self.lineWrapColumnOrWidth():
+            self.setLineWrapColumnOrWidth(width)
+        self.setViewportMargins(left, 0, room - width - left, 0)
+
+    def _dress_in(self, look: Look) -> None:
+        """Makes every paragraph look anew. The script, the selection and unfinished text stay."""
+        self._look = look
+        if self._session is None:
+            return
+        with self._quietly(), Drawing(self._places, look) as drawing:
+            for block in self._blocks():
+                drawing.dress(block, kind_of(block))
+
+    @contextmanager
+    def _holding_the_place(self) -> Iterator[None]:
+        """Keeps the line that is being written, or else the top one, where it is on the screen
+        while the lines around it are broken anew."""
+        if self._session is None:
+            yield
+            return
+        held = self.textCursor()
+        if not self.viewport().rect().intersects(self.cursorRect(held)):
+            held = self.cursorForPosition(QPoint(0, 0))
+        top = self.cursorRect(held).top()
+        yield
+        self._lay_out()
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.value() + self.cursorRect(held).top() - top)
+
+    # The mouse beside the column
+
+    def _is_beside_the_text(self, event: QEvent) -> bool:
+        """Whether the mouse did something next to the column that is meant for the text. What the
+        viewport ignores comes to the page too, and so does what the scroll bar ignores. Neither is
+        beside the column. A menu asked for by key is not a matter of the mouse."""
+        kind = event.type()
+        if kind == _Event.ContextMenu and event.reason() != QContextMenuEvent.Reason.Mouse:
+            return False
+        if kind not in (*_PRESSES, *_DRAGS):
+            return True  # A button that went down beside the column stays with the page.
+        at = event.pos() if kind == _Event.ContextMenu else event.position().toPoint()
+        bar = self.verticalScrollBar()
+        on_bar = bar.rect().contains(bar.mapFrom(self, at))
+        return not on_bar and not self.viewport().geometry().contains(at)
+
+    def _pass_to_the_text(self, event: QEvent) -> bool:
+        """Has Qt's handlers for the text deal with it, as if it had happened at the nearest
+        place in the column. Sending it to the viewport would bring what is ignored back here."""
+        if event.type() == _Event.DragLeave:
+            return self.viewportEvent(event)
+        moved = _moved(event, self.viewport().geometry())
+        self.viewportEvent(moved)
+        if event.type() in _DRAGS:
+            event.setDropAction(moved.dropAction())
+        event.setAccepted(moved.isAccepted())
+        return True
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -1053,6 +1186,53 @@ class ScriptPage(QTextEdit):
         """Qt lays out a long page bit by bit, in steps that can take longer than a key press may.
         This does it at once."""
         self.document().documentLayout().documentSize()
+
+
+def _moved(event: QEvent, column: QRect) -> QEvent:
+    """A copy of what the mouse did to the page, in the viewport's own count, and no further to the
+    side than the column is."""
+    kind = event.type()
+    at = event.pos() if kind == _Event.ContextMenu else event.position()
+    x = min(max(at.x() - column.x(), 0), column.width() - 1)
+    y = at.y() - column.y()
+    if kind == _Event.ContextMenu:
+        where = QPoint(x, y)
+        return QContextMenuEvent(event.reason(), where, event.globalPos(), event.modifiers())
+    if kind == _Event.Wheel:
+        moved = QWheelEvent(
+            QPointF(x, y),
+            event.globalPosition(),
+            event.pixelDelta(),
+            event.angleDelta(),
+            event.buttons(),
+            event.modifiers(),
+            event.phase(),
+            event.inverted(),
+            event.source(),
+            event.pointingDevice(),
+        )
+    elif kind in _DRAGS:
+        types = {_Event.DragEnter: QDragEnterEvent, _Event.DragMove: QDragMoveEvent}
+        # A new event proposes to copy unless it has no choice. A drag from the page asks to move.
+        moved = types.get(kind, QDropEvent)(
+            QPointF(x, y),
+            event.proposedAction(),
+            event.mimeData(),
+            event.buttons(),
+            event.modifiers(),
+        )
+        moved.setDropAction(event.dropAction())
+    else:
+        moved = QMouseEvent(
+            kind,
+            QPointF(x, y),
+            event.globalPosition(),
+            event.button(),
+            event.buttons(),
+            event.modifiers(),
+            event.pointingDevice(),
+        )
+    return moved
 
 
 def _carry(drag: QDrag) -> _Action:

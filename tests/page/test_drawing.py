@@ -8,6 +8,7 @@ from itertools import combinations
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QApplication
 
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.page.look import KINDS, name_of
@@ -63,7 +64,7 @@ def test_every_kind_has_a_name_a_person_can_read() -> None:
 def test_the_page_introduces_itself(open_page) -> None:
     page = open_page(("dialogue", "Hello")).page
 
-    assert page.accessibleName() == "Script page, F6 to leave"
+    assert page.accessibleName() == "Script page, Escape to leave"
     assert page.accessibleDescription() == "Dialogue"
 
 
@@ -136,6 +137,8 @@ def test_erasing_whole_paragraphs_leaves_the_next_one_as_it_was(open_page) -> No
 
 def test_a_new_text_size_reaches_every_kind(open_page) -> None:
     writer = open_page(*ALL)
+    writer.page.resize(1600, 700)  # Room for the column at both sizes.
+    QApplication.processEvents()
     font = writer.page.font()
     margin = writer.page.document().findBlockByNumber(2).blockFormat().leftMargin()
     font.setPixelSize(32)
