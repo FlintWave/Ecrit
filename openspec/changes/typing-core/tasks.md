@@ -34,7 +34,7 @@
 - [x] 1.1 `ids.rs`: `ParaId`, `DraftId`, `SessionId` with `random()`, `Display` and `FromStr` as 32 lowercase hex characters. Test: 100,000 random IDs differ; text form round-trips; bad text is refused.
 - [x] 1.2 `Document::apply(&mut self, &Command) -> Result<(Vec<Notice>, Vec<Command>), Refusal>` returns the notices and the exact reverse commands. One test per command and per `Refusal`, each asserting the document is unchanged after a refusal. A document always has at least one paragraph.
 - [x] 1.3 `Document::apply_all(&mut self, &[Command])`: all or nothing. Test: the third of three is refused, and the document equals its earlier snapshot.
-- [ ] 1.4 `Snapshot` shares paragraphs through `Arc`. Tests: unchanged after 1,000 edits; `Send + Sync` asserted at compile time; taking one of 4,200 paragraphs stays under 200 microseconds in release.
+- [x] 1.4 `Snapshot` shares paragraphs through `Arc`. Tests: unchanged after 1,000 edits; `Send + Sync` asserted at compile time; taking one of 4,200 paragraphs stays under 200 microseconds in release.
 - [ ] 1.5 `tests/properties.rs` with proptest: a mirror updated only from notices equals the document after every command; applying the reverse commands restores it exactly; replaying the records on the first snapshot gives the last. 256 cases of up to 200 commands.
 
 ## 2. Editing ranges and undo (Rust)
