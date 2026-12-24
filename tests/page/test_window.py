@@ -2,7 +2,6 @@
 """The plain window of `python -m ecrit --typing-test`."""
 
 import re
-import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -11,7 +10,6 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import (
     QContextMenuEvent,
     QFontInfo,
-    QGuiApplication,
     QKeyEvent,
     QTextCursor,
     QWheelEvent,
@@ -233,14 +231,10 @@ def test_escape_gives_the_keyboard_back_to_the_same_place(open_window, qtbot, na
 
 
 def assert_keyboard_is_back(window: TypingTest, widget: QWidget, qtbot) -> None:
-    """Closing a popup has to leave the window's keyboard where it was."""
-    qtbot.wait(100)
-    if not widget.hasFocus():
-        state = (
-            f"active={QApplication.activeWindow()!r} shown={QGuiApplication.focusWindow()!r}",
-            f"focus={QApplication.focusWidget()!r} remembered={window.focusWidget()!r}",
-        )
-        warnings.warn(f"DIAGNOSE {state}", stacklevel=2)
+    """Closing a popup has to leave the window's keyboard where it was. Offscreen on macOS no window
+    is active afterwards, so this one is made active again, as a desktop would."""
+    assert window.focusWidget() is widget
+    if QApplication.activeWindow() is None:
         window.activateWindow()
     qtbot.waitUntil(widget.hasFocus, timeout=2_000)
 

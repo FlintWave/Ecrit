@@ -36,6 +36,12 @@ From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`):
   Panel, and the section depths. An announcement of its own would get through.
 - **Step 8:** repeat the desktop check with emoji pickers, KDE, X11, a touchpad, high contrast and a real core failure.
 
+From the CI of `page-width-and-escape`:
+
+- **Before a macOS version:** try on a real Mac that the keyboard is back where it was after Escape closes a list or the
+  menu. On GitHub's Macs, offscreen, no window is active once a popup has closed, although the window still remembers
+  the box or the page. Whether a real Mac does the same cannot be told without one.
+
 ## After that
 
 In rough order: Final Draft files and spell check, podcast and audio play formats, stage plays, git and cloud
