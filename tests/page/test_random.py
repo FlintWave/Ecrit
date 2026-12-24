@@ -82,6 +82,9 @@ class Chance:
 
     def place_in_view(self) -> tuple[int, int]:
         page = self.writer.page
+        if self.writer.composing:  # Qt cannot tell what is at a point then.
+            cursor = page.textCursor()
+            return cursor.blockNumber(), cursor.positionInBlock()
         across, down = page.viewport().width(), page.viewport().height()
         point = QPoint(self.dice.randrange(across), self.dice.randrange(down))
         cursor = page.cursorForPosition(point)
