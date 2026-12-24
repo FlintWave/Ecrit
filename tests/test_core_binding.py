@@ -58,10 +58,10 @@ class Page:
     def texts(self) -> list[str]:
         return [text for _, _, text in self.session.paragraphs()]
 
-    def do(self, name: str, *args: Any, **more: Any) -> _core.Outcome:
+    def do(self, name: str, *args: Any) -> _core.Outcome:
         """Calls a method with the clock and the selection, and follows what it answers."""
         selection = () if name in ("undo", "redo") else (self.anchor, self.cursor)
-        outcome = getattr(self.session, name)(*args, self.now, *selection, **more)
+        outcome = getattr(self.session, name)(*args, self.now, *selection)
         for notice in outcome.notices:
             self.follow(*notice)
         assert self.copy == self.session.paragraphs()
@@ -74,6 +74,9 @@ class Page:
 
     def put(self, text: str, origin: str = "typing") -> _core.Outcome:
         return self.do("replace", self.anchor, self.cursor, text, origin)
+
+    def paste(self, paras: list[tuple[str | None, str, str]]) -> _core.Outcome:
+        return self.do("insert_paras", self.anchor, self.cursor, paras, "paste")
 
     def row(self, para: str) -> int:
         [row] = [row for row, (known, _, _) in enumerate(self.copy) if known == para]
@@ -278,17 +281,18 @@ def test_insert_paras() -> None:
     page.anchor, page.cursor = (first, 0), (second, 0)
     page.put("", "menu")
     page.anchor = page.cursor = (third, 5)
-    outcome = page.do("insert_paras", page.cursor, [cut_out], origin="paste")
+    outcome = page.paste([cut_out])
     assert page.copy[-1] == cut_out
     assert outcome.cursor == (first, 5)
-    page.do("insert_paras", page.cursor, [cut_out], origin="paste")
+    page.paste([cut_out])
     assert page.copy[-1][0] != first
     assert page.copy[-1][1:] == cut_out[1:]
 
     # An empty paragraph makes room, and words are parted.
-    page.do("insert_paras", (second, 0), [(None, "note", "a\u2028b")], origin="drop")
+    page.do("insert_paras", (second, 0), (second, 0), [(None, "note", "a\u2028b")], "drop")
     assert page.texts == ["a\u2028b", "three", "😀one", "😀one"]
-    page.do("insert_paras", (first, 2), [(None, "lyric", "x"), (None, "note", "y")], origin="paste")
+    page.anchor = page.cursor = (first, 2)
+    page.paste([(None, "lyric", "x"), (None, "note", "y")])
     assert page.texts == ["a\u2028b", "three", "😀", "x", "y", "one", "😀one"]
     labels = [page.do("undo").label for _ in range(5)]
     assert labels == ["Paste", "Drop", "Paste", "Paste", "Delete"]
@@ -302,9 +306,46 @@ def test_insert_paras() -> None:
         ((first, 0), [("X", "note", "x")], "unknown_paragraph"),
         ((first, 0), [(None, "note", "\ud83d")], "bad_text"),
     ):
-        error = refusal(lambda p=place, q=paras: page.do("insert_paras", p, q, origin="paste"))
+        error = refusal(lambda p=place, q=paras: page.do("insert_paras", p, p, q, "paste"))
         assert error.reason == reason
     assert page.session.version == before
+
+
+def test_insert_paras_over_a_range() -> None:
+    page = Page("😀one", "two", "three😀")
+    first, _, third = (para for para, _, _ in page.copy)
+    before = page.copy.copy()
+    new = [("a" * 32, "scene_heading", "INT. LOFT"), ("b" * 32, "action", "Hay. 😀")]
+
+    # Words at both ends stay in their own paragraphs, whichever way the range was selected.
+    for anchor, cursor in (((first, 3), (third, 5)), ((third, 5), (first, 3))):
+        page.anchor, page.cursor = anchor, cursor
+        outcome = page.paste(new)
+        assert page.copy == [(first, "action", "😀o"), *new, (third, "action", "😀")]
+        assert outcome.cursor == ("b" * 32, 7)
+        outcome = page.do("undo")
+        assert (outcome.anchor, outcome.cursor) == (anchor, cursor)
+        assert page.copy == before
+
+    # Over whole paragraphs, over everything, and over itself with the same IDs.
+    page.anchor, page.cursor = (first, 0), (third, 0)
+    page.paste(new)
+    assert page.copy == [*new, before[2]]
+    page.do("undo")
+    page.paste(before[:2])
+    assert page.copy == before
+    assert page.do("undo").label == "Paste"
+    page.anchor, page.cursor = (first, 0), (third, 7)
+    page.paste(new)
+    assert page.copy == new
+    page.do("undo")
+    assert page.copy == before
+
+    # Nothing to paste takes nothing away.
+    assert refusal(lambda: page.paste([])).reason == "nothing"
+    page.anchor = (first, 1)
+    assert refusal(lambda: page.paste(new)).reason == "out_of_range"
+    assert page.copy == before
 
 
 def test_enter_gives_back_what_backspace_joined() -> None:
@@ -375,7 +416,7 @@ def test_a_copy_follows_random_edits(seed: int) -> None:
             lambda ids=ids: page.do("change_kind", ids, pick.choice(KINDS)),
             lambda ids=ids, after=after: page.do("move", ids, after),
             lambda pasted=pasted: page.do(
-                "insert_paras", page.cursor, pasted, origin=pick.choice(ORIGINS)
+                "insert_paras", page.anchor, page.cursor, pasted, pick.choice(ORIGINS)
             ),
             lambda: page.do("undo"),
             lambda: page.do("redo"),
@@ -610,7 +651,7 @@ def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
     edits: list[Callable[[], object]] = [
         lambda: session.replace(here, here, "x", "typing", 0, here, here),
         lambda: session.move_range((first, 0), (first, 1), here, 0, here, here),
-        lambda: session.insert_paras(here, [(None, "note", "x")], 0, here, here, "paste"),
+        lambda: session.insert_paras(here, here, [(None, "note", "x")], "paste", 0, here, here),
         lambda: session.split(here, "note", 0, here, here),
         lambda: session.change_kind([first], "note", 0, here, here),
         lambda: session.move([first], None, 0, here, here),

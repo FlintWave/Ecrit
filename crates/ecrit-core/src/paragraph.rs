@@ -44,6 +44,7 @@ impl ParaKind {
             | Self::Transition
             | Self::Section(_)
             | Self::Synopsis
+            | Self::PageBreak
             | Self::ComicPage
             | Self::ComicPanel => Self::Action,
             Self::Character | Self::Parenthetical => Self::Dialogue,
@@ -52,7 +53,6 @@ impl ParaKind {
             | Self::Lyric
             | Self::Centered
             | Self::Note
-            | Self::PageBreak
             | Self::CutText => self,
         }
     }

@@ -1096,13 +1096,25 @@ fn enter_gives_nothing_back_anywhere_else_or_later() {
         let new = vec![para(7, Action, "Rain.")];
         let result = writer
             .session
-            .insert_paras(at, at.cursor, new, Origin::Paste, 0);
+            .insert_paras(at, at.cursor, at.cursor, new, Origin::Paste, 0);
         writer.take(result).unwrap();
         writer.moves_to(spot);
         writer.types("\n");
         assert_eq!(writer.texts(), texts);
         assert!(writer.script().iter().all(|p| p.id != id(1)), "a paste");
     }
+    // The same for text pasted over the whole empty line.
+    let mut script = around_a_heading();
+    script[0].text.clear();
+    let mut writer = Writer::new(script);
+    writer.moves_to(Selection {
+        anchor: place(1, 0),
+        cursor: place(2, 0),
+    });
+    writer.put("Rain.\n", Origin::Paste).unwrap();
+    writer.types("\n");
+    assert_eq!(writer.texts(), ["Rain.", "", "EXT. FIELD", "Wind."]);
+    assert!(writer.script().iter().all(|p| p.id != id(1)), "a text");
 
     // An empty line that Backspace took out does not turn up in front of another paragraph.
     let mut script = around_a_heading();
@@ -1145,7 +1157,7 @@ fn a_scene_that_is_cut_and_pasted_is_the_same_scene_and_a_copy_is_not() {
         let at = before.cursor;
         let result = writer
             .session
-            .insert_paras(before, at, scene.clone(), Origin::Paste, now);
+            .insert_paras(before, at, at, scene.clone(), Origin::Paste, now);
         writer.take(result).unwrap()
     };
     let outcome = paste(&mut writer);
@@ -1161,6 +1173,68 @@ fn a_scene_that_is_cut_and_pasted_is_the_same_scene_and_a_copy_is_not() {
         .map(|_| writer.undo().unwrap().label.unwrap())
         .collect();
     assert_eq!(labels, ["Paste", "Paste", "Delete"]);
+    assert_eq!(writer.script(), three());
+}
+
+#[test]
+fn a_scene_pasted_over_a_selection_is_one_step() {
+    let scene = || vec![para(8, SceneHeading, "INT. LOFT"), para(9, Action, "Hay.")];
+    for backwards in [false, true] {
+        let mut writer = Writer::new(three());
+        let (here, there) = (place(1, 5), place(3, 6));
+        let selected = Selection {
+            anchor: if backwards { there } else { here },
+            cursor: if backwards { here } else { there },
+        };
+        writer.moves_to(selected);
+        let result = writer.session.insert_paras(
+            selected,
+            selected.anchor,
+            selected.cursor,
+            scene(),
+            Origin::Paste,
+            0,
+        );
+        let outcome = writer.take(result).unwrap();
+        assert_eq!(writer.texts(), ["INT. ", "INT. LOFT", "Hay.", "there?"]);
+        assert_eq!(outcome.selection, cursor(9, 4));
+        assert_eq!(writer.session.records().len(), 1);
+        let outcome = writer.undo().unwrap();
+        assert_eq!(outcome.label.as_deref(), Some("Paste"));
+        assert_eq!(outcome.selection, selected);
+        assert_eq!(writer.script(), three());
+        assert_eq!(writer.undo(), Err(Refusal::Nothing));
+        writer.redo().unwrap();
+        assert_eq!(writer.selection, cursor(9, 4));
+    }
+}
+
+/// It leaves the script as it was, and is a step all the same: undo takes back that paste and nothing
+/// that was written before it.
+#[test]
+fn a_scene_pasted_over_itself_is_an_honest_step() {
+    let mut writer = Writer::new(three());
+    writer.types("!");
+    let script = writer.script();
+    let selected = Selection {
+        anchor: place(1, 0),
+        cursor: place(3, 0),
+    };
+    writer.moves_to(selected);
+    let copy = script[..2].to_vec();
+    let result =
+        writer
+            .session
+            .insert_paras(selected, place(1, 0), place(3, 0), copy, Origin::Paste, 0);
+    writer.take(result).unwrap();
+    assert_eq!(writer.script(), script);
+    assert_eq!(writer.session.steps().len(), 2);
+
+    let outcome = writer.undo().unwrap();
+    assert_eq!(outcome.label.as_deref(), Some("Paste"));
+    assert_eq!(outcome.selection, selected);
+    assert_eq!(writer.script(), script);
+    assert_eq!(writer.undo().unwrap().label.as_deref(), Some("Typing"));
     assert_eq!(writer.script(), three());
 }
 

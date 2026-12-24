@@ -559,6 +559,31 @@ impl Writer {
                 self.take(result)
             }
             15 if random.one_in(3) => {
+                let mut paras = vec![];
+                for n in 0..random.below(4) {
+                    let script = self.session.document().paragraphs();
+                    // Often one of the script, as when a copy is pasted.
+                    let copied = script[random.below(script.len())].id;
+                    let new = ParaId::from_u128(op.id.wrapping_add(n as u128));
+                    paras.push(Paragraph {
+                        id: if random.one_in(2) { copied } else { new },
+                        kind: *random.pick(&KINDS),
+                        text: random.pick(&PIECES).to_string(),
+                    });
+                }
+                let Selection { anchor, cursor } = self.selection;
+                let before = self.selection;
+                let result = self.session.insert_paras(
+                    before,
+                    anchor,
+                    cursor,
+                    paras,
+                    Origin::Paste,
+                    self.now,
+                );
+                self.take(result)
+            }
+            15 if random.one_in(3) => {
                 let result = self.session.split(self.selection, end, op.kind(), self.now);
                 self.take(result)
             }
