@@ -1,0 +1,15 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["section_1", "Act One"],
+    ["scene_heading", "INT. HOUSE - DAY"],
+    ["action", "A."],
+    ["synopsis", "What happens."],
+    ["scene_heading", "EXT. YARD - DAY"],
+    ["page_break", ""],
+    ["scene_heading", "INT. BARN - DAY"],
+    ["note", "Now?"],
+    ["character", "NELL"],
+    ["dialogue", "Hi."]
+  ]
+}

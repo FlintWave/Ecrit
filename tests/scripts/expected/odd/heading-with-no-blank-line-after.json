@@ -4,6 +4,7 @@
     ["scene_heading", "INT. HOUSE - DAY"],
     ["action", "The kettle is on."],
     ["scene_heading", "INT. SHED - DAY"],
-    ["action", "SPIDERS\u2028Everywhere."]
+    ["character", "SPIDERS"],
+    ["dialogue", "Everywhere."]
   ]
 }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A second reader of Fountain, to settle arguments about the first one.
 
-It is written from https://fountain.io/syntax/ and decisions D2, D3, D7, D8, D9, D10 and D13 of
+It is written from https://fountain.io/syntax/ and decisions D2, D3, D7 to D11, D13 and D14 of
 `openspec/changes/fountain-file/design.md`, and from no parser. It is meant to be easy to follow,
 not fast. A comment that starts with "CHOICE:" marks a place where those two sources leave
 something open.
@@ -45,10 +45,10 @@ SECTION = re.compile(r"(#+)(.*)", re.DOTALL)
 MARK = re.compile(r"\[\[|/\*")
 CLOSING = {"[[": "]]", "/*": "*/"}
 
-# CHOICE: the document cannot hold these (D11 of this change, D10 of typing-core), so they are taken
-# out before anything is read. A line with only a form feed or a Ctrl+Z is therefore blank. A
-# vertical tab is a line break inside a paragraph, and so is U+2028. A form feed, U+0085 and U+2029
-# do not start a new paragraph here, as they would in pasted text.
+# D11, D14: the document cannot hold these (the list is D10 of typing-core), so they are taken out
+# before anything is read. A line with only a form feed or a Ctrl+Z is therefore blank. A form feed
+# does not end a paragraph.
+# CHOICE: nor do U+0085 and U+2029. A vertical tab is a line break inside a paragraph, as U+2028 is.
 UNSEEN = re.compile(
     "[\x00-\x08\x0c\x0e-\x1f\x7f-\x9f\u200b\u202a-\u202e\u2029\u2060\ufdd0\ufdd1\ufeff]"
 )
@@ -70,6 +70,9 @@ class Line:
     raw: str  # as written, with "\n" between glued lines
     seen: str  # without the notes and cut text, which is what the kind is judged by
     own: tuple[str, str] | None = None  # (kind, inside) if the line is nothing but one of those
+    first: int = 0  # where in `raw` the first character of `seen` stands, spaces and tabs aside
+    noted: bool = False  # whether there is a note or cut text in it
+    several: bool = False  # whether it is nothing but two or more of them
 
     @property
     def blank(self) -> bool:
@@ -88,9 +91,17 @@ class Paragraph:
     blank_before: int  # blank lines in the file in front of it
 
 
+def looks_like_utf16(data: bytes) -> bool:
+    """D14: UTF-16 without a byte order mark, which has a NUL in every other place."""
+    # CHOICE: more than half of those places are enough. A letter such as a curly quote has no NUL,
+    # and one of them must not let the whole file in.
+    return any(2 * side.count(0) > len(side) for side in (data[0::2], data[1::2]))
+
+
 def to_lines(data: bytes) -> list[str]:
     # D10: anything but UTF-8 is refused. UnicodeDecodeError is a ValueError.
-    # CHOICE: UTF-16 without a byte order mark can happen to be valid UTF-8, and is then read.
+    if looks_like_utf16(data):
+        raise ValueError("this looks like UTF-16 and not UTF-8")
     text = data.decode("utf-8").removeprefix("\ufeff")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = UNSEEN.sub("", text).replace("\x0b", LINE_BREAK)
@@ -107,14 +118,14 @@ def title_page(lines: list[str]) -> tuple[list[tuple[str, list[str]]], int]:
         start += 1
     if start == len(lines):
         return [], 0
-    # CHOICE: the first key has to stand at the very start of its line. Keys match in any case.
+    # D14: keys start in the first column, in any case.
     key, colon, _ = lines[start].partition(":")
     if not colon or key.lower() not in TITLE_KEYS:
         return [], 0
 
     entries: list[tuple[str, list[str]]] = []
     end = start
-    # CHOICE: the block ends at the first blank line, also one with spaces in it.
+    # D14: the block ends at the first blank line.
     while end < len(lines) and lines[end].strip(" \t") != "":
         line = lines[end]
         indented = line.startswith(("\t", "   "))
@@ -123,8 +134,7 @@ def title_page(lines: list[str]) -> tuple[list[tuple[str, list[str]]], int]:
             value = value.strip(" \t")
             entries.append((key, [value] if value else []))
         else:
-            # CHOICE: a line without a key is one more value of the key above, also when it is not
-            # indented as far as the syntax page asks. So no line drops out of the block.
+            # D14: a line without a key continues the value above, indented or not.
             entries[-1][1].append(line.strip(" \t"))
         end += 1
     return entries, end
@@ -144,11 +154,11 @@ def find_spans(text: str) -> list[Span]:
             line.strip(" \t") == "" and line.count(" ") < 2 for line in inner_lines
         )
         if close < 0 or broken:
-            # CHOICE: look on from just behind the mark, so a later pair still counts.
+            # D14: look on from just behind the mark, so a later pair still counts.
             at = found.end()
             continue
-        # CHOICE: nothing nests, the first closing mark ends it, and a backslash does not escape
-        # the opening mark.
+        # D14: nothing nests.
+        # CHOICE: a backslash does not escape the opening mark.
         at = close + 2
         spans.append(Span(found.start(), at, mark))
     return spans
@@ -167,32 +177,34 @@ def glue(text: str) -> list[Line]:
         seen = raw
         for span in reversed(inside):
             seen = seen[: span.start - start] + seen[span.end - start :]
-        own = None
+        outside = (
+            i
+            for i, c in enumerate(raw)
+            if c not in " \t" and not any(x.start <= start + i < x.end for x in inside)
+        )
+        line = Line(raw, seen, first=next(outside, 0), noted=bool(inside))
         if inside:
-            # CHOICE: with a note taken out, the spaces left at the ends do not count, so
-            # "CUT TO: [[why]]" is still a transition.
-            seen = seen.strip(" \t")
-        if len(inside) == 1 and seen == "":
-            whole = raw.strip(" \t")
-            kind = "note" if inside[0].mark == "[[" else "cut_text"
-            # CHOICE: the text is all that stands between the marks, spaces and line ends included.
-            own = (kind, whole[2:-2])
-            if kind == "note":
-                # A held line in a note is an empty line in its text.
-                own = (kind, re.sub(r"(?m)^[ \t]+$", "", own[1]))
-        elif inside and seen == "":
-            seen = raw  # CHOICE: two or more of them on a line and nothing else: an action line
-        lines.append(Line(raw, seen, own))
+            # D14: they do not count when the kind is judged. So the spaces left at the ends do not
+            # either, and "CUT TO: [[why]]" is still a transition.
+            line.seen = seen.strip(" \t")
+            if line.seen == "" and len(inside) == 1:
+                # D14: the text is exactly what is inside.
+                kind = "note" if inside[0].mark == "[[" else "cut_text"
+                line.own = (kind, raw.strip(" \t")[2:-2])
+            elif line.seen == "":
+                line.seen, line.several = raw, True
+        lines.append(line)
     return lines
 
 
-def is_blank_at(lines: list[Line], i: int) -> bool:
-    """Whether line i counts as an empty line for its neighbors.
+def is_blank_after(lines: list[Line], i: int) -> bool:
+    """Whether there is an empty line behind line i, as a transition needs.
 
-    The ends of the script do. CHOICE: so does a note or cut text on lines of its own, because the
-    syntax page removes them in parsing, and its boneyard example only reads as meant that way.
+    CHOICE: the end of the script counts, and so does a note or cut text on lines of its own,
+    because the syntax page removes them in parsing, and its boneyard example only reads that way.
     """
-    return not 0 <= i < len(lines) or lines[i].blank or lines[i].own is not None
+    below = i + 1
+    return below >= len(lines) or lines[below].blank or lines[below].own is not None
 
 
 def is_name(seen: str) -> bool:
@@ -201,54 +213,64 @@ def is_name(seen: str) -> bool:
     return any(c.isupper() for c in name) and not any(c.islower() for c in name)
 
 
-def starts_speech(lines: list[Line], i: int) -> bool:
-    """A name has an empty line before it and none after it."""
-    if not is_blank_at(lines, i - 1) or not is_name(lines[i].seen.lstrip(" \t")):
-        return False
+def has_text_below(lines: list[Line], i: int) -> bool:
+    """D14: a line of capitals is a name only with text on the line below."""
     below = i + 1
+    # CHOICE: a note in between is looked past, as it does not end a speech either.
     while below < len(lines) and lines[below].own:
         below += 1
-    # CHOICE: the line below needs something on it. Two spaces alone do not make a speech.
+    # CHOICE: two spaces alone are not text.
     return below < len(lines) and not lines[below].blank
 
 
-def kind_outside_speech(lines: list[Line], i: int) -> tuple[str, str]:
+def kind_outside_speech(lines: list[Line], i: int, blank_before: bool) -> tuple[str, str]:
     """The kind and text of a line that is not blank and not in a speech."""
-    raw = lines[i].raw
-    body = raw.lstrip(" \t")  # indenting only means something in action
-    seen = lines[i].seen.lstrip(" \t")
-    blank_before = is_blank_at(lines, i - 1)
+    line = lines[i]
+    raw = line.raw
+    body = raw.lstrip(" \t")  # D14: indenting only means something in action
+    seen = line.seen.lstrip(" \t")
 
-    # CHOICE: "===" needs an empty line before it. Directly under text it is text.
-    if PAGE_BREAK.fullmatch(seen) and blank_before:
-        return "page_break", ""
-    # CHOICE: the spaces between a mark ("#", "=", "@", "~", ">") and the words belong to the mark.
-    if section := SECTION.fullmatch(body):
-        depth = min(len(section.group(1)), 255)
-        return f"section_{depth}", section.group(2).lstrip(" \t")
-    if body.startswith("=") and not PAGE_BREAK.fullmatch(body):
-        return "synopsis", body[1:].lstrip(" \t")
-    if body.startswith("!"):
-        indent = raw[: len(raw) - len(body)]
-        return "action", indent + body[1:]
-    # CHOICE: "@" makes a name anywhere outside a speech, with or without lines around it.
-    if body.startswith("@"):
-        return "character", body[1:].lstrip(" \t")
-    if body.startswith("~"):
-        return "lyric", body[1:].lstrip(" \t")
-    if body.startswith(">"):
+    def without(mark: str) -> str:
+        """The text without its force mark, which may stand behind a note."""
+        return (raw[: line.first] + raw[line.first + len(mark) :]).lstrip(" \t")
+
+    if line.several:
+        return "action", raw  # D14
+    # D14: "===" needs a blank line before. Directly under text it is text.
+    if PAGE_BREAK.fullmatch(seen):
+        # CHOICE: with a note beside it, it is text too, because a page break cannot hold the note.
+        if blank_before and not line.noted:
+            return "page_break", ""
+        if line.noted:
+            return "action", raw
+    # D14: the spaces after "#", "=", "@", "~" and ">" belong to the mark.
+    if section := SECTION.fullmatch(seen):
+        marks = section.group(1)
+        return f"section_{min(len(marks), 255)}", without(marks)
+    if seen.startswith("=") and not PAGE_BREAK.fullmatch(seen):
+        return "synopsis", without("=")
+    if seen.startswith("!"):
+        return "action", raw[: line.first] + raw[line.first + 1 :]
+    # D14: "@" makes a name with or without lines around it.
+    if seen.startswith("@"):
+        return "character", without("@")
+    if seen.startswith("~"):
+        return "lyric", without("~")
+    if seen.startswith(">"):
+        rest = without(">")
         if seen.rstrip(" \t").endswith("<"):
-            return "centered", body.rstrip(" \t")[1:].removesuffix("<").strip(" \t")
-        return "transition", body[1:].lstrip(" \t")
-    # CHOICE: a forced heading needs the empty line before it, like any heading.
-    if blank_before and len(body) > 1 and body[0] == "." and body[1].isalnum():
-        return "scene_heading", body[1:]
+            before, _, after = rest.rpartition("<")
+            return "centered", (before + after).strip(" \t")
+        return "transition", rest
+    # D14: a forced heading needs a blank line before, like any heading.
+    if blank_before and len(seen) > 1 and seen[0] == "." and seen[1].isalnum():
+        return "scene_heading", without(".")
     if blank_before and HEADING.match(seen):
         return "scene_heading", body  # D9: no empty line needed after it
     # "CUT TO: " with a space behind the colon is action.
-    if blank_before and is_blank_at(lines, i + 1) and seen.endswith("TO:") and seen == seen.upper():
+    if blank_before and is_blank_after(lines, i) and seen.endswith("TO:") and seen == seen.upper():
         return "transition", body
-    if starts_speech(lines, i):
+    if blank_before and is_name(seen) and has_text_below(lines, i):
         return "character", body
     return "action", raw
 
@@ -258,6 +280,7 @@ def paragraphs(lines: list[Line]) -> list[Paragraph]:
     in_speech = False
     blanks = 0
     joinable = False  # whether the next line may be one more line of the last paragraph
+    blank_before = True  # D14: what counts as a blank line before. The start of the script does.
 
     def add(kind: str, text: str, may_join: bool = False) -> None:
         nonlocal blanks, joinable
@@ -270,30 +293,37 @@ def paragraphs(lines: list[Line]) -> list[Paragraph]:
 
     for i, line in enumerate(lines):
         if line.own:
-            # CHOICE: a note or cut text on lines of its own is its own paragraph wherever it
-            # stands. A speech goes on behind it.
+            # D14: a note or cut text on lines of its own is its own paragraph, and a speech goes on
+            # behind it.
             add(*line.own)
+            blank_before = True
         elif line.blank and not (in_speech and line.holds_speech_open):
             in_speech = False
             joinable = False
             blanks += 1
+            blank_before = True
         elif in_speech:
-            # CHOICE: in a speech only parentheticals and lyrics are told apart. "#", "=", "===",
+            # D14: in a speech only parentheticals and lyrics are told apart. "#", "=", "===",
             # ">", "!" and "@" are words that someone says.
             body = line.raw.lstrip(" \t")
             seen = line.seen.strip(" \t")
             if line.blank:
                 add("dialogue", "", may_join=True)
             elif seen.startswith("(") and seen.endswith(")"):
-                add("parenthetical", body)  # CHOICE: it opens and closes on one line
+                add("parenthetical", body)  # D14: on a line of its own
             elif body.startswith("~"):
                 add("lyric", body[1:].lstrip(" \t"), may_join=True)
             else:
                 add("dialogue", body, may_join=True)
         else:
-            kind, text = kind_outside_speech(lines, i)
-            # CHOICE: lines of action, of lyrics and of centered text that follow each other are
-            # one paragraph each.
+            kind, text = kind_outside_speech(lines, i, blank_before)
+            # D14: a section, synopsis, page break or heading counts as a blank line before what
+            # follows.
+            blank_before = kind in ("synopsis", "page_break", "scene_heading") or kind.startswith(
+                "section_"
+            )
+            # D14: lines of action, of a lyric or of centered text that follow each other are one
+            # paragraph.
             add(kind, text, may_join=kind in ("action", "lyric", "centered"))
             in_speech = kind == "character"
     return found

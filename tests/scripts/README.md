@@ -27,6 +27,7 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `windows-1252.fountain`: an old Windows encoding, refused
 - `utf16-little-endian.fountain`: UTF-16 with a byte order mark, refused
 - `utf16-big-endian.fountain`: the other byte order, refused
+- `utf16-without-byte-order-mark.fountain`: a NUL in every other place, refused
 - `nul.fountain`: NUL characters inside words
 - `form-feed.fountain`: form feeds on a line of their own and inside a line
 - `ctrl-z-at-the-end.fountain`: the end-of-file mark of DOS
@@ -45,6 +46,8 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `fade-in-first.fountain`: `FADE IN:` as the first line is not a title page
 - `panel-line-first.fountain`: `PANEL 1:` as the first line is not a title page
 - `looks-like-something-else.fountain`: action that is nearly a heading, a transition or a name
+- `heading-directly-under-a-section.fountain`: what counts as a blank line before
+- `forced-name-with-nothing-below.fountain`: `@` makes a name even alone
 - `page-breaks.fountain`: at the start, two in a row, longer than three, and directly under text
 - `kinds-side-by-side.fountain`: many kinds with no more space between them than they need
 - `blank-lines-holding-spaces.fountain`: empty lines with no, one, two and three spaces (Beat 80)
