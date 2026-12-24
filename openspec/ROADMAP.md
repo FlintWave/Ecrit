@@ -31,6 +31,9 @@ sync, sharing, voice read-back through Vocalist, dictation through Hex, alternat
 (`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion, plugins,
 game scripts with branching dialogue, more languages.
 
+Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
+took 12.6 ms, against 16 ms for a whole frame.
+
 ## The 55 features of the September prototype
 
 It listed all of them as done. This is what testing and code reading found on 2026-12-23. The code is readable
