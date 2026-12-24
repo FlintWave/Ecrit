@@ -4,6 +4,7 @@
 
 mod command;
 mod document;
+pub mod edit;
 mod ids;
 mod notice;
 mod paragraph;
