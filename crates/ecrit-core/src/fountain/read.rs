@@ -352,11 +352,11 @@ fn last_letter(src: &str, line: &LogicalLine) -> Option<usize> {
     letters.last().map(|(at, _)| at)
 }
 
-fn open(file: &str) -> Opened {
-    let script = read_lines(file);
+/// The paragraphs that lines make up, and where each stands in the file.
+pub(super) fn paragraphs_of(lines: Vec<Line>) -> (Vec<Paragraph>, Vec<std::ops::Range<usize>>) {
     let mut paras: Vec<Paragraph> = vec![];
     let mut places: Vec<std::ops::Range<usize>> = vec![];
-    for line in script.lines {
+    for line in lines {
         match (paras.last_mut(), places.last_mut()) {
             (Some(para), Some(place)) if !line.starts => {
                 para.text.push('\n');
@@ -373,6 +373,12 @@ fn open(file: &str) -> Opened {
             }
         }
     }
+    (paras, places)
+}
+
+fn open(file: &str) -> Opened {
+    let script = read_lines(file);
+    let (paras, places) = paragraphs_of(script.lines);
 
     let kept = paras
         .iter()

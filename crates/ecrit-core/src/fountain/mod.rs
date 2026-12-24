@@ -6,6 +6,7 @@
 //! is for: it stands beside the document and remembers how each paragraph was spelled in the file. The
 //! document knows nothing about files.
 
+mod paste;
 mod read;
 #[allow(dead_code)]
 mod rustwell;
@@ -14,6 +15,8 @@ mod spell;
 mod write;
 
 use std::fmt;
+
+pub(crate) use paste::as_script;
 
 pub use source::Source;
 
