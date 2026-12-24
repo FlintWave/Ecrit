@@ -1,0 +1,110 @@
+# Design
+
+Rules and sources: `openspec/research/2026-12-23-screenplay-layout-and-editing.md` section 5,
+`openspec/research/2026-12-24-fountain-files.md`, and section 6 of the design in `first-working-version`.
+
+## Parts
+
+| File | Does |
+|---|---|
+| `crates/ecrit-core/src/fountain/mod.rs` | The public face: `read`, `write`, `Opened`, `Written` |
+| `.../fountain/read.rs` | Turns what the parser found into paragraphs, blank lines and a title page |
+| `.../fountain/write.rs` | Writes paragraphs, and checks the result by reading it |
+| `.../fountain/source.rs` | Remembers the bytes each paragraph came from |
+| `.../fountain/rustwell/` | The parser files of `rustwell`, its license, and a README listing every change we made |
+
+The core still has no disk code. Bytes come in and go out.
+
+```rust
+pub fn read(file: &[u8]) -> Result<Opened, Unreadable>;
+pub struct Opened { pub paras: Vec<Paragraph>, pub source: Source, pub title_page: TitlePage }
+pub enum Unreadable { NotUtf8 { at: usize }, TooLarge }
+
+pub fn write(paras: &Snapshot, source: &Source) -> Written;
+pub struct Written { pub file: Vec<u8>, pub source: Source, pub stored_differently: Vec<(ParaId, ParaKind, ParaKind)> }
+```
+
+`Source` is what was read or last written: the title page's bytes, line ending, byte order mark, the ends of the file, and
+for each paragraph its kind, its text, its bytes and the blank space in front of it. An empty `Source` is a new script.
+
+## Decisions
+
+### D1. The document does not know about files
+Paragraphs stay as they are: ID, kind, text. The bytes live beside the document, in `Source`, by paragraph ID. A paragraph
+is untouched when its kind and text are the same as in `Source`. So undo makes a paragraph untouched again by itself, and
+no command or record changes.
+
+### D2. Marks inside the text stay, force marks do not
+Bold, italic, underline, escapes, notes and cut text inside a paragraph, scene numbers (`#12A#`), the `^` of dual dialogue and
+colors (`[[COLOR RED]]`) are part of the text. The marks that only say what a line is (`.` `!` `@` `>` `<` `~` `#` `=` and the
+brackets around a note or cut text that is a paragraph of its own) are not. A parenthetical keeps its brackets in the text.
+Later steps draw scene numbers, dual dialogue and colors from the text.
+
+### D3. Blank lines
+One blank line between paragraphs is ordinary spacing. Each further one is an empty Action paragraph, so the writer sees
+it, can remove it, and it counts on the page. Three exceptions are kept in the file and not shown: blank lines at the start
+and at the end of the script, and one extra blank line before a scene heading, which many writers use as its spacing.
+An empty paragraph of any kind is written as a blank line and comes back as an empty Action.
+A line with nothing but spaces or tabs is blank, except that two or more spaces hold a blank line inside a speech.
+The specification says extra blank lines print. Most programs drop them, so step 5 says so where it compares page counts.
+
+### D4. What is untouched is copied
+The writer goes through the paragraphs in order. An untouched paragraph is copied from its bytes. The space in front of it is
+copied too if the paragraph before it is the same as in the file. Otherwise it gets ordinary spacing. A moved scene keeps
+its bytes.
+
+### D5. A changed paragraph is written plainly, then with a force mark if it needs one
+Plain means the simplest spelling of its kind, with the line ending most used in the file. Lines inside a paragraph stay lines,
+and a blank line inside a speech is held with two spaces. Words are never trimmed, and tabs and accents stay as typed.
+
+### D6. The file is read again before it counts
+Reading a whole feature film takes about a millisecond, so nothing cleverer than reading all of it is needed. If a paragraph
+does not come back with its kind and words, it gets its force mark, and if that is not enough, so does the neighbor that
+misled the reader, even if it was untouched. This ends after a fixed number of rounds.
+
+### D7. Words come before kinds
+Some things cannot be said in Fountain: a speech with no name above it, a note with `]]` in it, words on a page break, a
+blank line inside an action paragraph. Then the words are written as Action, after the page break, or as two paragraphs, and `stored_differently` names the paragraph. `write` never fails and
+never leaves out a word. Step 7 tells the writer. The document itself keeps the kind, and so does the history.
+
+### D8. Title page
+The block at the top is a title page only if its first line starts with a known key: Title, Credit, Author, Authors, Source,
+Draft, Draft date, Date, Contact, Copyright, Notes, Revision, Format, Fmt, Issue. Unknown keys further down are kept. It is
+held as its bytes and as a list of keys and values for later steps. Nothing edits it yet. Blank lines and a byte order mark in
+front of it change nothing.
+
+### D9. The parser is `rustwell`, corrected
+We take its scanner and parser. It gets a view of the file without the byte order mark and with LF line endings, and its
+positions are mapped back to the file. That cures three faults: files with old Mac endings were read as one title page, a
+stray `[[` in a Windows file swallowed paragraphs, and a mark at the start hid the first heading. Corrected in the parser:
+- `EXT/INT` headings, a heading followed directly by text, a space after `CUT TO:`, and the title page rule;
+- a name needs at least one capital letter, so two lines of Japanese action are not a name and a speech;
+- a note or cut text that is never closed, and a note with a blank line in it, is ordinary text.
+
+Each correction has a test and a line in the README. What the parser knows about bold and italic is not needed here.
+
+### D10. Text that is not UTF-8 is not guessed at
+`read` refuses it, says where, and names UTF-16 or an old Windows encoding if it looks like one. Converting old files belongs to import (step 6), where the writer can look at the result. A
+byte order mark, Windows and old Mac line endings, and mixed ones are all read and kept.
+
+### D11. Control characters
+The document cannot hold them (D10 of `typing-core`). An untouched paragraph keeps them in its bytes. Once the paragraph is
+edited they are gone, like in pasting.
+
+### D12. Pasted text is read as Fountain when it has a shape
+If pasted plain text has several lines and reading it finds a blank line between paragraphs or a scene heading, a name with a
+speech, or a transition, its paragraphs go in as they were read, in one step. Otherwise the rules of `typing-core` hold: a
+word stays a word, and lines take the kind that follows. A title page in pasted text is put in as Action, so no word is lost.
+
+### D13. Hidden blocks of other programs stay where they are
+Beat keeps its settings in cut text at the end of the file (`BEAT:` to `END_BEAT`). Such a block belongs to the end of the file:
+it is kept, it is not shown, and paragraphs added at the end of the script go in front of it. Other cut text at the end is
+an ordinary paragraph.
+
+## Risks
+
+- **The reader and the writer agree on a mistake.** The tests therefore also compare with a second reader written apart
+  from ours, and with what other Fountain programs make of the files.
+- **Quadratic time on odd files.** Tests with a 5 MB file, 100,000 blank lines and 100,000 unclosed notes.
+- **Copyrighted sample scripts.** Only scripts we wrote or that are openly licensed go into the repository. Others are
+  checked on this computer with `--check-script`.
