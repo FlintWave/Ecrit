@@ -1,0 +1,892 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The page. It works out what the writer asked for, tells the core, and draws the answer.
+
+The page never edits its own text. Qt's text widget has many ways to do so by itself, so each is
+either taken over here or caught by `_watch`.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import time
+import unicodedata
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, NoReturn
+
+from PySide6.QtCore import QDeadlineTimer, QEvent, QMimeData, QPoint, QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QClipboard,
+    QContextMenuEvent,
+    QDrag,
+    QDragLeaveEvent,
+    QDropEvent,
+    QFocusEvent,
+    QFontDatabase,
+    QGuiApplication,
+    QInputMethodEvent,
+    QKeyEvent,
+    QKeySequence,
+    QMouseEvent,
+    QPaintEvent,
+    QResizeEvent,
+    QTextBlock,
+    QTextCursor,
+    QTextDocument,
+    QTextDocumentFragment,
+)
+from PySide6.QtWidgets import QApplication, QMenu, QTextEdit, QWidget
+
+from ecrit._core import CoreRefusal
+from ecrit.ui.page.drawing import Drawing
+from ecrit.ui.page.look import Look, kind_of, name_of
+from ecrit.ui.page.places import Places
+
+if TYPE_CHECKING:
+    from ecrit._core import Origin, Outcome, Para, Place, Session
+
+log = logging.getLogger(__name__)
+
+_Action = Qt.DropAction
+_Flag = Qt.TextInteractionFlag
+_Key = QKeySequence.StandardKey
+_Mod = Qt.KeyboardModifier
+_Move = QTextCursor.MoveOperation
+
+_KEEP = QTextCursor.MoveMode.KeepAnchor
+_LEFT = Qt.MouseButton.LeftButton
+_LINE = "\u2028"
+_BREAK = "\u2029"
+
+_COMMANDS = (
+    (_Key.InsertParagraphSeparator, "_start_paragraph"),
+    (_Key.InsertLineSeparator, "_start_line"),
+    (_Key.Undo, "undo"),
+    (_Key.Redo, "redo"),
+    (_Key.Cut, "cut"),
+    (_Key.Copy, "copy"),
+    (_Key.Paste, "paste"),
+)
+_ERASERS = (
+    (_Key.Delete, _Move.NextCharacter),
+    (_Key.Backspace, _Move.PreviousCharacter),
+    (_Key.DeleteEndOfWord, _Move.NextWord),
+    (_Key.DeleteStartOfWord, _Move.PreviousWord),
+    (_Key.DeleteEndOfLine, _Move.EndOfBlock),
+    (_Key.DeleteCompleteLine, _Move.StartOfBlock),
+)
+# Only these keys are left to Qt. They move the cursor or select, and cannot change the text.
+_PLACES = (
+    *("NextChar", "PreviousChar", "NextWord", "PreviousWord", "NextLine", "PreviousLine"),
+    *("StartOfLine", "EndOfLine", "StartOfBlock", "EndOfBlock", "StartOfDocument"),
+    *("EndOfDocument", "NextPage", "PreviousPage"),
+)
+_MOVES = (
+    *(getattr(_Key, f"MoveTo{place}") for place in _PLACES),
+    *(getattr(_Key, f"Select{place}") for place in _PLACES),
+    *(_Key.SelectAll, _Key.Deselect),
+)
+
+
+class PageDrift(RuntimeError):
+    """The page and the core no longer hold the same script. This is always a bug."""
+
+
+class ScriptPage(QTextEdit):
+    changed = Signal()
+    """The core made an edit, and it has been drawn."""
+    stopped = Signal()
+    """The core has failed. The words can still be read and copied, but not changed."""
+    tab_pressed = Signal()
+    """Tab does nothing yet. The window says so, and how to leave the page."""
+    key_painted = Signal(float)
+    """A key press that changed something is on the screen, this many milliseconds later."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        # Qt sends events while it is being set up, so these have to be there first.
+        self._look: Look | None = None
+        self._session: Session | None = None
+        super().__init__(parent)
+        self.clock: Callable[[], int] = lambda: time.monotonic_ns() // 1_000_000
+        """Milliseconds. The core ends a step of typing after a pause."""
+        self.carry: Callable[[QDrag], _Action] = _carry
+        """Hands a drag to the desktop and says how it ended. Tests put something else here."""
+        self.strict = os.environ.get("ECRIT_STRICT") == "1"
+
+        self._places = Places(self.document())
+        self._drawing = False
+        self._stood = (0, 0)
+        """Where the selection was when the core last heard of it, as Qt counts."""
+        self._selected: tuple[Place, Place] = ("", 0), ("", 0)
+        """The same as places. The anchor comes first and the cursor second."""
+        self._outside: tuple[int, int] | None = None
+        """What was changed without the core: from this position, up to this far from the end."""
+        self._composing_in: QTextBlock | None = None
+        self._composing_over: tuple[Place, Place] | None = None
+        """The selection that a composition will replace once it is finished."""
+        self._showing = False
+        self._grabbed_at: QPoint | None = None
+        """The mouse went down on the selection here, and may be about to drag it."""
+        self._dragged: tuple[Place, Place, str] | None = None
+        self._landed_here = False
+        self._second_click = (QDeadlineTimer(0), QPoint())
+        self._pressed_at: int | None = None
+        self._kind = ""
+        self._blank = QTextEdit()
+
+        font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        font.setPixelSize(16)
+        self.setFont(font)
+        self.setCursorWidth(2)
+        self.setAcceptRichText(False)
+        self.setUndoRedoEnabled(False)
+        self.setReadOnly(True)
+        self.setAccessibleName("Script page")
+        self.document().contentsChange.connect(self._watch)
+        self.cursorPositionChanged.connect(self._look_where)
+        self.selectionChanged.connect(self._look_where)
+
+    # The script
+
+    @property
+    def session(self) -> Session | None:
+        return self._session
+
+    @property
+    def ids(self) -> list[str]:
+        """The ID of every paragraph, in the order of the blocks."""
+        return self._places.ids
+
+    @property
+    def kind(self) -> str:
+        """The kind of the paragraph with the cursor in it."""
+        return kind_of(self.textCursor().block())
+
+    def set_session(self, session: Session) -> None:
+        """Shows this script and lets the writer work on it."""
+        self._session = session
+        self._outside = self._composing_in = self._composing_over = None
+        self._grabbed_at = self._dragged = self._pressed_at = None
+        self.setExtraSelections([])
+        with self._quietly():
+            self.document().clear()
+            self._draw_again((0, 0))
+            self.moveCursor(_Move.Start)
+        self._lay_out()
+        self.setTextInteractionFlags(_Flag.TextEditorInteraction)
+        self._remember()
+        self._describe()
+        try:
+            # Changes nothing, and is refused. The reason tells whether the core still works.
+            place = self._places.at(0)
+            session.replace(place, place, "", "typing", self.clock(), place, place)
+        except CoreRefusal as refusal:
+            if refusal.reason != "nothing":
+                self._refused(refusal)
+
+    def apply(self, outcome: Outcome, *, show: bool = False) -> None:
+        """Draws what the core did and selects what it says. `show` scrolls to what changed, even
+        when the cursor is somewhere else."""
+        try:
+            with self._quietly():
+                with Drawing(self._places, self._look) as drawing:
+                    drawing.follow(outcome.notices)
+                self._select(outcome.anchor, outcome.cursor)
+            if self.document().blockCount() != len(self.ids):
+                raise PageDrift("The page has more or fewer paragraphs than the core.")
+        except Exception:
+            if self.strict:
+                raise
+            log.exception("An answer of the core could not be drawn. The page is drawn anew.")
+            self._start_over(outcome.anchor, outcome.cursor)
+        self._remember()
+        self.ensureCursorVisible()
+        if show:
+            self._show_row(drawing.row)
+        self.changed.emit()
+
+    # What a writer can do
+
+    def undo(self) -> None:
+        if self._begin():
+            self._ask("undo", self.clock(), show=True)
+
+    def redo(self) -> None:
+        if self._begin():
+            self._ask("redo", self.clock(), show=True)
+
+    def cut(self) -> None:
+        if self._begin() and self.textCursor().hasSelection():
+            self.copy()
+            self._erase_selection()
+
+    def change_kind(self, kind: str) -> None:
+        """Changes the kind of every paragraph that is at least partly selected."""
+        if self._begin():
+            first, last = self._selected_rows()
+            self._ask("change_kind", self.ids[first : last + 1], kind, *self._now())
+
+    def move_up(self) -> None:
+        """Moves the selected paragraphs above the one before them."""
+        if self._begin():
+            first, last = self._selected_rows()
+            if first > 0:
+                after = self.ids[first - 2] if first > 1 else None
+                self._ask("move", self.ids[first : last + 1], after, *self._now(), show=True)
+
+    def move_down(self) -> None:
+        """Moves the selected paragraphs below the one after them."""
+        if self._begin():
+            first, last = self._selected_rows()
+            if last + 1 < len(self.ids):
+                after = self.ids[last + 1]
+                self._ask("move", self.ids[first : last + 1], after, *self._now(), show=True)
+
+    def _erase_selection(self) -> None:
+        self._replace(*self._selected, "", "menu")
+
+    def _start_paragraph(self) -> None:
+        start, end = self._selected
+        if start != end:
+            self._replace(start, end, "\n", "typing")
+        else:
+            self._ask("split", end, self.kind, *self._now())
+
+    def _start_line(self) -> None:
+        self._replace(*self._selected, _LINE, "typing")
+
+    def _erase(self, reach: _Move) -> None:
+        """Erases the selection, or as far as the cursor would move. The probe makes Qt decide what
+        is a word, and what a person sees as one letter."""
+        probe = self.textCursor()
+        if not probe.hasSelection():
+            if reach == _Move.StartOfBlock:
+                probe.movePosition(reach)
+                reach = _Move.EndOfBlock
+            elif reach == _Move.EndOfBlock and probe.atBlockEnd():
+                reach = _Move.NextCharacter
+            probe.movePosition(reach, _KEEP)
+        start, end = self._places.at(probe.anchor()), self._places.at(probe.position())
+        self._replace(start, end, "", "typing")
+
+    # Asking the core
+
+    def _begin(self) -> bool:
+        """Puts everything in order before an edit. False if there can be none."""
+        if self._session is None or self.isReadOnly():
+            return False
+        self._settle()
+        self._finish_composing()
+        return not self.isReadOnly()
+
+    def _now(self) -> tuple[int, Place, Place]:
+        return self.clock(), *self._selected
+
+    def _replace(self, start: Place, end: Place, text: str, origin: Origin) -> bool:
+        clean = _clean(text)
+        if text and not clean:
+            return False  # Nothing usable came, so what was to be replaced stays.
+        return self._ask("replace", start, end, clean, origin, *self._now())
+
+    def _ask(self, edit: str, *details: object, show: bool = False) -> bool:
+        """Has the core make an edit, and draws the answer. False if it did nothing."""
+        try:
+            outcome = getattr(self._session, edit)(*details)
+        except CoreRefusal as refusal:
+            self._refused(refusal)
+            return False
+        self.apply(outcome, show=show)
+        return True
+
+    def _refused(self, refusal: CoreRefusal) -> None:
+        if refusal.reason == "nothing":
+            return
+        if refusal.reason == "stopped":
+            log.error("The script core stopped: %s", refusal.__cause__)
+            self._finish_composing()
+            self.setTextInteractionFlags(
+                _Flag.TextSelectableByMouse | _Flag.TextSelectableByKeyboard
+            )
+            self._describe()
+            self.stopped.emit()
+            return
+        if self.strict:
+            raise PageDrift("The core refused what the page asked for.") from refusal
+        log.error("The core refused an edit: %s. The page is drawn anew.", refusal)
+        self._start_over(*self._selected)
+        self._remember()
+
+    # The selection
+
+    @contextmanager
+    def _quietly(self) -> Iterator[None]:
+        """What happens in here is the core's doing, and not the writer's."""
+        before, self._drawing = self._drawing, True
+        try:
+            yield
+        finally:
+            self._drawing = before
+
+    def _select(self, anchor: Place, cursor: Place) -> None:
+        selection = self.textCursor()
+        selection.setPosition(self._places.position(anchor))
+        if cursor != anchor:
+            selection.setPosition(self._places.position(cursor), _KEEP)
+        self.setTextCursor(selection)
+
+    def _look_where(self) -> None:
+        """Qt says that the cursor or the selection may have changed. If the writer did that, what
+        they type next is a new undo step."""
+        if self._drawing or self._session is None or self._outside is not None:
+            return
+        cursor = self.textCursor()
+        if (cursor.anchor(), cursor.position()) != self._stood:
+            self._remember()
+            self._session.end_step()
+
+    def _remember(self) -> None:
+        cursor = self.textCursor()
+        anchor, position = self._stood = cursor.anchor(), cursor.position()
+        place = self._places.at(position)
+        self._selected = place if anchor == position else self._places.at(anchor), place
+        if self.kind != self._kind:
+            self._describe()
+
+    def _describe(self) -> None:
+        self._kind = self.kind
+        if self._session is not None and self.isReadOnly():
+            self.setAccessibleDescription("Typing has stopped. The words can still be copied.")
+        else:
+            line = f"Line type: {name_of(self._kind)}."
+            self.setAccessibleDescription(f"{line} Press F6 to leave the page.")
+
+    def _selected_rows(self) -> tuple[int, int]:
+        """The first and the last row with something selected in it."""
+        cursor = self.textCursor()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        first = self.document().findBlock(start)
+        last = self.document().findBlock(end)
+        if last.position() == end and first != last:
+            last = last.previous()  # Only the paragraph break above it is selected.
+        return first.blockNumber(), last.blockNumber()
+
+    def _show_row(self, row: int) -> None:
+        """Scrolls as little as it takes to see a paragraph."""
+        layout = self.document().documentLayout()
+        block = layout.blockBoundingRect(self._places.block(min(row, len(self.ids) - 1)))
+        bar = self.verticalScrollBar()
+        page = self.viewport().height()
+        if block.bottom() <= bar.value():
+            bar.setValue(int(block.top()))
+        elif block.top() >= bar.value() + page:
+            bar.setValue(int(min(block.top(), block.bottom() - page)) + 1)
+
+    # Keys
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        started = time.perf_counter_ns()
+        if self._session is None or self.isReadOnly():
+            super().keyPressEvent(event)
+            return
+        before = self._session.version, self._stood
+        self._press(event)
+        if before != (self._session.version, self._stood):
+            self._pressed_at = self._pressed_at or started
+
+    def _press(self, event: QKeyEvent) -> None:
+        text, key = event.text(), event.key()
+        if _is_typed(text, event.modifiers()):
+            if self._begin():
+                self._replace(*self._selected, text, "typing")
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            self.tab_pressed.emit()
+        elif command := next((name for keys, name in _COMMANDS if event.matches(keys)), None):
+            both = _Mod.ControlModifier | _Mod.ShiftModifier
+            clipboard = QGuiApplication.clipboard()
+            if key == Qt.Key.Key_Insert and event.modifiers() == both:
+                # On X11 this pastes what was selected last, like the middle mouse button.
+                mode = QClipboard.Mode.Selection
+                if clipboard.supportsSelection() and (mime := clipboard.mimeData(mode)):
+                    self.insertFromMimeData(mime)
+            else:
+                getattr(self, command)()
+        elif (reach := _reach(event)) is not None:
+            if self._begin():
+                self._erase(reach)
+        elif any(event.matches(keys) for keys in _MOVES):
+            if self._begin():
+                super().keyPressEvent(event)
+        else:
+            event.ignore()
+            return
+        event.accept()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        if self._pressed_at is not None:
+            taken = time.perf_counter_ns() - self._pressed_at
+            self._pressed_at = None
+            self.key_painted.emit(taken / 1_000_000)
+
+    # Input methods
+
+    def inputMethodEvent(self, event: QInputMethodEvent) -> None:
+        """An input method shows what it is composing, and later sends the finished text. Only that
+        goes to the core. A selection stays until then, so that giving up changes nothing."""
+        started = time.perf_counter_ns()
+        if self._session is None or self.isReadOnly():
+            super().inputMethodEvent(event)
+            return
+        self._settle()
+        text, start, length = (
+            event.commitString(),
+            event.replacementStart(),
+            event.replacementLength(),
+        )
+        if text or length:
+            self._show_composing(QInputMethodEvent())
+            self._commit(text, start, length)
+            self._pressed_at = self._pressed_at or started
+            event.setCommitString("")
+            if self.isReadOnly():
+                return
+        if event.preeditString() and self.textCursor().hasSelection():
+            self._composing_over = self._selected
+            with self._quietly():
+                cursor = self.textCursor()
+                marked = QTextEdit.ExtraSelection()
+                marked.cursor = QTextCursor(cursor)
+                marked.format.setBackground(self.palette().highlight())
+                marked.format.setForeground(self.palette().highlightedText())
+                self.setExtraSelections([marked])
+                # What is composed is shown behind the selection, or the marking would slip.
+                cursor.setPosition(cursor.selectionEnd())
+                self.setTextCursor(cursor)
+        self._show_composing(event)
+        if not self._is_composing():
+            self._give_up_composing_over()
+
+    def _is_composing(self) -> bool:
+        block = self._composing_in
+        return block is not None and block.isValid() and bool(block.layout().preeditAreaText())
+
+    def _show_composing(self, event: QInputMethodEvent) -> None:
+        """Lets Qt show unfinished text, which is not part of the document. The event must not hold
+        any finished text, because Qt would put it in."""
+        self._showing = True
+        try:
+            super().inputMethodEvent(event)
+        finally:
+            self._showing = False
+        self._composing_in = self.textCursor().block() if event.preeditString() else None
+
+    def _give_up_composing_over(self) -> None:
+        if self._composing_over is not None:
+            selection, self._composing_over = self._composing_over, None
+            self.setExtraSelections([])
+            with self._quietly():
+                self._select(*selection)
+            self._remember()
+
+    def _commit(self, text: str, start: int, length: int) -> None:
+        """Puts in finished text. It replaces the selection, and the units from `start`, counted
+        from the cursor, that the input method asks for."""
+        at = self.textCursor().position()
+        if self._composing_over is not None:
+            self._selected, self._composing_over = self._composing_over, None
+            self.setExtraSelections([])
+        first, last = sorted(self._places.position(place) for place in self._selected)
+        if start or length:
+            size = self.document().characterCount() - 1
+            wanted = max(0, min(at + start, size)), max(0, min(at + start + length, size))
+            if first == last:
+                first, last = wanted
+            elif wanted[0] <= last and first <= wanted[1]:
+                first, last = min(first, wanted[0]), max(last, wanted[1])
+            else:
+                # Somewhere else entirely. The selection goes first, as it does in Qt.
+                if not self._replace(*self._selected, "", "input_method"):
+                    return
+                gone = last - first if wanted[0] >= last else 0
+                first, last = wanted[0] - gone, wanted[1] - gone
+        behind = max(0, self.textCursor().position() - last)
+        done = self._replace(
+            self._places.at(first), self._places.at(last, after=True), text, "input_method"
+        )
+        if done and behind:
+            # A word before the cursor was put right. The cursor stays where the writer is.
+            with self._quietly():
+                cursor = self.textCursor()
+                cursor.setPosition(cursor.position() + behind)
+                self.setTextCursor(cursor)
+            self._remember()
+
+    def _finish_composing(self) -> None:
+        """Has the input method finish. If it does not, what it was composing is dropped, as in
+        every text field of Qt."""
+        if self._is_composing():
+            QGuiApplication.inputMethod().commit()
+        if self._is_composing():
+            self._show_composing(QInputMethodEvent())
+        self._give_up_composing_over()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        if self._session is not None:
+            self._finish_composing()
+        super().focusOutEvent(event)
+
+    # The clipboard. Copy, paste and the middle mouse button are Qt's own, and come through here.
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        # The clipboard may keep this until after Python has shut down, and then one made in Python
+        # crashes the app on its way out. An empty text field makes one that is Qt's own.
+        mime = QTextEdit.createMimeDataFromSelection(self._blank)
+        words = self.textCursor().selectedText()
+        mime.setText(words.replace(_BREAK, "\n").replace(_LINE, "\n"))
+        return mime
+
+    def canInsertFromMimeData(self, source: QMimeData) -> bool:
+        return source.hasFormat("text/plain") or source.hasHtml()
+
+    def insertFromMimeData(self, source: QMimeData) -> None:
+        if self._begin():
+            self._replace(*self._selected, _plain_text(source), "paste")
+
+    # The mouse, and dragging. Qt would erase text that was dragged away by itself, so a press on
+    # the selection never reaches Qt. The page starts the drag and cleans up after it.
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        at = event.position().toPoint()
+        timer, where = self._second_click
+        near = (at - where).manhattanLength() < QApplication.startDragDistance()
+        is_third_click = near and not timer.hasExpired()
+        self._settle()
+        if (
+            event.button() == _LEFT
+            and event.modifiers() != _Mod.ShiftModifier
+            and self._session is not None
+            and not self.isReadOnly()
+            and not is_third_click
+            and self._is_on_selection(at)
+        ):
+            self._grabbed_at = at
+            event.accept()
+            return
+        super().mousePressEvent(event)
+        if self._composing_over is not None and not self._is_composing():
+            # Qt ended the composition because the writer clicked elsewhere. That place counts.
+            self._composing_over = None
+            self.setExtraSelections([])
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._grabbed_at is None:
+            super().mouseMoveEvent(event)
+        elif not event.buttons() & _LEFT:
+            self._grabbed_at = None
+        else:
+            way = event.position().toPoint() - self._grabbed_at
+            if way.manhattanLength() >= QApplication.startDragDistance():
+                self._grabbed_at = None
+                self._drag_selection()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._grabbed_at is not None and event.button() == _LEFT:
+            self._grabbed_at = None
+            self.setTextCursor(self.cursorForPosition(event.position().toPoint()))
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        super().mouseDoubleClickEvent(event)
+        wait = QApplication.doubleClickInterval()
+        self._second_click = QDeadlineTimer(wait), event.position().toPoint()
+
+    def _is_on_selection(self, at: QPoint) -> bool:
+        cursor = self.textCursor()
+        across, down = self.horizontalScrollBar().value(), self.verticalScrollBar().value()
+        exact = Qt.HitTestAccuracy.ExactHit
+        hit = self.document().documentLayout().hitTest(QPointF(at + QPoint(across, down)), exact)
+        return cursor.hasSelection() and cursor.selectionStart() <= hit <= cursor.selectionEnd()
+
+    def _drag_selection(self) -> None:
+        if not self._begin():
+            return
+        start, end = self._selected
+        version = self._session.version
+        self._dragged = start, end, self.textCursor().selectedText()
+        self._landed_here = False
+        drag = QDrag(self.viewport())
+        drag.setMimeData(self.createMimeDataFromSelection())
+        try:
+            action = self.carry(drag)
+        finally:
+            self._dragged = None
+        if action != _Action.MoveAction or self._landed_here or not self._begin():
+            return
+        if self._session.version == version:
+            self._replace(start, end, "", "drop")
+        else:
+            log.warning("The script changed while text was dragged out of it, so the text stays.")
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        # Takes away the mark that showed where the text would go.
+        super().dragLeaveEvent(QDragLeaveEvent())
+        at = self.cursorForPosition(event.position().toPoint()).position()
+        is_ours = self._dragged is not None
+        self._landed_here = is_ours
+        if not self.canInsertFromMimeData(event.mimeData()) or not self._begin():
+            event.ignore()
+            return
+        to = self._places.at(at)
+        if is_ours and event.dropAction() == _Action.MoveAction:
+            start, end, _ = self._dragged
+            done = self._ask("move_range", start, end, to, *self._now())
+        else:
+            text = self._dragged[2] if is_ours else _plain_text(event.mimeData())
+            done = self._replace(to, to, text, "drop")
+        if done or is_ours:
+            event.accept()
+        else:
+            # The other program must not erase words that never arrived.
+            event.setDropAction(_Action.IgnoreAction)
+            event.ignore()
+
+    # The menu
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        menu = self.createStandardContextMenu()
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(event.globalPos())
+
+    def createStandardContextMenu(self, _: QPoint | None = None) -> QMenu:
+        """Qt's own menu acts on the text directly, so this one stands in for it."""
+        menu = QMenu(self)
+        editable = self._session is not None and not self.isReadOnly()
+        selected = self.textCursor().hasSelection()
+        undo, redo = self._session.labels() if editable else (None, None)
+        clipboard = QGuiApplication.clipboard().mimeData()
+        paste = editable and clipboard is not None and self.canInsertFromMimeData(clipboard)
+        entries = (
+            (f"Undo {undo or ''}".strip(), _Key.Undo, self.undo, bool(undo)),
+            (f"Redo {redo or ''}".strip(), _Key.Redo, self.redo, bool(redo)),
+            None,
+            ("Cut", _Key.Cut, self.cut, editable and selected),
+            ("Copy", _Key.Copy, self.copy, selected),
+            ("Paste", _Key.Paste, self.paste, paste),
+            ("Delete", None, self._delete_from_menu, editable and selected),
+            None,
+            ("Select All", _Key.SelectAll, self.selectAll, True),
+        )
+        for entry in entries:
+            if entry is None:
+                menu.addSeparator()
+                continue
+            name, keys, act, enabled = entry
+            action = menu.addAction(name)
+            action.triggered.connect(lambda _=False, act=act: act())
+            action.setEnabled(enabled)
+            if keys is not None:
+                action.setShortcut(QKeySequence(keys))
+        return menu
+
+    def _delete_from_menu(self) -> None:
+        if self._begin():
+            self._erase_selection()
+
+    # The guard
+
+    def setDocument(self, document: QTextDocument) -> NoReturn:
+        raise TypeError("A page keeps its document. Use set_session to show another script.")
+
+    def _watch(self, position: int, _: int, added: int) -> None:
+        """Qt says that the page changed. If the core did not do that, it has to be told."""
+        if self._drawing or self._session is None:
+            return
+        if self._outside is None and self._is_in_step(position, position + added):
+            return
+        rest = max(0, self.document().characterCount() - position - added)
+        if self._outside is not None:
+            position, rest = min(position, self._outside[0]), min(rest, self._outside[1])
+        self._outside = position, rest
+        if self.strict:
+            raise PageDrift("Something changed the page without the core.")
+        # Whoever is changing the page may not be done, so this waits until they are.
+        QTimer.singleShot(0, self, self._settle)
+
+    def _is_in_step(self, start: int, end: int) -> bool:
+        """Whether the page still holds the core's script between two positions. Qt also reports a
+        change when only text that is being composed was drawn."""
+        document = self.document()
+        if document.blockCount() != len(self.ids):
+            return False
+        core = None if self._showing else self._session.paragraphs()
+        block = document.findBlock(start)
+        while block.isValid():
+            row = block.blockNumber()
+            if core is None:
+                same = block.text() == self._session.text(self.ids[row])
+            else:
+                _, kind, text = core[row]
+                same = block.text() == text and self._look.fits(block, kind)
+            if not same:
+                return False
+            block = block.next()
+            if block.position() >= end:
+                break
+        return True
+
+    def _settle(self) -> None:
+        """Gives the core what something else wrote on the page, and draws its answer."""
+        if self._outside is None:
+            return
+        if self.strict:
+            raise PageDrift("Something changed the page without the core.")
+        changed, self._outside = self._outside, None
+        log.warning("Something changed the page without the core. The change is kept.")
+        core = _BREAK.join(text for _, _, text in self._session.paragraphs())
+        page = _BREAK.join(block.text() for block in self._blocks())
+        same = _same(core, page)
+        rest = _same(core[same:][::-1], page[same:][::-1])
+        cursor = self.textCursor()
+        stood = cursor.anchor(), cursor.position()
+        if core != page:
+            start = self._place_after(core[:same])
+            end = self._place_after(core[: len(core) - rest])
+            self._session.end_step()
+            text = _clean(page[same : len(page) - rest])
+            try:
+                self._session.replace(start, end, text, "typing", *self._now())
+            except CoreRefusal as refusal:
+                if refusal.reason != "nothing":
+                    self._refused(refusal)
+                    return
+            self._session.end_step()
+        with self._quietly():
+            self._draw_again(changed)
+            size = self.document().characterCount() - 1
+            cursor = self.textCursor()
+            cursor.setPosition(min(stood[0], size))
+            cursor.setPosition(min(stood[1], size), _KEEP)
+            self.setTextCursor(cursor)
+        self._remember()
+        self.changed.emit()
+
+    def _place_after(self, text: str) -> Place:
+        """The place where this much of the script ends."""
+        line = text.rpartition(_BREAK)[2]
+        return self.ids[text.count(_BREAK)], len(line.encode("utf-16-le")) // 2
+
+    def _blocks(self) -> Iterator[QTextBlock]:
+        block = self.document().begin()
+        while block.isValid():
+            yield block
+            block = block.next()
+
+    def _draw_again(self, changed: tuple[int, int]) -> None:
+        """Puts right every paragraph that differs from the core's. `changed` says where the look
+        may be wrong too: from a position, up to a distance from the end."""
+        document = self.document()
+        paras: list[Para] = self._session.paragraphs()
+        if document.rootFrame().childFrames():
+            document.clear()  # Tables and frames cannot be taken out piece by piece.
+        rows = [(kind_of(block), block.text()) for block in self._blocks()]
+        wanted = [(kind, text) for _, kind, text in paras]
+        top = _same(rows, wanted)
+        bottom = _same(rows[top:][::-1], wanted[top:][::-1])
+        first = document.findBlock(changed[0]).blockNumber()
+        last = document.findBlock(max(0, document.characterCount() - 1 - changed[1]))
+        below = len(rows) - 1 - last.blockNumber()
+        self.ids[:] = [""] * len(rows)
+        with Drawing(self._places, self._look) as drawing:
+            if new := paras[top : len(paras) - bottom]:
+                drawing.put(top, new)
+            if old := len(rows) - bottom - top:
+                drawing.drop(top + len(new), old)
+            self.ids[:] = [para for para, _, _ in paras]
+            for row in range(max(0, first - 1), min(len(paras), len(paras) - below + 1)):
+                block = self._places.block(row)
+                if not self._look.fits(block, paras[row][1]):
+                    drawing.dress(block, paras[row][1])
+
+    def _start_over(self, anchor: Place, cursor: Place) -> None:
+        """Draws the whole page from the core, for when it cannot be trusted."""
+        with self._quietly():
+            self.document().clear()
+            self._draw_again((0, 0))
+            self._select(anchor, cursor)
+
+    # The window around the page
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._look = Look(self.font())
+            if self._session is not None:
+                with self._quietly(), Drawing(self._places, self._look) as drawing:
+                    for block in self._blocks():
+                        drawing.dress(block, kind_of(block))
+                self._lay_out()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._session is not None:
+            self._lay_out()
+
+    def _lay_out(self) -> None:
+        """Qt lays out a long page bit by bit, in steps that can take longer than a key press may.
+        This does it at once."""
+        self.document().documentLayout().documentSize()
+
+
+def _carry(drag: QDrag) -> _Action:
+    return drag.exec(_Action.CopyAction | _Action.MoveAction, _Action.MoveAction)
+
+
+def _same[T: (str, list)](one: T, other: T) -> int:
+    """How many letters or items from the start are equal. Whole slices are compared, because doing
+    it one by one takes too long in Python."""
+    low, high = 0, min(len(one), len(other))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if one[low:middle] == other[low:middle]:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _is_typed(text: str, modifiers: _Mod) -> bool:
+    """Whether a key press is text, by the same rules as in Qt's own fields. AltGr counts as text.
+    Ctrl does not, except for marks that nobody sees, such as those that join letters."""
+    if not text:
+        return False
+    category = unicodedata.category(text[0])
+    if category == "Cf":
+        return True
+    ctrl = _Mod.ControlModifier
+    return category not in ("Cc", "Cs") and modifiers not in (ctrl, ctrl | _Mod.ShiftModifier)
+
+
+def _reach(event: QKeyEvent) -> _Move | None:
+    """How far a key press erases, or `None` if it does not."""
+    others = _Mod.ControlModifier | _Mod.AltModifier | _Mod.MetaModifier
+    if event.key() == Qt.Key.Key_Backspace and not event.modifiers() & others:
+        return _Move.PreviousCharacter  # Qt lists no key for this on most systems.
+    return next((reach for keys, reach in _ERASERS if event.matches(keys)), None)
+
+
+_JUNK = re.compile("[\ud800-\udfff\ufdd0\ufdd1\ufeff\ufffc]")
+
+
+def _clean(text: str) -> str:
+    """Takes out what means nothing in plain text: halves of letters, Qt's own marks for tables,
+    byte order marks, and what stands in for a picture. The core sees to line endings and
+    controls."""
+    return text if text.isascii() else _JUNK.sub("", text)
+
+
+def _plain_text(source: QMimeData) -> str:
+    if source.hasFormat("text/plain"):
+        return source.text()
+    return QTextDocumentFragment.fromHtml(source.html()).toPlainText()
