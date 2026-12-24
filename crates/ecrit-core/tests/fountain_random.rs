@@ -9,7 +9,7 @@ mod common;
 mod fountain;
 
 use common::{Random, Writer};
-use ecrit_core::fountain::{read, write};
+use ecrit_core::fountain::{Written, read, write};
 use ecrit_core::{Command, ParaId, Paragraph, Session};
 use fountain::*;
 
@@ -172,6 +172,46 @@ fn change(writer: &mut Writer, random: &mut Random) {
     let _ = writer.runs(vec![command], after);
 }
 
+/// The file that was written last counts, whether or not it was ever opened.
+fn assert_one_more_letter_changes_one_paragraph(
+    session: &Session,
+    before: &Written,
+    random: &mut Random,
+) {
+    let mut paras: Vec<Paragraph> = common::plain(session.document().paragraphs());
+    let row = random.below(paras.len());
+    let has_marks = |text: &str| text.contains(['[', ']', '/', '*', '\n']);
+    if paras[row].text.trim().is_empty() || has_marks(&paras[row].text) {
+        return;
+    }
+    let file = std::str::from_utf8(&before.file).unwrap();
+    let title_page = read(&before.file).unwrap().title_page.text;
+    let mut end = file.find(&title_page).unwrap() + title_page.len();
+    for para in &paras[..=row] {
+        let written = before.source.written(para.id).unwrap();
+        end += file[end..].find(written).unwrap() + written.len();
+    }
+    let start = end - before.source.written(paras[row].id).unwrap().len();
+    paras[row].text.push('e');
+    let changed = paras[row].clone();
+    let after = write(&Session::new(paras).snapshot(), &before.source);
+    // Among very few words, control characters are left out of the file, and come back with more words.
+    let odd = |file: &[u8]| {
+        String::from_utf8_lossy(file)
+            .chars()
+            .filter(|c| c.is_control())
+            .count()
+    };
+    if !after.stored_differently.is_empty() || odd(&after.file) != odd(&before.file) {
+        return;
+    }
+    let is_same_around = after.file.starts_with(&before.file[..start])
+        && after.file.ends_with(&before.file[end..])
+        && after.file.len() >= start + before.file.len() - end;
+    let after = String::from_utf8(after.file);
+    assert!(is_same_around, "{changed:?} in\n{file:?}\n{after:?}");
+}
+
 /// Edits a script, saves and opens it after every edit, and undoes everything in the end.
 fn edit_at_random(file: &str, random: &mut Random, edits: usize) {
     if std::env::var("ECRIT_ONLY").is_ok() {
@@ -191,8 +231,11 @@ fn edit_at_random(file: &str, random: &mut Random, edits: usize) {
             );
         }
         let written = assert_written(&writer.session.snapshot(), &source);
+        if random.one_in(3) && written.stored_differently.is_empty() {
+            assert_one_more_letter_changes_one_paragraph(&writer.session, &written, random);
+        }
         if random.one_in(2) {
-            source = written.source;
+            source = written.source.clone();
         }
         if random.one_in(40) {
             // The writer closes the script and opens it again.
