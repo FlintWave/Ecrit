@@ -21,9 +21,9 @@ and another one attacks them.
 ## 3. The binding and the start command
 
 - [x] 3.1 `read_fountain(data)`, `write_fountain(session, source)` and their types in `_core.pyi`. Refusals in plain words. Python's lock is released while they work.
-- [ ] 3.2 `python -m ecrit --check-script FILE...`: one line per file, "comes back unchanged" or what differs and where. It exits with 1 if any differs and never writes to a file.
-- [ ] 3.3 `python -m ecrit --typing-test FILE` opens a script of one's own in the test window. Nothing is saved, and the window says so.
-- [ ] 3.4 Pasting text with the shape of a script (D12), in the core and on the page, in one undo step.
+- [x] 3.2 `python -m ecrit --check-script FILE...`: one line per file, "comes back unchanged" or what differs and where. It exits with 1 if any differs and never writes to a file.
+- [x] 3.3 `python -m ecrit --typing-test FILE` opens a script of one's own in the test window. Nothing is saved, and the window says so.
+- [x] 3.4 Pasting text with the shape of a script (D12), in the core and on the page, in one undo step.
 
 ## 4. Proof
 

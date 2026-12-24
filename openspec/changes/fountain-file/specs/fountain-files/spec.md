@@ -61,3 +61,7 @@ Pasted text with the shape of a script SHALL arrive as headings, action, names a
 #### Scenario: A few words
 - **WHEN** the writer pastes words without a line break into a speech
 - **THEN** they join the speech as words
+
+#### Scenario: Lines that only look like a script
+- **WHEN** the writer pastes a list in capitals, lines of a poem or a mail with quoted lines
+- **THEN** they go in as words and lines, and no character is taken for a mark

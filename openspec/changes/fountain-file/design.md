@@ -97,6 +97,12 @@ If pasted plain text has several lines and reading it finds a blank line between
 speech, or a transition, its paragraphs go in as they were read, in one step. Otherwise the rules of `typing-core` hold: a
 word stays a word, and lines take the kind that follows. A title page in pasted text is put in as Action, so no word is lost.
 
+Lists, letters and notes can look like Fountain, so each sign is narrower than the reader is, and when in doubt the text goes
+in as before. The whole rule is at the top of `crates/ecrit-core/src/fountain/paste.rs`. In short: a heading that starts with
+`INT`, `EXT`, `EST` or `I/E` in capitals; a name of at most 40 letters that does not end like a sentence or a label (`: ! ? , ;`),
+with a speech that is not all capitals; a transition ending in `TO:` with a word before it. A blank line alone counts only
+where Action would follow anyway, when every paragraph is Action and no character was taken for a mark.
+
 ### D13. Hidden blocks of other programs stay where they are
 Beat keeps its settings in cut text at the end of the file (`BEAT:` to `END_BEAT`). Such a block belongs to the end of the file:
 it is kept, it is not shown, and paragraphs added at the end of the script go in front of it. Other cut text at the end is
