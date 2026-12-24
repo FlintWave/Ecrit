@@ -7,6 +7,7 @@ import random
 import sys
 from collections.abc import Callable, Iterator
 from itertools import cycle, islice
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import (
@@ -27,11 +28,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ecrit._core import Session
+from ecrit._core import CoreRefusal, Session, read_fountain
+from ecrit.check_script import read_file
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.page.look import KINDS, name_of
 
 SAVED_NOWHERE = "Test window. Nothing you type is saved."
+FILE_UNTOUCHED = "Test window. Nothing you type is saved, and the file is not changed."
 WAY_OUT = (
     "Press Escape to leave the page, and Escape again to come back. "
     "Tab does nothing on the page yet."
@@ -55,9 +58,10 @@ class Box(QComboBox):
 
 
 class TypingTest(QWidget):
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, file_name: str | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("Écrit typing test")
+        title = "Écrit typing test"
+        self.setWindowTitle(f"{title}: {file_name}" if file_name else title)
         self._slowest = 0.0
 
         self.page = ScriptPage()
@@ -89,7 +93,8 @@ class TypingTest(QWidget):
         steps.addStretch()
         steps.addWidget(self._label_for("Text si&ze", self.sizes))
         steps.addWidget(self.sizes)
-        saved, way_out = QLabel(SAVED_NOWHERE), QLabel(WAY_OUT)
+        saved = QLabel(FILE_UNTOUCHED if file_name else SAVED_NOWHERE)
+        way_out = QLabel(WAY_OUT)
         for label in (saved, way_out, self.times):
             label.setWordWrap(True)
 
@@ -213,11 +218,24 @@ class TypingTest(QWidget):
         self.page.copy()
 
 
-def run(pages: int) -> int:
-    """Opens the window and waits until it is closed."""
+def run(script: int | Path) -> int:
+    """Opens the window on so many pages of the sample, or on a file, and waits until it is closed.
+    The file is read once, and nothing is ever written to it."""
+    if isinstance(script, Path):
+        try:
+            paras = read_fountain(read_file(script)).paragraphs
+        except OSError as error:
+            print(f"{script} cannot be opened: {error.strerror}.", file=sys.stderr)
+            return 1
+        except CoreRefusal as refusal:
+            print(f"{script} cannot be opened. {refusal}", file=sys.stderr)
+            return 1
+        name = script.name
+    else:
+        paras, name = sample_script(script), None
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationDisplayName("Écrit")
-    window = TypingTest(Session(sample_script(pages)))
+    window = TypingTest(Session(paras), name)
     window.resize(1000, 900)
     window.show()
     window.page.setFocus()
