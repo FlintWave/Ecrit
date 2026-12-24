@@ -139,12 +139,64 @@ def test_pasting_paragraphs_over_a_selection_is_one_step(script) -> None:
     assert script.selection == (0, 0, 2, 0)
 
 
-def test_pasting_a_scene_over_itself_changes_nothing(script) -> None:
+def undo_once(writer) -> str | None:
+    """Takes back one step, gives its name, and makes sure that it was the only one."""
+    name = writer.session.labels()[0]
+    writer.standard(Standard.Undo)
+    writer.check_look()
+    assert writer.session.labels()[0] is None
+    return name
+
+
+def test_pasting_a_scene_over_itself_keeps_it_the_same_scene(script) -> None:
     before = script.session.paragraphs()
     copy(script, 0, 0, 2, 0)
     paste(script, 0, 0, 2, 0)
 
     assert script.session.paragraphs() == before
+    assert undo_once(script) == "Paste"
+    assert script.session.paragraphs() == before
+
+
+def test_pasting_the_whole_script_over_itself(script) -> None:
+    before = script.session.paragraphs()
+    script.select_all()
+    script.standard(Standard.Copy)
+    script.standard(Standard.Paste)
+    script.check_look()
+
+    # The empty last line is only touched by the selection, so it is not copied.
+    assert script.session.paragraphs() == before[:5]
+    assert undo_once(script) == "Paste"
+    assert script.session.paragraphs() == before
+
+
+def test_pasting_other_paragraphs_over_the_whole_script(script, open_page) -> None:
+    before = script.session.paragraphs()
+    other = open_page(("character", "Tomás"), ("dialogue", "Yes."), "end")
+    copy(other, 0, 0, 2, 0)
+    script.select_all()
+    script.standard(Standard.Paste)
+    script.check_look()
+
+    assert script.session.paragraphs() == other.session.paragraphs()[:2]
+    assert script.selection == (1, 4, 1, 4)
+    assert undo_once(script) == "Paste"
+    assert script.session.paragraphs() == before
+
+
+def test_pasting_paragraphs_into_an_empty_script(script, open_page) -> None:
+    copy(script, 2, 0, 4, 0)
+    empty = open_page()
+    first = empty.session.paragraphs()
+    paste(empty, 0, 0)
+
+    assert empty.session.paragraphs() == script.session.paragraphs()[2:4]
+    assert undo_once(empty) == "Paste"
+    assert empty.session.paragraphs() == first
+    empty.standard(Standard.Redo)
+    empty.check_look()
+    assert empty.ids == script.ids[2:4]
 
 
 def test_the_words_of_one_paragraph_can_be_pasted_among_words(script) -> None:
