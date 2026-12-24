@@ -189,18 +189,21 @@ impl Session {
         )
     }
 
-    /// Puts whole paragraphs in at a place, as pasting a scene does. See [`edit::insert_paras`].
+    /// Replaces everything between two places with whole paragraphs, as pasting a scene does. See
+    /// [`edit::insert_paras`].
     pub fn insert_paras(
         &mut self,
         before: Selection,
-        at: Place,
+        start: Place,
+        end: Place,
         paras: Vec<Paragraph>,
         origin: Origin,
         now_ms: u64,
     ) -> Result<Outcome, Refusal> {
         let draft = self.draft();
         let new_ids = &mut ParaId::random;
-        let (commands, cursor) = edit::insert_paras(&self.document, draft, at, paras, new_ids)?;
+        let (commands, cursor) =
+            edit::insert_paras(&self.document, draft, start, end, paras, new_ids)?;
         self.run(commands, origin, now_ms, before, Selection::cursor(cursor))
     }
 

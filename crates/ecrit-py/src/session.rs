@@ -17,8 +17,9 @@ use crate::convert::{
 
 type Core = ecrit_core::Session;
 
-/// An edit with up to this many bytes of text and this many paragraphs takes less than a millisecond in
-/// a script of 21,000 paragraphs. Both count: 64 KB of nothing but line breaks is 65,536 paragraphs.
+/// An edit with up to this many bytes of text and this many paragraphs takes less than half a
+/// millisecond in a script of 4,200 paragraphs, and about one in a script of 21,000. Both count: 64 KB
+/// of nothing but line breaks is 65,536 paragraphs.
 const SMALL: usize = 64 * 1024;
 const FEW: usize = 200;
 
@@ -262,12 +263,13 @@ impl Session {
     fn insert_paras(
         &self,
         py: Python<'_>,
-        place: WidePlace,
+        start: WidePlace,
+        end: WidePlace,
         paras: Vec<GivenPara<'_>>,
+        origin: Source,
         now_ms: u64,
         anchor: WidePlace,
         cursor: WidePlace,
-        origin: Source,
     ) -> PyResult<Outcome> {
         let paras = paras_in(&paras)?;
         self.edit(
@@ -275,8 +277,8 @@ impl Session {
             |_| false,
             |core| {
                 let before = selection(core, anchor, cursor)?;
-                let at = place.find(core.document())?;
-                Ok(core.insert_paras(before, at, paras, origin.0, now_ms)?)
+                let (start, end) = (start.find(core.document())?, end.find(core.document())?);
+                Ok(core.insert_paras(before, start, end, paras, origin.0, now_ms)?)
             },
         )
     }

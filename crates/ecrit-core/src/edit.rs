@@ -78,33 +78,25 @@ pub fn split(
     plan.finish(cursor)
 }
 
-/// Puts whole paragraphs in at a place. They part the words there, or take the place of an empty
-/// paragraph. An ID that is already in the script is replaced by a new one.
+/// Replaces everything between two places, which may come in either order, with whole paragraphs. Words
+/// left at either end of the range stay what they are, and are parted when both ends are in one
+/// paragraph. A paragraph that nothing is left of is gone, also when it was empty before.
+///
+/// An ID that is in the script is replaced by a new one, unless only a paragraph that goes has it.
 pub fn insert_paras(
     document: &Document,
     draft: DraftId,
-    at: Place,
+    start: Place,
+    end: Place,
     paras: Vec<Paragraph>,
     new_ids: &mut dyn FnMut() -> ParaId,
 ) -> Result<(Vec<Command>, Place), Refusal> {
     let mut plan = Plan::new(document, draft, new_ids)?;
-    let row = document.check(at)?;
-    let taken = document.paragraphs().iter().map(|para| para.id).collect();
-    let paras = admit(paras, taken, plan.new_ids);
-    let cursor = end_of(paras.last().ok_or(Refusal::Nothing)?);
-    let length = plan.length(row);
-    if 0 < at.at && at.at < length {
-        plan.split(at, plan.paras[row].kind);
+    let span = Span::new(document, start, end)?;
+    if paras.is_empty() {
+        return Err(Refusal::Nothing);
     }
-    let after = if at.at == 0 {
-        plan.above(row)
-    } else {
-        Some(at.para)
-    };
-    plan.insert_paras(after, paras);
-    if length == 0 {
-        plan.delete_paras(row..row + 1);
-    }
+    let cursor = plan.replace_with_paras(span, paras);
     plan.finish(cursor)
 }
 
@@ -113,8 +105,9 @@ pub fn insert_paras(
 /// is not selected whole join the words they are dropped at. So do all the words of one paragraph when
 /// they are selected without a line break and dropped among other words.
 ///
-/// Dropping a selection into itself or right beside itself, with only a paragraph break between, is
-/// refused with [`Refusal::Nothing`].
+/// Dropping a selection into itself is refused with [`Refusal::Nothing`]. So is dropping whole
+/// paragraphs, or a range over several, right beside where they stand, with only a paragraph break
+/// between.
 pub fn move_range(
     document: &Document,
     draft: DraftId,
@@ -132,9 +125,12 @@ pub fn move_range(
     let among_words = 0 < to.at && to.at < plan.length(row);
     let as_words = span.first == span.last && among_words;
     let span = plan.without_edge_breaks(span);
-    let is_right_below = span.end == plan.length(span.last) && (row, to.at) == (span.last + 1, 0);
-    let is_right_above = span.start == 0 && row + 1 == span.first && to.at == plan.length(row);
-    if is_right_below || is_right_above {
+    let starts_para = span.start == 0;
+    let ends_para = span.end == plan.length(span.last);
+    let is_part_of_one = span.first == span.last && !(starts_para && ends_para);
+    let is_right_below = ends_para && (row, to.at) == (span.last + 1, 0);
+    let is_right_above = starts_para && row + 1 == span.first && to.at == plan.length(row);
+    if !is_part_of_one && (is_right_below || is_right_above) {
         return Err(Refusal::Nothing);
     }
     let cursor = plan.move_span(span, row, to.at, as_words);
@@ -203,7 +199,8 @@ impl<'a> Plan<'a> {
 
     /// A range inside one paragraph. The first of several lines goes where the range began and the
     /// last in front of the words that followed it. When no words are left before the range, the ones
-    /// after it are the paragraph, and the other lines go above.
+    /// after it are the paragraph, and the other lines go above. Those are Action when the paragraph is
+    /// of a kind that does not repeat, so that nothing pasted in front of a heading is a new scene.
     fn replace_inside(&mut self, span: Span, mut lines: Vec<String>) -> Place {
         let row = span.first;
         let kind = self.paras[row].kind;
@@ -216,7 +213,8 @@ impl<'a> Plan<'a> {
             return self.insert_text(at, last_line);
         }
         if span.start == 0 && words_follow {
-            let new = self.new_paras(kind, next, lines);
+            let above = if next == kind { kind } else { ParaKind::Action };
+            let new = self.new_paras(above, above, lines);
             self.insert_paras(self.above(row), new);
             return self.insert_text(at, last_line);
         }
@@ -248,8 +246,7 @@ impl<'a> Plan<'a> {
         let last_line = lines.pop().unwrap_or_default();
 
         let words_follow = 0 < span.end && span.end < self.length(last);
-        let is_everything = first == 0 && last + 1 == self.paras.len();
-        let is_untouched = span.end == 0 && !(is_everything && self.length(last) == 0);
+        let is_untouched = span.end == 0 && !self.is_everything(span);
         let last_is_left = words_follow || is_untouched;
 
         // The last line goes in front of the words that are left. If the paragraph after the range was
@@ -300,6 +297,63 @@ impl<'a> Plan<'a> {
         new.push(below);
         self.insert_paras(Some(at.para), new);
         cursor
+    }
+
+    /// Whether a range covers the whole script.
+    fn is_everything(&self, span: Span) -> bool {
+        (span.first, span.start) == (0, 0)
+            && span.last + 1 == self.paras.len()
+            && span.end == self.length(span.last)
+    }
+
+    /// A range that whole paragraphs take the place of.
+    fn replace_with_paras(&mut self, span: Span, paras: Vec<Paragraph>) -> Place {
+        let Span { first, last, .. } = span;
+        // Words before the range stay in the first paragraph, words after it in the last. If the range
+        // ends where a paragraph starts, that one is after the range, even if it is empty.
+        let stays_above = span.start > 0;
+        let is_untouched = first < last && span.end == 0 && !self.is_everything(span);
+        let stays_below = span.end < self.length(last) || is_untouched;
+        let gone = first + usize::from(stays_above)..last + usize::from(!stays_below);
+
+        let rows = self.paras.iter().enumerate();
+        let kept = rows.filter(|(row, _)| !gone.contains(row));
+        let taken = kept.map(|(_, para)| para.id).collect();
+        let paras = admit(paras, taken, self.new_ids);
+        let cursor = paras.last().map(end_of);
+
+        if first < last {
+            if stays_above {
+                self.delete_text(first, span.start..self.length(first));
+            }
+            if stays_below {
+                self.delete_text(last, 0..span.end);
+            }
+        } else if stays_above || stays_below {
+            self.delete_text(first, span.start..span.end);
+            if stays_above && stays_below {
+                self.split(self.place(first, span.start), self.paras[first].kind);
+            }
+        }
+        // The old ones go first, because the new ones may have their IDs. A script is never without a
+        // paragraph, so when all of it goes, an empty one holds the place meanwhile.
+        let holder = (gone.len() == self.paras.len())
+            .then(|| self.new_para(ParaKind::Action, String::new()));
+        self.insert_paras(None, holder.iter().cloned().collect());
+        self.delete_paras(gone);
+        let after = if stays_above {
+            Some(self.paras[first].id)
+        } else {
+            self.above(first)
+        };
+        self.insert_paras(after, paras);
+        if let Some(holder) = holder {
+            self.commands.push(Command::DeleteParas {
+                draft: self.draft,
+                ids: vec![holder.id],
+            });
+        }
+        cursor.unwrap_or(self.place(first, span.start))
     }
 
     /// The range without a paragraph break at either edge of it. People select those by accident, and

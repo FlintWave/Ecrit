@@ -632,6 +632,45 @@ fn one_paragraphs_words_dropped_among_words_are_words() {
 }
 
 #[test]
+fn a_heading_whose_words_are_dragged_away_stays_empty() {
+    let (paras, cursor, _) = drag(place(4, 0), place(4, 10), place(2, 2)).unwrap();
+    let mut expected = five();
+    expected[1].text = "MAEXT. FIELDRA".to_owned();
+    expected[3].text = String::new();
+    assert_eq!((paras, cursor), (expected, place(2, 12)));
+}
+
+#[test]
+fn part_of_a_paragraph_can_be_dropped_at_the_edge_of_the_next() {
+    let moved = |script: &[Paragraph], start, end, to| {
+        let mut document = Document::new(DRAFT, script.to_vec());
+        let new_ids = &mut ParaId::random;
+        let (commands, cursor) = move_range(&document, DRAFT, start, end, to, new_ids).unwrap();
+        document.apply_all(&commands).unwrap();
+        (plain(document.paragraphs()), cursor)
+    };
+    // The end of a paragraph to the start of the next, and the start of one to the end of the last.
+    let (paras, cursor) = moved(&five(), place(1, 5), place(1, 9), place(2, 0));
+    let mut expected = five();
+    expected[0].text = "INT. ".to_owned();
+    expected[1].text = "BARNMARA".to_owned();
+    assert_eq!((paras, cursor), (expected, place(2, 4)));
+    let (paras, cursor) = moved(&five(), place(5, 0), place(5, 6), place(4, 10));
+    let mut expected = five();
+    expected[3].text = "EXT. FIELDWind. ".to_owned();
+    expected[4].text = "😀 Rain.".to_owned();
+    assert_eq!((paras, cursor), (expected, place(4, 16)));
+
+    // Into an empty paragraph right below, which stays what it is.
+    let mut script = five();
+    script[1].text.clear();
+    let (paras, cursor) = moved(&script, place(1, 5), place(1, 9), place(2, 0));
+    script[0].text = "INT. ".to_owned();
+    script[1].text = "BARN".to_owned();
+    assert_eq!((paras, cursor), (script, place(2, 4)));
+}
+
+#[test]
 fn an_empty_paragraph_at_the_start_of_a_longer_drag_goes_along() {
     let mut script = five();
     script[1].text.clear();
@@ -716,7 +755,10 @@ fn dropping_a_selection_into_itself_or_where_it_stands_is_nothing() {
         (place(2, 0), place(4, 0), place(4, 0)),
         (place(2, 0), place(3, 12), place(1, 9)),
         (place(2, 0), place(3, 12), place(4, 0)),
-        // Right beside where it stands, with only a paragraph break between.
+        // Right beside where it stands, with only a paragraph break between: whole paragraphs, or a
+        // range over several.
+        (place(3, 0), place(3, 12), place(2, 4)),
+        (place(3, 0), place(3, 12), place(4, 0)),
         (place(1, 5), place(2, 4), place(3, 0)),
         (place(2, 0), place(3, 6), place(1, 9)),
         (place(1, 5), place(3, 0), place(3, 0)),
@@ -730,6 +772,17 @@ fn dropping_a_selection_into_itself_or_where_it_stands_is_nothing() {
             Err(Refusal::Nothing),
             "{start:?} {end:?} {to:?}"
         );
+    }
+}
+
+#[test]
+fn a_whole_paragraph_dropped_on_the_empty_one_beside_it_stays_where_it_is() {
+    let script = vec![para(1, Note, ""), para(2, Action, "a"), para(3, Note, "")];
+    let document = Document::new(DRAFT, script);
+    for to in [place(1, 0), place(3, 0)] {
+        let new_ids = &mut ParaId::random;
+        let plan = move_range(&document, DRAFT, place(2, 0), place(2, 1), to, new_ids);
+        assert_eq!(plan, Err(Refusal::Nothing));
     }
 }
 
@@ -796,7 +849,8 @@ fn random_drags_keep_every_letter_and_every_whole_paragraph() {
                 // a break away from it, or the range holds no words and no paragraph.
                 let spot = |place: Place| offset(place) + document.check(place).unwrap();
                 let (low, high) = (spot(start).min(spot(end)), spot(start).max(spot(end)));
-                let near = (low..=high).contains(&spot(to))
+                let inside = (low..=high).contains(&spot(to));
+                let near = inside
                     || spot(to) == high + 1 && to.at == 0
                     || spot(to) + 1 == low && start.at.min(end.at) == 0;
                 let whole = |row: usize| {
@@ -816,6 +870,16 @@ fn random_drags_keep_every_letter_and_every_whole_paragraph() {
                     start == end || near || beside || only_a_break,
                     "{start:?} {end:?} {to:?} {before:?}"
                 );
+                // Part of one paragraph can go anywhere outside itself.
+                let mut upper = rows.0.min(rows.1)..rows.0.max(rows.1);
+                let is_part = from < until
+                    && !upper.any(whole)
+                    && (0..before.len()).any(|row| {
+                        let above = letters(&before[..row]).len();
+                        let below = above + before[row].text.chars().count();
+                        above <= from && until <= below && (above, below) != (from, until)
+                    });
+                assert!(inside || !is_part, "{start:?} {end:?} {to:?} {before:?}");
                 continue;
             }
             let (commands, cursor) = plan.unwrap();
@@ -919,7 +983,7 @@ fn pasted_lines_take_the_kind_that_follows() {
         (Centered, Centered),
         (Note, Note),
         (CutText, CutText),
-        (PageBreak, PageBreak),
+        (PageBreak, Action),
     ];
     for (kind, following) in next {
         let script = || vec![para(1, kind, "one"), para(2, Note, "end")];
@@ -942,12 +1006,15 @@ fn pasted_lines_take_the_kind_that_follows() {
             kinds(place(1, 0), place(2, 3), "x\ny\nz"),
             [kind, following, following]
         );
-        // In front of words, which stay what they are.
+        // In front of words, which stay what they are. No line above them starts a new scene.
+        let above = if following == kind { kind } else { Action };
         let start = place(1, 0);
-        assert_eq!(
-            kinds(start, start, "x\ny\nz"),
-            [kind, following, kind, Note]
-        );
+        assert_eq!(kinds(start, start, "x\ny\nz"), [above, above, kind, Note]);
+        assert_eq!(kinds(start, start, "x\n"), [above, kind, Note]);
+        assert_eq!(kinds(start, place(1, 2), "x\ny"), [above, kind, Note]);
+        assert_eq!(kinds(start, start, "\n"), [kind, kind, Note]);
+        // Over all of it the first line is what it was.
+        assert_eq!(kinds(start, end, "x\ny"), [kind, following, Note]);
         assert_eq!(kinds(place(1, 1), place(1, 1), "x\n"), [kind, kind, Note]);
         // Enter alone pastes no lines.
         assert_eq!(kinds(end, end, "\n"), [kind, kind, Note]);
@@ -963,16 +1030,28 @@ fn put_paras(
     at: Place,
     paras: Vec<Paragraph>,
 ) -> Result<(Vec<Paragraph>, Place), Refusal> {
+    put_paras_over(script, at, at, paras)
+}
+
+fn put_paras_over(
+    script: Vec<Paragraph>,
+    start: Place,
+    end: Place,
+    paras: Vec<Paragraph>,
+) -> Result<(Vec<Paragraph>, Place), Refusal> {
     let mut document = Document::new(DRAFT, script.clone());
     let mut next = 99;
     let mut new_ids = || {
         next += 1;
         id(next)
     };
-    let (commands, cursor) = insert_paras(&document, DRAFT, at, paras, &mut new_ids)?;
-    let (_, reverse) = document.apply_all(&commands).unwrap();
+    let (commands, cursor) = insert_paras(&document, DRAFT, start, end, paras, &mut new_ids)?;
+    let (notices, reverse) = document.apply_all(&commands).unwrap();
     document.check(cursor).unwrap();
     let after = plain(document.paragraphs());
+    let mut mirror = Mirror(script.clone());
+    mirror.follow(&notices);
+    assert_eq!(mirror.0, after);
     document.apply_all(&reverse).unwrap();
     assert_eq!(plain(document.paragraphs()), script);
     Ok((after, cursor))
@@ -1038,14 +1117,163 @@ fn a_pasted_id_that_is_taken_is_replaced() {
         ]
     );
     assert_eq!((&paras[..5], cursor), (&five()[..], place(102, 4)));
-    // The empty one that makes room still counts, because undo brings it back.
-    let (paras, _) = put_paras(
-        vec![para(1, Note, "")],
-        place(1, 0),
-        vec![para(1, Lyric, "x")],
-    )
-    .unwrap();
-    assert_eq!(paras, [para(100, Lyric, "x")]);
+}
+
+/// Pastes the scene over a range chosen in either direction.
+fn scene_over(start: Place, end: Place) -> Vec<Paragraph> {
+    let (paras, cursor) = put_paras_over(five(), start, end, scene()).unwrap();
+    assert_eq!(cursor, place(9, 4));
+    let backwards = put_paras_over(five(), end, start, scene()).unwrap();
+    assert_eq!(backwards, (paras.clone(), cursor));
+    paras
+}
+
+/// The script of five with the scene in place of some rows.
+fn five_with_scene_at(rows: std::ops::Range<usize>) -> Vec<Paragraph> {
+    let mut expected = five();
+    expected.splice(rows, scene());
+    expected
+}
+
+#[test]
+fn paragraphs_pasted_over_words_of_one_paragraph() {
+    // Words on both sides: those before are the paragraph, those after a new one of its kind.
+    let mut expected = five_with_scene_at(3..3);
+    expected[2].text = "Who’s".to_owned();
+    expected.insert(5, para(100, Dialogue, "re?"));
+    assert_eq!(scene_over(place(3, 5), place(3, 9)), expected);
+
+    // Words on one side only are still the same paragraph.
+    let mut expected = five_with_scene_at(3..3);
+    expected[2].text = "Who’s".to_owned();
+    assert_eq!(scene_over(place(3, 5), place(3, 12)), expected);
+    let mut expected = five_with_scene_at(2..2);
+    expected[4].text = "there?".to_owned();
+    assert_eq!(scene_over(place(3, 0), place(3, 6)), expected);
+}
+
+#[test]
+fn paragraphs_pasted_over_several_leave_the_words_at_both_ends_alone() {
+    let mut expected = five_with_scene_at(1..3);
+    expected[0].text = "INT.".to_owned();
+    expected[3].text = "FIELD".to_owned();
+    assert_eq!(scene_over(place(1, 4), place(4, 5)), expected);
+
+    // The same with neighbors, and with nothing selected but the break between them.
+    let mut expected = five_with_scene_at(1..1);
+    expected[0].text = "INT.".to_owned();
+    expected[3].text = "RA".to_owned();
+    assert_eq!(scene_over(place(1, 4), place(2, 2)), expected);
+    assert_eq!(
+        scene_over(place(1, 9), place(2, 0)),
+        five_with_scene_at(1..1)
+    );
+
+    // Words left at one end only.
+    let mut expected = five_with_scene_at(1..3);
+    expected[0].text = "INT.".to_owned();
+    assert_eq!(scene_over(place(1, 4), place(3, 12)), expected);
+    let mut expected = five_with_scene_at(0..2);
+    expected[2].text = "there?".to_owned();
+    assert_eq!(scene_over(place(1, 0), place(3, 6)), expected);
+}
+
+#[test]
+fn paragraphs_pasted_over_whole_ones_take_their_place() {
+    // One, with and without its line break, and several.
+    assert_eq!(
+        scene_over(place(2, 0), place(2, 4)),
+        five_with_scene_at(1..2)
+    );
+    assert_eq!(
+        scene_over(place(2, 0), place(3, 0)),
+        five_with_scene_at(1..2)
+    );
+    assert_eq!(
+        scene_over(place(2, 0), place(4, 0)),
+        five_with_scene_at(1..3)
+    );
+    assert_eq!(
+        scene_over(place(2, 0), place(3, 12)),
+        five_with_scene_at(1..3)
+    );
+    assert_eq!(
+        scene_over(place(4, 0), place(5, 13)),
+        five_with_scene_at(3..5)
+    );
+
+    // The record says just that: out with the old ones, in with the new.
+    let document = Document::new(DRAFT, five());
+    let (start, end) = (place(2, 0), place(2, 4));
+    let new_ids = &mut ParaId::random;
+    let (commands, _) = insert_paras(&document, DRAFT, start, end, scene(), new_ids).unwrap();
+    assert!(matches!(
+        &commands[..],
+        [Command::DeleteParas { .. }, Command::InsertParas { .. }]
+    ));
+
+    // An empty paragraph right after the range is left alone, like any other.
+    let mut script = five();
+    script[3].text.clear();
+    let (paras, _) = put_paras_over(script.clone(), place(2, 0), place(4, 0), scene()).unwrap();
+    script.splice(1..3, scene());
+    assert_eq!(paras, script);
+}
+
+#[test]
+fn paragraphs_pasted_over_everything_are_all_that_is_left() {
+    assert_eq!(scene_over(place(1, 0), place(5, 13)), scene());
+    // Also when the script ends in an empty paragraph, or is only one.
+    let mut script = five();
+    script.push(para(6, Lyric, ""));
+    let (paras, _) = put_paras_over(script, place(1, 0), place(6, 0), scene()).unwrap();
+    assert_eq!(paras, scene());
+    let one = vec![para(1, Action, "one")];
+    let (paras, _) = put_paras_over(one, place(1, 0), place(1, 3), scene()).unwrap();
+    assert_eq!(paras, scene());
+}
+
+#[test]
+fn a_scene_pasted_over_itself_is_the_same_scene() {
+    for (rows, start, end) in [
+        (0..3, place(1, 0), place(4, 0)),
+        (0..3, place(1, 0), place(3, 12)),
+        (1..2, place(2, 0), place(2, 4)),
+        (0..5, place(1, 0), place(5, 13)),
+    ] {
+        let copy = five()[rows].to_vec();
+        let (paras, _) = put_paras_over(five(), start, end, copy).unwrap();
+        assert_eq!(paras, five());
+    }
+    let empty = vec![para(1, Note, "")];
+    let (paras, _) = put_paras(empty, place(1, 0), vec![para(1, Lyric, "x")]).unwrap();
+    assert_eq!(paras, [para(1, Lyric, "x")]);
+}
+
+#[test]
+fn an_id_is_free_only_if_its_paragraph_is_gone_and_only_once() {
+    // The range leaves words in the first and the fourth, so only the two between them are gone.
+    let copy = vec![
+        five()[0].clone(),
+        five()[1].clone(),
+        five()[1].clone(),
+        five()[3].clone(),
+    ];
+    let (paras, _) = put_paras_over(five(), place(1, 4), place(4, 5), copy).unwrap();
+    assert_eq!(
+        paras[1..5],
+        [
+            para(100, SceneHeading, "INT. BARN"),
+            para(2, Character, "MARA"),
+            para(101, Character, "MARA"),
+            para(102, SceneHeading, "EXT. FIELD"),
+        ]
+    );
+    // The one after whole lines is not touched, so its ID is taken.
+    let copy = vec![five()[2].clone()];
+    let (paras, _) = put_paras_over(five(), place(2, 0), place(3, 0), copy).unwrap();
+    assert_eq!(paras[1], para(100, Dialogue, "Who’s there?"));
+    assert_eq!(paras[2..], five()[2..]);
 }
 
 #[test]
@@ -1059,6 +1287,14 @@ fn pasted_paragraphs_are_cleaned() {
 
 #[test]
 fn pasting_no_paragraphs_or_at_no_place_is_refused() {
+    assert_eq!(
+        put_paras_over(five(), place(1, 0), place(3, 2), vec![]),
+        Err(Refusal::Nothing)
+    );
+    assert_eq!(
+        put_paras_over(five(), place(1, 0), place(3, 13), scene()),
+        Err(Refusal::OutOfRange)
+    );
     assert_eq!(
         put_paras(five(), place(1, 0), vec![]),
         Err(Refusal::Nothing)

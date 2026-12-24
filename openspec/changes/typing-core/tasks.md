@@ -57,7 +57,7 @@
 - [x] 3.3 A refusal raises `CoreRefusal` with plain words. A panic in Rust reaches Python as an exception and leaves the session refusing further edits with "The script core stopped".
 
 - [x] 3.4 Findings of the first adversarial review and decisions D12 to D14: records per edit, words kept after a panic halfway, drops beside the selection, honest labels, the lock rule counting line breaks, invisible characters, the listed test gaps, `insert_paras`. Each fix starts from a failing test.
-- [ ] 3.5 Decisions added to D14 on 2026-12-24: `insert_paras(start, end, paras, origin, now_ms, anchor, cursor)` replaces a range in one step, part of one paragraph can be dropped at the edge of the next, lines after a page break and lines pasted in front of a heading are Action. The time Python's lock is held at the 200 line limit is measured.
+- [x] 3.5 Decisions added to D14 on 2026-12-24: `insert_paras(start, end, paras, origin, now_ms, anchor, cursor)` replaces a range in one step, part of one paragraph can be dropped at the edge of the next, lines after a page break and lines pasted in front of a heading are Action. The time Python's lock is held at the 200 line limit is measured.
 
 ## 4. The page
 

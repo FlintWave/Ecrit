@@ -155,9 +155,11 @@ class Session:
         replaced stays.
 
         The first line takes the kind of the first paragraph in the range, and the lines after it
-        the kind that follows that one: `action` after a heading, `dialogue` after a name. A lone
-        line ending is Enter. At the spot where the edit before joined two paragraphs it gives the
-        second one back, with its ID and kind.
+        the kind that follows that one: `action` after a heading, `dialogue` after a name. Several
+        lines at the start of a paragraph with words go above it, and are `action` if it is a
+        heading, a name or anything else that does not repeat. A lone line ending is Enter. At the
+        spot where the edit before joined two paragraphs it gives the second one back, with its ID
+        and kind.
         """
 
     def move_range(
@@ -170,24 +172,34 @@ class Session:
         cursor: Place,
     ) -> Outcome:
         """Moves everything between two places to a third, as dragging does. Whole paragraphs keep
-        their IDs. Dropping a range into itself or right beside itself is refused with `nothing`.
-        A copy is a `replace` or an `insert_paras`."""
+        their IDs. Dropping a range into itself is refused with `nothing`, and so is dropping whole
+        paragraphs, or a range over several, right beside where they stand. A copy is a `replace` or
+        an `insert_paras`."""
 
     def insert_paras(
         self,
-        place: Place,
+        start: Place,
+        end: Place,
         paras: Sequence[tuple[str | None, Kind, str]],
+        origin: Origin,
         now_ms: int,
         anchor: Place,
         cursor: Place,
-        origin: Origin,
     ) -> Outcome:
-        """Puts whole paragraphs in, as pasting a scene does. Each is an ID or `None` for a new one,
-        a kind and a text, as in `Session`.
+        """Replaces everything between two places, in either order, with whole paragraphs, as
+        pasting a scene does. Each is an ID or `None` for a new one, a kind and a text, as in
+        `Session`.
 
         An ID that is already in the script is replaced by a new one, so a scene that was cut and
-        pasted is the same scene, and a copy is a new one. In the middle of a paragraph that
-        paragraph is split, and an empty paragraph at the place is replaced.
+        pasted is the same scene, and a copy is a new one. IDs of paragraphs that this edit removes
+        are free, so a scene pasted over itself stays the same scene. That is an edit like any
+        other, with a step for undo.
+
+        Words left at either end of the range stay in their own paragraph, with its ID and kind. In
+        the middle of one paragraph, the words after the range become a new one of the same kind. A
+        paragraph that nothing is left of is gone, also when it was empty before. If the range ends
+        at the start of a paragraph, that one is not touched. No paragraphs at all are refused with
+        `nothing`, and what was to be replaced stays.
         """
 
     def split(
