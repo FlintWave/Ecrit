@@ -56,6 +56,7 @@ FILES: dict[str, bytes] = {
     "utf16-little-endian": b"\xff\xfe" + UTF16.encode("utf-16-le"),
     "utf16-big-endian": b"\xfe\xff" + UTF16.encode("utf-16-be"),
     "utf16-without-byte-order-mark": UTF16.encode("utf-16-le"),
+    "utf16-without-byte-order-mark-cyrillic": "Снег идёт.\n\nМИША\nДа.\n".encode("utf-16-le"),
     # Characters that are hard to see.
     "nul": utf8("Before\x00After.", "", "NELL", "A\x00B"),
     "form-feed": utf8("One.", "\x0c", "Two.", "", "Three\x0cFour."),
@@ -136,7 +137,9 @@ FILES: dict[str, bytes] = {
         "Hi.",
     ),
     "forced-name-with-nothing-below": utf8("@nell", "", "She waits.", "", "@McCOY"),
-    "page-breaks": utf8("===", "", "A.", "", "====", "", "===", "", "Bell.", "==="),
+    "page-breaks": utf8(
+        "===", "", "A.", "", "====", "", "===", "", "Bell.", "===", "", "=== [[later]]"
+    ),
     "kinds-side-by-side": utf8(
         "# One",
         "= First.",

@@ -27,7 +27,8 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `windows-1252.fountain`: an old Windows encoding, refused
 - `utf16-little-endian.fountain`: UTF-16 with a byte order mark, refused
 - `utf16-big-endian.fountain`: the other byte order, refused
-- `utf16-without-byte-order-mark.fountain`: a NUL in every other place, refused
+- `utf16-without-byte-order-mark.fountain`: mostly control characters when read as UTF-8, refused
+- `utf16-without-byte-order-mark-cyrillic.fountain`: the same with few NUL characters
 - `nul.fountain`: NUL characters inside words
 - `form-feed.fountain`: form feeds on a line of their own and inside a line
 - `ctrl-z-at-the-end.fountain`: the end-of-file mark of DOS
@@ -48,7 +49,7 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `looks-like-something-else.fountain`: action that is nearly a heading, a transition or a name
 - `heading-directly-under-a-section.fountain`: what counts as a blank line before
 - `forced-name-with-nothing-below.fountain`: `@` makes a name even alone
-- `page-breaks.fountain`: at the start, two in a row, longer than three, and directly under text
+- `page-breaks.fountain`: at the start, two in a row, longer than three, directly under text and beside a note
 - `kinds-side-by-side.fountain`: many kinds with no more space between them than they need
 - `blank-lines-holding-spaces.fountain`: empty lines with no, one, two and three spaces (Beat 80)
 - `held-blank-line-in-a-speech.fountain`: two spaces keep a speech together (BetterFountain 168 and 237)

@@ -16,6 +16,7 @@ The steps, in order:
 """
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 LINE_BREAK = "\u2028"  # between the lines of one paragraph, as the core hands text to Python
@@ -91,18 +92,17 @@ class Paragraph:
     blank_before: int  # blank lines in the file in front of it
 
 
-def looks_like_utf16(data: bytes) -> bool:
-    """D14: UTF-16 without a byte order mark, which has a NUL in every other place."""
-    # CHOICE: more than half of those places are enough. A letter such as a curly quote has no NUL,
-    # and one of them must not let the whole file in.
-    return any(2 * side.count(0) > len(side) for side in (data[0::2], data[1::2]))
+def is_not_text(text: str) -> bool:
+    """D14: more than one character in ten is a control character, as in UTF-16 read as UTF-8."""
+    controls = sum(unicodedata.category(c) == "Cc" and c not in "\t\r\n" for c in text)
+    return 10 * controls > len(text)
 
 
 def to_lines(data: bytes) -> list[str]:
     # D10: anything but UTF-8 is refused. UnicodeDecodeError is a ValueError.
-    if looks_like_utf16(data):
-        raise ValueError("this looks like UTF-16 and not UTF-8")
     text = data.decode("utf-8").removeprefix("\ufeff")
+    if is_not_text(text):
+        raise ValueError("this is not text, perhaps it is UTF-16")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = UNSEEN.sub("", text).replace("\x0b", LINE_BREAK)
     lines = text.split("\n")
@@ -238,7 +238,7 @@ def kind_outside_speech(lines: list[Line], i: int, blank_before: bool) -> tuple[
         return "action", raw  # D14
     # D14: "===" needs a blank line before. Directly under text it is text.
     if PAGE_BREAK.fullmatch(seen):
-        # CHOICE: with a note beside it, it is text too, because a page break cannot hold the note.
+        # D14: a page break holds no words, so with a note beside it, it is action.
         if blank_before and not line.noted:
             return "page_break", ""
         if line.noted:
@@ -317,11 +317,9 @@ def paragraphs(lines: list[Line]) -> list[Paragraph]:
                 add("dialogue", body, may_join=True)
         else:
             kind, text = kind_outside_speech(lines, i, blank_before)
-            # D14: a section, synopsis, page break or heading counts as a blank line before what
-            # follows.
-            blank_before = kind in ("synopsis", "page_break", "scene_heading") or kind.startswith(
-                "section_"
-            )
+            # D14: a section, synopsis or page break counts as a blank line before what follows.
+            # A scene heading does not.
+            blank_before = kind in ("synopsis", "page_break") or kind.startswith("section_")
             # D14: lines of action, of a lyric or of centered text that follow each other are one
             # paragraph.
             add(kind, text, may_join=kind in ("action", "lyric", "centered"))
