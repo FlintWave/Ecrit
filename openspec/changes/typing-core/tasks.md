@@ -46,7 +46,7 @@
 - [x] 2.3 `Session` per the contract. Tests: every scenario in the `undo-history` spec by name; 10,000 random edits undone and redone exactly (5 seeds of 2,000).
 - [x] 2.4 Criterion-free timing test in release, printed and asserted: one typed letter in 4,200 paragraphs, median under 20 microseconds, worst under 1 ms.
 
-- [ ] 2.5 Decisions D8 to D11: whole-line erasing, Enter at the start, joining an empty paragraph, `move_range`, `BadText`, and `Record.step`. Tests name each rule, and the fuzzer's own model is updated to match before it runs again.
+- [x] 2.5 Decisions D8 to D11: whole-line erasing, Enter at the start, joining an empty paragraph, `move_range`, `BadText`, and `Record.step`. Tests name each rule, and the fuzzer's own model is updated to match before it runs again.
 
 ## 3. The binding
 

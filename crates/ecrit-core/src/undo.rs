@@ -28,6 +28,8 @@ pub struct Change {
 /// One step that was just undone or redone.
 #[derive(Clone, Debug)]
 pub struct Replay {
+    /// The number of the step.
+    pub step: u64,
     pub commands: Vec<Command>,
     pub notices: Vec<Notice>,
     pub selection: Selection,
@@ -44,8 +46,9 @@ pub struct Labels {
 /// Remembers changes and takes them back. Undo and redo apply the commands to the document
 /// themselves. If the document refuses, neither it nor the provider changes.
 pub trait UndoProvider {
-    /// Takes note of a change that was just applied.
-    fn record(&mut self, change: Change);
+    /// Takes note of a change that was just applied, and gives the number of the step it became part
+    /// of. Steps are numbered from 0 in the order they are made.
+    fn record(&mut self, change: Change) -> u64;
     /// The next change starts a new step.
     fn end_step(&mut self);
     fn undo(&mut self, document: &mut Document) -> Result<Replay, Refusal>;
@@ -130,7 +133,7 @@ impl UndoLog {
 }
 
 impl UndoProvider for UndoLog {
-    fn record(&mut self, change: Change) {
+    fn record(&mut self, change: Change) -> u64 {
         for step in self.undone.drain(..) {
             self.steps[step].set_aside = true;
         }
@@ -152,6 +155,7 @@ impl UndoProvider for UndoLog {
             }
         }
         self.open = stays_open;
+        self.steps.len() as u64 - 1
     }
 
     fn end_step(&mut self) {
@@ -167,6 +171,7 @@ impl UndoProvider for UndoLog {
         self.undone.push(number);
         self.open = false;
         Ok(Replay {
+            step: number as u64,
             commands,
             notices,
             selection: step.before,
@@ -183,6 +188,7 @@ impl UndoProvider for UndoLog {
         self.done.push(number);
         self.open = false;
         Ok(Replay {
+            step: number as u64,
             commands,
             notices,
             selection: step.after,
@@ -219,16 +225,22 @@ fn adds_paragraphs(command: &Command) -> bool {
 fn label(origin: Origin, commands: &[Command]) -> &'static str {
     let any = |test: fn(&Command) -> bool| commands.iter().any(test);
     let splits = any(|c| matches!(c, Command::Split { .. }));
-    let inserts = any(|c| matches!(c, Command::InsertText { .. } | Command::InsertParas { .. }));
+    let inserts = any(|c| matches!(c, Command::InsertParas { .. }));
+    let words = any(|c| match c {
+        Command::InsertText { .. } => true,
+        Command::InsertParas { paras, .. } => paras.iter().any(|para| !para.text.is_empty()),
+        _ => false,
+    });
     match (origin, commands) {
         (Origin::Paste, _) => "Paste",
         (Origin::Drop, _) => "Drop",
         (_, [Command::Join { .. }]) => "Join Paragraphs",
         _ if any(|c| matches!(c, Command::MoveParas { .. })) => "Move Paragraphs",
         _ if !any(|c| !matches!(c, Command::ChangeKind { .. })) => "Change Type",
-        _ if splits && !inserts => "Split Paragraph",
-        _ if inserts && is_typing(origin) => "Typing",
-        _ if inserts => "Insert",
+        // Enter at the start of a paragraph puts an empty one above it.
+        _ if !words && (splits || inserts && is_typing(origin)) => "Split Paragraph",
+        _ if words && is_typing(origin) => "Typing",
+        _ if words || inserts => "Insert",
         _ if is_typing(origin) && commands.iter().all(is_text) => "Erasing",
         _ => "Delete",
     }

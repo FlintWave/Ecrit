@@ -148,6 +148,7 @@ fn insert_text_counts_code_points() {
         vec![Notice::TextInserted {
             para: id(3),
             at: 4,
+            wide_before: 1,
             text: "ñ🎬".to_owned(),
         }],
         vec![delete_text(3, 4, 6)],
@@ -165,6 +166,7 @@ fn insert_text_at_both_ends() {
             vec![Notice::TextInserted {
                 para: id(4),
                 at,
+                wide_before: 0,
                 text: ">".to_owned(),
             }],
             vec![delete_text(4, at, at + 1)],
@@ -183,6 +185,8 @@ fn delete_text_counts_code_points() {
             para: id(3),
             start: 1,
             end: 4,
+            wide_before: 0,
+            wide_inside: 1,
         }],
         vec![insert_text(3, 1, "😀e\u{301}")],
     );
@@ -200,6 +204,7 @@ fn split_in_the_middle_and_at_both_ends() {
             vec![Notice::Split {
                 para: id(4),
                 at,
+                wide_before: 0,
                 new: para(9, Note, tail),
             }],
             vec![join(4, 9)],
@@ -218,6 +223,7 @@ fn join_keeps_the_first_id_and_kind_and_comes_back_exactly() {
         vec![Notice::Joined {
             first: id(2),
             at: 4,
+            wide_before: 0,
             second: id(3),
         }],
         vec![split(2, 4, 3, Dialogue)],
@@ -522,6 +528,83 @@ fn every_kind_of_command_is_rolled_back() {
 }
 
 #[test]
+fn letters_that_count_twice_in_utf_16_are_counted() {
+    let mut document = small();
+    let wide = |document: &mut Document, command| match &document.apply(&command).unwrap().0[0] {
+        Notice::TextInserted { wide_before, .. }
+        | Notice::Split { wide_before, .. }
+        | Notice::Joined { wide_before, .. } => (*wide_before, 0),
+        Notice::TextDeleted {
+            wide_before,
+            wide_inside,
+            ..
+        } => (*wide_before, *wide_inside),
+        other => panic!("{other:?}"),
+    };
+    // The text is a😀é🇨🇦z, where the accent is a letter of its own and the flag is two.
+    assert_eq!(wide(&mut document, insert_text(3, 7, "x")), (3, 0));
+    assert_eq!(wide(&mut document, insert_text(3, 1, "x")), (0, 0));
+    assert_eq!(wide(&mut document, delete_text(3, 3, 7)), (1, 2));
+    assert_eq!(wide(&mut document, split(3, 3, 9, Action)), (1, 0));
+    assert_eq!(wide(&mut document, join(3, 9)), (1, 0));
+}
+
+/// What the page would show as something else: the ends of paragraphs, and signs nobody can see.
+const NOT_CLEAN: [&str; 10] = [
+    "a\rb",
+    "a\r\nb",
+    "a\u{2029}b",
+    "a\u{c}b",
+    "a\u{85}b",
+    "a\u{2028}b",
+    "a\u{b}b",
+    "a\0b",
+    "a\u{fdd0}b",
+    "a\u{fdd1}b",
+];
+
+#[test]
+fn text_that_is_not_clean_is_refused() {
+    for text in NOT_CLEAN {
+        refuse(insert_text(4, 0, text), Refusal::BadText);
+        let paras = vec![para(8, Action, "fine"), para(9, Action, text)];
+        refuse(insert_paras(None, paras), Refusal::BadText);
+    }
+    for text in [
+        "a\nb", "a\tb", "e\u{301}", "\u{feff}", "\u{200d}", "\u{fdd2}",
+    ] {
+        small().apply(&insert_text(4, 0, text)).unwrap();
+    }
+}
+
+#[test]
+fn a_new_document_cleans_its_text_and_loses_no_words() {
+    for text in NOT_CLEAN {
+        let paras = vec![para(1, Lyric, text), para(2, Action, "next")];
+        let document = Document::new(DRAFT, paras);
+        let paras = plain(document.paragraphs());
+        assert_eq!((paras[0].id, paras[0].kind), (id(1), Lyric));
+        assert_eq!(paras.last(), Some(&para(2, Action, "next")));
+        match text {
+            "a\u{2028}b" | "a\u{b}b" => assert_eq!(paras[0].text, "a\nb"),
+            "a\0b" | "a\u{fdd0}b" | "a\u{fdd1}b" => assert_eq!(paras[0].text, "ab"),
+            _ => {
+                assert_eq!((paras.len(), paras[0].text.as_str()), (3, "a"), "{text:?}");
+                assert_eq!((paras[1].kind, paras[1].text.as_str()), (Lyric, "b"));
+            }
+        }
+    }
+    let soft = vec![para(1, Dialogue, "one\ntwo\tthree")];
+    let document = Document::new(DRAFT, soft.clone());
+    assert_eq!(plain(document.paragraphs()), soft);
+    // A line break inside the paragraph stays one while the rest is cleaned.
+    let document = Document::new(DRAFT, vec![para(1, Dialogue, "one\ntwo\r\nthree\0")]);
+    let paras = plain(document.paragraphs());
+    assert_eq!(paras[0], para(1, Dialogue, "one\ntwo"));
+    assert_eq!((paras.len(), paras[1].text.as_str()), (2, "three"));
+}
+
+#[test]
 fn an_empty_group_changes_nothing() {
     let mut document = small();
     assert_eq!(document.apply_all(&[]), Ok((vec![], vec![])));
@@ -586,6 +669,7 @@ fn a_refusal_explains_itself_in_plain_words() {
         Refusal::NotTogether,
         Refusal::WouldEmpty,
         Refusal::Nothing,
+        Refusal::BadText,
     ] {
         let words = refusal.to_string();
         assert!(words.ends_with('.') && words.contains(' '), "{words:?}");

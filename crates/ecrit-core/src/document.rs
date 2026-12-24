@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::command::{Command, Refusal};
 use crate::ids::{DraftId, ParaId};
 use crate::notice::Notice;
-use crate::paragraph::{ParaKind, Paragraph, Place, byte_at, length};
+use crate::paragraph::{ParaKind, Paragraph, Place};
 use crate::snapshot::Snapshot;
+use crate::text::{byte_at, clean_lines, is_clean, length, wide};
 
-/// One draft of the script. It always has at least one paragraph, and no two share an ID.
+/// One draft of the script. It always has at least one paragraph, no two share an ID, and the text
+/// holds no character that the page would show as something else.
 #[derive(Debug)]
 pub struct Document {
     draft: DraftId,
@@ -25,8 +27,10 @@ pub struct Document {
 
 impl Document {
     /// An empty list becomes one empty Action paragraph. If two paragraphs share an ID, the later one
-    /// keeps its text and gets a new ID.
-    pub fn new(draft: DraftId, mut paras: Vec<Paragraph>) -> Self {
+    /// keeps its text and gets a new ID. Text is cleaned as pasted text is, except that `\n` is a line
+    /// break inside the paragraph. A paragraph cut in two keeps its ID on the first part.
+    pub fn new(draft: DraftId, paras: Vec<Paragraph>) -> Self {
+        let mut paras: Vec<Paragraph> = paras.into_iter().flat_map(clean).collect();
         let mut seen = HashSet::new();
         for para in &mut paras {
             while !seen.insert(para.id) {
@@ -169,11 +173,17 @@ impl Document {
         if text.is_empty() {
             return Err(Refusal::Nothing);
         }
-        self.edit(row).text.insert_str(byte, text);
+        if !is_clean(text) {
+            return Err(Refusal::BadText);
+        }
+        let para = self.edit(row);
+        let wide_before = wide(&para.text[..byte]);
+        para.text.insert_str(byte, text);
         Ok((
             Notice::TextInserted {
                 para: at.para,
                 at: at.at,
+                wide_before,
                 text: text.to_owned(),
             },
             Command::DeleteText {
@@ -199,9 +209,17 @@ impl Document {
         if start == end {
             return Err(Refusal::Nothing);
         }
-        let text = self.edit(row).text.drain(bytes).collect();
+        let edited = self.edit(row);
+        let wide_before = wide(&edited.text[..bytes.start]);
+        let text: String = edited.text.drain(bytes).collect();
         Ok((
-            Notice::TextDeleted { para, start, end },
+            Notice::TextDeleted {
+                para,
+                start,
+                end,
+                wide_before,
+                wide_inside: wide(&text),
+            },
             Command::InsertText {
                 draft: self.draft,
                 at: Place { para, at: start },
@@ -231,6 +249,7 @@ impl Document {
             Notice::Split {
                 para: at.para,
                 at: at.at,
+                wide_before: wide(&self.paras[row].text),
                 new,
             },
             Command::Join {
@@ -247,10 +266,17 @@ impl Document {
             return Err(Refusal::NotNeighbors);
         }
         let gone = self.paras.remove(row + 1);
-        let at = length(&self.paras[row].text);
-        self.edit(row).text.push_str(&gone.text);
+        let kept = self.edit(row);
+        let at = length(&kept.text);
+        let wide_before = wide(&kept.text);
+        kept.text.push_str(&gone.text);
         Ok((
-            Notice::Joined { first, at, second },
+            Notice::Joined {
+                first,
+                at,
+                wide_before,
+                second,
+            },
             Command::Split {
                 draft: self.draft,
                 at: Place { para: first, at },
@@ -285,6 +311,9 @@ impl Document {
         let row = self.row_after(after)?;
         if paras.is_empty() {
             return Err(Refusal::Nothing);
+        }
+        if !paras.iter().all(|para| is_clean(&para.text)) {
+            return Err(Refusal::BadText);
         }
         let ids: Vec<ParaId> = paras.iter().map(|para| para.id).collect();
         let mut sorted = ids.clone();
@@ -377,6 +406,24 @@ impl Document {
     fn id_above(&self, row: usize) -> Option<ParaId> {
         row.checked_sub(1).map(|above| self.paras[above].id)
     }
+}
+
+/// Makes the text of a paragraph from outside fit to stand in the script. It may take several.
+fn clean(para: Paragraph) -> Vec<Paragraph> {
+    if is_clean(&para.text) {
+        return vec![para];
+    }
+    let text = para.text.replace("\r\n", "\r").replace('\n', "\u{2028}");
+    let mut paras = vec![];
+    for text in clean_lines(&text) {
+        let first = paras.is_empty();
+        paras.push(Paragraph {
+            id: if first { para.id } else { ParaId::random() },
+            kind: para.kind,
+            text,
+        });
+    }
+    paras
 }
 
 impl Clone for Document {

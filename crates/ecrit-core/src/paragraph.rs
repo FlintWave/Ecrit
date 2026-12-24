@@ -67,14 +67,3 @@ impl Selection {
         }
     }
 }
-
-/// How many code points `text` holds.
-pub(crate) fn length(text: &str) -> usize {
-    text.chars().count()
-}
-
-/// Turns a count of code points into a byte position, or `None` when the text is shorter than that.
-pub(crate) fn byte_at(text: &str, at: usize) -> Option<usize> {
-    let starts = text.char_indices().map(|(byte, _)| byte);
-    starts.chain([text.len()]).nth(at)
-}

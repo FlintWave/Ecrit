@@ -69,6 +69,13 @@ pub fn plain(paras: &[Arc<Paragraph>]) -> Vec<Paragraph> {
     paras.iter().map(|p| p.as_ref().clone()).collect()
 }
 
+fn wide(letters: &[char]) -> usize {
+    letters
+        .iter()
+        .filter(|letter| letter.len_utf16() == 2)
+        .count()
+}
+
 /// A copy of the script that learns of changes only from notices. It is written without any of the
 /// core's own code, as the page will be.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,29 +109,55 @@ impl Mirror {
 
     fn follow_one(&mut self, notice: &Notice) {
         match notice {
-            Notice::TextInserted { para, at, text } => {
+            Notice::TextInserted {
+                para,
+                at,
+                wide_before,
+                text,
+            } => {
                 let row = self.row(*para);
                 let mut letters: Vec<char> = self.0[row].text.chars().collect();
+                assert_eq!(*wide_before, wide(&letters[..*at]));
                 letters.splice(at..at, text.chars());
                 self.0[row].text = letters.into_iter().collect();
             }
-            Notice::TextDeleted { para, start, end } => {
+            Notice::TextDeleted {
+                para,
+                start,
+                end,
+                wide_before,
+                wide_inside,
+            } => {
                 let row = self.row(*para);
                 let mut letters: Vec<char> = self.0[row].text.chars().collect();
+                assert_eq!(*wide_before, wide(&letters[..*start]));
+                assert_eq!(*wide_inside, wide(&letters[*start..*end]));
                 letters.drain(start..end);
                 self.0[row].text = letters.into_iter().collect();
             }
-            Notice::Split { para, at, new } => {
+            Notice::Split {
+                para,
+                at,
+                wide_before,
+                new,
+            } => {
                 let row = self.row(*para);
                 let letters: Vec<char> = self.0[row].text.chars().collect();
+                assert_eq!(*wide_before, wide(&letters[..*at]));
                 let tail: String = letters[*at..].iter().collect();
                 assert_eq!(new.text, tail, "the notice must carry the text that moved");
                 self.0[row].text = letters[..*at].iter().collect();
                 self.0.insert(row + 1, new.clone());
             }
-            Notice::Joined { first, at, second } => {
+            Notice::Joined {
+                first,
+                at,
+                wide_before,
+                second,
+            } => {
                 let row = self.row(*first);
-                assert_eq!(self.0[row].text.chars().count(), *at);
+                let letters: Vec<char> = self.0[row].text.chars().collect();
+                assert_eq!((letters.len(), wide(&letters)), (*at, *wide_before));
                 assert_eq!(self.0[row + 1].id, *second);
                 let second = self.0.remove(row + 1);
                 self.0[row].text.push_str(&second.text);
@@ -509,11 +542,24 @@ impl Writer {
                 self.put("e", Origin::Typing)
             }
             10..=12 => self.put("", Origin::Typing),
-            13 | 14 => {
+            13 => {
                 let text = [op.text(), "\n".to_owned(), op.text()].concat();
                 self.put(&text, *random.pick(&ORIGINS))
             }
-            15 if random.one_in(10) => {
+            14 if random.one_in(2) => {
+                let to = place(self.session.document(), op.c, op.b);
+                let Selection { anchor, cursor } = self.selection;
+                let before = self.selection;
+                let result = self
+                    .session
+                    .move_range(before, anchor, cursor, to, self.now);
+                self.take(result)
+            }
+            15 if random.one_in(3) => {
+                let result = self.session.split(self.selection, end, op.kind(), self.now);
+                self.take(result)
+            }
+            15 if random.one_in(6) => {
                 let paras = self.session.document().paragraphs();
                 let (first, last) = (&paras[0], &paras[paras.len() - 1]);
                 let anchor = Place {

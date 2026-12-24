@@ -88,6 +88,8 @@ pub enum Refusal {
     WouldEmpty,
     /// There is nothing to change, undo or redo.
     Nothing,
+    /// The text holds characters that would show as something else, such as the end of a paragraph.
+    BadText,
 }
 
 impl fmt::Display for Refusal {
@@ -101,13 +103,14 @@ impl fmt::Display for Refusal {
             Self::NotTogether => "Those paragraphs are not next to each other.",
             Self::WouldEmpty => "A script must keep at least one paragraph.",
             Self::Nothing => "There is nothing to change.",
+            Self::BadText => "That text contains characters that a script cannot hold.",
         })
     }
 }
 
 impl std::error::Error for Refusal {}
 
-/// What a change came from.
+/// What a change came from. Only undo and redo themselves use the last two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
     Typing,
@@ -139,5 +142,8 @@ pub struct Record {
     pub base: u64,
     pub origin: Origin,
     pub now_ms: u64,
+    /// The undo step this belongs to, counted from 0. A record made by undo or redo has the number of
+    /// the step it takes back or repeats, and only its origin tells it from the step itself.
+    pub step: u64,
     pub command: Command,
 }

@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Counting and cleaning text.
+
+/// How many code points `text` holds.
+pub(crate) fn length(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// How many of them UTF-16 counts as two.
+pub(crate) fn wide(text: &str) -> usize {
+    text.bytes().filter(|&byte| byte >= 0xf0).count()
+}
+
+/// Turns a count of code points into a byte position, or `None` when the text is shorter than that.
+pub(crate) fn byte_at(text: &str, at: usize) -> Option<usize> {
+    let starts = text.char_indices().map(|(byte, _)| byte);
+    starts.chain([text.len()]).nth(at)
+}
+
+/// Whether a character has no place in the text of a paragraph. Qt takes U+FDD0 and U+FDD1, which
+/// Unicode keeps free for such inside use, for the ends of paragraphs.
+fn is_foreign(letter: char) -> bool {
+    match letter {
+        '\n' | '\t' => false,
+        '\u{2028}' | '\u{2029}' | '\u{fdd0}' | '\u{fdd1}' => true,
+        _ => letter.is_control(),
+    }
+}
+
+/// Whether text can stand in a paragraph as it is.
+pub(crate) fn is_clean(text: &str) -> bool {
+    !text.chars().any(is_foreign)
+}
+
+/// Cuts text from outside into clean paragraphs. There is always at least one, which may be empty.
+/// Every kind of line ending starts a new one. U+2028 and the vertical tab, which word processors use
+/// for a line break inside a paragraph, become `\n`. Anything else that nobody can see is dropped.
+pub(crate) fn clean_lines(text: &str) -> Vec<String> {
+    let mut lines = vec![];
+    let mut line = String::new();
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\r' | '\n' | '\u{c}' | '\u{85}' | '\u{2029}' => {
+                if letter == '\r' {
+                    letters.next_if_eq(&'\n');
+                }
+                lines.push(std::mem::take(&mut line));
+            }
+            '\u{b}' | '\u{2028}' => line.push('\n'),
+            _ if is_foreign(letter) => {}
+            _ => line.push(letter),
+        }
+    }
+    lines.push(line);
+    lines
+}

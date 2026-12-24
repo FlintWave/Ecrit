@@ -10,6 +10,7 @@ mod notice;
 mod paragraph;
 mod session;
 mod snapshot;
+mod text;
 pub mod undo;
 
 pub use command::{Command, Origin, RECORD_FORMAT, Record, Refusal};

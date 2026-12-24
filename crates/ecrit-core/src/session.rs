@@ -6,8 +6,9 @@ use crate::document::Document;
 use crate::edit;
 use crate::ids::{DraftId, ParaId, SessionId};
 use crate::notice::Notice;
-use crate::paragraph::{Paragraph, Place, Selection, byte_at, length};
+use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
 use crate::snapshot::Snapshot;
+use crate::text::{byte_at, length};
 use crate::undo::{Change, Labels, Replay, Step, UndoLog, UndoProvider, ends_sentence};
 
 /// What an edit did.
@@ -83,6 +84,10 @@ impl Session {
 
     /// Applies a group of commands as one edit. `before` is what was selected when the writer asked for
     /// it and must exist now. `after` is what to select next and must exist once it is applied.
+    ///
+    /// # Panics
+    ///
+    /// When `origin` is `Undo` or `Redo`, because the records of undo and redo are told apart by it.
     pub fn run(
         &mut self,
         commands: Vec<Command>,
@@ -91,6 +96,10 @@ impl Session {
         before: Selection,
         after: Selection,
     ) -> Result<Outcome, Refusal> {
+        assert!(
+            !matches!(origin, Origin::Undo | Origin::Redo),
+            "only undo and redo themselves may use their origins"
+        );
         if commands.is_empty() {
             return Err(Refusal::Nothing);
         }
@@ -101,16 +110,16 @@ impl Session {
             self.document.roll_back(&reverse, base);
             return Err(refusal);
         }
-        self.keep_records(&commands, origin, now_ms, base);
-        self.undo.record(Change {
+        let step = self.undo.record(Change {
             ends_sentence: self.ends_sentence(&commands),
-            commands,
+            commands: commands.clone(),
             reverse,
             origin,
             now_ms,
             before,
             after,
         });
+        self.keep_records(commands, origin, now_ms, base, step);
         Ok(Outcome {
             version: self.version(),
             notices,
@@ -154,6 +163,82 @@ impl Session {
         self.run(commands, origin, now_ms, before, Selection::cursor(cursor))
     }
 
+    /// Moves everything between two places to a third, as one step. See [`edit::move_range`].
+    pub fn move_range(
+        &mut self,
+        before: Selection,
+        start: Place,
+        end: Place,
+        to: Place,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        let draft = self.draft();
+        let new_ids = &mut ParaId::random;
+        let (commands, cursor) = edit::move_range(&self.document, draft, start, end, to, new_ids)?;
+        self.run(
+            commands,
+            Origin::Drop,
+            now_ms,
+            before,
+            Selection::cursor(cursor),
+        )
+    }
+
+    /// Starts a new paragraph of the given kind, as Enter does. See [`edit::split`].
+    pub fn split(
+        &mut self,
+        before: Selection,
+        at: Place,
+        kind: ParaKind,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        let draft = self.draft();
+        let (commands, cursor) = edit::split(&self.document, draft, at, kind, &mut ParaId::random)?;
+        self.run(
+            commands,
+            Origin::Typing,
+            now_ms,
+            before,
+            Selection::cursor(cursor),
+        )
+    }
+
+    /// Changes the kind of every paragraph named that is of another kind.
+    pub fn change_kind(
+        &mut self,
+        before: Selection,
+        ids: &[ParaId],
+        kind: ParaKind,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        let draft = self.draft();
+        let mut commands = vec![];
+        for &para in ids {
+            let row = self.document.row(para)?;
+            if self.document.paragraphs()[row].kind != kind {
+                commands.push(Command::ChangeKind { draft, para, kind });
+            }
+        }
+        self.run(commands, Origin::Menu, now_ms, before, before)
+    }
+
+    /// Moves neighboring paragraphs, named in the order they stand in, to just after `after`, or to
+    /// the start of the script.
+    pub fn move_paras(
+        &mut self,
+        before: Selection,
+        ids: &[ParaId],
+        after: Option<ParaId>,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        let command = Command::MoveParas {
+            draft: self.draft(),
+            ids: ids.to_vec(),
+            after,
+        };
+        self.run(vec![command], Origin::Menu, now_ms, before, before)
+    }
+
     /// Takes back the last step and gives the selection from before it. When there is none the answer
     /// is [`Refusal::Nothing`].
     pub fn undo(&mut self, now_ms: u64) -> Result<Outcome, Refusal> {
@@ -183,7 +268,7 @@ impl Session {
     }
 
     fn finish(&mut self, replay: Replay, origin: Origin, now_ms: u64, base: u64) -> Outcome {
-        self.keep_records(&replay.commands, origin, now_ms, base);
+        self.keep_records(replay.commands, origin, now_ms, base, replay.step);
         Outcome {
             version: self.version(),
             notices: replay.notices,
@@ -193,7 +278,14 @@ impl Session {
     }
 
     /// Records commands that were just applied to version `base`, one after another.
-    fn keep_records(&mut self, commands: &[Command], origin: Origin, now_ms: u64, base: u64) {
+    fn keep_records(
+        &mut self,
+        commands: Vec<Command>,
+        origin: Origin,
+        now_ms: u64,
+        base: u64,
+        step: u64,
+    ) {
         for (base, command) in (base..).zip(commands) {
             self.records.push(Record {
                 format: RECORD_FORMAT,
@@ -202,7 +294,8 @@ impl Session {
                 base,
                 origin,
                 now_ms,
-                command: command.clone(),
+                step,
+                command,
             });
         }
     }

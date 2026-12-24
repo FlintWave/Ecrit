@@ -5,28 +5,37 @@ use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 
 /// One change that has happened. Every command applied gives exactly one.
+///
+/// Positions count code points, as everywhere in the core. A listener that counts in UTF-16 adds
+/// `wide_before`, the number of letters before the position that UTF-16 counts as two.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
     TextInserted {
         para: ParaId,
         at: usize,
+        wide_before: usize,
         text: String,
     },
     TextDeleted {
         para: ParaId,
         start: usize,
         end: usize,
+        wide_before: usize,
+        /// The same count for the text that was taken out.
+        wide_inside: usize,
     },
     /// The text after `at` now stands in `new`, directly below `para`.
     Split {
         para: ParaId,
         at: usize,
+        wide_before: usize,
         new: Paragraph,
     },
     /// The text of `second` now follows the first `at` code points of `first`. `second` is gone.
     Joined {
         first: ParaId,
         at: usize,
+        wide_before: usize,
         second: ParaId,
     },
     KindChanged {

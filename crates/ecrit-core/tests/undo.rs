@@ -627,3 +627,213 @@ fn labels_say_what_undo_and_redo_would_do() {
     writer.undo().unwrap();
     assert_eq!(labels(&writer), (None, Some("Typing")));
 }
+
+// D11: records know their step.
+
+#[test]
+fn records_know_their_step() {
+    let mut writer = blank();
+    writer.types("ab");
+    writer.types("\n");
+    writer.undo().unwrap();
+    writer.redo().unwrap();
+    writer.undo().unwrap();
+    writer.types("c");
+    let steps: Vec<(u64, Origin)> = writer
+        .session
+        .records()
+        .iter()
+        .map(|record| (record.step, record.origin))
+        .collect();
+    use Origin::{Redo, Typing, Undo};
+    assert_eq!(
+        steps,
+        [
+            (0, Typing),
+            (0, Typing),
+            (1, Typing),
+            (1, Undo),
+            (1, Redo),
+            (1, Undo),
+            (2, Typing),
+        ]
+    );
+}
+
+/// What step 3 will rely on when a project is opened again.
+#[test]
+fn the_steps_can_be_built_again_from_the_records() {
+    let mut random = Random(5);
+    let mut writer = Writer::new(small_script());
+    for _ in 0..3_000 {
+        let _ = match random.below(8) {
+            0 => writer.undo(),
+            1 => writer.redo(),
+            _ => writer.anything(&mut random),
+        };
+    }
+    let mut steps: Vec<Vec<Command>> = vec![];
+    let (mut done, mut undone) = (vec![], vec![]);
+    for record in writer.session.records() {
+        match record.origin {
+            Origin::Undo => {
+                if done.last() == Some(&record.step) {
+                    undone.push(done.pop().unwrap());
+                }
+                assert_eq!(undone.last(), Some(&record.step));
+            }
+            Origin::Redo => {
+                if undone.last() == Some(&record.step) {
+                    done.push(undone.pop().unwrap());
+                }
+                assert_eq!(done.last(), Some(&record.step));
+            }
+            _ => {
+                undone.clear();
+                if record.step == steps.len() as u64 {
+                    steps.push(vec![]);
+                    done.push(record.step);
+                }
+                assert_eq!(record.step, steps.len() as u64 - 1);
+                steps.last_mut().unwrap().push(record.command.clone());
+            }
+        }
+    }
+    let known: Vec<Vec<Command>> = writer
+        .session
+        .steps()
+        .iter()
+        .map(|step| step.commands().to_vec())
+        .collect();
+    assert!(known.len() > 500);
+    assert_eq!(steps, known);
+    let set_aside = |n: u64| !done.contains(&n) && !undone.contains(&n);
+    for (n, step) in (0..).zip(writer.session.steps()) {
+        assert_eq!(step.is_set_aside(), set_aside(n));
+    }
+}
+
+#[test]
+#[should_panic(expected = "only undo and redo")]
+fn nothing_else_may_call_itself_undo() {
+    let mut writer = blank();
+    let (at, draft) = (cursor(1, 0), writer.session.draft());
+    let command = Command::ChangeKind {
+        draft,
+        para: id(1),
+        kind: Note,
+    };
+    let _ = writer.session.run(vec![command], Origin::Undo, 0, at, at);
+}
+
+// The named edits a menu or a key asks for.
+
+#[test]
+fn enter_with_a_kind_of_its_own() {
+    let mut writer = Writer::new(three());
+    let before = cursor(1, 9);
+    writer.moves_to(before);
+    let result = writer.session.split(before, place(1, 9), Action, 0);
+    let outcome = writer.take(result).unwrap();
+    assert_eq!(
+        outcome.selection,
+        Selection::cursor(outcome.selection.cursor)
+    );
+    assert_eq!(writer.script()[1].id, outcome.selection.cursor.para);
+    assert_eq!(
+        (writer.script()[1].kind, writer.texts()[1].as_str()),
+        (Action, "")
+    );
+    let outcome = writer.undo().unwrap();
+    assert_eq!(outcome.label.as_deref(), Some("Split Paragraph"));
+    assert_eq!(outcome.selection, before);
+    assert_eq!(writer.script(), three());
+}
+
+#[test]
+fn enter_at_the_start_is_called_a_split_too() {
+    let mut writer = Writer::new(three());
+    writer.moves_to(cursor(2, 0));
+    writer.types("\n");
+    assert_eq!(writer.script()[2], three()[1]);
+    assert_eq!(writer.selection, cursor(2, 0));
+    assert_eq!(
+        writer.undo().unwrap().label.as_deref(),
+        Some("Split Paragraph")
+    );
+}
+
+#[test]
+fn changing_the_type_of_several_paragraphs() {
+    let mut writer = Writer::new(three());
+    let selected = Selection {
+        anchor: place(1, 2),
+        cursor: place(3, 1),
+    };
+    writer.moves_to(selected);
+    let ids = [id(1), id(2), id(3)];
+    let result = writer.session.change_kind(selected, &ids, Action, 0);
+    let outcome = writer.take(result).unwrap();
+    // The one that already is an Action is left out.
+    assert_eq!(outcome.notices.len(), 2);
+    assert_eq!(outcome.selection, selected);
+    assert!(writer.script().iter().all(|p| p.kind == Action));
+    let outcome = writer.undo().unwrap();
+    assert_eq!(outcome.label.as_deref(), Some("Change Type"));
+    assert_eq!(writer.script(), three());
+
+    let mut change = |ids: &[_], kind| writer.session.change_kind(selected, ids, kind, 0);
+    assert_eq!(change(&[id(2)], Action), Err(Refusal::Nothing));
+    assert_eq!(change(&[], Action), Err(Refusal::Nothing));
+    assert_eq!(
+        change(&[id(1), id(9)], Action),
+        Err(Refusal::UnknownParagraph)
+    );
+    assert_eq!(writer.script(), three());
+}
+
+#[test]
+fn moving_paragraphs_keeps_the_selection() {
+    let mut writer = Writer::new(three());
+    let before = cursor(1, 4);
+    let result = writer.session.move_paras(before, &[id(1)], Some(id(3)), 0);
+    let outcome = writer.take(result).unwrap();
+    assert_eq!(outcome.selection, before);
+    assert_eq!(writer.texts(), ["Dust.", "Who’s there?", "INT. BARN"]);
+    assert_eq!(
+        writer.undo().unwrap().label.as_deref(),
+        Some("Move Paragraphs")
+    );
+    assert_eq!(writer.script(), three());
+}
+
+#[test]
+fn dragging_is_one_step() {
+    let mut writer = Writer::new(three());
+    let selected = Selection {
+        anchor: place(3, 5),
+        cursor: place(1, 5),
+    };
+    writer.moves_to(selected);
+    let (start, end, to) = (place(3, 5), place(1, 5), place(3, 12));
+    let result = writer.session.move_range(selected, start, end, to, 0);
+    let outcome = writer.take(result).unwrap();
+    assert_eq!(writer.texts(), ["INT.  there?BARN", "Dust.", "Who’s"]);
+    assert_eq!(
+        outcome.selection,
+        Selection::cursor(outcome.selection.cursor)
+    );
+    writer.types("!");
+    assert_eq!(writer.texts()[2], "Who’s!");
+    writer.undo().unwrap();
+    let outcome = writer.undo().unwrap();
+    assert_eq!(outcome.label.as_deref(), Some("Drop"));
+    assert_eq!(outcome.selection, selected);
+    assert_eq!(writer.script(), three());
+    assert_eq!(writer.undo(), Err(Refusal::Nothing));
+
+    let result = writer
+        .session
+        .move_range(selected, start, end, place(2, 2), 0);
+    assert_eq!(writer.take(result), Err(Refusal::Nothing));
+}
