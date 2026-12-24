@@ -29,7 +29,7 @@ was written down by hand from the scripts. The licensed ones have no expectation
 - `utf16-big-endian.fountain`: the other byte order, refused
 - `utf16-without-byte-order-mark.fountain`: mostly control characters when read as UTF-8, refused
 - `utf16-without-byte-order-mark-cyrillic.fountain`: the same with few NUL characters
-- `nul.fountain`: NUL characters inside words
+- `nul-characters.fountain`: NUL characters inside words
 - `form-feed.fountain`: form feeds on a line of their own and inside a line
 - `ctrl-z-at-the-end.fountain`: the end-of-file mark of DOS
 - `non-breaking-spaces.fountain`: a line holding only a non-breaking space, and one inside a line

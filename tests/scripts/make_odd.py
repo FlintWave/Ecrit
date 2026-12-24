@@ -58,7 +58,7 @@ FILES: dict[str, bytes] = {
     "utf16-without-byte-order-mark": UTF16.encode("utf-16-le"),
     "utf16-without-byte-order-mark-cyrillic": "Снег идёт.\n\nМИША\nДа.\n".encode("utf-16-le"),
     # Characters that are hard to see.
-    "nul": utf8("Before\x00After.", "", "NELL", "A\x00B"),
+    "nul-characters": utf8("Before\x00After.", "", "NELL", "A\x00B"),
     "form-feed": utf8("One.", "\x0c", "Two.", "", "Three\x0cFour."),
     "ctrl-z-at-the-end": utf8("The end.", "\x1a", final=False),
     "non-breaking-spaces": utf8("A\xa0space that holds.", "", "\xa0", "", "After."),
