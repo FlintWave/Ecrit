@@ -7,12 +7,16 @@ the whole page. Both count in UTF-16 units.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from PySide6.QtGui import QTextBlock, QTextDocument
 
 if TYPE_CHECKING:
     from ecrit._core import Place
+
+# A flag is two of these in a row.
+_FLAG_HALVES = re.compile("[\U0001f1e6-\U0001f1ff]*$")
 
 
 class Places:
@@ -47,10 +51,26 @@ class Places:
         return self.block(self.row(para)).position() + at
 
     def at(self, position: int, *, after: bool = False) -> Place:
-        """The place at a position. One in the middle of a letter that takes two units moves to the
-        front of the letter, or to its end."""
-        position = max(0, min(position, self.document.characterCount() - 1))
-        if "\udc00" <= self.document.characterAt(position) <= "\udfff":
-            position += 1 if after else -1
+        """The place at a position, or beside the letter that the position is inside of."""
+        position = self.beside(position, after=after)
         block = self.document.findBlock(position)
         return self.ids[block.blockNumber()], position - block.position()
+
+    def beside(self, position: int, *, after: bool) -> int:
+        """The position itself, unless it is inside an emoji or a flag. Then it is the one in front
+        of that, or after it. Qt gets only one case wrong: a flag that follows another emoji."""
+        document = self.document
+        position = max(0, min(position, document.characterCount() - 1))
+        if "\udc00" <= document.characterAt(position) <= "\udfff":
+            position += 1 if after else -1
+        if document.characterAt(position) == "\ud83c" and self._is_inside_flag(position):
+            position += 2 if after else -2
+        return position
+
+    def _is_inside_flag(self, position: int) -> bool:
+        block = self.document.findBlock(position)
+        units = block.text().encode("utf-16-le")
+        at = 2 * (position - block.position())
+        before, here = units[:at].decode("utf-16-le"), units[at : at + 4].decode("utf-16-le")
+        halves = _FLAG_HALVES.search(before)
+        return len(halves[0]) % 2 == 1 and _FLAG_HALVES.fullmatch(here) is not None

@@ -186,8 +186,8 @@ class Writer:
         held = Mod.ControlModifier if action == Action.CopyAction else Mod.NoModifier
         button = Qt.MouseButton.LeftButton
         viewport = self.page.viewport()
-        for kind, where in ((QDragEnterEvent, point), (QDragMoveEvent, point)):
-            event = kind(where, both, mime, button, held)
+        for kind in (QDragEnterEvent, QDragMoveEvent):
+            event = kind(QPointF(point), both, mime, button, held)
             event.setDropAction(action)
             QApplication.sendEvent(viewport, event)
         if not event.isAccepted():
@@ -202,15 +202,31 @@ class Writer:
         """Drags the selection with the mouse. `finish` stands in for the desktop: it gets what is
         dragged and gives what became of it."""
         self.page.carry = finish
-        cursor = self.page.textCursor()
-        middle = QTextCursor(self.page.document())
-        middle.setPosition((cursor.selectionStart() + cursor.selectionEnd()) // 2)
-        self.page.ensureCursorVisible()
-        start = self.page.cursorRect(middle).center()
+        start = self.grip()
+        assert start is not None, "no letter of the selection is in view"
         mouse = _Mouse(self.page)
         mouse.press(start)
         mouse.move(start + QPoint(40, 0))
         self.check()
+
+    def grip(self) -> QPoint | None:
+        """A point on a selected letter that is in view."""
+        cursor = self.page.textCursor()
+        probe = QTextCursor(cursor)
+        for position in range(cursor.selectionStart(), min(cursor.selectionEnd(), 5_000)):
+            probe.setPosition(position)
+            point = self.page.cursorRect(probe).center() + QPoint(4, 0)
+            is_letter = not probe.atBlockEnd() and probe.block().text()[0] != "\u2028"
+            if is_letter and self.page.viewport().rect().contains(point):
+                exact = Qt.HitTestAccuracy.ExactHit
+                down = self.page.verticalScrollBar().value()
+                layout = self.page.document().documentLayout()
+                if layout.hitTest(QPointF(point + QPoint(0, down)), exact) in (
+                    position,
+                    position + 1,
+                ):
+                    return point
+        return None
 
     def drag_to(self, row: int, at: int, action: Action = Action.MoveAction) -> None:
         """Drags the selection to another place on the page. Both have to be in view."""
@@ -277,6 +293,8 @@ def open_page(qapp: QApplication) -> Iterator[Callable[..., Writer]]:
         return writer
 
     yield start
+    # Something made in Python must not be left in the clipboard when Python shuts down.
+    qapp.clipboard().clear()
     for page in pages:
         page.close()
         page.deleteLater()
