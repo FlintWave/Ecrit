@@ -81,7 +81,7 @@
   - the line type shown is that of the selected paragraph, and the mouse wheel does not change it;
   - tests for the 15 planted bugs that were missed;
   - on CI, a wider limit for pasting 5 MB, and fonts for the offscreen tests on Windows.
-- [ ] 4.9 Findings of the desktop check (5.3), each fixed from a failing test: the middle mouse button pastes where the mouse is, and leaves a selection elsewhere alone; the page's description for screen readers is the line type alone, so that Orca says it when it changes.
+- [ ] 4.9 Findings of the desktop check (5.3), each fixed from a failing test: the middle mouse button pastes where the mouse is, and leaves a selection elsewhere alone; the page's description for screen readers is the line type alone, so that Orca says it when it changes; Ctrl+Y and Ctrl+Shift+Z redo on every system.
 
 ## 5. Proof
 

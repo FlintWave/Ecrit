@@ -2,6 +2,8 @@
 """The page draws what the core answers, and nothing else."""
 
 import time
+from difflib import SequenceMatcher
+from itertools import combinations
 
 import pytest
 from PySide6.QtCore import Qt
@@ -61,18 +63,37 @@ def test_every_kind_has_a_name_a_person_can_read() -> None:
 def test_the_page_introduces_itself(open_page) -> None:
     page = open_page(("dialogue", "Hello")).page
 
-    assert page.accessibleName() == "Script page"
-    assert "Dialogue" in page.accessibleDescription()
-    assert "F6" in page.accessibleDescription()
+    assert page.accessibleName() == "Script page, F6 to leave"
+    assert page.accessibleDescription() == "Dialogue"
 
 
 def test_the_description_follows_the_cursor(open_page) -> None:
     writer = open_page("one", ("character", "Mara"))
     writer.place(1, 2)
 
-    assert "Character" in writer.page.accessibleDescription()
+    assert writer.page.accessibleDescription() == "Character"
     writer.page.change_kind("transition")
-    assert "Transition" in writer.page.accessibleDescription()
+    assert writer.page.accessibleDescription() == "Transition"
+
+
+def alike(old: str, new: str) -> float:
+    """How Orca measures two texts (`_strings_are_redundant`, Orca 51)."""
+    return round(SequenceMatcher(None, old.lower(), new.lower()).ratio(), 2)
+
+
+def test_orca_says_a_new_line_type(open_page) -> None:
+    """Orca says nothing about a description that is 0.85 alike the last one it said, or when the
+    page gets the focus, 0.7 alike the name. Only the kinds with almost the same name are."""
+    name = open_page("").page.accessibleName()
+    names = [name_of(kind) for kind in KINDS]
+    dropped = {frozenset(pair) for pair in combinations(names, 2) if alike(*pair) >= 0.85}
+    sections = ["Section 1", "Section 2", "Section 3"]
+
+    assert dropped == {
+        frozenset(("Comic Page", "Comic Panel")),
+        *(frozenset(pair) for pair in combinations(sections, 2)),
+    }
+    assert all(alike(name, other) < 0.7 for other in names)
 
 
 @pytest.mark.parametrize("old", KINDS)

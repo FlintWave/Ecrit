@@ -60,6 +60,8 @@ _KEEP = QTextCursor.MoveMode.KeepAnchor
 _LEFT = Qt.MouseButton.LeftButton
 _LINE = "\u2028"
 _BREAK = "\u2029"
+# Both redo on every system. Qt lists only one of them on some, such as GNOME.
+_REDO_KEYS = (QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z"))
 
 _COMMANDS = (
     (_Key.InsertParagraphSeparator, "_start_paragraph"),
@@ -157,7 +159,8 @@ class ScriptPage(QTextEdit):
         self.setAcceptRichText(False)
         self.setUndoRedoEnabled(False)
         self.setReadOnly(True)
-        self.setAccessibleName("Script page")
+        # The way out is in the name, so that the description can be the line type alone.
+        self.setAccessibleName("Script page, F6 to leave")
         self.document().contentsChange.connect(self._watch)
         self.cursorPositionChanged.connect(self._look_where)
         self.selectionChanged.connect(self._look_where)
@@ -315,8 +318,27 @@ class ScriptPage(QTextEdit):
         if self._session is None or self.isReadOnly():
             return False
         self._settle()
+        self._catch_up()
         self._finish_composing()
         return not self.isReadOnly()
+
+    def _catch_up(self) -> None:
+        """Takes note of where Qt's cursor really is. For the middle mouse button, Qt moves it to
+        the mouse and has the words put in before it says that it moved. What was being composed is
+        finished first, with the cursor back where it was begun."""
+        moved = self.textCursor()
+        if (moved.anchor(), moved.position()) == self._stood:
+            return
+        if self._composing_in is not None:
+            with self._quietly():
+                back = self.textCursor()
+                back.setPosition(self._stood[0])
+                back.setPosition(self._stood[1], _KEEP)
+                self.setTextCursor(back)
+            self._finish_composing()
+            with self._quietly():
+                self.setTextCursor(moved)  # Qt kept it in its place while the words went in.
+        self._look_where()
 
     def _now(self) -> tuple[int, Place, Place]:
         return self.clock(), *self._selected
@@ -414,8 +436,8 @@ class ScriptPage(QTextEdit):
         if self._session is not None and self.isReadOnly():
             self.setAccessibleDescription("Typing has stopped. The words can still be copied.")
         else:
-            line = f"Line type: {name_of(self._kind)}."
-            self.setAccessibleDescription(f"{line} Press F6 to leave the page.")
+            # Orca says nothing about a new description that is much like the last one.
+            self.setAccessibleDescription(name_of(self._kind))
 
     def _selected_rows(self) -> tuple[int, int]:
         """The first and the last row with something selected in it."""
@@ -467,6 +489,8 @@ class ScriptPage(QTextEdit):
                     self.insertFromMimeData(mime)
             else:
                 getattr(self, command)()
+        elif QKeySequence(event.keyCombination()) in _REDO_KEYS:
+            self.redo()
         elif (reach := _reach(event)) is not None:
             if self._begin():
                 self._erase(reach)
@@ -495,6 +519,8 @@ class ScriptPage(QTextEdit):
             event.ignore()  # Qt would put finished text even into a page that is only for reading.
             return
         self._settle()
+        if not self._is_composing():
+            self._look_where()  # Qt may have moved the cursor without saying so.
         shows = bool(event.preeditString()) or self._is_composing()
         text, start, length = (
             event.commitString(),

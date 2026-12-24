@@ -286,6 +286,29 @@ def test_undo_and_redo_keys(open_page) -> None:
     assert writer.texts == ["one"]
 
 
+class Unlisted(QKeyEvent):
+    """A press of keys that Qt lists for no command, as Ctrl+Y on GNOME."""
+
+    def matches(self, keys: Standard) -> bool:
+        return False
+
+
+@pytest.mark.parametrize(
+    ("key", "held"),
+    [(Key.Key_Y, Mod.ControlModifier), (Key.Key_Z, Mod.ControlModifier | Mod.ShiftModifier)],
+)
+def test_both_usual_keys_redo_on_every_system(open_page, key: Key, held: Mod) -> None:
+    writer = open_page("")
+    writer.type("one")
+    writer.standard(Standard.Undo)
+    event = Unlisted(QEvent.Type.KeyPress, key, held)
+    writer.page.keyPressEvent(event)
+    writer.check()
+
+    assert writer.texts == ["one"]
+    assert event.isAccepted()
+
+
 def test_the_cursor_following_the_typing_does_not_end_the_step(open_page) -> None:
     writer = open_page("one ")
     writer.place(0, 4)
@@ -404,16 +427,102 @@ def test_a_paste_with_only_html(open_page) -> None:
     writer.check_look()
 
 
-def test_the_middle_button_pastes_where_it_was_clicked(open_page) -> None:
-    # Qt puts the cursor there and calls this. The offscreen system has no such clipboard.
-    writer = open_page("one", "two")
-    writer.place(1, 1)
-    mime = QMimeData()
-    mime.setText("X\r\nY")
-    writer.page.insertFromMimeData(mime)
+def middle_click(writer, row: int, at: int, mime: QMimeData | str) -> None:
+    """Pastes with the middle button, in the order of Qt's calls. The offscreen system has no
+    clipboard for it, so no real mouse events are sent. When the button is let go, Qt's text control
+    moves its cursor to the mouse, calls `insertFromMimeData` at once, and only then says that the
+    cursor moved, if it is not where it was. Here the signals are held back to do the same."""
+    if isinstance(mime, str):
+        text, mime = mime, QMimeData()
+        mime.setText(text)
+    page = writer.page
+    cursor = page.textCursor()
+    before = cursor.position()
+    cursor.setPosition(page.document().findBlockByNumber(row).position() + at)
+    page.blockSignals(True)
+    page.setTextCursor(cursor)
+    page.blockSignals(False)
+    page.insertFromMimeData(mime)
+    if page.textCursor().position() != before:
+        page.cursorPositionChanged.emit()
     writer.check()
 
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        (1, 1),  # no selection
+        (1, 1, 1, 3),  # a selection behind the place
+        (2, 0, 2, 3),
+        (0, 0, 0, 2),  # a selection in front of it
+        (0, 2, 0, 0),
+        (0, 0, 2, 3),  # a selection around it
+    ],
+)
+def test_the_middle_button_pastes_where_the_mouse_is(open_page, ends: tuple[int, ...]) -> None:
+    writer = open_page("one", "two", "six")
+    writer.place(*ends)
+    middle_click(writer, 1, 2, "X")
+
+    assert writer.texts == ["one", "twXo", "six"]
+    assert writer.selection == (1, 3, 1, 3)
+    writer.page.undo()
+    assert writer.texts == ["one", "two", "six"]
+    assert writer.selection == (1, 2, 1, 2)
+
+
+def test_the_middle_button_at_the_end_of_a_selection(open_page) -> None:
+    # The cursor does not move here, so Qt says nothing at all.
+    writer = open_page("one")
+    writer.place(0, 0, 0, 2)
+    middle_click(writer, 0, 2, "X")
+
+    assert writer.texts == ["onXe"]
+
+
+def test_a_paste_with_the_middle_button_is_its_own_undo_step(open_page) -> None:
+    writer = open_page("")
+    writer.type("one two")
+    middle_click(writer, 0, 3, "X")
+    writer.type("Y")
+    assert writer.texts == ["oneXY two"]
+    writer.page.undo()
+    writer.page.undo()
+
+    assert writer.texts == ["one two"]
+
+
+def test_the_middle_button_pastes_several_lines(open_page) -> None:
+    writer = open_page("one", "two")
+    writer.place(0, 1)
+    middle_click(writer, 1, 1, "X\r\nY")
+
     assert writer.texts == ["one", "tX", "Ywo"]
+    assert writer.selection == (2, 1, 2, 1)
+    writer.page.undo()
+    assert writer.texts == ["one", "two"]
+
+
+def test_the_middle_button_pastes_copied_paragraphs(open_page) -> None:
+    writer = open_page(("character", "Mara"), ("dialogue", "No."), ("action", "end"))
+    writer.place(0, 0, 1, 3)
+    writer.standard(Standard.Copy)
+    mime = QApplication.clipboard().mimeData()
+    writer.place(0, 0, 0, 2)
+    middle_click(writer, 2, 3, mime)
+
+    assert writer.paras[2:] == [("action", "end"), ("character", "Mara"), ("dialogue", "No.")]
+    assert writer.paras[:2] == [("character", "Mara"), ("dialogue", "No.")]
+    writer.page.undo()
+    assert writer.texts == ["Mara", "No.", "end"]
+
+
+def test_the_middle_button_does_not_paste_inside_a_letter(open_page) -> None:
+    writer = open_page(f"a{FLAG}b", "two")
+    writer.place(1, 1)
+    middle_click(writer, 0, 3, "X")
+
+    assert writer.texts[0] in (f"aX{FLAG}b", f"a{FLAG}Xb")
 
 
 def test_files_are_not_text(open_page) -> None:
@@ -1086,3 +1195,73 @@ def test_undo_scrolls_to_what_it_changed(open_page, copies: bool) -> None:
     page.redo()
     writer.check()
     assert 0 <= top(299 if copies else 298) < page.viewport().height()
+
+
+@pytest.mark.parametrize(
+    ("composed_at", "click", "left"),
+    [
+        ((0, 1), (1, 2), ["o한ne", "twXo"]),
+        ((1, 0), (1, 2), ["one", "한twXo"]),  # in front of the mouse, in the same paragraph
+        ((1, 3), (1, 1), ["one", "tXwo한"]),
+        ((1, 1, 1, 2), (0, 1), ["oXne", "t한o"]),  # over a selection
+        ((0, 0, 0, 2), (1, 0), ["한e", "Xtwo"]),
+    ],
+)
+def test_the_middle_button_during_a_composition(
+    open_page, input_method, composed_at: tuple, click: tuple, left: list[str]
+) -> None:
+    writer = open_page("one", "two")
+    writer.place(*composed_at)
+    input_method.compose(writer, "한")
+    middle_click(writer, *click, "X")
+
+    assert writer.texts == left
+    assert writer.composing == ""
+    assert writer.page.extraSelections() == []
+    writer.page.undo()
+    assert writer.texts == [text.replace("X", "") for text in left]
+
+
+def test_the_middle_button_when_the_input_method_does_not_finish(open_page, input_method) -> None:
+    input_method.finishes = False
+    writer = open_page("one", "two")
+    writer.place(0, 0, 0, 2)
+    input_method.compose(writer, "한")
+    middle_click(writer, 1, 2, "X")
+
+    assert writer.texts == ["one", "twXo"]
+    assert writer.composing == ""
+    assert input_method.unfinished == ""
+
+
+def test_the_middle_button_when_finishing_replaces_a_letter(open_page, input_method) -> None:
+    """Some input methods replace letters before the cursor when they finish. That is counted from
+    where the composition is, not from where the mouse is."""
+
+    def commit() -> None:
+        event = QInputMethodEvent("", [])
+        event.setCommitString("한", -1, 1)
+        QApplication.sendEvent(input_method.page, event)
+
+    input_method.commit = commit
+    writer = open_page("one", "two")
+    writer.place(0, 2)
+    input_method.compose(writer, "하")
+    middle_click(writer, 1, 2, "X")
+
+    assert writer.texts == ["o한e", "twXo"]
+
+
+def test_composing_after_a_cursor_move_that_qt_kept_quiet(open_page) -> None:
+    # The middle button with an empty clipboard, at the end of a selection.
+    writer = open_page("one")
+    writer.place(0, 0, 0, 2)
+    cursor = writer.page.textCursor()
+    cursor.setPosition(2)
+    writer.page.blockSignals(True)
+    writer.page.setTextCursor(cursor)
+    writer.page.blockSignals(False)
+    writer.compose("한")
+    writer.compose("", "한")
+
+    assert writer.texts == ["on한e"]
