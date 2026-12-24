@@ -262,8 +262,8 @@ class Session:
 
 @final
 class FountainSource:
-    """How a script was spelled in a file, so that what nobody touched goes back as it came. It
-    never changes, and any thread can use it."""
+    """How a script was spelled in the file that was opened, so that what nobody touched goes back
+    as it came. It never changes, and any thread can use it."""
 
     def __new__(cls) -> FountainSource:
         """That of a script that was never in a file."""
@@ -292,14 +292,15 @@ class WrittenScript:
     def file(self) -> bytes: ...
     @property
     def source(self) -> FountainSource:
-        """What to give to the next `write_fountain`."""
+        """What to give to the next `write_fountain`: the same one again. What was only written does
+        not count as spelled by the writer, so a mark that is not needed any more goes away."""
 
     @property
     def stored_differently(self) -> tuple[tuple[str, Kind, Kind], ...]:
         """Paragraphs that will not come back as they are: the ID, the kind, and the kind that the
         words are stored as. Fountain has no way to say a speech without a name, for example. Both
-        kinds are the same when the words come back as several paragraphs, or join the speech above.
-        Empty paragraphs are not named here."""
+        kinds are the same when the words come back as several paragraphs, join the speech above, or
+        lose the spaces in front of a spoken or sung line. Empty paragraphs are not named here."""
 
 def read_fountain(data: bytes) -> OpenedScript:
     """Reads a Fountain file. Every visible character of it is in the title page or in a paragraph,
@@ -310,8 +311,8 @@ def read_fountain(data: bytes) -> OpenedScript:
     """
 
 def write_fountain(session: Session, source: FountainSource) -> WrittenScript:
-    """Writes the script as it is now. `source` is that of the file it was read from, or of the last
-    time it was written. Paragraphs that nobody touched since are copied byte for byte.
+    """Writes the script as it is now. `source` is that of the file it was read from. Paragraphs
+    that are as they were there are copied byte for byte.
 
     This never leaves out a word. It works on a session that has stopped, too, and then writes the
     script from before the edit that failed. It touches no file on disk.

@@ -5,19 +5,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::read::View;
+use super::rustwell::parser::scanner::holds_blank_line;
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::is_foreign;
 
-/// How a script was spelled in the file it was read from and in the one it was last written to. An empty
-/// one is that of a new script.
+/// How a script was spelled in the file that was opened. An empty one is that of a new script.
+///
+/// It does not change when the script is written. So a script in which everything was undone is the file
+/// that was opened, and a mark that a paragraph needed for a moment is gone again in the next file.
 #[derive(Clone, Debug, Default)]
 pub struct Source {
-    /// The file as it was opened. It stays, however often the script is written, so that a script in
-    /// which everything was undone is the file that was opened.
     pub(super) opened: Arc<File>,
-    /// What was written last.
-    pub(super) last: Arc<HashMap<ParaId, Kept>>,
 }
 
 /// What stands in a file.
@@ -55,9 +54,6 @@ pub(super) struct Kept {
     pub written: String,
     /// What stands before it. The first paragraph of a file has nothing here.
     pub space: Option<Space>,
-    /// Whether the next file starts with this spelling. That of a blank line, or of a paragraph that did
-    /// not come back as itself, is found anew each time, because what is around it may have changed.
-    pub may_copy: bool,
 }
 
 impl Kept {
@@ -67,7 +63,6 @@ impl Kept {
             text: para.text.clone(),
             written: written.to_owned(),
             space,
-            may_copy: true,
         }
     }
 
@@ -125,14 +120,9 @@ pub(super) fn ends_everything(space: &str) -> bool {
     blank.iter().any(|line| !is_held(line))
 }
 
-/// Whether a line is blank and has the two spaces that hold it in a speech.
-pub(super) fn is_held(line: &str) -> bool {
-    let width = |letter| match letter {
-        ' ' => 1,
-        '\t' => 4,
-        _ => 0,
-    };
-    is_blank_text(line) && line.chars().map(width).sum::<usize>() >= 2
+/// Whether a line, or each of several, is blank and has the two spaces that hold it in a speech.
+pub(super) fn is_held(text: &str) -> bool {
+    View::new(text).text.split('\n').all(holds_blank_line)
 }
 
 /// The line ending used most in a file.
@@ -153,14 +143,12 @@ impl Source {
     pub(super) fn opened(file: File) -> Self {
         Self {
             opened: Arc::new(file),
-            last: Arc::default(),
         }
     }
 
-    /// How a paragraph stands in the file, with its marks and without the space around it.
+    /// How a paragraph stood in the opened file, with its marks and without the space around it.
     pub fn written(&self, para: ParaId) -> Option<&str> {
-        let last = self.last.get(&para);
-        let kept = last.or_else(|| self.opened.paras.get(&para));
+        let kept = self.opened.paras.get(&para);
         kept.map(|kept| kept.written.as_str())
     }
 }

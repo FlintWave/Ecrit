@@ -19,7 +19,7 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
 
 - A `/*` that is never closed is text. It hid everything to the end of the file (D9).
 - Notes and cut text are not nested. A `/*` inside a note is part of the note, and the first `]]` ends it (D14).
-- A blank line that ends the search for `]]` may hold characters that nobody can see.
+- A blank line that ends the search for `]]` may hold tabs, and characters that nobody can see. Two spaces hold it (D3).
 - Characters that the document cannot hold are left out of the text by which a line is judged (D14).
 - The last line is kept when it holds only a note or cut text.
 - Everything takes linear time. Each `[[` or `/*` without an end was searched for to the end of the file, and finding a place in
@@ -28,10 +28,10 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
 ## Corrected in the parser
 
 - **Blank space** is spaces and tabs. A line with a non-breaking space is not blank. Two spaces hold a blank line only in a
-  speech (D3).
+  speech, and a tab holds none (D3).
 - **Headings:** `EXT/INT` is one, and so is a heading with text directly below it. What stands there is action (D9, D14).
 - **Transitions:** a space behind `CUT TO:` makes it action. The line below a transition was skipped, and its text was lost.
-- **Names** need a capital letter, and text on the line below, not counting notes and cut text on lines of their own. `@` makes a
+- **Names** end behind their brackets, so `JOHN (30s) walks in.` is none. They need a capital letter, and text on the line below, not counting notes and cut text on lines of their own. `@` makes a
   name directly below action too, and out of a line that ends in `TO:` (D9, D14).
 - **What needs no blank line above:** `#`, `=`, `!`, `>`, `~` and `@`, except in a speech. Headings, page breaks, natural
   transitions and natural names need one. A section, a synopsis, a page break and a note or cut text on lines of its own count as
@@ -39,10 +39,10 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
 - **In a speech** a line with `~` is a lyric. A note or cut text on lines of its own does not end the speech (D14).
 - **Action:** `!` is a mark on every line of a paragraph and not only on its first. Without that, an action paragraph with a later
   line such as `=x` could not be written.
-- **Page breaks** hold nothing but `=`. `=== x` was a page break, and its text was lost (D14).
+- **Page breaks** hold nothing but `=`. `=== x` was a page break, and its text was lost. It is a synopsis (D14).
 - **Synopses** are one line each.
 - **The title page** starts with a known key, may have blank lines above it and ends at the first blank line. A line without a key
   goes on with the value above. Notes and cut text mean nothing in it, so that a mark there cannot reach into the script (D8, D14).
 
-Tests of its own that were changed for this: unclosed cut text, cut text inside notes, `!` below action, and two synopses in a
-row.
+Tests of its own that were changed for this: unclosed cut text, cut text inside notes, `!` below action, two synopses in a row,
+and a line with only a tab in a speech.

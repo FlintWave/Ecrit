@@ -17,7 +17,7 @@ use super::screenplay::{TitleEntry, TitlePage};
 use crate::text::is_foreign;
 use scanner::LogicalLine;
 use scanner::Scan;
-use scanner::is_blank;
+use scanner::{holds_blank_line, is_blank};
 
 /// Parses a Fountain source string into a [`Screenplay`] structure.
 ///
@@ -169,20 +169,21 @@ fn split_heading_number(text: &str) -> (&str, Option<&str>) {
 
 /// If `trimmed` looks like a character cue: all caps outside of any extension,
 /// with at least one capital letter. In writing without capitals nothing looks like a cue.
+/// Behind an extension only more of them and a caret may follow, so `JOHN (30s) walks in.` is none.
 fn looks_like_character(trimmed: &str) -> bool {
-    let head = trimmed.split_once('(').map_or(trimmed, |(head, _)| head);
-    head.chars().any(char::is_uppercase) && !head.chars().any(char::is_lowercase)
-}
-
-/// The width of the whitespace `text` starts with.
-fn indent_width(text: &str) -> usize {
-    text.chars()
-        .map_while(|c| match c {
-            ' ' => Some(1),
-            '\t' => Some(4),
-            _ => None,
-        })
-        .sum()
+    let (head, extensions) = trimmed.split_at(trimmed.find('(').unwrap_or(trimmed.len()));
+    let mut depth = 0;
+    let is_extension = |letter: char| {
+        match letter {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            _ => return depth > 0 || letter == '^' || is_blank(letter),
+        }
+        true
+    };
+    head.chars().any(char::is_uppercase)
+        && !head.chars().any(char::is_lowercase)
+        && extensions.chars().all(is_extension)
 }
 
 /// Parses the character cue `cue`, the text of the cue line without a leading `@` when `forced`.
@@ -234,6 +235,13 @@ struct LineView<'t> {
 }
 
 impl LineView<'_> {
+    /// Whether the line is `===` or longer. A page break holds no words, not even hidden ones.
+    fn is_page_break(&self) -> bool {
+        self.trimmed.len() >= 3
+            && self.trimmed.bytes().all(|byte| byte == b'=')
+            && self.logical.fragments().next().is_none()
+    }
+
     /// The range in the source of `piece`, which must be a substring of `raw`.
     ///
     /// `raw` has its notes and boneyards removed, so the position of `piece` in it is not an
@@ -379,7 +387,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.is_empty(logical)
-                && (self.state != State::InDialogue || indent_width(view.raw) < 2)
+                && (self.state != State::InDialogue || !holds_blank_line(view.raw))
             {
                 self.state = State::Default;
                 continue;
@@ -432,8 +440,8 @@ impl<'a> Parser<'a> {
     }
 
     fn synopsis(&mut self, line: &LineView) -> bool {
-        // `===` is a page break, or action if there is no blank line before it or more behind it.
-        if line.trimmed.starts_with("===") {
+        // `===` is a page break, or action if there is no blank line before it.
+        if line.is_page_break() {
             return false;
         }
         let Some(inner) = line.trimmed.strip_prefix('=') else {
@@ -448,9 +456,7 @@ impl<'a> Parser<'a> {
     }
 
     fn page_break(&mut self, line: &LineView) -> bool {
-        // It holds no words, not even hidden ones.
-        let is_only_marks = line.trimmed.bytes().all(|byte| byte == b'=');
-        if line.trimmed.len() < 3 || !is_only_marks || line.logical.fragments().next().is_some() {
+        if !line.is_page_break() {
             return false;
         }
 
@@ -734,16 +740,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indent_width_counts_a_tab_as_four_spaces() {
-        assert_eq!(indent_width("abc"), 0);
-        assert_eq!(indent_width("  abc"), 2);
-        assert_eq!(indent_width("\tabc"), 4);
-        assert_eq!(indent_width(" \t abc"), 6);
-        assert_eq!(indent_width("\t"), 4);
-        assert_eq!(indent_width("a  "), 0);
-    }
-
-    #[test]
     fn a_tab_in_the_text_stays_a_tab() {
         let screenplay = parse("a\tb");
         let Element::Action { lines, .. } = &screenplay.elements[0].inner else {
@@ -753,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_with_only_a_tab_is_an_intentional_blank_line() {
+    fn a_line_with_only_a_tab_ends_a_dialogue() {
         let screenplay = parse("CHAR\nOne.\n\t\nTwo.");
         let Element::Dialogue(dialogue) = &screenplay.elements[0].inner else {
             panic!("expected dialogue");
@@ -767,7 +763,7 @@ mod tests {
                 | DialogueElement::Parenthetical(s) => s.to_plain_string(),
             })
             .collect();
-        assert_eq!(lines, ["One.", "", "Two."]);
+        assert_eq!(lines, ["One."]);
     }
 
     #[test]

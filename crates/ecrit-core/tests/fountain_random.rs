@@ -192,14 +192,24 @@ fn assert_one_more_letter_changes_one_paragraph(
     if paras[row].text.trim().is_empty() || has_marks(&paras[row].text) {
         return;
     }
+    // Where it stands in the file, counted among those that are not empty.
+    let has_words = |para: &&Paragraph| {
+        para.kind == ecrit_core::ParaKind::PageBreak || !para.text.trim().is_empty()
+    };
+    let count = paras[..row].iter().filter(has_words).count();
     let file = std::str::from_utf8(&before.file).unwrap();
-    let title_page = read(&before.file).unwrap().title_page.text;
-    let mut end = file.find(&title_page).unwrap() + title_page.len();
-    for para in &paras[..=row] {
-        let written = before.source.written(para.id).unwrap();
-        end += file[end..].find(written).unwrap() + written.len();
+    if count == 0 && file.starts_with('\u{feff}') {
+        // It may have been inside the script, and belong to the paragraph that is the first one now.
+        return;
     }
-    let start = end - before.source.written(paras[row].id).unwrap().len();
+    let opened = read(&before.file).unwrap();
+    let places = assert_nothing_missing(file, &opened);
+    let mut places = opened
+        .paras
+        .iter()
+        .zip(places)
+        .filter(|(para, _)| has_words(para));
+    let std::ops::Range { start, end } = places.nth(count).unwrap().1;
     paras[row].text.push('e');
     let changed = paras[row].clone();
     let after = write(&Session::new(paras).snapshot(), &before.source);

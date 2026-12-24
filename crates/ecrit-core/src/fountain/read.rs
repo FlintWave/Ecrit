@@ -17,8 +17,8 @@ use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::{is_foreign, without_foreign};
 
-/// Far more than any script. What is larger was picked by mistake.
-const MOST_BYTES: usize = 256 * 1024 * 1024;
+/// More than a hundred feature films. What is larger was picked by mistake.
+const MOST_BYTES: usize = 32 * 1024 * 1024;
 
 pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
     if file.len() > MOST_BYTES {
@@ -290,7 +290,7 @@ pub(super) fn is_settings_of_beat(cut: &str) -> bool {
     let Some((before, settings)) = inside.and_then(|inside| inside.split_once("BEAT:")) else {
         return false;
     };
-    let sentence = before.trim().replace('’', "'");
+    let sentence = before.trim_start_matches('*').trim().replace('’', "'");
     let is_known = sentence.is_empty() || sentence.starts_with("If you're seeing this");
     is_known && !sentence.contains('\n') && settings.trim_end().ends_with("END_BEAT")
 }

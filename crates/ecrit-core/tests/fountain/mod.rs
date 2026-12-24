@@ -153,20 +153,36 @@ pub fn assert_nothing_missing(file: &str, opened: &Opened) -> Vec<Range<usize>> 
     places
 }
 
-/// The text as the reader promises to give it back. Spaces at the start of a line count only in
-/// action, and inside notes and cut text. A line of nothing but spaces is an empty line.
+/// The text as the reader promises to give it back. Spaces at the start of a line mean nothing in a kind
+/// that is one line, and Fountain has none in centered text. A line of nothing but spaces is an empty
+/// line, and at the edges of a kind that is one line there are none.
 pub fn settled(kind: ParaKind, text: &str) -> String {
     let is_blank = |letter: char| letter == ' ' || letter == '\t';
     let lines = text.split('\n').map(|line| {
         let start = line.trim_start_matches(is_blank);
         match kind {
             _ if start.is_empty() => "",
-            ParaKind::Action | ParaKind::Note | ParaKind::CutText => line,
             ParaKind::Centered => start.trim_end_matches(is_blank),
-            _ => start,
+            _ if is_one_line(kind) => start,
+            _ => line,
         }
     });
-    lines.collect::<Vec<_>>().join("\n")
+    let text = lines.collect::<Vec<_>>().join("\n");
+    if is_one_line(kind) {
+        return text.trim_matches('\n').to_owned();
+    }
+    text
+}
+
+fn is_one_line(kind: ParaKind) -> bool {
+    matches!(
+        kind,
+        ParaKind::SceneHeading
+            | ParaKind::Character
+            | ParaKind::Transition
+            | ParaKind::Section(_)
+            | ParaKind::Synopsis
+    )
 }
 
 fn is_empty(kind: ParaKind, text: &str) -> bool {
@@ -341,18 +357,21 @@ fn can_be_said(paras: &[Paragraph], n: usize) -> bool {
         }
     });
     let is_joined = n > 0 && paras[n - 1].kind == para.kind || n > 0 && is_empty(&&paras[n - 1]);
+    let is_indented = para.text.starts_with([' ', '\t']);
     match para.kind {
         ParaKind::Section(depth) => depth > 0,
         ParaKind::Action | ParaKind::Character | ParaKind::Centered | ParaKind::Synopsis => true,
         ParaKind::Note | ParaKind::CutText => true,
         ParaKind::SceneHeading => text.starts_with(char::is_alphanumeric),
         ParaKind::Transition => !text.ends_with('<'),
-        ParaKind::Lyric => !is_joined,
+        ParaKind::Lyric => !is_joined && !is_indented,
         ParaKind::Dialogue => {
             let is_parenthetical = text.starts_with('(') && text.ends_with(')');
-            is_spoken && !is_joined && !is_parenthetical && !text.starts_with('~')
+            is_spoken && !is_joined && !is_parenthetical && !text.starts_with('~') && !is_indented
         }
-        ParaKind::Parenthetical => is_spoken && text.starts_with('(') && text.ends_with(')'),
+        ParaKind::Parenthetical => {
+            is_spoken && text.starts_with('(') && text.ends_with(')') && !is_indented
+        }
         ParaKind::PageBreak | ParaKind::ComicPage | ParaKind::ComicPanel => false,
     }
 }

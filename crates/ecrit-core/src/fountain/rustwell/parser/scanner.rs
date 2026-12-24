@@ -259,8 +259,8 @@ pub fn scan_from(src: &str, from: usize) -> Scan {
 /// closing `]]`. When the `[[` is only literal text, because no `]]` arrives
 /// before an empty line or end of input, returns where that is.
 ///
-/// An empty line in this context has nothing in it that can be seen, and no more
-/// than a single space.
+/// An empty line in this context has nothing in it that can be seen. Two spaces
+/// or more hold it.
 fn note_close(src: &str, open: usize) -> Result<usize, usize> {
     // Never further than to the first `]]`, so that many notes in one line take linear time.
     let bytes = src.as_bytes();
@@ -279,11 +279,21 @@ fn note_close(src: &str, open: usize) -> Result<usize, usize> {
 /// Whether `src` starts with an empty line, which ends the search for the `]]` of a note.
 pub fn breaks_note(src: &str) -> bool {
     let line = src.split('\n').next().unwrap_or_default();
-    let mut letters = line.chars().filter(|letter| !is_foreign(*letter));
-    match letters.next() {
-        None => true,
-        Some(first) => first == ' ' && letters.next().is_none(),
-    }
+    let is_empty = line
+        .chars()
+        .all(|letter| is_blank(letter) || is_foreign(letter));
+    is_empty && !holds_blank_line(line)
+}
+
+/// Whether a line is an intentional blank line in a dialogue or a note: two spaces or more, and nothing
+/// else that counts.
+pub fn holds_blank_line(line: &str) -> bool {
+    let mut letters = line
+        .chars()
+        .filter(|letter| !is_foreign(*letter))
+        .peekable();
+    let is_first_a_space = letters.next_if_eq(&' ').is_some();
+    is_first_a_space && letters.peek().is_some() && letters.all(|letter| letter == ' ')
 }
 
 /// The earliest marker [`find_marker`] found.

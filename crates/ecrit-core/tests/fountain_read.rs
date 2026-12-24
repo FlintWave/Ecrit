@@ -246,6 +246,30 @@ fn names() {
             &[(Action, &format!("{action}\nHello."))],
         );
     }
+    // Behind the brackets of a name there is nothing but more brackets, `^`, notes and cut text.
+    for name in [
+        "BOB (30s) (V.O.) ^",
+        "BOB(X)^",
+        "BOB (X) [[loud]] /* or not */",
+        "BOB (a (b) c)",
+        "BOB (V.O.",
+    ] {
+        check(
+            &format!("{name}\nHello."),
+            &[(Character, name), (Dialogue, "Hello.")],
+        );
+    }
+    for action in [
+        "JOHN (30s) walks in.",
+        "MARTHA (60s, tall) and TOM (8) wait by the door.",
+        "A DOG (brown).",
+        "BOB (X) Y",
+        "BOB (X) [[loud]] Y",
+        "BOB (X))",
+    ] {
+        let action = format!("{action}\nHello.");
+        check(&action, &[(Action, &action)]);
+    }
     check(
         "@McCLANE\nYippie ki-yay!",
         &[(Character, "McCLANE"), (Dialogue, "Yippie ki-yay!")],
@@ -280,8 +304,8 @@ fn dialogue() {
             (Dialogue, "Then let’s retire them.\n_Permanently_."),
         ],
     );
-    // Two spaces hold a blank line, and so does a tab, which is as wide as four.
-    for held in ["  ", "   ", "\t", " \t"] {
+    // Two spaces or more hold a blank line. One does not, and no line with a tab in it does.
+    for held in ["  ", "   "] {
         check(
             &format!("DAN\nTen.\n{held}\nFour.\n\nA."),
             &[
@@ -291,7 +315,11 @@ fn dialogue() {
             ],
         );
     }
-    for blank in ["", " "] {
+    for blank in ["", " ", "\t", "  \t", "\t  "] {
+        check(
+            &format!("He [[a\n{blank}\nb]] goes."),
+            &[(Action, "He [[a"), (Action, "b]] goes.")],
+        );
         check(
             &format!("DAN\nTen.\n{blank}\nFour."),
             &[(Character, "DAN"), (Dialogue, "Ten."), (Action, "Four.")],
@@ -385,7 +413,14 @@ fn transitions() {
             &[(Action, &format!("{transition} ")), (Action, "B.")],
         );
     }
-    for action in ["He hands it to:", "CUT TO: ", "CUT TO:.", "FADE IN:"] {
+    // A space behind the colon makes it action, also when a note follows.
+    for action in [
+        "He hands it to:",
+        "CUT TO: ",
+        "CUT TO: [[x]]",
+        "CUT TO:.",
+        "FADE IN:",
+    ] {
         check(
             &format!("{action}\n\nB."),
             &[(Action, action), (Action, "B.")],
@@ -457,8 +492,22 @@ fn page_breaks() {
         let under = format!("So.\n{page_break}\nB.");
         check(&under, &[(Action, &under)]);
     }
-    for action in ["=== x", "===x===", "=== [[later]]", "==== /* x */"] {
-        check(action, &[(Action, action)]);
+    // With anything else behind the marks it is a synopsis, also directly under text.
+    for (line, synopsis) in [
+        ("=== x", "== x"),
+        ("===x===", "==x==="),
+        ("=== [[later]]", "== [[later]]"),
+        ("==== /* x */", "=== /* x */"),
+    ] {
+        check(line, &[(Synopsis, synopsis)]);
+        check(
+            &format!("So.\n{line}\nINT. X"),
+            &[
+                (Action, "So."),
+                (Synopsis, synopsis),
+                (SceneHeading, "INT. X"),
+            ],
+        );
     }
 }
 
@@ -782,6 +831,10 @@ fn the_hidden_block_of_beat_stays_at_the_end() {
     }
     check(block, &[]);
     check(&format!("Title: x\n\n{block}"), &[]);
+    // Several of them in a row, as two programs or two copies leave them.
+    let second = "/**BEAT:END_BEAT*/";
+    let rows = format!("A.\n\n{block}\n{second}\n\n\n{block}\n");
+    check(&rows, &[(Action, "A.")]);
     // Anywhere else, or with other words in it, it is what it looks like.
     let inside = &block[2..block.len() - 2];
     check(
@@ -855,6 +908,7 @@ fn a_file_full_of_control_characters_is_not_text() {
 
 #[test]
 fn a_file_too_large_to_be_a_script_is_refused() {
-    let file = vec![b'\n'; 256 * 1024 * 1024 + 1];
+    let file = vec![b'\n'; 32 * 1024 * 1024 + 1];
     assert_eq!(read(&file).unwrap_err(), Unreadable::TooLarge);
+    assert!(read(&file[1..]).unwrap().paras.is_empty());
 }

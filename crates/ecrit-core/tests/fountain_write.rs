@@ -303,11 +303,6 @@ fn space_that_would_mean_something_else_now() {
     assert_eq!(desk.saves(), "@BOB\n\n\n");
     desk.delete(0);
     assert_eq!(desk.saves(), "");
-    // The source knows how it stands in the file now.
-    let mut desk = Desk::open("@BOB\n\n\nHi.");
-    desk.change_kind(2, Dialogue);
-    assert_eq!(desk.saves(), "@BOB\n  \nHi.");
-    assert_eq!(desk.source.written(desk.id(1)), Some("  "));
     // A lyric that became part of a speech does not take the line below it along.
     assert_eq!(
         edit("So.\n~la\n> Fade.", |desk| desk.change_kind(0, Character)),
@@ -734,6 +729,41 @@ fn a_mark_that_nothing_closes_swallows_nothing() {
     assert_eq!(writes(&with_end).matches(j).count(), 200);
 }
 
+#[test]
+fn a_mark_that_was_needed_for_a_moment_goes_away_again() {
+    let j = '\u{2060}';
+    let mut desk = Desk::open("INT. HOUSE\n\nShe waits.\n\nThree.\n");
+    // A name is typed, and the script is saved before its speech is there.
+    desk.insert(2, &[(Character, "BOB")]);
+    assert_eq!(desk.saves(), "INT. HOUSE\n\nShe waits.\n\n@BOB\n\nThree.\n");
+    desk.insert(3, &[(Dialogue, "Hi.")]);
+    assert_eq!(
+        desk.saves(),
+        "INT. HOUSE\n\nShe waits.\n\nBOB\nHi.\n\nThree.\n"
+    );
+    // The same for a joiner, for action that looked like a heading, and for a transition.
+    desk.change_text(1, "She /* waits.");
+    desk.change_text(4, "Three */ four.");
+    assert!(desk.saves().contains(&format!("She /{j}* waits.")));
+    desk.change_text(4, "EXT. SEA");
+    let saved = desk.saves();
+    assert!(
+        saved.contains("She /* waits.") && saved.ends_with("!EXT. SEA\n"),
+        "{saved:?}"
+    );
+    desk.change_text(4, "EXTRA");
+    desk.insert(5, &[(Transition, "CUT TO")]);
+    assert!(desk.saves().ends_with("\n\nEXTRA\n\n> CUT TO\n"));
+    desk.change_text(5, "CUT TO:");
+    assert!(desk.saves().ends_with("\n\nEXTRA\n\nCUT TO:\n"));
+    // A mark that was in the opened file stays, needed or not.
+    let file = format!("!One /{j}* two.\n\n@BOB\nHi.\n\n> CUT TO:\n\n.INT. X\n");
+    assert_eq!(
+        edit(&file, |desk| desk.change_text(2, "Ho.")),
+        file.replace("Hi.", "Ho.")
+    );
+}
+
 // What Fountain cannot say.
 
 #[test]
@@ -796,6 +826,69 @@ fn a_speech_that_looks_like_a_parenthetical_or_a_lyric() {
         (Parenthetical, "(a\nb)"),
     ];
     assert_eq!(differs(&script), [(1, Parenthetical), (2, Dialogue)]);
+}
+
+#[test]
+fn spaces_at_the_start_of_a_line_that_is_spoken_or_sung() {
+    // Fountain has no way to keep them, so the paragraph is named. Its kind and its words are right.
+    let script = [
+        (Character, "ANN"),
+        (Dialogue, "Roses are red,\n    violets are blue."),
+        (Lyric, "la\n\tla"),
+        (Parenthetical, " (x)"),
+        (Dialogue, "And so on.  \n   \nEnd."),
+    ];
+    let wanted = "ANN\nRoses are red,\nviolets are blue.\n~la\n~la\n(x)\nAnd so on.  \n  \nEnd.\n";
+    assert_eq!(writes(&script), wanted);
+    assert_eq!(
+        differs(&script),
+        [(1, Dialogue), (2, Lyric), (3, Parenthetical)]
+    );
+    // Where they mean nothing, or are kept, there is nothing to tell.
+    assert_eq!(
+        differs(&[(SceneHeading, "  INT. X"), (Action, "  x"), (Note, "  x")]),
+        []
+    );
+}
+
+#[test]
+fn a_blank_line_at_the_edge_of_a_kind_that_is_one_line() {
+    let kinds = [SceneHeading, Character, Transition, Section(1), Synopsis];
+    for (kind, wanted) in kinds.into_iter().zip([".x", "@x", "> x", "# x", "= x"]) {
+        for text in ["x\n", "\nx", "\n \nx\n\n"] {
+            let script = [(Action, "a"), (kind, text), (Action, "b")];
+            assert_eq!(writes(&script), format!("a\n\n{wanted}\n\nb\n"));
+            assert_eq!(differs(&script), [], "{kind:?} {text:?}");
+        }
+        assert_eq!(differs(&[(kind, "x\n\ny")]), [(0, kind)]);
+    }
+}
+
+#[test]
+fn marks_that_meet_at_the_edges_of_lines() {
+    let j = '\u{2060}';
+    // The end stands at the very start of the next line.
+    let script = [
+        (Character, "BOB"),
+        (Dialogue, "Hi /*"),
+        (Parenthetical, "*/ (x)"),
+        (Dialogue, "Ho."),
+    ];
+    assert_eq!(writes(&script), format!("BOB\nHi /{j}*\n*/ (x)\nHo.\n"));
+    let script = [
+        (Character, "BOB"),
+        (Dialogue, "Hi [["),
+        (Parenthetical, "]] (x)"),
+    ];
+    assert_eq!(writes(&script), format!("BOB\nHi [{j}[\n]] (x)\n"));
+    // The paragraph below has an end and then opens another note, which has none.
+    let script = [
+        (Character, "BOB"),
+        (Dialogue, "a [["),
+        (Parenthetical, "(b ]] c [[)"),
+        (Dialogue, "d"),
+    ];
+    assert_eq!(writes(&script), format!("BOB\na [{j}[\n(b ]] c [[)\nd\n"));
 }
 
 #[test]

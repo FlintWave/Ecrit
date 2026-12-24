@@ -6,7 +6,6 @@
 //! safer spelling, and the file is read again, until nothing is left that could be better.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::read::{Line, Script, View, is_control, is_text, read_lines};
@@ -16,7 +15,6 @@ use super::source::{
 };
 use super::spell::{JOINER, open_marks, spell};
 use super::{Written, source::Space};
-use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 
 /// Ways to spell a paragraph, from the one that changes least to the one that always works.
@@ -24,8 +22,6 @@ use crate::paragraph::{ParaKind, Paragraph};
 enum Way {
     /// As it stood in the file that was opened.
     Opened,
-    /// As it was written last time.
-    Last,
     Plain,
     /// With the mark that forces its kind.
     Marked,
@@ -37,8 +33,7 @@ enum Way {
 impl Way {
     fn next(self) -> Option<Self> {
         match self {
-            Self::Opened => Some(Self::Last),
-            Self::Last => Some(Self::Plain),
+            Self::Opened => Some(Self::Plain),
             Self::Plain => Some(Self::Marked),
             Self::Marked => Some(Self::Words),
             Self::Words => Some(Self::MarkedWords),
@@ -88,9 +83,8 @@ struct OpenMarks {
 /// One paragraph on its way into the file.
 struct Part<'a> {
     para: &'a Paragraph,
-    /// What the files have of this paragraph with the kind and text it has now.
+    /// What the opened file has of this paragraph, if it still has the kind and text it had there.
     opened: Option<&'a Kept>,
-    last: Option<&'a Kept>,
     way: Way,
     role: Role,
     /// What its spelling is meant to be read as.
@@ -127,14 +121,16 @@ pub(super) fn write(script: &[Arc<Paragraph>], source: &Source) -> Written {
 impl<'a> Writer<'a> {
     fn new(script: &'a [Arc<Paragraph>], source: &'a Source, is_clean: bool) -> Self {
         let parts = script.iter().map(|para| {
-            let known = |kept: &&Kept| kept.is_of(para);
-            let opened = source.opened.paras.get(&para.id).filter(known);
-            let last = source.last.get(&para.id).filter(known);
+            let opened = source.opened.paras.get(&para.id);
+            let opened = opened.filter(|kept| kept.is_of(para));
             Part {
                 para,
                 opened,
-                last,
-                way: Way::Opened,
+                way: if opened.is_some() {
+                    Way::Opened
+                } else {
+                    Way::Plain
+                },
                 role: Role::Alone,
                 kind: para.kind,
                 written: Cow::Borrowed(""),
@@ -155,11 +151,6 @@ impl<'a> Writer<'a> {
     /// Finds the best spelling of everything, and gives the file.
     fn settle(&mut self) -> String {
         self.find_roles();
-        for row in 0..self.parts.len() {
-            self.start_at_best_way(row);
-        }
-        // A way that was not there may have made a paragraph blank, or not.
-        self.find_roles();
         self.spell_all();
         let mut round = 0;
         loop {
@@ -177,23 +168,9 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn start_at_best_way(&mut self, row: usize) {
-        let part = &mut self.parts[row];
-        part.way = match (part.opened, part.last) {
-            (Some(_), _) => Way::Opened,
-            (None, Some(last)) if last.may_copy => Way::Last,
-            _ => Way::Plain,
-        };
-    }
-
-    /// The text that a copy of this paragraph has in the file.
+    /// How this paragraph stood in the opened file, if that is the way to spell it.
     fn copy(&self, row: usize, way: Way) -> Option<&'a str> {
-        let part = &self.parts[row];
-        let kept = match way {
-            Way::Opened => part.opened,
-            Way::Last => part.last,
-            _ => None,
-        };
+        let kept = self.parts[row].opened.filter(|_| way == Way::Opened);
         kept.map(|kept| kept.written.as_str())
     }
 
@@ -586,9 +563,6 @@ impl<'a> Writer<'a> {
             if round > 40 && way != Way::MarkedWords {
                 continue;
             }
-            if way == Way::Last && !self.parts[row].last.is_some_and(|last| last.may_copy) {
-                continue;
-            }
             // Before it is stored as something else, it gets a blank line on both sides.
             if way == Way::Words && self.part_from_neighbors(row) {
                 return true;
@@ -605,40 +579,16 @@ impl<'a> Writer<'a> {
     }
 
     fn finish(self, file: String) -> Written {
-        let mut stored_differently = vec![];
-        let mut last: HashMap<ParaId, Kept> = HashMap::new();
-        for part in &self.parts {
-            let is_same = match part.outcome {
-                Outcome::Same => true,
-                Outcome::Differs(kind) | Outcome::Wrong(kind) => {
-                    stored_differently.push((part.para.id, part.para.kind, kind));
-                    false
-                }
-            };
-            let is_as_opened = |kept: &Kept| kept.written == part.written;
-            if part.opened.is_some_and(is_as_opened) {
-                continue;
+        let differing = self.parts.iter().filter_map(|part| match part.outcome {
+            Outcome::Same => None,
+            Outcome::Differs(kind) | Outcome::Wrong(kind) => {
+                Some((part.para.id, part.para.kind, kind))
             }
-            // How a blank line has to be spelled depends only on what is around it.
-            let is_blank = matches!(part.role, Role::Blank | Role::Held);
-            last.insert(
-                part.para.id,
-                Kept {
-                    kind: part.para.kind,
-                    text: part.para.text.clone(),
-                    written: part.written.clone().into_owned(),
-                    space: None,
-                    may_copy: !is_blank && (is_same || part.way <= Way::Last),
-                },
-            );
-        }
+        });
         Written {
             file: file.into_bytes(),
-            source: Source {
-                opened: Arc::clone(&self.source.opened),
-                last: Arc::new(last),
-            },
-            stored_differently,
+            source: self.source.clone(),
+            stored_differently: differing.collect(),
         }
     }
 }
@@ -754,23 +704,36 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     lines.filter(|line| !line.is_empty())
 }
 
-/// Whether two texts of a kind are the same, apart from spaces that mean nothing: those at the start of
-/// a line, except in action, notes and cut text, and those in a line that has nothing else.
+/// Whether two texts of a kind are the same, apart from what means nothing in it.
 fn is_same_text(kind: ParaKind, one: &str, other: &str) -> bool {
-    if one == other {
-        return true;
-    }
-    let settle = |line: &'_ str| -> String {
+    one == other || settled(kind, one).eq(settled(kind, other))
+}
+
+/// The lines of a text without what means nothing in a paragraph of this kind: spaces in a line that has
+/// nothing else, spaces around centered text, and in a kind that is one line, spaces and blank lines
+/// before it and blank lines behind it.
+fn settled(kind: ParaKind, text: &str) -> impl Iterator<Item = &str> {
+    let is_one_line = matches!(
+        kind,
+        ParaKind::SceneHeading
+            | ParaKind::Character
+            | ParaKind::Transition
+            | ParaKind::Section(_)
+            | ParaKind::Synopsis
+    );
+    let edges: &[char] = if is_one_line { &['\n', ' ', '\t'] } else { &[] };
+    let start = text.trim_start_matches(edges);
+    // Spaces at the end of the last line are words, but a blank line below it is nothing.
+    let last = start.rfind(|letter| !edges.contains(&letter)).unwrap_or(0);
+    let end = start[last..].find('\n').filter(|_| is_one_line);
+    let text = end.map_or(start, |end| &start[..last + end]);
+    text.split('\n').map(move |line| {
         let rest = line.trim_start_matches(is_blank);
-        let line = match kind {
+        match kind {
             _ if rest.is_empty() => rest,
-            ParaKind::Action | ParaKind::Note | ParaKind::CutText => line,
             ParaKind::Centered => rest.trim_end_matches(is_blank),
-            _ => rest,
-        };
-        line.to_owned()
-    };
-    one.split('\n')
-        .map(settle)
-        .eq(other.split('\n').map(settle))
+            _ if is_one_line => rest,
+            _ => line,
+        }
+    })
 }

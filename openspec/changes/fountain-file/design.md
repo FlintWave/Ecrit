@@ -25,7 +25,7 @@ pub fn write(paras: &Snapshot, source: &Source) -> Written;
 pub struct Written { pub file: Vec<u8>, pub source: Source, pub stored_differently: Vec<(ParaId, ParaKind, ParaKind)> }
 ```
 
-`Source` is what was read or last written: the title page's bytes, line ending, byte order mark, the ends of the file, and
+`Source` is what was read: the title page's bytes, line ending, byte order mark, the ends of the file, and
 for each paragraph its kind, its text, its bytes and the blank space in front of it. An empty `Source` is a new script.
 
 ## Decisions
@@ -46,13 +46,17 @@ One blank line between paragraphs is ordinary spacing. Each further one is an em
 it, can remove it, and it counts on the page. Three exceptions are kept in the file and not shown: blank lines at the start
 and at the end of the script, and one extra blank line before a scene heading, which many writers use as its spacing.
 An empty paragraph of any kind is written as a blank line and comes back as an empty Action.
-A line with nothing but spaces or tabs is blank, except that two or more spaces hold a blank line inside a speech.
+A line with nothing but spaces or tabs is blank, except that two or more spaces, and nothing else, hold a blank line inside a
+speech or a note. A line with a tab in it holds nothing.
 The specification says extra blank lines print. Most programs drop them, so step 5 says so where it compares page counts.
 
 ### D4. What is untouched is copied
 The writer goes through the paragraphs in order. An untouched paragraph is copied from its bytes. The space in front of it is
 copied too if the paragraph before it is the same as in the file. Otherwise it gets ordinary spacing. A moved scene keeps
 its bytes.
+"The file" is always the one that was opened. A mark that was in it stays. A mark that Écrit added goes away again in the
+first save that can do without it, so saving every few seconds leaves no `@BOB` behind. That means an edit can also change the
+marks of the paragraph above it.
 
 ### D5. A changed paragraph is written plainly, then with a force mark if it needs one
 Plain means the simplest spelling of its kind, with the line ending most used in the file. Lines inside a paragraph stay lines,
@@ -117,7 +121,8 @@ an ordinary paragraph.
   lines of its own. So a heading directly under `# Act One` is a heading. After action, a speech, a lyric or a transition a
   real blank line is needed. Lines directly under a scene heading are action, even in capitals.
 - **Names.** A line of capitals is a name only with text on the line below. A name forced with `@` is a name even alone, so
-  that a name typed without its speech comes back as one.
+  that a name typed without its speech comes back as one. Behind the brackets of a name in capitals only more brackets, `^`,
+  notes and cut text may follow. `JOHN (30s) walks in.` is action.
 - **Headings** forced with `.` and page breaks need a blank line before, `@` does not. `===` directly under text is text.
 - **In a speech** only a parenthetical on a line of its own and a lyric are special. A note or cut text on lines of its own does
   not end the speech.
@@ -125,8 +130,10 @@ an ordinary paragraph.
   are a paragraph whose text is exactly what is inside. Several on one line are action. They do not count when a line's kind
   is judged, so `INT. HOUSE [[check]]` is a heading.
 - **Indents.** Spaces and tabs in front of a line do not change its kind. In action they are part of the text, elsewhere not.
-  Spaces after `#`, `=`, `@`, `~` and `>` belong to the mark. A page break holds no words, so `=== [[later]]` is
-  action.
+  Spaces after `#`, `=`, `@`, `~` and `>` belong to the mark.
+- **Page breaks and synopses.** A page break holds nothing but `=`. Any other line that starts with `=` is a synopsis, so
+  `=== x` is one with the text `== x`, and `=== [[later]]` is one too.
+- **Transitions.** A space behind the colon makes a line action, also when a note follows, as in `CUT TO: [[x]]`.
 - **Title page.** Keys start in the first column, in any case. A line without a key continues the value above. The first blank
   line ends the page.
 - **Consecutive lines** of action, of a lyric or of centered text are one paragraph.
@@ -137,24 +144,27 @@ an ordinary paragraph.
 ### D15. Found while building
 - **A `/*` or `[[` that is meant as text** swallows everything up to the next end mark, and the settings of Beat always have one.
   No force mark helps. Where an end follows, the file gets a word joiner (U+2060) between the two characters. Nobody can
-  see it, no program takes it for a mark, and reading drops it. Without an end nothing is added.
+  see it, a program that looks for the mark does not find it, and reading drops it. Without an end nothing is added.
 - **A note with `]]` in it, or cut text with `*/`,** gets the same joiner in those marks, and in the last one if its text ends in
   half a mark. It comes back exactly.
 - **Marks in two paragraphs that join.** `a [[` and `b ]]` in two speeches of one name would be one paragraph on opening, and its
   text would hold a note that is none in the file. The reader keeps such lines apart. Only joiners make this possible, so
-  files without them are read as before.
+  files without them are read as before. A joiner that somebody else put into a mark within one line is lost when that
+  paragraph is edited, and the words become a note. Écrit writes no such line.
 - **An empty paragraph between two parts of a speech** is written as a blank line held with two spaces, and comes back as a blank
   line of the speech. An ordinary one would leave the second part without a name. An empty name does end the speech.
 - **Two speeches in a row** come back as one with a line break. `stored_differently` names the second one, with the same kind
-  twice. It does the same for a paragraph that comes back as several.
-- **A line break in a heading, name, transition, section or synopsis** makes a paragraph of the same kind for each line.
+  twice. It does the same for a paragraph that comes back as several, and for one with spaces in front of a spoken or sung
+  line, which Fountain cannot keep.
+- **A line break in a heading, name, transition, section or synopsis** makes a paragraph of the same kind for each line. A blank
+  line at either end of one is not kept and not named, because no word changes.
 - **The second blank line above a heading** goes where the heading goes.
-- **`Source` remembers two files,** the one that was opened and the one written last. So a script in which everything was undone is
-  the opened file again, also when it was saved in between.
+- **`Source` stays the same** however often the script is written. So a script in which everything was undone is the opened file
+  again, also when it was saved in between.
 - **Control characters** are left out of a file that would have too few words among them to be opened again (D14).
 - **Interfaces:** `Unreadable::NotUtf8` also has the line and what the file looks like, and `Unreadable::NotText` is new.
-  `TitlePage` has the text and the entries. `Source::written` gives a paragraph as it stands in the file. Files over 256 MB are
-  refused.
+  `TitlePage` has the text and the entries. `Source::written` gives a paragraph as it stood in the opened file. Files over
+  32 MB are refused. That is more than a hundred feature films.
 
 ## Risks
 

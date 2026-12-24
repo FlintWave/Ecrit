@@ -96,12 +96,13 @@ impl std::error::Error for Unreadable {}
 #[derive(Clone, Debug)]
 pub struct Written {
     pub file: Vec<u8>,
-    /// What to give to the next [`write()`].
+    /// What to give to the next [`write()`]: the same one again.
     pub source: Source,
     /// Every paragraph that will not come back as it is, with its kind and the kind that it, or the
     /// first part of it that differs, is stored as. Its words are in the file all the same. Both kinds
     /// are the same when the words come back as several paragraphs, or join the paragraph above, as a
-    /// speech does that follows a speech.
+    /// speech does that follows a speech. So they are when spaces in front of a spoken or sung line are
+    /// lost, because Fountain has no way to keep those.
     ///
     /// Empty paragraphs are not named here. One is a blank line in the file, and a blank line is an
     /// empty Action. At either end of the script it is not shown again.
@@ -117,14 +118,15 @@ pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
     read::read(file)
 }
 
-/// Writes a script. `source` is that of the file it came from, or of the last time it was written.
+/// Writes a script. `source` is that of the file it was opened from, and an empty one for a new script.
 ///
-/// A paragraph with the kind and text it had in the file is copied from there, and so is the space above
+/// A paragraph with the kind and text it had in that file is copied from there, and so is the space above
 /// it if the paragraph above is still the same. Every other one is spelled plainly, and gets a mark if it
 /// would be read as something else. What is written has been read again.
 ///
-/// This never fails and never leaves out a word. Where Fountain cannot say what a paragraph is, its words
-/// are stored as something else, and [`Written::stored_differently`] names it.
+/// This never fails and never leaves out a word, and no word of a note or cut text is ever written where
+/// it would be printed. Where Fountain cannot say what a paragraph is, its words are stored as something
+/// else, and [`Written::stored_differently`] names it.
 pub fn write(script: &Snapshot, source: &Source) -> Written {
     write::write(script.paragraphs(), source)
 }
