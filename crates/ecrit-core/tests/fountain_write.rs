@@ -294,6 +294,11 @@ fn space_that_would_mean_something_else_now() {
         "BOB\n~la\n  \n\n> x <\n\nTwo."
     );
     assert_eq!(edit(file, |desk| desk.delete(0)), "~la\n\n  \nTwo.");
+    // A lyric that became part of a speech does not take the line below it along.
+    assert_eq!(
+        edit("So.\n~la\n> Fade.", |desk| desk.change_kind(0, Character)),
+        "@So.\n~la\n\n> Fade."
+    );
     // A page break that got words does not touch what stood right below it.
     assert_eq!(
         edit("===\nINT. X", |desk| desk.change_text(0, "Words")),
@@ -866,6 +871,10 @@ fn control_characters_never_make_a_file_that_cannot_be_opened() {
     assert_eq!(saved, "AB\n");
     let saved = edit("Ten letters.\n\x1a", |desk| desk.change_text(0, "x"));
     assert_eq!(saved, "x\n");
+    // A blank line stays one when the only character in it is left out.
+    let file = "Enough words to pass for text.\n\nOne\r\u{c}\n\nB";
+    let saved = edit(file, |desk| desk.delete(0));
+    assert_eq!(saved, "One\r\r\n\nB");
 }
 
 #[test]

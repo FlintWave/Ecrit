@@ -299,10 +299,13 @@ impl<'a> Writer<'a> {
     }
 
     fn copied(&self, text: &'a str) -> Cow<'a, str> {
-        if self.is_clean && text.contains(is_control) {
-            return Cow::Owned(text.replace(is_control, ""));
+        if !self.is_clean || !text.contains(is_control) {
+            return Cow::Borrowed(text);
         }
-        Cow::Borrowed(text)
+        let mut clean = String::with_capacity(text.len());
+        text.split(is_control)
+            .for_each(|piece| push(&mut clean, piece));
+        Cow::Owned(clean)
     }
 
     /// Puts the file together and notes where everything stands.

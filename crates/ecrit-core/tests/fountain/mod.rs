@@ -203,7 +203,8 @@ fn has_blank_lines_in_speeches(paras: &[Paragraph]) -> bool {
         let is_empty = is_empty(para.kind, &para.text);
         let is_blank_line = in_speech && is_empty;
         in_speech = match para.kind {
-            ParaKind::Character => !is_empty,
+            // An empty one may still stand in the file as a lone mark, which is a name.
+            ParaKind::Character => true,
             ParaKind::Dialogue | ParaKind::Parenthetical | ParaKind::Lyric => in_speech,
             ParaKind::Note | ParaKind::CutText => in_speech,
             _ => in_speech && is_empty,
