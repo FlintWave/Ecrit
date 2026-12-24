@@ -10,7 +10,7 @@ use ecrit_core::{Document, Notice, Origin, ParaId, ParaKind, Paragraph, Place, R
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
-use pyo3::types::{PyList, PyString, PyTuple};
+use pyo3::types::{PyString, PyTuple};
 
 pyo3::create_exception!(
     ecrit._core,
@@ -246,26 +246,26 @@ pub fn place_out(py: Python<'_>, place: WidePlace) -> PyResult<Bound<'_, PyTuple
 }
 
 /// A paragraph as `(id, kind, text)`.
-fn para_out<'py>(py: Python<'py>, para: &Paragraph) -> PyResult<Bound<'py, PyTuple>> {
+pub fn para_out<'py>(py: Python<'py>, para: &Paragraph) -> PyResult<Bound<'py, PyTuple>> {
     let (kind, text) = (kind_out(para.kind), text_out(&para.text));
     (para.id.to_string(), kind, text).into_pyobject(py)
 }
 
-pub fn paras_out<'a, 'py>(
+/// Many of something as a tuple. An outcome holds no list anywhere, because someone could put the
+/// outcome itself into a list, and Python could never free such a circle.
+pub fn tuple<'py, T>(
     py: Python<'py>,
-    paras: impl Iterator<Item = &'a Paragraph>,
-) -> PyResult<Bound<'py, PyList>> {
-    let list = PyList::empty(py);
-    for para in paras {
-        list.append(para_out(py, para)?)?;
-    }
-    Ok(list)
+    items: impl Iterator<Item = T>,
+    convert: impl Fn(T) -> PyResult<Bound<'py, PyTuple>>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let items = items.map(convert).collect::<PyResult<Vec<_>>>()?;
+    PyTuple::new(py, items)
 }
 
 /// A notice as a tuple that starts with its name.
 pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, PyTuple>> {
     let id = |id: &ParaId| id.to_string();
-    let ids = |ids: &[ParaId]| ids.iter().map(id).collect::<Vec<String>>();
+    let ids = |ids: &[ParaId]| PyTuple::new(py, ids.iter().map(id));
     match notice {
         Notice::TextInserted {
             para,
@@ -299,12 +299,12 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
             ("kind_changed", id(para), kind_out(*kind)).into_pyobject(py)
         }
         Notice::ParasInserted { after, paras } => {
-            let paras = paras_out(py, paras.iter())?;
+            let paras = tuple(py, paras.iter(), |para| para_out(py, para))?;
             ("paras_inserted", after.as_ref().map(id), paras).into_pyobject(py)
         }
-        Notice::ParasDeleted { ids: gone } => ("paras_deleted", ids(gone)).into_pyobject(py),
+        Notice::ParasDeleted { ids: gone } => ("paras_deleted", ids(gone)?).into_pyobject(py),
         Notice::ParasMoved { ids: moved, after } => {
-            ("paras_moved", ids(moved), after.as_ref().map(id)).into_pyobject(py)
+            ("paras_moved", ids(moved)?, after.as_ref().map(id)).into_pyobject(py)
         }
     }
 }

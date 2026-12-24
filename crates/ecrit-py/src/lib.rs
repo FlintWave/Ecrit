@@ -18,4 +18,11 @@ mod _core {
     fn core_version() -> &'static str {
         ecrit_core::version()
     }
+
+    /// The next edit panics when this many of its commands have changed the script.
+    #[cfg(feature = "test-panic")]
+    #[pyfunction]
+    fn panic_after_for_test(commands: usize) {
+        ecrit_core::test_panic::after(commands);
+    }
 }

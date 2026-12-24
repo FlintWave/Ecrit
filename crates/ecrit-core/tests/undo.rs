@@ -636,6 +636,7 @@ fn every_label() {
     assert_eq!(put(a, b, "\n", Typing), "Delete");
     assert_eq!(put(a, c, "\n", Typing), "Delete");
     assert_eq!(put(place(1, 5), place(3, 4), "\n", Typing), "Delete");
+    assert_eq!(put(place(1, 5), place(2, 3), "\n", Typing), "Delete");
     assert_eq!(put(place(2, 1), place(2, 3), "\n", Typing), "Delete");
     assert_eq!(put(b, b, "\n", Typing), "Split Paragraph");
     assert_eq!(put(b, c, "", Typing), "Join Paragraphs");
@@ -1084,19 +1085,38 @@ fn enter_gives_nothing_back_anywhere_else_or_later() {
     assert!(!is_back(&writer), "after undo and redo");
 
     // Pasting over an empty paragraph took that out too, but nobody pressed Backspace.
+    for (spot, texts) in [
+        (cursor(7, 0), ["", "Rain.", "EXT. FIELD", "Wind."]),
+        (cursor(2, 0), ["Rain.", "", "EXT. FIELD", "Wind."]),
+    ] {
+        let mut script = around_a_heading();
+        script[0].text.clear();
+        let mut writer = Writer::new(script);
+        let at = cursor(1, 0);
+        let new = vec![para(7, Action, "Rain.")];
+        let result = writer
+            .session
+            .insert_paras(at, at.cursor, new, Origin::Paste, 0);
+        writer.take(result).unwrap();
+        writer.moves_to(spot);
+        writer.types("\n");
+        assert_eq!(writer.texts(), texts);
+        assert!(writer.script().iter().all(|p| p.id != id(1)), "a paste");
+    }
+
+    // An empty line that Backspace took out does not turn up in front of another paragraph.
     let mut script = around_a_heading();
     script[0].text.clear();
     let mut writer = Writer::new(script);
-    let at = cursor(1, 0);
-    let new = vec![para(7, Action, "Rain.")];
-    let result = writer
-        .session
-        .insert_paras(at, at.cursor, new, Origin::Paste, 0);
-    writer.take(result).unwrap();
-    writer.moves_to(cursor(7, 0));
+    writer.moves_to(Selection {
+        anchor: place(1, 0),
+        cursor: place(2, 0),
+    });
+    writer.put("", Origin::Typing).unwrap();
+    writer.moves_to(cursor(3, 0));
     writer.types("\n");
-    assert_eq!(writer.texts(), ["", "Rain.", "EXT. FIELD", "Wind."]);
-    assert!(writer.script().iter().all(|p| p.id != id(1)), "a paste");
+    assert_eq!(writer.texts(), ["EXT. FIELD", "", "Wind."]);
+    assert!(writer.script().iter().all(|p| p.id != id(1)), "elsewhere");
 
     // A whole line that was erased is gone.
     let mut writer = Writer::new(around_a_heading());
@@ -1142,4 +1162,41 @@ fn a_scene_that_is_cut_and_pasted_is_the_same_scene_and_a_copy_is_not() {
         .collect();
     assert_eq!(labels, ["Paste", "Paste", "Delete"]);
     assert_eq!(writer.script(), three());
+}
+
+// D13: the last good script is always at hand.
+
+#[test]
+fn a_snapshot_that_follows_every_edit_equals_a_new_one() {
+    let mut random = Random(9);
+    let mut writer = Writer::new(small_script());
+    let mut snapshot = writer.session.snapshot();
+    let mut kept = vec![];
+    for n in 0..5_000 {
+        let before = snapshot.version();
+        let result = match random.below(10) {
+            0 => writer.undo(),
+            1 => writer.redo(),
+            _ => writer.anything(&mut random),
+        };
+        // `anything` may make two edits. Only the last one is reported.
+        if let Ok(outcome) = result {
+            if before + outcome.notices.len() as u64 != outcome.version {
+                snapshot = writer.session.snapshot();
+            }
+            snapshot.follow(writer.session.document(), &outcome.notices);
+        } else {
+            snapshot = writer.session.snapshot();
+        }
+        assert_eq!(snapshot.version(), writer.session.version());
+        assert_eq!(snapshot.draft(), writer.session.draft());
+        assert_eq!(plain(snapshot.paragraphs()), writer.script());
+        // Somebody else may hold a copy, which must not change with it.
+        if n % 50 == 0 {
+            kept.push((snapshot.clone(), writer.script()));
+        }
+    }
+    for (snapshot, script) in kept {
+        assert_eq!(plain(snapshot.paragraphs()), script);
+    }
 }

@@ -10,6 +10,8 @@ mod notice;
 mod paragraph;
 mod session;
 mod snapshot;
+#[cfg(feature = "test-panic")]
+pub mod test_panic;
 mod text;
 pub mod undo;
 

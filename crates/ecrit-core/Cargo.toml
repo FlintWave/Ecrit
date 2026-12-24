@@ -8,6 +8,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Lets a test stop the core in the middle of an edit. Never on in a build for use.
+test-panic = []
+
 [dependencies]
 getrandom.workspace = true
 

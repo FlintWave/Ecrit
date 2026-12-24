@@ -112,6 +112,8 @@ impl Document {
             Command::DeleteParas { ids, .. } => self.delete_paras(ids),
             Command::MoveParas { ids, after, .. } => self.move_paras(ids, *after),
         }?;
+        #[cfg(feature = "test-panic")]
+        crate::test_panic::count();
         self.version += 1;
         Ok((vec![notice], vec![reverse]))
     }

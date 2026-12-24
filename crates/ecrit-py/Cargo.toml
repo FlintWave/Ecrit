@@ -14,8 +14,8 @@ test = false
 doctest = false
 
 [features]
-# Adds a method that panics, so that a test can prove what happens then. Never on in a build for use.
-test-panic = []
+# Lets a test stop the core in the middle of an edit. Never on in a build for use.
+test-panic = ["ecrit-core/test-panic"]
 
 [dependencies]
 ecrit-core.workspace = true

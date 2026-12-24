@@ -96,8 +96,7 @@ pub fn insert_paras(
     if 0 < at.at && at.at < length {
         plan.split(at, plan.paras[row].kind);
     }
-    let is_above = at.at == 0 && length > 0;
-    let after = if is_above {
+    let after = if at.at == 0 {
         plan.above(row)
     } else {
         Some(at.para)
