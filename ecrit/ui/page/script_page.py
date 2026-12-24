@@ -793,7 +793,8 @@ class ScriptPage(QTextEdit):
         changed, self._outside = self._outside, None
         log.warning("Something changed the page without the core. The change is kept.")
         if self._composing_in is not None:
-            self._drop_composing()
+            with self._quietly():
+                self._drop_composing()
         core = _BREAK.join(text for _, _, text in self._session.paragraphs())
         page = _BREAK.join(block.text() for block in self._blocks())
         same = _same(core, page)

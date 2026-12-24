@@ -44,9 +44,11 @@ type Notice = (
     | tuple[Literal["split"], str, int, Para]  # paragraph, position, the new paragraph below it
     | tuple[Literal["joined"], str, int, str]  # first, its length before, second (now gone)
     | tuple[Literal["kind_changed"], str, Kind]  # paragraph, its kind now
-    | tuple[Literal["paras_inserted"], str | None, list[Para]]  # after which one, the new ones
-    | tuple[Literal["paras_deleted"], list[str]]  # neighbors, from the top down
-    | tuple[Literal["paras_moved"], list[str], str | None]  # neighbors, after which one now
+    | tuple[
+        Literal["paras_inserted"], str | None, tuple[Para, ...]
+    ]  # after which one, the new ones
+    | tuple[Literal["paras_deleted"], tuple[str, ...]]  # neighbors, from the top down
+    | tuple[Literal["paras_moved"], tuple[str, ...], str | None]  # neighbors, after which one now
 )
 """One change that has happened. Positions are those at that moment, so notices have to be followed
 in order. Where a notice says after which paragraph, `None` means at the start of the script. The
@@ -72,8 +74,9 @@ class CoreRefusal(ValueError):
 
     `reason` is `nothing` when there was nothing to change, undo or redo. That is ordinary, and
     needs no message. It is `stopped` when the core has failed. Then every later edit is refused
-    too, but `paragraphs()` and `text()` still work, so that the words can be saved. If it failed in
-    this very call, `__cause__` is a `RuntimeError` with what it said.
+    too, but `paragraphs()`, `text()` and `version` give the script from before the edit that
+    failed, so that the words can be saved. If it failed in this very call, `__cause__` is a
+    `RuntimeError` with what it said.
     """
 
     reason: Reason
@@ -87,7 +90,7 @@ class Outcome:
         """The version of the script now. It goes up by one with every notice."""
 
     @property
-    def notices(self) -> list[Notice]:
+    def notices(self) -> tuple[Notice, ...]:
         """What changed, in order. Following them turns a copy from before into the script now."""
 
     @property
@@ -127,7 +130,8 @@ class Session:
 
     def text(self, id: str) -> str: ...
     def labels(self) -> tuple[str | None, str | None]:
-        """The names of the steps that undo and redo would act on, or `None` when there is none."""
+        """The names of the steps that undo and redo would act on, or `None` when there is none.
+        Both are `None` once the core has failed."""
 
     def end_step(self) -> None:
         """Call this when the writer moves the cursor or selects something, so that what they type
@@ -146,8 +150,14 @@ class Session:
         """Replaces everything between two places, in either order, with text.
 
         Every kind of line ending starts a new paragraph. U+2028 and the vertical tab are line
-        breaks inside one. Control characters other than the tab are dropped. Text with nothing else
-        in it is refused with `nothing`, and what was to be replaced stays.
+        breaks inside one. Control characters other than the tab, and a few others that nobody can
+        see, are dropped. Text with nothing else in it is refused with `nothing`, and what was to be
+        replaced stays.
+
+        The first line takes the kind of the first paragraph in the range, and the lines after it
+        the kind that follows that one: `action` after a heading, `dialogue` after a name. A lone
+        line ending is Enter. At the spot where the edit before joined two paragraphs it gives the
+        second one back, with its ID and kind.
         """
 
     def move_range(
@@ -160,7 +170,25 @@ class Session:
         cursor: Place,
     ) -> Outcome:
         """Moves everything between two places to a third, as dragging does. Whole paragraphs keep
-        their IDs. Dropping a range into itself is refused with `nothing`. A copy is a `replace`."""
+        their IDs. Dropping a range into itself or right beside itself is refused with `nothing`.
+        A copy is a `replace` or an `insert_paras`."""
+
+    def insert_paras(
+        self,
+        place: Place,
+        paras: Sequence[tuple[str | None, Kind, str]],
+        now_ms: int,
+        anchor: Place,
+        cursor: Place,
+        origin: Origin,
+    ) -> Outcome:
+        """Puts whole paragraphs in, as pasting a scene does. Each is an ID or `None` for a new one,
+        a kind and a text, as in `Session`.
+
+        An ID that is already in the script is replaced by a new one, so a scene that was cut and
+        pasted is the same scene, and a copy is a new one. In the middle of a paragraph that
+        paragraph is split, and an empty paragraph at the place is replaced.
+        """
 
     def split(
         self,
@@ -172,6 +200,8 @@ class Session:
     ) -> Outcome:
         """Starts a new paragraph of the given kind, as Enter does. It stands below and takes the
         text behind the place. At the start of a paragraph with text it stands above and is empty.
+        At the spot where the edit before joined two paragraphs it gives the second one back
+        instead, with its own ID and kind.
         """
 
     def change_kind(

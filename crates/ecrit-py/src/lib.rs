@@ -23,4 +23,11 @@ mod _core {
     fn is_debug_build() -> bool {
         cfg!(debug_assertions)
     }
+
+    /// The next edit panics when this many of its commands have changed the script.
+    #[cfg(feature = "test-panic")]
+    #[pyfunction]
+    fn panic_after_for_test(commands: usize) {
+        ecrit_core::test_panic::after(commands);
+    }
 }

@@ -57,7 +57,8 @@ is cut off can then only lose whole edits. A step is named by its session and nu
 Step 3 adds the time of day when it stores a record.
 
 ### D13. A failed core still has the words
-Before each edit the binding keeps the last good snapshot. If the core panics halfway, reading returns that snapshot.
+The binding keeps the last good script and brings it up to date from the notices of each finished edit. If the core
+panics halfway, reading returns that script.
 
 ### D14. What a screenwriter expects
 - **A deleted scene is gone.** Erasing or replacing several paragraphs, starting with the whole of the first, never leaves
@@ -66,14 +67,21 @@ Before each edit the binding keeps the last good snapshot. If the core panics ha
 - **Backspace then Enter gives the line back.** If Enter comes at the exact spot where the previous edit joined two
   paragraphs, the second one returns with its own ID and kind.
 - **Cut and paste keeps a scene whole.** `insert_paras` takes paragraphs with kinds and IDs. An ID already in the script is
-  replaced by a new one, so a copy is a new scene and a moved scene is the same scene.
+  replaced by a new one, so a copy is a new scene and a moved scene is the same scene. It takes a range, like `replace`,
+  so pasting over a selection is one undo step. Words left at either end of the range keep their own paragraph and ID.
+  An ID that only the replaced range held counts as free, so pasting a scene over itself changes nothing about it.
 - **A word is a word.** One paragraph's words, selected without the line break and dropped among other words, are moved as
-  words. Dropped between paragraphs, they move as a paragraph.
+  words. Dropped between paragraphs, they move as a paragraph. A heading whose words were dragged away stays, empty.
+- **A drop right beside the selection does nothing** when the selection is whole paragraphs or spans several. Part of one
+  paragraph dropped at the edge of the next is a real move, and its words join that paragraph.
 - **Pasted lines do not all become headings.** After a scene heading, transition, section, synopsis, comic page or panel the
-  next pasted lines are Action. After a character or parenthetical they are Dialogue. Other kinds repeat.
+  next pasted lines are Action. After a character or parenthetical they are Dialogue. After a page break they are Action.
+  Other kinds repeat. Lines pasted at the start of a paragraph with words go above it. If that paragraph's kind is not
+  one that repeats, they are Action, so pasting in front of a heading makes no new scene.
 
 ### D15. Left for later steps
-A page break can still hold typed text. Step 2, `fountain-file`, decides how one is typed around and written.
+A page break can still hold typed text. Step 2, `fountain-file`, decides how one is typed around and written. It also
+reads pasted plain text as Fountain, so that headings and names in it are recognised. Until then the rules in D14 decide.
 
 ## Interfaces
 
