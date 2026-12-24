@@ -31,7 +31,7 @@
 
 **Files:** `crates/ecrit-core/src/{lib,ids,paragraph,command,notice,document,snapshot}.rs`, tests in `crates/ecrit-core/tests/document.rs`.
 
-- [ ] 1.1 `ids.rs`: `ParaId`, `DraftId`, `SessionId` with `random()`, `Display` and `FromStr` as 32 lowercase hex characters. Test: 100,000 random IDs differ; text form round-trips; bad text is refused.
+- [x] 1.1 `ids.rs`: `ParaId`, `DraftId`, `SessionId` with `random()`, `Display` and `FromStr` as 32 lowercase hex characters. Test: 100,000 random IDs differ; text form round-trips; bad text is refused.
 - [ ] 1.2 `Document::apply(&mut self, &Command) -> Result<(Vec<Notice>, Vec<Command>), Refusal>` returns the notices and the exact reverse commands. One test per command and per `Refusal`, each asserting the document is unchanged after a refusal. A document always has at least one paragraph.
 - [ ] 1.3 `Document::apply_all(&mut self, &[Command])`: all or nothing. Test: the third of three is refused, and the document equals its earlier snapshot.
 - [ ] 1.4 `Snapshot` shares paragraphs through `Arc`. Tests: unchanged after 1,000 edits; `Send + Sync` asserted at compile time; taking one of 4,200 paragraphs stays under 200 microseconds in release.
