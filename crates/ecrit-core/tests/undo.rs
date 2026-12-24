@@ -142,8 +142,10 @@ fn typing_after_undo() {
         .session
         .records()
         .iter()
-        .filter_map(|record| match &record.command {
-            Command::InsertText { text, .. } if record.origin == Origin::Typing => Some(&**text),
+        .filter(|record| record.origin == Origin::Typing)
+        .flat_map(|record| &record.commands)
+        .filter_map(|command| match command {
+            Command::InsertText { text, .. } => Some(&**text),
             _ => None,
         })
         .collect();
@@ -230,7 +232,7 @@ fn enter_in_the_middle_of_a_paragraph() {
     let [record] = writer.session.records() else {
         panic!("Enter must be one record");
     };
-    let Command::Split { at, new_id, .. } = record.command else {
+    let [Command::Split { at, new_id, .. }] = record.commands[..] else {
         panic!("Enter must be a split");
     };
     assert_eq!(at, place(2, 2));
@@ -256,7 +258,7 @@ fn a_copy_follows_along_and_the_records_replay() {
         assert_eq!(record.seq, n as u64);
         assert_eq!(record.base, replayed.version());
         assert_eq!(record.session, writer.session.id());
-        replayed.apply(&record.command).unwrap();
+        replayed.apply_all(&record.commands).unwrap();
     }
     assert_eq!(&replayed, writer.session.document());
     assert_eq!(replayed.version(), writer.session.version());
@@ -418,6 +420,64 @@ fn typing_over_several_paragraphs_is_undone_together() {
     assert_eq!(outcome.label.as_deref(), Some("Typing"));
     assert_eq!(outcome.selection, selected);
     assert_eq!(writer.undo(), Err(Refusal::Nothing));
+
+    for (end, left) in [(place(3, 12), 1), (place(3, 0), 2)] {
+        writer.moves_to(Selection {
+            anchor: place(1, 0),
+            cursor: end,
+        });
+        writer.types("EXT.");
+        assert_eq!(
+            (writer.texts()[0].as_str(), writer.texts().len()),
+            ("EXT.", left)
+        );
+        assert_eq!(writer.undo().unwrap().label.as_deref(), Some("Typing"));
+        assert_eq!(writer.script(), three());
+    }
+}
+
+#[test]
+fn typed_text_of_several_lines_is_a_step_of_its_own() {
+    for origin in [Origin::Typing, Origin::InputMethod] {
+        let mut writer = Writer::new(three());
+        writer.types("a");
+        for (lines, left) in [("b\nc", 4), ("\nd", 5)] {
+            writer.put(lines, origin).unwrap();
+            assert_eq!(writer.texts().len(), left);
+        }
+        writer.types("e");
+        // In front of words the new lines go above them.
+        writer.moves_to(cursor(1, 0));
+        writer.put("f\ng", origin).unwrap();
+        writer.types("h");
+        writer.moves_to(cursor(1, 0));
+        writer.put("\ni", origin).unwrap();
+        writer.types("j");
+        let counts: Vec<usize> = undo_all(&mut writer)
+            .iter()
+            .map(|text| text.lines().count())
+            .collect();
+        assert_eq!(counts, [7, 6, 6, 5, 5, 4, 3, 3]);
+        assert_eq!(writer.script(), three());
+    }
+}
+
+#[test]
+fn typing_over_a_selection_that_starts_where_typing_stopped_belongs_to_it() {
+    // The page reports selecting with `end_step`. Without that report the place alone decides.
+    for backwards in [false, true] {
+        let mut writer = Writer::new(three());
+        writer.selection = cursor(1, 5);
+        writer.types("x");
+        let (here, there) = (place(1, 6), place(1, 10));
+        writer.selection = Selection {
+            anchor: if backwards { there } else { here },
+            cursor: if backwards { here } else { there },
+        };
+        writer.types("y");
+        assert_eq!(writer.texts()[0], "INT. xy");
+        assert_eq!(undo_all(&mut writer).len(), 1);
+    }
 }
 
 #[test]
@@ -476,7 +536,7 @@ fn undo_is_recorded_and_not_rewound() {
     writer.redo().unwrap();
     let origins: Vec<Origin> = writer.session.records().iter().map(|r| r.origin).collect();
     use Origin::{Redo, Typing, Undo};
-    assert_eq!(origins, [Typing, Typing, Undo, Undo, Redo, Redo]);
+    assert_eq!(origins, [Typing, Typing, Undo, Redo]);
     assert_eq!(writer.session.version(), 6);
 }
 
@@ -489,8 +549,12 @@ fn erasing_everything_leaves_one_empty_action_and_comes_back_exactly() {
     };
     writer.moves_to(everything);
     let outcome = writer.put("", Origin::Typing).unwrap();
-    assert_eq!(writer.script(), [para(1, Action, "")]);
-    assert_eq!(outcome.selection, cursor(1, 0));
+    let [left] = &writer.script()[..] else {
+        panic!("one paragraph must be left");
+    };
+    assert_eq!((left.kind, left.text.as_str()), (Action, ""));
+    assert_eq!(outcome.selection.cursor.para, left.id);
+    assert_ne!(writer.script()[0].id, id(1));
     writer.types("New");
     assert_eq!(writer.texts(), ["New"]);
 
@@ -500,7 +564,7 @@ fn erasing_everything_leaves_one_empty_action_and_comes_back_exactly() {
     assert_eq!(outcome.label.as_deref(), Some("Delete"));
     assert_eq!(outcome.selection, everything);
     writer.redo().unwrap();
-    assert_eq!(writer.script(), [para(1, Action, "")]);
+    assert_eq!(writer.texts(), [""]);
 }
 
 #[test]
@@ -568,7 +632,12 @@ fn every_label() {
     assert_eq!(put(a, c, "", Typing), "Delete");
     assert_eq!(put(a, b, "", Menu), "Delete");
     assert_eq!(put(a, a, "\n", Typing), "Split Paragraph");
-    assert_eq!(put(a, b, "\n", Typing), "Split Paragraph");
+    // Enter over a selection takes words out, and that is what undo has to announce.
+    assert_eq!(put(a, b, "\n", Typing), "Delete");
+    assert_eq!(put(a, c, "\n", Typing), "Delete");
+    assert_eq!(put(place(1, 5), place(3, 4), "\n", Typing), "Delete");
+    assert_eq!(put(place(2, 1), place(2, 3), "\n", Typing), "Delete");
+    assert_eq!(put(b, b, "\n", Typing), "Split Paragraph");
     assert_eq!(put(b, c, "", Typing), "Join Paragraphs");
     assert_eq!(put(a, b, "x\ny", Paste), "Paste");
     assert_eq!(put(a, b, "x", Drop), "Drop");
@@ -628,7 +697,7 @@ fn labels_say_what_undo_and_redo_would_do() {
     assert_eq!(labels(&writer), (None, Some("Typing")));
 }
 
-// D11: records know their step.
+// D11 and D12: one record for each edit, which knows its step.
 
 #[test]
 fn records_know_their_step() {
@@ -639,11 +708,15 @@ fn records_know_their_step() {
     writer.redo().unwrap();
     writer.undo().unwrap();
     writer.types("c");
+    let session = writer.session.id();
     let steps: Vec<(u64, Origin)> = writer
         .session
         .records()
         .iter()
-        .map(|record| (record.step, record.origin))
+        .map(|record| {
+            assert_eq!(record.step.session, session);
+            (record.step.number, record.origin)
+        })
         .collect();
     use Origin::{Redo, Typing, Undo};
     assert_eq!(
@@ -660,11 +733,40 @@ fn records_know_their_step() {
     );
 }
 
-/// What step 3 will rely on when a project is opened again.
+/// A history that is cut off must never end between taking out the old words and putting in the new.
 #[test]
-fn the_steps_can_be_built_again_from_the_records() {
+fn one_edit_is_one_record() {
+    let mut writer = Writer::new(three());
+    let selected = Selection {
+        anchor: place(3, 6),
+        cursor: place(1, 5),
+    };
+    writer.moves_to(selected);
+    let after = writer
+        .put("one\ntwo\nthree", Origin::Paste)
+        .unwrap()
+        .selection;
+    let [record] = writer.session.records() else {
+        panic!("a paste must be one record");
+    };
+    assert!(record.commands.len() > 1);
+    assert_eq!((record.before, record.after), (selected, after));
+    assert_eq!((record.seq, record.base), (0, 0));
+
+    let commands = record.commands.len() as u64;
+    writer.undo().unwrap();
+    let record = &writer.session.records()[1];
+    assert_eq!((record.before, record.after), (after, selected));
+    assert_eq!((record.seq, record.base), (1, commands));
+}
+
+/// What step 3 will rely on when a project is opened again: the first script and the records are
+/// enough to undo and redo as if it had never been closed, selections included.
+#[test]
+fn undo_can_be_built_again_from_the_records() {
     let mut random = Random(5);
     let mut writer = Writer::new(small_script());
+    let mut document = Document::from_snapshot(&writer.session.snapshot());
     for _ in 0..3_000 {
         let _ = match random.below(8) {
             0 => writer.undo(),
@@ -672,45 +774,71 @@ fn the_steps_can_be_built_again_from_the_records() {
             _ => writer.anything(&mut random),
         };
     }
-    let mut steps: Vec<Vec<Command>> = vec![];
+
+    struct Built {
+        reverses: Vec<Vec<Command>>,
+        commands: Vec<Command>,
+        before: Selection,
+        after: Selection,
+    }
+    let mut steps: Vec<Built> = vec![];
     let (mut done, mut undone) = (vec![], vec![]);
     for record in writer.session.records() {
+        let (_, reverse) = document.apply_all(&record.commands).unwrap();
+        let number = record.step.number as usize;
         match record.origin {
             Origin::Undo => {
-                if done.last() == Some(&record.step) {
-                    undone.push(done.pop().unwrap());
-                }
-                assert_eq!(undone.last(), Some(&record.step));
+                assert_eq!(done.pop(), Some(number));
+                undone.push(number);
             }
             Origin::Redo => {
-                if undone.last() == Some(&record.step) {
-                    done.push(undone.pop().unwrap());
-                }
-                assert_eq!(done.last(), Some(&record.step));
+                assert_eq!(undone.pop(), Some(number));
+                done.push(number);
             }
             _ => {
                 undone.clear();
-                if record.step == steps.len() as u64 {
-                    steps.push(vec![]);
-                    done.push(record.step);
+                if number == steps.len() {
+                    done.push(number);
+                    steps.push(Built {
+                        reverses: vec![],
+                        commands: vec![],
+                        before: record.before,
+                        after: record.after,
+                    });
                 }
-                assert_eq!(record.step, steps.len() as u64 - 1);
-                steps.last_mut().unwrap().push(record.command.clone());
+                assert_eq!(number, steps.len() - 1);
+                let step = &mut steps[number];
+                step.reverses.push(reverse);
+                step.commands.extend(record.commands.iter().cloned());
+                step.after = record.after;
             }
         }
     }
-    let known: Vec<Vec<Command>> = writer
-        .session
-        .steps()
-        .iter()
-        .map(|step| step.commands().to_vec())
-        .collect();
-    assert!(known.len() > 500);
-    assert_eq!(steps, known);
-    let set_aside = |n: u64| !done.contains(&n) && !undone.contains(&n);
-    for (n, step) in (0..).zip(writer.session.steps()) {
-        assert_eq!(step.is_set_aside(), set_aside(n));
+    assert!(steps.len() > 500);
+    for (number, step) in writer.session.steps().iter().enumerate() {
+        let is_in_reach = done.contains(&number) || undone.contains(&number);
+        assert_eq!(step.is_set_aside(), !is_in_reach);
     }
+
+    while let Some(number) = undone.pop() {
+        document.apply_all(&steps[number].commands).unwrap();
+        assert_eq!(writer.redo().unwrap().selection, steps[number].after);
+        assert_eq!(&document, writer.session.document());
+        done.push(number);
+    }
+    while let Some(number) = done.pop() {
+        let reverse: Vec<Command> = steps[number]
+            .reverses
+            .iter()
+            .rev()
+            .flatten()
+            .cloned()
+            .collect();
+        document.apply_all(&reverse).unwrap();
+        assert_eq!(writer.undo().unwrap().selection, steps[number].before);
+        assert_eq!(&document, writer.session.document());
+    }
+    assert_eq!(writer.undo(), Err(Refusal::Nothing));
 }
 
 #[test]
@@ -836,4 +964,182 @@ fn dragging_is_one_step() {
         .session
         .move_range(selected, start, end, place(2, 2), 0);
     assert_eq!(writer.take(result), Err(Refusal::Nothing));
+}
+
+// D14: Backspace then Enter gives the line back.
+
+/// A heading between two other paragraphs.
+fn around_a_heading() -> Vec<Paragraph> {
+    vec![
+        para(1, Dialogue, "Hello."),
+        para(2, SceneHeading, "EXT. FIELD"),
+        para(3, Action, "Wind."),
+    ]
+}
+
+#[test]
+fn enter_where_the_last_edit_joined_two_paragraphs_gives_the_second_back() {
+    // Enter as a line break in the text, and as a split that asks for another kind.
+    for as_text in [true, false] {
+        let mut writer = Writer::new(around_a_heading());
+        writer.selection = cursor(2, 0);
+        let (before, now) = (writer.selection, writer.now);
+        let joined = writer.session.replace_range_from(
+            before,
+            place(1, 6),
+            place(2, 0),
+            "",
+            Origin::Typing,
+            now,
+        );
+        writer.take(joined).unwrap();
+        assert_eq!(writer.texts(), ["Hello.EXT. FIELD", "Wind."]);
+        // Going away and coming back makes no difference.
+        writer.moves_to(cursor(3, 2));
+        writer.moves_to(cursor(1, 6));
+        let outcome = if as_text {
+            writer.put("\n", Origin::Typing).unwrap()
+        } else {
+            let result = writer.session.split(cursor(1, 6), place(1, 6), Note, now);
+            writer.take(result).unwrap()
+        };
+        assert_eq!(writer.script(), around_a_heading());
+        assert_eq!(outcome.selection, cursor(2, 0));
+        assert_eq!(
+            writer.undo().unwrap().label.as_deref(),
+            Some("Split Paragraph")
+        );
+        assert_eq!(
+            writer.undo().unwrap().label.as_deref(),
+            Some("Join Paragraphs")
+        );
+        assert_eq!(writer.script(), around_a_heading());
+    }
+}
+
+#[test]
+fn enter_where_an_erased_range_joined_two_paragraphs_gives_the_second_back() {
+    let mut writer = Writer::new(around_a_heading());
+    writer.moves_to(Selection {
+        anchor: place(1, 3),
+        cursor: place(3, 2),
+    });
+    writer.put("", Origin::Typing).unwrap();
+    assert_eq!(writer.texts(), ["Helnd."]);
+    writer.types("\n");
+    assert_eq!(
+        writer.script(),
+        [para(1, Dialogue, "Hel"), para(3, Action, "nd.")]
+    );
+}
+
+#[test]
+fn enter_after_backspace_gives_an_empty_line_back() {
+    let mut script = around_a_heading();
+    script[0].text.clear();
+    let mut writer = Writer::new(script.clone());
+    writer.moves_to(Selection {
+        anchor: place(1, 0),
+        cursor: place(2, 0),
+    });
+    writer.put("", Origin::Typing).unwrap();
+    assert_eq!(writer.script(), script[1..]);
+    writer.types("\n");
+    assert_eq!(writer.script(), script);
+    assert_eq!(writer.selection, cursor(2, 0));
+}
+
+#[test]
+fn enter_gives_nothing_back_anywhere_else_or_later() {
+    let joined = || {
+        let mut writer = Writer::new(around_a_heading());
+        writer.moves_to(Selection {
+            anchor: place(1, 6),
+            cursor: place(2, 0),
+        });
+        writer.put("", Origin::Typing).unwrap();
+        writer
+    };
+    let is_back = |writer: &Writer| writer.script().iter().any(|p| p.id == id(2));
+
+    let mut writer = joined();
+    writer.moves_to(cursor(1, 5));
+    writer.types("\n");
+    assert!(!is_back(&writer), "another spot");
+
+    let mut writer = joined();
+    writer.types("x");
+    writer.erases(1);
+    writer.types("\n");
+    assert!(!is_back(&writer), "not the previous edit");
+
+    let mut writer = joined();
+    writer.put("a\nb", Origin::Paste).unwrap();
+    assert!(!is_back(&writer), "more than Enter");
+
+    let mut writer = joined();
+    writer.undo().unwrap();
+    writer.redo().unwrap();
+    writer.types("\n");
+    assert!(!is_back(&writer), "after undo and redo");
+
+    // Pasting over an empty paragraph took that out too, but nobody pressed Backspace.
+    let mut script = around_a_heading();
+    script[0].text.clear();
+    let mut writer = Writer::new(script);
+    let at = cursor(1, 0);
+    let new = vec![para(7, Action, "Rain.")];
+    let result = writer
+        .session
+        .insert_paras(at, at.cursor, new, Origin::Paste, 0);
+    writer.take(result).unwrap();
+    writer.moves_to(cursor(7, 0));
+    writer.types("\n");
+    assert_eq!(writer.texts(), ["", "Rain.", "EXT. FIELD", "Wind."]);
+    assert!(writer.script().iter().all(|p| p.id != id(1)), "a paste");
+
+    // A whole line that was erased is gone.
+    let mut writer = Writer::new(around_a_heading());
+    writer.moves_to(Selection {
+        anchor: place(2, 0),
+        cursor: place(3, 0),
+    });
+    writer.put("", Origin::Typing).unwrap();
+    writer.types("\n");
+    assert_eq!(writer.texts(), ["Hello.", "", "Wind."]);
+    assert!(!is_back(&writer), "a deleted line");
+}
+
+#[test]
+fn a_scene_that_is_cut_and_pasted_is_the_same_scene_and_a_copy_is_not() {
+    let mut writer = Writer::new(three());
+    let scene = three()[..2].to_vec();
+    writer.moves_to(Selection {
+        anchor: place(1, 0),
+        cursor: place(3, 0),
+    });
+    writer.put("", Origin::Menu).unwrap();
+    writer.moves_to(cursor(3, 12));
+    let paste = |writer: &mut Writer| {
+        let (before, now) = (writer.selection, writer.now);
+        let at = before.cursor;
+        let result = writer
+            .session
+            .insert_paras(before, at, scene.clone(), Origin::Paste, now);
+        writer.take(result).unwrap()
+    };
+    let outcome = paste(&mut writer);
+    assert_eq!(writer.script()[1..], scene);
+    assert_eq!(outcome.selection, cursor(2, 5));
+
+    paste(&mut writer);
+    assert_eq!(writer.texts()[3..], ["INT. BARN", "Dust."]);
+    let ids: Vec<_> = writer.script()[3..].iter().map(|p| p.id).collect();
+    assert!(!ids.contains(&id(1)) && !ids.contains(&id(2)));
+
+    let labels: Vec<_> = (0..3)
+        .map(|_| writer.undo().unwrap().label.unwrap())
+        .collect();
+    assert_eq!(labels, ["Paste", "Paste", "Delete"]);
+    assert_eq!(writer.script(), three());
 }

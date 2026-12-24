@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::command::{Command, Refusal};
 use crate::ids::{DraftId, ParaId};
 use crate::notice::Notice;
-use crate::paragraph::{ParaKind, Paragraph, Place};
+use crate::paragraph::{ParaKind, Paragraph, Place, admit};
 use crate::snapshot::Snapshot;
-use crate::text::{byte_at, clean_lines, is_clean, length, wide};
+use crate::text::{byte_at, is_clean, length, wide};
 
 /// One draft of the script. It always has at least one paragraph, no two share an ID, and the text
 /// holds no character that the page would show as something else.
@@ -30,13 +30,7 @@ impl Document {
     /// keeps its text and gets a new ID. Text is cleaned as pasted text is, except that `\n` is a line
     /// break inside the paragraph. A paragraph cut in two keeps its ID on the first part.
     pub fn new(draft: DraftId, paras: Vec<Paragraph>) -> Self {
-        let mut paras: Vec<Paragraph> = paras.into_iter().flat_map(clean).collect();
-        let mut seen = HashSet::new();
-        for para in &mut paras {
-            while !seen.insert(para.id) {
-                para.id = ParaId::random();
-            }
-        }
+        let mut paras = admit(paras, HashSet::new(), &mut ParaId::random);
         if paras.is_empty() {
             paras.push(Paragraph::empty());
         }
@@ -78,10 +72,10 @@ impl Document {
     pub fn row(&self, id: ParaId) -> Result<usize, Refusal> {
         let is_here = |row: &usize| self.paras.get(*row).is_some_and(|para| para.id == id);
         let guess = self.guess.load(Ordering::Relaxed);
-        // The neighbors matter when a group works its way down the script, or back up it.
-        let near = [guess, guess.wrapping_add(1), guess.wrapping_sub(1)];
-        let row = near.into_iter().find(is_here);
-        let row = row.or_else(|| (0..self.paras.len()).find(is_here));
+        // Outward from there, so that a group which works its way down the script, or back up it,
+        // looks at every paragraph only a few times. Rows that do not exist are never the right one.
+        let near = |away| [guess.wrapping_add(away), guess.wrapping_sub(away)];
+        let row = (0..=self.paras.len()).flat_map(near).find(is_here);
         let row = row.ok_or(Refusal::UnknownParagraph)?;
         self.guess.store(row, Ordering::Relaxed);
         Ok(row)
@@ -406,24 +400,6 @@ impl Document {
     fn id_above(&self, row: usize) -> Option<ParaId> {
         row.checked_sub(1).map(|above| self.paras[above].id)
     }
-}
-
-/// Makes the text of a paragraph from outside fit to stand in the script. It may take several.
-fn clean(para: Paragraph) -> Vec<Paragraph> {
-    if is_clean(&para.text) {
-        return vec![para];
-    }
-    let text = para.text.replace("\r\n", "\r").replace('\n', "\u{2028}");
-    let mut paras = vec![];
-    for text in clean_lines(&text) {
-        let first = paras.is_empty();
-        paras.push(Paragraph {
-            id: if first { para.id } else { ParaId::random() },
-            kind: para.kind,
-            text,
-        });
-    }
-    paras
 }
 
 impl Clone for Document {

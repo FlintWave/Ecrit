@@ -435,7 +435,10 @@ impl Writer {
     pub fn take(&mut self, result: Result<Outcome, Refusal>) -> Result<Outcome, Refusal> {
         if let Ok(outcome) = &result {
             assert_eq!(outcome.version, self.session.version());
-            assert_eq!(outcome.version, self.session.records().len() as u64);
+            let record = self.session.records().last().unwrap();
+            assert_eq!(outcome.version, record.base + record.commands.len() as u64);
+            assert_eq!(outcome.notices.len(), record.commands.len());
+            assert_eq!(outcome.selection, record.after);
             self.mirror.follow(&outcome.notices);
             self.session
                 .document()

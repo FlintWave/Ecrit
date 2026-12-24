@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Paragraphs and places in them. All positions count Unicode code points.
 
+use std::collections::HashSet;
+
 use crate::ids::ParaId;
+use crate::text::{clean_lines, is_clean};
 
 /// What a paragraph is. The kind never limits the text: a paragraph that becomes a page break keeps
 /// its words, so that changing it back loses nothing.
@@ -31,6 +34,28 @@ pub struct Paragraph {
     pub id: ParaId,
     pub kind: ParaKind,
     pub text: String,
+}
+
+impl ParaKind {
+    /// The kind of the lines pasted after a paragraph of this kind.
+    pub(crate) fn next_line(self) -> Self {
+        match self {
+            Self::SceneHeading
+            | Self::Transition
+            | Self::Section(_)
+            | Self::Synopsis
+            | Self::ComicPage
+            | Self::ComicPanel => Self::Action,
+            Self::Character | Self::Parenthetical => Self::Dialogue,
+            Self::Action
+            | Self::Dialogue
+            | Self::Lyric
+            | Self::Centered
+            | Self::Note
+            | Self::PageBreak
+            | Self::CutText => self,
+        }
+    }
 }
 
 impl Paragraph {
@@ -66,4 +91,37 @@ impl Selection {
             cursor: at,
         }
     }
+}
+
+/// Makes paragraphs from outside fit to stand in a script where some IDs are `taken`.
+///
+/// Text is cleaned as pasted text is, except that `\n` is a line break inside the paragraph. A
+/// paragraph that is cut in two by that keeps its ID on the first part. An ID that is taken, or comes
+/// twice, is replaced by a new one, and the words stay.
+pub(crate) fn admit(
+    paras: Vec<Paragraph>,
+    mut taken: HashSet<ParaId>,
+    new_ids: &mut dyn FnMut() -> ParaId,
+) -> Vec<Paragraph> {
+    let mut admitted = Vec::with_capacity(paras.len());
+    for mut para in paras {
+        while !taken.insert(para.id) {
+            para.id = new_ids();
+        }
+        if is_clean(&para.text) {
+            admitted.push(para);
+            continue;
+        }
+        let text = para.text.replace("\r\n", "\r").replace('\n', "\u{2028}");
+        for (n, text) in clean_lines(&text).into_iter().enumerate() {
+            let id = if n == 0 { para.id } else { new_ids() };
+            taken.insert(id);
+            admitted.push(Paragraph {
+                id,
+                kind: para.kind,
+                text,
+            });
+        }
+    }
+    admitted
 }

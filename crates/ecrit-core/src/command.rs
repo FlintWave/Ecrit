@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::ids::{DraftId, ParaId, SessionId};
-use crate::paragraph::{ParaKind, Paragraph, Place};
+use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
 
 /// One change to the script. Nothing else can change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,20 +130,34 @@ pub enum Origin {
 /// The version of the record format written today.
 pub const RECORD_FORMAT: u16 = 1;
 
-/// One command as it was applied. Applying the commands of all records in order to the script the
-/// session started with gives the script as it is now.
+/// Names an undo step for good. A later session can undo a step of an earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StepId {
+    pub session: SessionId,
+    /// Counted from 0 in each session.
+    pub number: u64,
+}
+
+/// One edit as it was applied, whole. Applying the commands of all records in order to the script the
+/// session started with gives the script as it is now, and the records alone are enough to rebuild
+/// every undo step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub format: u16,
+    /// The session that made this record.
     pub session: SessionId,
     /// The place of this record in its session, from 0.
     pub seq: u64,
-    /// The version of the script the command was applied to.
+    /// The version of the script the edit was made to. Every command makes one new version.
     pub base: u64,
     pub origin: Origin,
     pub now_ms: u64,
-    /// The undo step this belongs to, counted from 0. A record made by undo or redo has the number of
-    /// the step it takes back or repeats, and only its origin tells it from the step itself.
-    pub step: u64,
-    pub command: Command,
+    /// The undo step this belongs to. A record made by undo or redo names the step it takes back or
+    /// repeats, and only its origin tells it from the step itself.
+    pub step: StepId,
+    /// What was selected before. For undo and redo it is where the step itself left the selection,
+    /// because nobody asks where the cursor has gone since.
+    pub before: Selection,
+    pub after: Selection,
+    pub commands: Vec<Command>,
 }

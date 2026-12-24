@@ -17,12 +17,17 @@ pub(crate) fn byte_at(text: &str, at: usize) -> Option<usize> {
     starts.chain([text.len()]).nth(at)
 }
 
-/// Whether a character has no place in the text of a paragraph. Qt takes U+FDD0 and U+FDD1, which
-/// Unicode keeps free for such inside use, for the ends of paragraphs.
+/// Whether a character has no place in the text of a paragraph.
 fn is_foreign(letter: char) -> bool {
     match letter {
         '\n' | '\t' => false,
-        '\u{2028}' | '\u{2029}' | '\u{fdd0}' | '\u{fdd1}' => true,
+        '\u{2028}' | '\u{2029}' => true,
+        // Qt takes these two for the ends of paragraphs. Unicode keeps them free for such inside use.
+        '\u{fdd0}' | '\u{fdd1}' => true,
+        // Nobody can see these: the byte order mark, the zero width space, the word joiner, and the
+        // marks that turn the direction of writing. The joiners U+200C and U+200D are not among them,
+        // because emoji and several alphabets are spelled with them.
+        '\u{feff}' | '\u{200b}' | '\u{2060}' | '\u{202a}'..='\u{202e}' => true,
         _ => letter.is_control(),
     }
 }
@@ -34,7 +39,8 @@ pub(crate) fn is_clean(text: &str) -> bool {
 
 /// Cuts text from outside into clean paragraphs. There is always at least one, which may be empty.
 /// Every kind of line ending starts a new one. U+2028 and the vertical tab, which word processors use
-/// for a line break inside a paragraph, become `\n`. Anything else that nobody can see is dropped.
+/// for a line break inside a paragraph, become `\n`. Other characters that cannot stand in a paragraph
+/// are dropped.
 pub(crate) fn clean_lines(text: &str) -> Vec<String> {
     let mut lines = vec![];
     let mut line = String::new();
