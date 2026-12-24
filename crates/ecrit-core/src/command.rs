@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The named changes a script can go through, why one is refused, and how each is recorded.
+
+use std::fmt;
+
+use crate::ids::{DraftId, ParaId, SessionId};
+use crate::paragraph::{ParaKind, Paragraph, Place};
+
+/// One change to the script. Nothing else can change it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    InsertText {
+        draft: DraftId,
+        at: Place,
+        text: String,
+    },
+    /// Removes the code points from `start` up to but not including `end`.
+    DeleteText {
+        draft: DraftId,
+        para: ParaId,
+        start: usize,
+        end: usize,
+    },
+    /// Moves the text after `at` into a new paragraph below.
+    Split {
+        draft: DraftId,
+        at: Place,
+        new_id: ParaId,
+        new_kind: ParaKind,
+    },
+    /// Adds the second paragraph's text to the first, which keeps its ID and kind.
+    Join {
+        draft: DraftId,
+        first: ParaId,
+        second: ParaId,
+    },
+    ChangeKind {
+        draft: DraftId,
+        para: ParaId,
+        kind: ParaKind,
+    },
+    /// Puts paragraphs after `after`, or first in the script when it is `None`.
+    InsertParas {
+        draft: DraftId,
+        after: Option<ParaId>,
+        paras: Vec<Paragraph>,
+    },
+    /// Removes neighboring paragraphs, named in the order they stand in.
+    DeleteParas { draft: DraftId, ids: Vec<ParaId> },
+    /// Moves neighboring paragraphs, named in the order they stand in, to just after `after`, or to
+    /// the start of the script when it is `None`.
+    MoveParas {
+        draft: DraftId,
+        ids: Vec<ParaId>,
+        after: Option<ParaId>,
+    },
+}
+
+impl Command {
+    pub fn draft(&self) -> DraftId {
+        match self {
+            Self::InsertText { draft, .. }
+            | Self::DeleteText { draft, .. }
+            | Self::Split { draft, .. }
+            | Self::Join { draft, .. }
+            | Self::ChangeKind { draft, .. }
+            | Self::InsertParas { draft, .. }
+            | Self::DeleteParas { draft, .. }
+            | Self::MoveParas { draft, .. } => *draft,
+        }
+    }
+}
+
+/// Why a command was not applied. A refused command, or group of commands, changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    UnknownDraft,
+    UnknownParagraph,
+    /// A place past the end of a paragraph, or a range that ends before it starts.
+    OutOfRange,
+    /// A new paragraph would have the ID of another one.
+    DuplicateId,
+    /// The paragraphs to join are not one directly above the other.
+    NotNeighbors,
+    /// The paragraphs named are not one unbroken run in the order of the script.
+    NotTogether,
+    /// The script would be left without a paragraph.
+    WouldEmpty,
+    /// There is nothing to change, undo or redo.
+    Nothing,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownDraft => "That draft is not open.",
+            Self::UnknownParagraph => "That paragraph is no longer in the script.",
+            Self::OutOfRange => "That place is outside the text.",
+            Self::DuplicateId => "A paragraph with that ID is already in the script.",
+            Self::NotNeighbors => "Only a paragraph and the one right after it can be joined.",
+            Self::NotTogether => "Those paragraphs are not next to each other.",
+            Self::WouldEmpty => "A script must keep at least one paragraph.",
+            Self::Nothing => "There is nothing to change.",
+        })
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// What a change came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Origin {
+    Typing,
+    Paste,
+    Drop,
+    InputMethod,
+    Menu,
+    StoryMap,
+    OutsideFile,
+    Restore,
+    Dictation,
+    CoWriter,
+    Undo,
+    Redo,
+}
+
+/// The version of the record format written today.
+pub const RECORD_FORMAT: u16 = 1;
+
+/// One command as it was applied. Applying the commands of all records in order to the script the
+/// session started with gives the script as it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub format: u16,
+    pub session: SessionId,
+    /// The place of this record in its session, from 0.
+    pub seq: u64,
+    /// The version of the script the command was applied to.
+    pub base: u64,
+    pub origin: Origin,
+    pub now_ms: u64,
+    pub command: Command,
+}

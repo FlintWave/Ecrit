@@ -2,9 +2,19 @@
 //! The script document at the heart of Écrit.
 #![forbid(unsafe_code)]
 
+mod command;
+mod document;
 mod ids;
+mod notice;
+mod paragraph;
+mod snapshot;
 
+pub use command::{Command, Origin, RECORD_FORMAT, Record, Refusal};
+pub use document::Document;
 pub use ids::{BadId, DraftId, ParaId, SessionId};
+pub use notice::Notice;
+pub use paragraph::{ParaKind, Paragraph, Place, Selection};
+pub use snapshot::Snapshot;
 
 /// The version this core was built as.
 pub fn version() -> &'static str {

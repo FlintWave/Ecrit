@@ -1,0 +1,593 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+mod common;
+
+use common::*;
+use ecrit_core::ParaKind::*;
+use ecrit_core::{Command, Document, DraftId, Notice, ParaKind, Paragraph, Refusal, Snapshot};
+
+fn small() -> Document {
+    Document::new(DRAFT, small_script())
+}
+
+/// Applies `command` to the small script and checks everything a command promises: the notices, the
+/// reverse, one new version, a copy that follows along, and an exact return.
+fn check(command: Command, expected: Vec<Paragraph>, notices: Vec<Notice>, reverse: Vec<Command>) {
+    let mut document = small();
+    let mut mirror = Mirror(plain(document.paragraphs()));
+
+    let (told, back) = document.apply(&command).unwrap();
+    assert_eq!(plain(document.paragraphs()), expected);
+    assert_eq!(told, notices);
+    assert_eq!(back, reverse);
+    assert_eq!(document.version(), 1);
+    mirror.follow(&told);
+    assert_eq!(mirror.0, expected);
+
+    let (told, forward) = document.apply_all(&back).unwrap();
+    assert_eq!(document, small());
+    assert_eq!(forward, vec![command]);
+    mirror.follow(&told);
+    assert_eq!(mirror.0, small_script());
+}
+
+fn refuse(command: Command, expected: Refusal) {
+    let mut document = small();
+    assert_eq!(document.apply(&command), Err(expected), "{command:?}");
+    assert_eq!(document, small());
+    assert_eq!(document.version(), 0);
+}
+
+fn insert_text(number: u128, at: usize, text: &str) -> Command {
+    Command::InsertText {
+        draft: DRAFT,
+        at: place(number, at),
+        text: text.to_owned(),
+    }
+}
+
+fn delete_text(number: u128, start: usize, end: usize) -> Command {
+    Command::DeleteText {
+        draft: DRAFT,
+        para: id(number),
+        start,
+        end,
+    }
+}
+
+fn split(number: u128, at: usize, new: u128, new_kind: ParaKind) -> Command {
+    Command::Split {
+        draft: DRAFT,
+        at: place(number, at),
+        new_id: id(new),
+        new_kind,
+    }
+}
+
+fn join(first: u128, second: u128) -> Command {
+    Command::Join {
+        draft: DRAFT,
+        first: id(first),
+        second: id(second),
+    }
+}
+
+fn change_kind(number: u128, kind: ParaKind) -> Command {
+    Command::ChangeKind {
+        draft: DRAFT,
+        para: id(number),
+        kind,
+    }
+}
+
+fn insert_paras(after: Option<u128>, paras: Vec<Paragraph>) -> Command {
+    Command::InsertParas {
+        draft: DRAFT,
+        after: after.map(id),
+        paras,
+    }
+}
+
+fn delete_paras(ids: &[u128]) -> Command {
+    Command::DeleteParas {
+        draft: DRAFT,
+        ids: ids.iter().map(|&n| id(n)).collect(),
+    }
+}
+
+fn move_paras(ids: &[u128], after: Option<u128>) -> Command {
+    Command::MoveParas {
+        draft: DRAFT,
+        ids: ids.iter().map(|&n| id(n)).collect(),
+        after: after.map(id),
+    }
+}
+
+/// The small script with its paragraphs in another order.
+fn order(numbers: [usize; 4]) -> Vec<Paragraph> {
+    numbers
+        .iter()
+        .map(|n| small_script()[n - 1].clone())
+        .collect()
+}
+
+#[test]
+fn an_empty_document_gets_one_empty_action() {
+    let document = Document::new(DRAFT, vec![]);
+    let paras = plain(document.paragraphs());
+    assert_eq!(paras.len(), 1);
+    assert_eq!((paras[0].kind, paras[0].text.as_str()), (Action, ""));
+}
+
+#[test]
+fn a_repeated_id_gets_a_new_one_and_keeps_its_words() {
+    let paras = vec![
+        para(1, Action, "one"),
+        para(1, Dialogue, "two"),
+        para(2, Action, "three"),
+        para(1, Lyric, "four"),
+    ];
+    let document = Document::new(DRAFT, paras.clone());
+    let kept = plain(document.paragraphs());
+    assert_eq!(kept[0], paras[0]);
+    assert_eq!(kept[2], paras[2]);
+    for row in [1, 3] {
+        assert_eq!(kept[row].kind, paras[row].kind);
+        assert_eq!(kept[row].text, paras[row].text);
+        assert_ne!(kept[row].id, id(1));
+    }
+    assert_ne!(kept[1].id, kept[3].id);
+}
+
+#[test]
+fn insert_text_counts_code_points() {
+    let mut expected = small_script();
+    expected[2].text = "a😀e\u{301}ñ🎬🇨🇦z".to_owned();
+    check(
+        insert_text(3, 4, "ñ🎬"),
+        expected,
+        vec![Notice::TextInserted {
+            para: id(3),
+            at: 4,
+            text: "ñ🎬".to_owned(),
+        }],
+        vec![delete_text(3, 4, 6)],
+    );
+}
+
+#[test]
+fn insert_text_at_both_ends() {
+    for (at, text) in [(0, ">Rain."), (5, "Rain.>")] {
+        let mut expected = small_script();
+        expected[3].text = text.to_owned();
+        check(
+            insert_text(4, at, ">"),
+            expected,
+            vec![Notice::TextInserted {
+                para: id(4),
+                at,
+                text: ">".to_owned(),
+            }],
+            vec![delete_text(4, at, at + 1)],
+        );
+    }
+}
+
+#[test]
+fn delete_text_counts_code_points() {
+    let mut expected = small_script();
+    expected[2].text = "a🇨🇦z".to_owned();
+    check(
+        delete_text(3, 1, 4),
+        expected,
+        vec![Notice::TextDeleted {
+            para: id(3),
+            start: 1,
+            end: 4,
+        }],
+        vec![insert_text(3, 1, "😀e\u{301}")],
+    );
+}
+
+#[test]
+fn split_in_the_middle_and_at_both_ends() {
+    for (at, head, tail) in [(2, "Ra", "in."), (0, "", "Rain."), (5, "Rain.", "")] {
+        let mut expected = small_script();
+        expected[3].text = head.to_owned();
+        expected.push(para(9, Note, tail));
+        check(
+            split(4, at, 9, Note),
+            expected,
+            vec![Notice::Split {
+                para: id(4),
+                at,
+                new: para(9, Note, tail),
+            }],
+            vec![join(4, 9)],
+        );
+    }
+}
+
+#[test]
+fn join_keeps_the_first_id_and_kind_and_comes_back_exactly() {
+    let mut expected = small_script();
+    expected[1].text = "MARAa😀e\u{301}🇨🇦z".to_owned();
+    expected.remove(2);
+    check(
+        join(2, 3),
+        expected,
+        vec![Notice::Joined {
+            first: id(2),
+            at: 4,
+            second: id(3),
+        }],
+        vec![split(2, 4, 3, Dialogue)],
+    );
+}
+
+#[test]
+fn change_kind_leaves_the_text_alone() {
+    for kind in [Section(3), PageBreak, CutText] {
+        let mut expected = small_script();
+        expected[3].kind = kind;
+        check(
+            change_kind(4, kind),
+            expected,
+            vec![Notice::KindChanged { para: id(4), kind }],
+            vec![change_kind(4, Action)],
+        );
+    }
+}
+
+#[test]
+fn insert_paras_first_in_the_middle_and_last() {
+    let new = vec![para(8, PageBreak, ""), para(9, Synopsis, "It rains.")];
+    for (after, row) in [(None, 0), (Some(2), 2), (Some(4), 4)] {
+        let mut expected = small_script();
+        expected.splice(row..row, new.clone());
+        check(
+            insert_paras(after, new.clone()),
+            expected,
+            vec![Notice::ParasInserted {
+                after: after.map(id),
+                paras: new.clone(),
+            }],
+            vec![delete_paras(&[8, 9])],
+        );
+    }
+}
+
+#[test]
+fn delete_paras_first_in_the_middle_and_last() {
+    for (ids, after) in [([1, 2], None), ([2, 3], Some(1)), ([3, 4], Some(2))] {
+        let gone: Vec<Paragraph> = small_script()
+            .into_iter()
+            .filter(|p| ids.contains(&p.id.as_u128()))
+            .collect();
+        let mut expected = small_script();
+        expected.retain(|p| !gone.contains(p));
+        check(
+            delete_paras(&ids),
+            expected,
+            vec![Notice::ParasDeleted {
+                ids: ids.map(id).to_vec(),
+            }],
+            vec![insert_paras(after, gone)],
+        );
+    }
+}
+
+#[test]
+fn move_paras_up_and_down() {
+    /// The paragraphs to move, where to, the new order, and where to for the way back.
+    type Move<'a> = (&'a [u128], Option<u128>, [usize; 4], Option<u128>);
+    let cases: [Move; 7] = [
+        (&[1], Some(2), [2, 1, 3, 4], None),
+        (&[1, 2], Some(4), [3, 4, 1, 2], None),
+        (&[1, 2], Some(3), [3, 1, 2, 4], None),
+        (&[2, 3], None, [2, 3, 1, 4], Some(1)),
+        (&[3, 4], Some(1), [1, 3, 4, 2], Some(2)),
+        (&[4], None, [4, 1, 2, 3], Some(3)),
+        (&[2, 3, 4], None, [2, 3, 4, 1], Some(1)),
+    ];
+    for (ids, after, expected, back) in cases {
+        check(
+            move_paras(ids, after),
+            order(expected),
+            vec![Notice::ParasMoved {
+                ids: ids.iter().map(|&n| id(n)).collect(),
+                after: after.map(id),
+            }],
+            vec![move_paras(ids, back)],
+        );
+    }
+}
+
+#[test]
+fn moving_to_the_same_place_or_into_itself_changes_nothing() {
+    let cases: [(&[u128], Option<u128>); 7] = [
+        (&[1], None),
+        (&[1, 2], None),
+        (&[2, 3], Some(1)),
+        (&[2, 3], Some(2)),
+        (&[2, 3], Some(3)),
+        (&[1, 2, 3, 4], None),
+        (&[1, 2, 3, 4], Some(4)),
+    ];
+    for (ids, after) in cases {
+        refuse(move_paras(ids, after), Refusal::Nothing);
+    }
+}
+
+#[test]
+fn every_command_refuses_another_draft() {
+    let draft = DraftId::from_u128(0xbad);
+    let commands = [
+        Command::InsertText {
+            draft,
+            at: place(4, 0),
+            text: "x".to_owned(),
+        },
+        Command::DeleteText {
+            draft,
+            para: id(4),
+            start: 0,
+            end: 1,
+        },
+        Command::Split {
+            draft,
+            at: place(4, 0),
+            new_id: id(9),
+            new_kind: Action,
+        },
+        Command::Join {
+            draft,
+            first: id(1),
+            second: id(2),
+        },
+        Command::ChangeKind {
+            draft,
+            para: id(4),
+            kind: Note,
+        },
+        Command::InsertParas {
+            draft,
+            after: None,
+            paras: vec![para(9, Action, "")],
+        },
+        Command::DeleteParas {
+            draft,
+            ids: vec![id(1)],
+        },
+        Command::MoveParas {
+            draft,
+            ids: vec![id(1)],
+            after: Some(id(2)),
+        },
+    ];
+    for command in commands {
+        refuse(command, Refusal::UnknownDraft);
+    }
+}
+
+#[test]
+fn unknown_paragraphs_are_refused_wherever_they_are_named() {
+    for command in [
+        insert_text(9, 0, "x"),
+        delete_text(9, 0, 1),
+        split(9, 0, 8, Action),
+        join(9, 1),
+        join(1, 9),
+        change_kind(9, Note),
+        insert_paras(Some(9), vec![para(8, Action, "")]),
+        delete_paras(&[9]),
+        delete_paras(&[1, 9]),
+        delete_paras(&[4, 9]),
+        move_paras(&[9], None),
+        move_paras(&[1, 9], None),
+        move_paras(&[1], Some(9)),
+    ] {
+        refuse(command, Refusal::UnknownParagraph);
+    }
+}
+
+#[test]
+fn places_outside_the_text_are_refused() {
+    for command in [
+        insert_text(3, 8, "x"),
+        insert_text(3, usize::MAX, "x"),
+        delete_text(3, 0, 8),
+        delete_text(3, 8, 9),
+        delete_text(3, 2, 1),
+        delete_text(3, 9, 9),
+        split(3, 8, 9, Action),
+    ] {
+        refuse(command, Refusal::OutOfRange);
+    }
+}
+
+#[test]
+fn ids_already_in_use_are_refused() {
+    refuse(split(4, 0, 1, Action), Refusal::DuplicateId);
+    refuse(split(4, 0, 4, Action), Refusal::DuplicateId);
+    refuse(
+        insert_paras(None, vec![para(9, Action, ""), para(3, Action, "")]),
+        Refusal::DuplicateId,
+    );
+    refuse(
+        insert_paras(None, vec![para(9, Action, "a"), para(9, Action, "b")]),
+        Refusal::DuplicateId,
+    );
+}
+
+#[test]
+fn only_a_paragraph_and_the_next_one_can_join() {
+    refuse(join(1, 3), Refusal::NotNeighbors);
+    refuse(join(2, 1), Refusal::NotNeighbors);
+    refuse(join(2, 2), Refusal::NotNeighbors);
+    refuse(join(4, 1), Refusal::NotNeighbors);
+}
+
+#[test]
+fn paragraphs_that_are_not_one_run_in_order_are_refused() {
+    for ids in [&[1, 3][..], &[2, 1], &[1, 1], &[1, 2, 2], &[4, 1]] {
+        refuse(delete_paras(ids), Refusal::NotTogether);
+        refuse(move_paras(ids, Some(4)), Refusal::NotTogether);
+    }
+}
+
+#[test]
+fn deleting_every_paragraph_is_refused() {
+    refuse(delete_paras(&[1, 2, 3, 4]), Refusal::WouldEmpty);
+}
+
+#[test]
+fn commands_that_would_change_nothing_are_refused() {
+    for command in [
+        insert_text(4, 0, ""),
+        delete_text(4, 2, 2),
+        change_kind(4, Action),
+        insert_paras(None, vec![]),
+        delete_paras(&[]),
+        move_paras(&[], None),
+    ] {
+        refuse(command, Refusal::Nothing);
+    }
+}
+
+#[test]
+fn a_group_is_applied_in_order_and_its_reverse_undoes_it() {
+    let mut document = small();
+    let group = [
+        split(4, 2, 9, Action),
+        insert_text(9, 0, "g"),
+        move_paras(&[9], None),
+        join(9, 1),
+    ];
+    let mut mirror = Mirror(small_script());
+    let (notices, reverse) = document.apply_all(&group).unwrap();
+    assert_eq!(notices.len(), 4);
+    assert_eq!(document.version(), 4);
+    assert_eq!(
+        plain(document.paragraphs())[0],
+        para(9, Action, "gin.INT. LIGHTHOUSE - NIGHT")
+    );
+    mirror.follow(&notices);
+    assert_eq!(mirror.0, plain(document.paragraphs()));
+
+    let (_, forward) = document.apply_all(&reverse).unwrap();
+    assert_eq!(document, small());
+    assert_eq!(forward, group);
+}
+
+#[test]
+fn a_group_with_one_bad_command_changes_nothing() {
+    let mut document = small();
+    let before = document.snapshot();
+    let group = [
+        split(4, 2, 9, Action),
+        delete_paras(&[1, 2]),
+        insert_text(77, 0, "x"),
+    ];
+    assert_eq!(document.apply_all(&group), Err(Refusal::UnknownParagraph));
+    assert_eq!(document.paragraphs(), before.paragraphs());
+    assert_eq!(document.version(), before.version());
+    assert_eq!(document, small());
+}
+
+#[test]
+fn every_kind_of_command_is_rolled_back() {
+    let group = [
+        insert_text(3, 2, "né"),
+        delete_text(1, 0, 5),
+        split(3, 3, 9, Note),
+        join(1, 2),
+        change_kind(4, CutText),
+        insert_paras(
+            Some(9),
+            vec![para(10, ComicPage, "PAGE 1"), para(11, ComicPanel, "")],
+        ),
+        delete_paras(&[9, 10]),
+        move_paras(&[11, 4], None),
+        delete_paras(&[1, 1]),
+    ];
+    for length in 1..group.len() {
+        let mut document = small();
+        let mut commands = group[..length].to_vec();
+        document.clone().apply_all(&commands).unwrap();
+        commands.push(group[8].clone());
+        assert_eq!(document.apply_all(&commands), Err(Refusal::NotTogether));
+        assert_eq!(document, small());
+        assert_eq!(document.version(), 0);
+    }
+}
+
+#[test]
+fn an_empty_group_changes_nothing() {
+    let mut document = small();
+    assert_eq!(document.apply_all(&[]), Ok((vec![], vec![])));
+    assert_eq!(document.version(), 0);
+}
+
+#[test]
+fn a_snapshot_is_unchanged_after_a_thousand_edits() {
+    let mut document = small();
+    let snapshot = document.snapshot();
+    for n in 0..1_000_u128 {
+        let edit = match n % 4 {
+            0 => insert_text(3, 1, "x"),
+            1 => split(4, 1, 100 + n, Action),
+            2 => join(4, 99 + n),
+            _ => move_paras(&[1], if n % 8 == 3 { Some(4) } else { None }),
+        };
+        document.apply(&edit).unwrap();
+    }
+    assert_eq!(snapshot.version(), 0);
+    assert_eq!(plain(snapshot.paragraphs()), small_script());
+    assert_eq!(document.version(), 1_000);
+    assert_eq!(document.snapshot().version(), 1_000);
+}
+
+#[test]
+fn a_document_made_from_a_snapshot_carries_on_from_it() {
+    let mut document = small();
+    document.apply(&insert_text(4, 0, "x")).unwrap();
+    let mut copy = Document::from_snapshot(&document.snapshot());
+    assert_eq!(copy, document);
+    assert_eq!(copy.version(), 1);
+    copy.apply(&insert_text(4, 0, "y")).unwrap();
+    assert_ne!(copy, document);
+}
+
+#[test]
+fn a_snapshot_can_be_read_from_another_thread() {
+    fn send_and_sync<T: Send + Sync + 'static>() {}
+    send_and_sync::<Snapshot>();
+    send_and_sync::<Document>();
+
+    let mut document = small();
+    let snapshot = document.snapshot();
+    let reader = std::thread::spawn(move || {
+        (0..200).all(|_| plain(snapshot.paragraphs()) == small_script())
+    });
+    for _ in 0..1_000 {
+        document.apply(&insert_text(4, 0, "x")).unwrap();
+    }
+    assert!(reader.join().unwrap());
+}
+
+#[test]
+fn a_refusal_explains_itself_in_plain_words() {
+    for refusal in [
+        Refusal::UnknownDraft,
+        Refusal::UnknownParagraph,
+        Refusal::OutOfRange,
+        Refusal::DuplicateId,
+        Refusal::NotNeighbors,
+        Refusal::NotTogether,
+        Refusal::WouldEmpty,
+        Refusal::Nothing,
+    ] {
+        let words = refusal.to_string();
+        assert!(words.ends_with('.') && words.contains(' '), "{words:?}");
+    }
+}
