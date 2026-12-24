@@ -165,6 +165,24 @@ class Session:
         and kind.
         """
 
+    def paste(
+        self,
+        start: Place,
+        end: Place,
+        text: str,
+        origin: Origin,
+        now_ms: int,
+        anchor: Place,
+        cursor: Place,
+    ) -> Outcome:
+        """Puts in text from another program, in place of everything between two places.
+
+        Text with the shape of a script arrives as headings, action, names and speeches, as
+        `read_fountain` reads it, and goes in as `insert_paras` puts it. Any other text goes in as
+        `replace` does it. Either way it is one step. The rule for what has a shape is in the core,
+        in `fountain/paste.rs`.
+        """
+
     def move_range(
         self,
         start: Place,

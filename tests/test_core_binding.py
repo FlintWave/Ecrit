@@ -32,6 +32,15 @@ ORIGINS = [
 ]
 
 
+SCRIPTS = [
+    "INT. HUT 😀\n\nRain.",
+    "JUN\n(low)\nHi.",
+    "One.\n\n\n\nTwo.",
+    "Title: A\n\nCUT TO:\n\nx",
+    "MILK\nEGGS",
+]
+
+
 def units(text: str) -> bytes:
     """Text as Qt counts it: two bytes for each position."""
     return text.encode("utf-16-le")
@@ -348,6 +357,38 @@ def test_insert_paras_over_a_range() -> None:
     assert page.copy == before
 
 
+def test_pasted_text_with_the_shape_of_a_script_arrives_as_one() -> None:
+    page = Page("😀one")
+    [(first, _, _)] = page.copy
+    page.anchor = page.cursor = (first, 3)
+    outcome = page.do(
+        "paste", page.anchor, page.cursor, "INT. HUT 😀\r\n\r\nJUN\r\nHi 😀.", "paste"
+    )
+    assert [(kind, text) for _, kind, text in page.copy] == [
+        ("action", "😀o"),
+        ("scene_heading", "INT. HUT 😀"),
+        ("character", "JUN"),
+        ("dialogue", "Hi 😀."),
+        ("action", "ne"),
+    ]
+    assert outcome.cursor == (page.copy[3][0], 6)
+    assert page.do("undo").label == "Paste"
+    assert page.texts == ["😀one"]
+
+
+def test_pasted_text_without_a_shape_is_words() -> None:
+    page = Page("", kind="character")
+    page.do("paste", page.anchor, page.cursor, "Jun\nHi.", "drop")
+    assert [(kind, text) for _, kind, text in page.copy] == [
+        ("character", "Jun"),
+        ("dialogue", "Hi."),
+    ]
+    assert page.do("undo").label == "Drop"
+    assert refusal(lambda: page.do("paste", page.anchor, page.cursor, "\0", "paste")).reason == (
+        "nothing"
+    )
+
+
 def test_enter_gives_back_what_backspace_joined() -> None:
     page = Page("Hello.", "EXT. FIELD")
     first, second = (para for para, _, _ in page.copy)
@@ -412,6 +453,9 @@ def test_a_copy_follows_random_edits(seed: int) -> None:
             lambda: page.put(pick.choice(pieces)),
             lambda: page.put(pick.choice(pieces)),
             lambda: page.do("move_range", page.anchor, page.cursor, place()),
+            lambda: page.do(
+                "paste", page.anchor, page.cursor, pick.choice(SCRIPTS), pick.choice(ORIGINS)
+            ),
             lambda: page.do("split", page.cursor, pick.choice(KINDS)),
             lambda ids=ids: page.do("change_kind", ids, pick.choice(KINDS)),
             lambda ids=ids, after=after: page.do("move", ids, after),
@@ -653,6 +697,7 @@ def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
         lambda: session.replace(here, here, "x", "typing", 0, here, here),
         lambda: session.move_range((first, 0), (first, 1), here, 0, here, here),
         lambda: session.insert_paras(here, here, [(None, "note", "x")], "paste", 0, here, here),
+        lambda: session.paste(here, here, "INT. A\nx", "paste", 0, here, here),
         lambda: session.split(here, "note", 0, here, here),
         lambda: session.change_kind([first], "note", 0, here, here),
         lambda: session.move([first], None, 0, here, here),

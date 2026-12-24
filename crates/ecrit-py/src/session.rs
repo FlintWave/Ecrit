@@ -243,6 +243,29 @@ impl Session {
         )
     }
 
+    fn paste(
+        &self,
+        py: Python<'_>,
+        start: WidePlace,
+        end: WidePlace,
+        text: &Bound<'_, PyString>,
+        origin: Source,
+        now_ms: u64,
+        anchor: WidePlace,
+        cursor: WidePlace,
+    ) -> PyResult<Outcome> {
+        let text = text_in(text)?;
+        self.edit(
+            py,
+            |core| start.para == end.para && is_small_text(text) && is_small_para(core, start.para),
+            |core| {
+                let before = selection(core, anchor, cursor)?;
+                let (start, end) = (start.find(core.document())?, end.find(core.document())?);
+                Ok(core.paste(before, start, end, text, origin.0, now_ms)?)
+            },
+        )
+    }
+
     fn move_range(
         &self,
         py: Python<'_>,
