@@ -4,7 +4,8 @@
 //!
 //! A scene is its heading's ID, so identity follows the words. A paragraph that has words left keeps
 //! its ID and kind, and a whole paragraph stays the same one wherever it goes. When what is left of two
-//! paragraphs becomes one, the first wins.
+//! paragraphs becomes one, the first wins. A paragraph that was taken out together with what follows it
+//! is gone, and nothing written in its place has its ID.
 //!
 //! The functions here only plan. They give the commands, and the place where the cursor belongs once
 //! those are applied. They change nothing.
@@ -15,14 +16,15 @@ use std::sync::Arc;
 use crate::command::{Command, Refusal};
 use crate::document::Document;
 use crate::ids::{DraftId, ParaId};
-use crate::paragraph::{ParaKind, Paragraph, Place};
+use crate::paragraph::{ParaKind, Paragraph, Place, admit};
 use crate::text::{byte_at, clean_lines, length};
 
 /// Replaces everything between two places, which may come in either order, with text from outside.
 ///
-/// New paragraphs take the kind of the first one in the range. Erasing everything in a script of
-/// several paragraphs leaves one empty Action. Text that has nothing usable in it is refused, so that
-/// a damaged clipboard cannot erase anything.
+/// The first line takes the kind of the first paragraph in the range, and the lines after it the kind
+/// that follows that one. Whole lines are replaced by whole lines: the paragraph after them is left
+/// alone. Where nothing is left of several paragraphs, an empty Action remains. Text that has nothing
+/// usable in it is refused, so that a damaged clipboard cannot erase anything.
 pub fn replace_range(
     document: &Document,
     draft: DraftId,
@@ -33,22 +35,25 @@ pub fn replace_range(
 ) -> Result<(Vec<Command>, Place), Refusal> {
     let mut plan = Plan::new(document, draft, new_ids)?;
     let span = Span::new(document, start, end)?;
-    let mut lines = clean_lines(text);
-    let last_line = lines.pop().unwrap_or_default();
-    let erasing = lines.is_empty() && last_line.is_empty();
+    let lines = clean_lines(text);
+    let erasing = lines == [""];
     if erasing && (start == end || !text.is_empty()) {
         return Err(Refusal::Nothing);
     }
-    let cursor = if span.first == span.last {
-        plan.replace_inside(span, lines, last_line)
-    } else if lines.is_empty() {
-        plan.replace_and_join(span, last_line)
-    } else {
-        plan.replace_with_lines(span, lines, last_line)
-    };
-    if erasing && plan.is_everything(span) {
-        plan.make_action(document.row(cursor.para)?);
+    let only_a_break = plan.is_only_a_break(span);
+    if only_a_break && lines == ["", ""] {
+        return Err(Refusal::Nothing);
     }
+    // Taking out the break between two empty paragraphs is Backspace right after Enter, and has to
+    // give back the first of them.
+    let takes_back_enter = erasing && only_a_break && plan.length(span.last) == 0;
+    let cursor = if span.first == span.last {
+        plan.replace_inside(span, lines)
+    } else if span.start == 0 && !takes_back_enter {
+        plan.replace_whole(span, lines)
+    } else {
+        plan.replace_after_words(span, lines)
+    };
     plan.finish(cursor)
 }
 
@@ -73,12 +78,44 @@ pub fn split(
     plan.finish(cursor)
 }
 
+/// Puts whole paragraphs in at a place. They part the words there, or take the place of an empty
+/// paragraph. An ID that is already in the script is replaced by a new one.
+pub fn insert_paras(
+    document: &Document,
+    draft: DraftId,
+    at: Place,
+    paras: Vec<Paragraph>,
+    new_ids: &mut dyn FnMut() -> ParaId,
+) -> Result<(Vec<Command>, Place), Refusal> {
+    let mut plan = Plan::new(document, draft, new_ids)?;
+    let row = document.check(at)?;
+    let taken = document.paragraphs().iter().map(|para| para.id).collect();
+    let paras = admit(paras, taken, plan.new_ids);
+    let cursor = end_of(paras.last().ok_or(Refusal::Nothing)?);
+    let length = plan.length(row);
+    if 0 < at.at && at.at < length {
+        plan.split(at, plan.paras[row].kind);
+    }
+    let is_above = at.at == 0 && length > 0;
+    let after = if is_above {
+        plan.above(row)
+    } else {
+        Some(at.para)
+    };
+    plan.insert_paras(after, paras);
+    if length == 0 {
+        plan.delete_paras(row..row + 1);
+    }
+    plan.finish(cursor)
+}
+
 /// Moves everything between two places, which may come in either order, to a third. Whole paragraphs
 /// stay paragraphs of their own, and part the words they are dropped into. Words from a paragraph that
-/// is not selected whole join the words they are dropped at.
+/// is not selected whole join the words they are dropped at. So do all the words of one paragraph when
+/// they are selected without a line break and dropped among other words.
 ///
-/// Dropping a selection into itself, or where it already stands, is refused with
-/// [`Refusal::Nothing`].
+/// Dropping a selection into itself or right beside itself, with only a paragraph break between, is
+/// refused with [`Refusal::Nothing`].
 pub fn move_range(
     document: &Document,
     draft: DraftId,
@@ -93,7 +130,15 @@ pub fn move_range(
     if start == end || span.holds(row, to.at) {
         return Err(Refusal::Nothing);
     }
-    let cursor = plan.move_span(plan.without_edge_breaks(span), row, to.at);
+    let among_words = 0 < to.at && to.at < plan.length(row);
+    let as_words = span.first == span.last && among_words;
+    let span = plan.without_edge_breaks(span);
+    let is_right_below = span.end == plan.length(span.last) && (row, to.at) == (span.last + 1, 0);
+    let is_right_above = span.start == 0 && row + 1 == span.first && to.at == plan.length(row);
+    if is_right_below || is_right_above {
+        return Err(Refusal::Nothing);
+    }
+    let cursor = plan.move_span(span, row, to.at, as_words);
     plan.finish(cursor)
 }
 
@@ -160,59 +205,90 @@ impl<'a> Plan<'a> {
     /// A range inside one paragraph. The first of several lines goes where the range began and the
     /// last in front of the words that followed it. When no words are left before the range, the ones
     /// after it are the paragraph, and the other lines go above.
-    fn replace_inside(&mut self, span: Span, mut lines: Vec<String>, last_line: String) -> Place {
+    fn replace_inside(&mut self, span: Span, mut lines: Vec<String>) -> Place {
         let row = span.first;
         let kind = self.paras[row].kind;
+        let next = kind_of_next(kind, &lines);
+        let last_line = lines.pop().unwrap_or_default();
+        let words_follow = span.end < self.length(row);
         let at = self.place(row, span.start);
         self.delete_text(row, span.start..span.end);
         if lines.is_empty() {
             return self.insert_text(at, last_line);
         }
-        if span.start == 0 && span.end < self.length(row) {
-            let new = self.new_paras(kind, lines);
+        if span.start == 0 && words_follow {
+            let new = self.new_paras(kind, next, lines);
             self.insert_paras(self.above(row), new);
             return self.insert_text(at, last_line);
         }
-        let first_line = lines.remove(0);
-        let below = self.split(at, kind);
-        self.insert_text(at, first_line);
-        let new = self.new_paras(kind, lines);
+        // Words that are only pushed down stay what they are.
+        let is_pushed = words_follow && last_line.is_empty();
+        let below = self.split(at, if is_pushed { kind } else { next });
+        self.insert_text(at, lines.remove(0));
+        let new = self.new_paras(next, next, lines);
         self.insert_paras(Some(at.para), new);
         self.insert_text(start_of(below), last_line)
     }
 
-    /// A range over several paragraphs that leaves one.
-    fn replace_and_join(&mut self, span: Span, line: String) -> Place {
-        let Span { first, last, .. } = span;
-        let both_empty = last == first + 1 && self.length(first) == 0 && self.length(last) == 0;
-        let last_is_left = span.end == 0 || span.end < self.length(last);
-        if span.start == 0 && last_is_left && !both_empty {
-            self.delete_text(last, 0..span.end);
-            self.delete_paras(first..last);
-            return self.insert_text(self.place(last, 0), line);
-        }
-        self.delete_text(first, span.start..self.length(first));
-        self.delete_text(last, 0..span.end);
-        self.delete_paras(first + 1..last);
-        self.join(self.paras[first].id, last);
-        self.insert_text(self.place(first, span.start), line)
+    /// Whether a range is nothing but the break between two paragraphs.
+    fn is_only_a_break(&self, span: Span) -> bool {
+        span.last == span.first + 1 && span.start == self.length(span.first) && span.end == 0
     }
 
-    /// A range over several paragraphs with several lines to put in. The first paragraph takes the
-    /// first line. The last takes the last line if anything of it is left.
-    fn replace_with_lines(
-        &mut self,
-        span: Span,
-        mut lines: Vec<String>,
-        last_line: String,
-    ) -> Place {
+    /// A range over several paragraphs that starts with the whole of the first. That one is gone, with
+    /// all the others that nothing is left of, and new paragraphs take their place.
+    fn replace_whole(&mut self, span: Span, mut lines: Vec<String>) -> Place {
         let Span { first, last, .. } = span;
-        let kind = self.paras[first].kind;
+        let has_words = lines.iter().any(|line| !line.is_empty());
+        let (kind, next) = if has_words {
+            let kind = self.paras[first].kind;
+            (kind, kind.next_line())
+        } else {
+            (ParaKind::Action, ParaKind::Action)
+        };
+        let last_line = lines.pop().unwrap_or_default();
+
+        let words_follow = 0 < span.end && span.end < self.length(last);
+        let is_everything = first == 0 && last + 1 == self.paras.len();
+        let is_untouched = span.end == 0 && !(is_everything && self.length(last) == 0);
+        let last_is_left = words_follow || is_untouched;
+
+        // The last line goes in front of the words that are left. If the paragraph after the range was
+        // not touched, it stays that way, and the last line is a paragraph too.
+        let last_kind = if lines.is_empty() { kind } else { next };
+        let mut new = self.new_paras(kind, next, lines);
+        let line = if words_follow || is_untouched && last_line.is_empty() {
+            self.paras[last].id
+        } else {
+            let para = self.new_para(last_kind, String::new());
+            let id = para.id;
+            new.push(para);
+            id
+        };
+        self.insert_paras(self.above(first), new);
+        if words_follow {
+            self.delete_text(last, 0..span.end);
+        }
+        self.delete_paras(first..last + usize::from(!last_is_left));
+        self.insert_text(start_of(line), last_line)
+    }
+
+    /// A range over several paragraphs with words left in the first. The first line goes behind those,
+    /// and the last in front of what is left of the last paragraph.
+    fn replace_after_words(&mut self, span: Span, mut lines: Vec<String>) -> Place {
+        let Span { first, last, .. } = span;
+        let next = kind_of_next(self.paras[first].kind, &lines);
+        let last_line = lines.pop().unwrap_or_default();
         let at = self.place(first, span.start);
-        let first_line = lines.remove(0);
         self.delete_text(first, span.start..self.length(first));
-        self.insert_text(at, first_line);
-        let mut new = self.new_paras(kind, lines);
+        if lines.is_empty() {
+            self.delete_text(last, 0..span.end);
+            self.delete_paras(first + 1..last);
+            self.join(at.para, last);
+            return self.insert_text(at, last_line);
+        }
+        self.insert_text(at, lines.remove(0));
+        let mut new = self.new_paras(next, next, lines);
         if span.end == 0 || span.end < self.length(last) {
             self.delete_text(last, 0..span.end);
             self.delete_paras(first + 1..last);
@@ -220,30 +296,11 @@ impl<'a> Plan<'a> {
             return self.insert_text(self.place(last, 0), last_line);
         }
         self.delete_paras(first + 1..last + 1);
-        let below = self.new_para(kind, last_line);
+        let below = self.new_para(next, last_line);
         let cursor = end_of(&below);
         new.push(below);
         self.insert_paras(Some(at.para), new);
         cursor
-    }
-
-    /// Whether a range covers a script of several paragraphs. Two empty ones do not count: taking back
-    /// Enter in an empty script is not erasing it.
-    fn is_everything(&self, span: Span) -> bool {
-        let rows = self.paras.len();
-        let whole = (span.first, span.start) == (0, 0)
-            && (span.last, span.end) == (rows - 1, self.length(rows - 1));
-        whole && rows > 1 && !(rows == 2 && self.paras.iter().all(|para| para.text.is_empty()))
-    }
-
-    fn make_action(&mut self, row: usize) {
-        if self.paras[row].kind != ParaKind::Action {
-            self.commands.push(Command::ChangeKind {
-                draft: self.draft,
-                para: self.paras[row].id,
-                kind: ParaKind::Action,
-            });
-        }
     }
 
     /// The range without a paragraph break at either edge of it. People select those by accident, and
@@ -260,13 +317,14 @@ impl<'a> Plan<'a> {
         span
     }
 
-    /// Moves a range to a place outside it. `row` and `at` are the place.
-    fn move_span(&mut self, span: Span, row: usize, mut at: usize) -> Place {
+    /// Moves a range to a place outside it. `row` and `at` are the place. `as_words` makes words even
+    /// of a whole paragraph.
+    fn move_span(&mut self, span: Span, row: usize, mut at: usize, as_words: bool) -> Place {
         let Span { first, last, .. } = span;
         // Words before the range stay in the first paragraph, words after it in the last.
         let stays_above = span.start > 0;
         let stays_below = span.end < self.length(last);
-        if first == last && (stays_above || stays_below) {
+        if first == last && (stays_above || stays_below || as_words) {
             let text = self.words(first, span.start..span.end);
             self.delete_text(first, span.start..span.end);
             if row == first && at > span.end {
@@ -378,9 +436,13 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn new_paras(&mut self, kind: ParaKind, lines: Vec<String>) -> Vec<Paragraph> {
-        let lines = lines.into_iter();
-        lines.map(|text| self.new_para(kind, text)).collect()
+    /// Makes a paragraph of every line, the first of one kind and the others of the next.
+    fn new_paras(&mut self, kind: ParaKind, next: ParaKind, lines: Vec<String>) -> Vec<Paragraph> {
+        let kinds = std::iter::once(kind).chain(std::iter::repeat(next));
+        let lines = kinds.zip(lines);
+        lines
+            .map(|(kind, text)| self.new_para(kind, text))
+            .collect()
     }
 
     fn delete_text(&mut self, row: usize, range: Range<usize>) {
@@ -470,6 +532,12 @@ impl<'a> Plan<'a> {
             });
         }
     }
+}
+
+/// The kind of the lines after the first. Line breaks alone are Enter, which repeats the kind.
+fn kind_of_next(kind: ParaKind, lines: &[String]) -> ParaKind {
+    let has_words = lines.iter().any(|line| !line.is_empty());
+    if has_words { kind.next_line() } else { kind }
 }
 
 fn start_of(para: ParaId) -> Place {

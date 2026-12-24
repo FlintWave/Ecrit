@@ -550,7 +550,7 @@ fn letters_that_count_twice_in_utf_16_are_counted() {
 }
 
 /// What the page would show as something else: the ends of paragraphs, and signs nobody can see.
-const NOT_CLEAN: [&str; 10] = [
+const NOT_CLEAN: [&str; 15] = [
     "a\rb",
     "a\r\nb",
     "a\u{2029}b",
@@ -561,6 +561,11 @@ const NOT_CLEAN: [&str; 10] = [
     "a\0b",
     "a\u{fdd0}b",
     "a\u{fdd1}b",
+    "a\u{feff}b",
+    "a\u{200b}b",
+    "a\u{2060}b",
+    "a\u{202a}b",
+    "a\u{202e}b",
 ];
 
 #[test]
@@ -571,7 +576,7 @@ fn text_that_is_not_clean_is_refused() {
         refuse(insert_paras(None, paras), Refusal::BadText);
     }
     for text in [
-        "a\nb", "a\tb", "e\u{301}", "\u{feff}", "\u{200d}", "\u{fdd2}",
+        "a\nb", "a\tb", "e\u{301}", "\u{200c}", "\u{200d}", "\u{fdd2}",
     ] {
         small().apply(&insert_text(4, 0, text)).unwrap();
     }
@@ -587,11 +592,11 @@ fn a_new_document_cleans_its_text_and_loses_no_words() {
         assert_eq!(paras.last(), Some(&para(2, Action, "next")));
         match text {
             "a\u{2028}b" | "a\u{b}b" => assert_eq!(paras[0].text, "a\nb"),
-            "a\0b" | "a\u{fdd0}b" | "a\u{fdd1}b" => assert_eq!(paras[0].text, "ab"),
-            _ => {
+            "a\r\nb" | "a\rb" | "a\u{2029}b" | "a\u{c}b" | "a\u{85}b" => {
                 assert_eq!((paras.len(), paras[0].text.as_str()), (3, "a"), "{text:?}");
                 assert_eq!((paras[1].kind, paras[1].text.as_str()), (Lyric, "b"));
             }
+            _ => assert_eq!(paras[0].text, "ab", "{text:?}"),
         }
     }
     let soft = vec![para(1, Dialogue, "one\ntwo\tthree")];

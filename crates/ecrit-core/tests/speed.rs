@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use common::*;
-use ecrit_core::{Command, Document, Origin, ParaKind, Place, Selection, Session};
+use ecrit_core::{Document, Origin, ParaId, ParaKind, Place, Selection, Session};
 
 /// Runs `work` many times and gives the median and the worst time.
 fn time(times: usize, mut work: impl FnMut()) -> (Duration, Duration) {
@@ -147,21 +147,27 @@ fn large_edits() {
     session.undo(0).unwrap();
     session.undo(0).unwrap();
 
-    let draft = session.draft();
-    let kinds = before.paragraphs().iter().map(|para| Command::ChangeKind {
-        draft,
-        para: para.id,
-        kind: ParaKind::Lyric,
-    });
-    let kinds: Vec<Command> = kinds.collect();
     let cursor = Selection::cursor(at);
+    let mut ids: Vec<ParaId> = before.paragraphs().iter().map(|para| para.id).collect();
     timed("change the type of 21,000 paragraphs", &mut || {
         session
-            .run(kinds.clone(), Origin::Menu, 0, cursor, cursor)
+            .change_kind(cursor, &ids, ParaKind::Lyric, 0)
             .unwrap();
     });
     timed("undo the type change", &mut || {
         session.undo(0).unwrap();
     });
     assert_eq!(session.document().paragraphs(), before.paragraphs());
+
+    // The binding counts on this one being over in no time, whatever order the paragraphs come in.
+    let mut random = Random(1);
+    ids.sort_by_cached_key(|_| random.next());
+    let (median, _) = time(20, || {
+        session
+            .change_kind(cursor, &ids[..500], ParaKind::Lyric, 0)
+            .unwrap();
+        session.undo(0).unwrap();
+    });
+    let what = "change the type of 500 scattered among 21,000 paragraphs, and undo it";
+    within(what, median, Duration::from_millis(2));
 }
