@@ -12,8 +12,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
+    QKeyEvent,
     QKeySequence,
-    QShortcut,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -32,7 +32,10 @@ from ecrit.ui.page import ScriptPage
 from ecrit.ui.page.look import KINDS, name_of
 
 SAVED_NOWHERE = "Test window. Nothing you type is saved."
-WAY_OUT = "Press F6 to leave the page, and F6 again to come back. Tab does nothing on the page yet."
+WAY_OUT = (
+    "Press Escape to leave the page, and Escape again to come back. "
+    "Tab does nothing on the page yet."
+)
 PARAGRAPHS_PER_PAGE = 35
 SIZES = (100, 125, 150, 175, 200)
 
@@ -107,12 +110,20 @@ class TypingTest(QWidget):
         self.page.selectionChanged.connect(self._show_kind)
         self.page.key_painted.connect(self.show_time)
         self.page.stopped.connect(self._stop)
-        QShortcut(QKeySequence(Qt.Key.Key_F6), self, self._switch)
 
         self._resize_text()
         self.page.set_session(session)
         self._refresh()
         self.show_time(0.0)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """Escape comes here once the page or a box has no use for it. A list or a menu that is
+        open takes it first. Holding it down does not go to and fro."""
+        is_alone = event.modifiers() == Qt.KeyboardModifier.NoModifier
+        if event.key() == Qt.Key.Key_Escape and is_alone and not event.isAutoRepeat():
+            self._switch()
+        else:
+            super().keyPressEvent(event)
 
     def show_time(self, taken: float) -> None:
         self._slowest = max(self._slowest, taken)
@@ -154,7 +165,7 @@ class TypingTest(QWidget):
         return box
 
     def _switch(self) -> None:
-        """F6 goes from the page to the controls and back."""
+        """From the page to the controls and back. Tab is kept for writing, so it cannot do this."""
         reason = Qt.FocusReason.ShortcutFocusReason
         if not self.page.hasFocus():
             self.page.setFocus(reason)

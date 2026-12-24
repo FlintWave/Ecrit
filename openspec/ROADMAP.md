@@ -32,9 +32,18 @@ From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`):
 - **Step 7:** a screen reader says nothing after Move Up, Move Down, Undo, Redo, Enter and Tab. It has to say what was
   undone, where a paragraph went, and the type of a new line. Arrow keys in the closed line type box change the script at
   every step.
+- **Step 7:** the line with the cursor has to stay in view when the window gets shorter or the text size changes. Text
+  dragged in over the scroll bar and dropped beside the column does not arrive. One Escape while composing Korean also
+  leaves the page. None of these loses words.
 - **Steps 7 and 9:** the Orca screen reader still skips a change between types with similar names: Comic Page and Comic
   Panel, and the section depths. An announcement of its own would get through.
 - **Step 8:** repeat the desktop check with emoji pickers, KDE, X11, a touchpad, high contrast and a real core failure.
+
+From the CI of `page-width-and-escape`:
+
+- **Before a macOS version:** try on a real Mac that the keyboard is back where it was after Escape closes a list or the
+  menu. On GitHub's Macs, offscreen, no window is active once a popup has closed, although the window still remembers
+  the box or the page. Whether a real Mac does the same cannot be told without one.
 
 ## After that
 

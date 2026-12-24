@@ -448,7 +448,8 @@ makes the other likely one.
 - Automatic changes (a line starting `INT.` becomes a heading) undo on their own and are not repeated
   on that line.
 - On macOS, Command replaces Ctrl.
-- **F6** moves between the page and the panels, since Tab is used for writing.
+- **Escape** moves from the page to the panels and back, since Tab is used for writing. Something open closes first.
+- **No F keys, for anything.** Many keyboards and all Macs use them for brightness, sound and the like.
 
 ## 10. Screens
 
@@ -473,7 +474,7 @@ mock-ups are redrawn before step 6, because they differ from this text:
 - **Header:** project and draft name, the stage tabs, and the word "Saved" or "Not saved", which is
   always visible.
 - **Menus:** the system menu bar on macOS. On Linux and Windows one "Menu" button at the left of the
-  header holds the same menus, and F10 opens it.
+  header holds the same menus, and Alt+M opens it.
 - **Three parts, the same in every stage:** list on the left, work in the middle, details on the right.
   The right panel is closed until asked for. It sits beside the page when there is room and slides over
   it only in narrow windows, never covering the line being typed. On the map it always slides over, so

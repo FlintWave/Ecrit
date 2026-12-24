@@ -136,6 +136,42 @@ def test_input_methods(long_script) -> None:
     writer.check()
 
 
+def time_resizes(writer, widths: list[int]) -> list[float]:
+    """Milliseconds from just before each change of width until all of it is laid out."""
+    taken = []
+    for width in widths:
+        started = time.perf_counter()
+        writer.page.resize(width, 700)
+        QApplication.processEvents()
+        writer.page.document().documentLayout().documentSize()
+        taken.append((time.perf_counter() - started) * 1_000)
+    return taken
+
+
+def test_resizing_a_wide_window(long_script) -> None:
+    long_script.page.resize(1_000, 700)
+    QApplication.processEvents()
+    widths = [1_000 + 7 * step for step in range(1, 61)]
+
+    judge("a resize of a wide window", time_resizes(long_script, widths))
+
+
+def test_resizing_a_narrow_window_and_changing_the_look(long_script) -> None:
+    """Both break every line of the script anew, so they take longer than a key may. They happen
+    only while a window is dragged, and the figures are here to be read."""
+    page = long_script.page
+    page.resize(500, 700)
+    QApplication.processEvents()
+    steps = time_resizes(long_script, [500 - 3 * step for step in range(1, 11)])
+    across = time_resizes(long_script, [1_000, 500] * 5)
+    for name, taken in (("a step of a narrow window", steps), ("a change of the look", across)):
+        print(f"\n{name}: median {median(taken):.0f} ms, worst {max(taken):.0f} ms")
+
+    assert median(steps) < 250 and median(across) < 500  # Nothing near a stall of seconds.
+    long_script.check()
+    long_script.check_look()
+
+
 def test_what_qt_asks_for_whenever_the_selection_changes(long_script) -> None:
     """On Linux the selected words go to the middle mouse button. The offscreen system leaves that
     out, so it is measured by itself."""

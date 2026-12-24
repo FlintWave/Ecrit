@@ -125,6 +125,32 @@ def test_other_keys_are_left_to_the_window(open_page) -> None:
     writer.check_look()
 
 
+def test_escape_gives_up_what_is_being_composed_and_does_nothing_more(
+    open_page, input_method
+) -> None:
+    writer = open_page("one")
+    writer.place(0, 3)
+    input_method.compose(writer, "ni")
+
+    assert writer.press(Key.Key_Escape)
+    assert writer.composing == ""
+    assert input_method.unfinished == ""
+    assert writer.texts == ["one"]
+    assert writer.session.labels() == (None, None)
+    assert not writer.press(Key.Key_Escape)  # Now it is for the window.
+
+
+def test_escape_gives_back_what_a_composition_was_to_replace(open_page, input_method) -> None:
+    writer = open_page("one two")
+    writer.place(0, 0, 0, 3)
+    input_method.compose(writer, "ni")
+
+    assert writer.press(Key.Key_Escape)
+    assert writer.texts == ["one two"]
+    assert writer.selection == (0, 0, 0, 3)
+    assert writer.page.extraSelections() == []
+
+
 # Erasing
 
 
