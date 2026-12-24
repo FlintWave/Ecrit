@@ -5,7 +5,7 @@ Each step is its own change with its own requirements and tasks. Tick a step her
 ## 1. Steps
 
 - [x] 1.1 Step 0, `rebuild-foundation`: Core builds in CI, old app tagged, roadmap in place
-- [ ] 1.2 Step 1, `typing-core`: A plain window that types, splits, moves and undoes, with Rust owning the text
+- [x] 1.2 Step 1, `typing-core`: A plain window that types, splits, moves and undoes, with Rust owning the text
 - [ ] 1.3 Step 2, `fountain-file`: Any sample script opens and saves back unchanged
 - [ ] 1.4 Step 3, `project-and-history`: Projects save safely; force-quit and reopen loses nothing
 - [ ] 1.5 Step 4, `linux-packages`: That window runs as a Flatpak and an AppImage

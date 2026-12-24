@@ -1,0 +1,685 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import ast
+import importlib.machinery
+import importlib.util
+import inspect
+import json
+import os
+import random
+import subprocess
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from ecrit import _core
+from ecrit._core import CoreRefusal, Session
+
+ROOT = Path(__file__).resolve().parent.parent
+MIXED = "a😀é\u0301🇨🇦z"
+KINDS = [
+    *("scene_heading", "action", "character", "dialogue", "parenthetical", "transition"),
+    *("lyric", "centered", "synopsis", "note", "page_break", "cut_text", "comic_page"),
+    *("comic_panel", "section_0", "section_1", "section_255"),
+]
+ORIGINS = [
+    *("typing", "paste", "drop", "input_method", "menu", "story_map", "outside_file"),
+    *("restore", "dictation", "co_writer"),
+]
+
+
+def units(text: str) -> bytes:
+    """Text as Qt counts it: two bytes for each position."""
+    return text.encode("utf-16-le")
+
+
+def length(text: str) -> int:
+    return len(units(text)) // 2
+
+
+def cut(text: str, start: int, end: int | None = None) -> str:
+    return units(text)[start * 2 : None if end is None else end * 2].decode("utf-16-le")
+
+
+class Page:
+    """A session, its selection, and a copy that learns of changes only from notices."""
+
+    def __init__(self, *texts: str, kind: str = "action") -> None:
+        self.session = Session([(f"{n:032x}", kind, text) for n, text in enumerate(texts, 1)])
+        self.copy = self.session.paragraphs()
+        self.now = 0
+        self.anchor = self.cursor = (self.copy[-1][0], length(self.copy[-1][2]))
+
+    @property
+    def texts(self) -> list[str]:
+        return [text for _, _, text in self.session.paragraphs()]
+
+    def do(self, name: str, *args: Any) -> _core.Outcome:
+        """Calls a method with the clock and the selection, and follows what it answers."""
+        selection = () if name in ("undo", "redo") else (self.anchor, self.cursor)
+        outcome = getattr(self.session, name)(*args, self.now, *selection)
+        for notice in outcome.notices:
+            self.follow(*notice)
+        assert self.copy == self.session.paragraphs()
+        assert outcome.version == self.session.version
+        for para, at in (outcome.anchor, outcome.cursor):
+            text = self.session.text(para)
+            assert cut(text, 0, at) + cut(text, at) == text
+        self.anchor, self.cursor = outcome.anchor, outcome.cursor
+        return outcome
+
+    def put(self, text: str, origin: str = "typing") -> _core.Outcome:
+        return self.do("replace", self.anchor, self.cursor, text, origin)
+
+    def paste(self, paras: list[tuple[str | None, str, str]]) -> _core.Outcome:
+        return self.do("insert_paras", self.anchor, self.cursor, paras, "paste")
+
+    def row(self, para: str) -> int:
+        [row] = [row for row, (known, _, _) in enumerate(self.copy) if known == para]
+        return row
+
+    def after(self, para: str | None) -> int:
+        return 0 if para is None else self.row(para) + 1
+
+    def follow(self, name: str, *args: Any) -> None:
+        match name, *args:
+            case "text_inserted", para, at, new:
+                para, kind, text = self.copy[row := self.row(para)]
+                self.copy[row] = (para, kind, cut(text, 0, at) + new + cut(text, at))
+            case "text_deleted", para, start, end:
+                para, kind, text = self.copy[row := self.row(para)]
+                self.copy[row] = (para, kind, cut(text, 0, start) + cut(text, end))
+            case "split", para, at, new:
+                para, kind, text = self.copy[row := self.row(para)]
+                assert new[2] == cut(text, at)
+                self.copy[row : row + 1] = [(para, kind, cut(text, 0, at)), new]
+            case "joined", first, at, second:
+                para, kind, text = self.copy[row := self.row(first)]
+                assert (length(text), self.copy[row + 1][0]) == (at, second)
+                self.copy[row : row + 2] = [(para, kind, text + self.copy[row + 1][2])]
+            case "kind_changed", para, kind:
+                self.copy[row] = (para, kind, self.copy[row := self.row(para)][2])
+            case "paras_inserted", after, paras:
+                row = self.after(after)
+                self.copy[row:row] = paras
+            case "paras_deleted", ids:
+                row = self.row(ids[0])
+                assert tuple(para for para, _, _ in self.copy[row : row + len(ids)]) == ids
+                del self.copy[row : row + len(ids)]
+            case "paras_moved", ids, after:
+                row = self.row(ids[0])
+                moved = self.copy[row : row + len(ids)]
+                assert tuple(para for para, _, _ in moved) == ids
+                del self.copy[row : row + len(ids)]
+                row = self.after(after)
+                self.copy[row:row] = moved
+            case _:
+                raise AssertionError(f"unknown notice {name}")
+
+
+def refusal(call: Callable[[], object]) -> CoreRefusal:
+    with pytest.raises(CoreRefusal) as caught:
+        call()
+    return caught.value
+
+
+# Positions.
+
+
+@pytest.mark.parametrize("at", range(length(MIXED) + 3))
+def test_every_position_in_mixed_text(at: int) -> None:
+    page = Page(MIXED)
+    page.anchor = page.cursor = (page.copy[0][0], at)
+    halves = {2, 6, 8}
+    if at in halves or at > length(MIXED):
+        for name, *args in (
+            ("replace", page.cursor, page.cursor, "x", "typing"),
+            ("split", page.cursor, "note"),
+            ("move_range", (page.cursor[0], 0), (page.cursor[0], 1), page.cursor),
+        ):
+            assert refusal(lambda n=name, a=args: page.do(n, *a)).reason == "out_of_range"
+        assert page.texts == [MIXED]
+        assert page.session.version == 0
+        return
+
+    outcome = page.put("x")
+    assert page.texts == [cut(MIXED, 0, at) + "x" + cut(MIXED, at)]
+    assert outcome.notices == (("text_inserted", page.cursor[0], at, "x"),)
+    assert outcome.anchor == outcome.cursor == (page.cursor[0], at + 1)
+    assert page.do("undo").cursor == (page.cursor[0], at)
+
+    page.put("😀")
+    assert page.cursor == (page.cursor[0], at + 2)
+
+
+def test_every_range_in_mixed_text() -> None:
+    places = [0, 1, 3, 4, 5, 7, 9, 10]
+    for start in places:
+        for end in places:
+            page = Page("above", MIXED)
+            para = page.cursor[0]
+            page.anchor, page.cursor = (para, start), (para, end)
+            low, high = min(start, end), max(start, end)
+            if low == high:
+                assert refusal(lambda page=page: page.put("")).reason == "nothing"
+                continue
+            assert page.put("").notices == (("text_deleted", para, low, high),)
+            assert page.texts == ["above", cut(MIXED, 0, low) + cut(MIXED, high)]
+            outcome = page.do("undo")
+            assert (outcome.anchor, outcome.cursor) == ((para, start), (para, end))
+
+
+def test_positions_are_those_of_the_moment() -> None:
+    page = Page("😀😀one", "two😀", "😀three")
+    page.anchor, page.cursor = (page.copy[0][0], 2), (page.copy[2][0], 2)
+    page.put("😀")
+    assert page.texts == ["😀😀three"]
+    page.do("undo")
+    assert page.texts == ["😀😀one", "two😀", "😀three"]
+    page.do("redo")
+    assert page.cursor == (page.copy[0][0], 4)
+
+
+def test_half_a_letter_in_the_text_is_refused() -> None:
+    page = Page("one")
+    error = refusal(lambda: page.put("a\ud83d"))
+    assert error.reason == "bad_text"
+    assert refusal(lambda: Session([(None, "action", "\ude00")])).reason == "bad_text"
+    assert page.texts == ["one"]
+
+
+def test_line_breaks_inside_a_paragraph_are_those_of_qt() -> None:
+    page = Page("a\u2028b\nc")
+    assert page.texts == ["a\u2028b\u2028c"]
+    assert page.session.text(page.cursor[0]) == "a\u2028b\u2028c"
+    outcome = page.put("d\u2028e\vf")
+    assert outcome.notices[0][3] == "d\u2028e\u2028f"
+    page.anchor = page.cursor = (page.cursor[0], 1)
+    assert page.put("\n").notices[0][3][2] == "\u2028b\u2028cd\u2028e\u2028f"
+
+
+# Edits.
+
+
+def test_a_new_session() -> None:
+    [(para, kind, text)] = Session().paragraphs()
+    assert (len(para), kind, text) == (32, "action", "")
+    assert Session([]).version == 0
+
+    same = "0" * 31 + "7"
+    paras = Session([(same, "note", "a"), (None, "lyric", "b"), (same, "action", "c")]).paragraphs()
+    assert paras[0] == (same, "note", "a")
+    assert [(kind, text) for _, kind, text in paras[1:]] == [("lyric", "b"), ("action", "c")]
+    assert len({para for para, _, _ in paras}) == 3
+
+
+def test_replace_over_several_paragraphs() -> None:
+    page = Page("one", "two", "three")
+    page.anchor, page.cursor = (page.copy[0][0], 1), (page.copy[2][0], 2)
+    before = page.copy.copy()
+    page.put("x\r\ny\x0cz", "paste")
+    assert page.texts == ["ox", "y", "zree"]
+    outcome = page.do("undo")
+    assert outcome.label == "Paste"
+    assert page.copy == before
+    assert (page.anchor, page.cursor) == ((before[0][0], 1), (before[2][0], 2))
+
+
+def test_split_change_kind_and_move() -> None:
+    page = Page("INT. BARN", "Dust.", kind="scene_heading")
+    first, second = page.copy[0][0], page.copy[1][0]
+    outcome = page.do("split", (first, 9), "action")
+    [(name, para, at, new)] = outcome.notices
+    assert (name, para, at, new[1:]) == ("split", first, 9, ("action", ""))
+    assert outcome.cursor == (new[0], 0)
+
+    outcome = page.do("change_kind", [second, new[0]], "section_3")
+    assert len(outcome.notices) == 2
+    assert outcome.cursor == (new[0], 0)
+    assert page.do("move", [new[0], second], None).notices == (
+        ("paras_moved", (new[0], second), None),
+    )
+    assert page.texts == ["", "Dust.", "INT. BARN"]
+    assert page.do("move", (new[0],), first).notices == (("paras_moved", (new[0],), first),)
+    assert [page.do("undo").label for _ in range(4)] == [
+        *("Move Paragraphs", "Move Paragraphs", "Change Type", "Split Paragraph")
+    ]
+    assert page.copy == [(first, "scene_heading", "INT. BARN"), (second, "scene_heading", "Dust.")]
+
+
+def test_move_range() -> None:
+    page = Page("😀 one", "two", "three")
+    first, second, third = (para for para, _, _ in page.copy)
+    page.anchor, page.cursor = (first, 0), (first, 3)
+    page.do("move_range", page.anchor, page.cursor, (third, 5))
+    assert page.texts == ["one", "two", "three😀 "]
+    assert page.cursor == (third, 8)
+
+    page.do("move_range", (first, 0), (second, 3), (third, 8))
+    assert [para for para, _, _ in page.copy] == [third, first, second]
+    assert refusal(lambda: page.do("move_range", (first, 0), (second, 0), (first, 2))).reason == (
+        "nothing"
+    )
+    assert [page.do("undo").label for _ in range(2)] == ["Drop", "Drop"]
+
+
+def test_insert_paras() -> None:
+    page = Page("😀one", "", "three")
+    first, second, third = (para for para, _, _ in page.copy)
+    page.anchor = page.cursor = (first, 0)
+    page.anchor = (first, 5)
+    [cut_out] = page.copy[:1]
+    page.put("", "menu")
+    page.anchor, page.cursor = (first, 0), (second, 0)
+    page.do("undo")
+
+    # Cut and pasted it is the same paragraph, and a second time it is a copy.
+    page.anchor, page.cursor = (first, 0), (second, 0)
+    page.put("", "menu")
+    page.anchor = page.cursor = (third, 5)
+    outcome = page.paste([cut_out])
+    assert page.copy[-1] == cut_out
+    assert outcome.cursor == (first, 5)
+    page.paste([cut_out])
+    assert page.copy[-1][0] != first
+    assert page.copy[-1][1:] == cut_out[1:]
+
+    # An empty paragraph makes room, and words are parted.
+    page.do("insert_paras", (second, 0), (second, 0), [(None, "note", "a\u2028b")], "drop")
+    assert page.texts == ["a\u2028b", "three", "😀one", "😀one"]
+    page.anchor = page.cursor = (first, 2)
+    page.paste([(None, "lyric", "x"), (None, "note", "y")])
+    assert page.texts == ["a\u2028b", "three", "😀", "x", "y", "one", "😀one"]
+    labels = [page.do("undo").label for _ in range(5)]
+    assert labels == ["Paste", "Drop", "Paste", "Paste", "Delete"]
+    assert page.texts == ["😀one", "", "three"]
+
+    before = page.session.version
+    for place, paras, reason in (
+        ((first, 1), [(None, "note", "x")], "out_of_range"),
+        ((first, 0), [], "nothing"),
+        ((first, 0), [(None, "verse", "x")], "unknown_kind"),
+        ((first, 0), [("X", "note", "x")], "unknown_paragraph"),
+        ((first, 0), [(None, "note", "\ud83d")], "bad_text"),
+    ):
+        error = refusal(lambda p=place, q=paras: page.do("insert_paras", p, p, q, "paste"))
+        assert error.reason == reason
+    assert page.session.version == before
+
+
+def test_insert_paras_over_a_range() -> None:
+    page = Page("😀one", "two", "three😀")
+    first, _, third = (para for para, _, _ in page.copy)
+    before = page.copy.copy()
+    new = [("a" * 32, "scene_heading", "INT. LOFT"), ("b" * 32, "action", "Hay. 😀")]
+
+    # Words at both ends stay in their own paragraphs, whichever way the range was selected.
+    for anchor, cursor in (((first, 3), (third, 5)), ((third, 5), (first, 3))):
+        page.anchor, page.cursor = anchor, cursor
+        outcome = page.paste(new)
+        assert page.copy == [(first, "action", "😀o"), *new, (third, "action", "😀")]
+        assert outcome.cursor == ("b" * 32, 7)
+        outcome = page.do("undo")
+        assert (outcome.anchor, outcome.cursor) == (anchor, cursor)
+        assert page.copy == before
+
+    # Over whole paragraphs, over everything, and over itself with the same IDs.
+    page.anchor, page.cursor = (first, 0), (third, 0)
+    page.paste(new)
+    assert page.copy == [*new, before[2]]
+    page.do("undo")
+    page.paste(before[:2])
+    assert page.copy == before
+    assert page.do("undo").label == "Paste"
+    page.anchor, page.cursor = (first, 0), (third, 7)
+    page.paste(new)
+    assert page.copy == new
+    page.do("undo")
+    assert page.copy == before
+
+    # Nothing to paste takes nothing away.
+    assert refusal(lambda: page.paste([])).reason == "nothing"
+    page.anchor = (first, 1)
+    assert refusal(lambda: page.paste(new)).reason == "out_of_range"
+    assert page.copy == before
+
+
+def test_enter_gives_back_what_backspace_joined() -> None:
+    page = Page("Hello.", "EXT. FIELD")
+    first, second = (para for para, _, _ in page.copy)
+    page.do("change_kind", [second], "scene_heading")
+    before = page.copy.copy()
+    for enter in (lambda: page.put("\n"), lambda: page.do("split", (first, 6), "note")):
+        page.anchor, page.cursor = (first, 6), (second, 0)
+        page.put("")
+        page.anchor = page.cursor = (first, 6)
+        assert enter().cursor == (second, 0)
+        assert page.copy == before
+
+
+def test_steps_and_labels() -> None:
+    page = Page("")
+    assert page.session.labels() == (None, None)
+    for letter in "ab":
+        page.put(letter)
+    page.session.end_step()
+    page.put("c")
+    page.now += 2_000
+    page.put("d")
+    assert page.session.labels() == ("Typing", None)
+    left = []
+    while page.session.labels()[0]:
+        page.do("undo")
+        left.append(page.texts[0])
+    assert left == ["abc", "ab", ""]
+    assert page.session.labels() == (None, "Typing")
+    assert refusal(lambda: page.do("undo")).reason == "nothing"
+    page.do("redo")
+    assert page.texts == ["ab"]
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_copy_follows_random_edits(seed: int) -> None:
+    pick = random.Random(seed)
+    page = Page(MIXED, "", "Rain. 😀", MIXED)
+    pieces = ["a", " ", "😀", "e\u0301", "\n", "\u2028", "x\r\n😀y", ". ", "", "\0", "👩\u200d🚀"]
+
+    def place(near: int | None = None) -> tuple[str, int]:
+        row = pick.randrange(len(page.copy)) if near is None else near + pick.randrange(3)
+        para, _, text = page.copy[min(row, len(page.copy) - 1)]
+        return para, length(text[: pick.randrange(len(text) + 1)])
+
+    done = 0
+    for _ in range(1_500):
+        page.now += pick.randrange(400)
+        if pick.random() < 0.2:
+            page.cursor = place()
+            page.anchor = place(page.row(page.cursor[0])) if pick.random() < 0.5 else page.cursor
+            page.session.end_step()
+        first = pick.randrange(len(page.copy))
+        ids = [para for para, _, _ in page.copy[first : first + pick.randint(1, 3)]]
+        after = pick.choice([None, *(para for para, _, _ in page.copy)])
+        pasted = [
+            (pick.choice([None, *ids]), pick.choice(KINDS), pick.choice(pieces))
+            for _ in range(pick.randint(1, 3))
+        ]
+        edits: list[Callable[[], object]] = [
+            lambda: page.put(pick.choice(pieces), pick.choice(ORIGINS)),
+            lambda: page.put(pick.choice(pieces)),
+            lambda: page.put(pick.choice(pieces)),
+            lambda: page.do("move_range", page.anchor, page.cursor, place()),
+            lambda: page.do("split", page.cursor, pick.choice(KINDS)),
+            lambda ids=ids: page.do("change_kind", ids, pick.choice(KINDS)),
+            lambda ids=ids, after=after: page.do("move", ids, after),
+            lambda pasted=pasted: page.do(
+                "insert_paras", page.anchor, page.cursor, pasted, pick.choice(ORIGINS)
+            ),
+            lambda: page.do("undo"),
+            lambda: page.do("redo"),
+        ]
+        try:
+            pick.choice(edits)()
+            done += 1
+        except CoreRefusal as error:
+            assert error.reason == "nothing"
+    assert done > 700
+    while page.session.labels()[0]:
+        page.do("undo")
+    assert page.texts == [MIXED, "", "Rain. 😀", MIXED]
+
+
+# Names and refusals.
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_kind_comes_back_as_it_went_in(kind: str) -> None:
+    assert Session([(None, kind, "x")]).paragraphs()[0][1] == kind
+
+
+@pytest.mark.parametrize("kind", ["", "Action", "section", "section_", "section_256", "section_01"])
+def test_unknown_kinds_are_refused(kind: str) -> None:
+    assert refusal(lambda: Session([(None, kind, "")])).reason == "unknown_kind"
+
+
+@pytest.mark.parametrize("origin", ORIGINS)
+def test_every_origin_is_known(origin: str) -> None:
+    Page("").put("x", origin)
+
+
+@pytest.mark.parametrize("origin", ["undo", "redo", "", "Typing"])
+def test_unknown_origins_are_refused(origin: str) -> None:
+    page = Page("")
+    assert refusal(lambda: page.put("x", origin)).reason == "unknown_origin"
+    assert page.session.version == 0
+
+
+def test_a_refusal_is_a_value_error_in_plain_words() -> None:
+    page = Page("one")
+    here, gone = page.cursor, ("f" * 32, 0)
+    cases = [
+        (("undo",), "nothing", "There is nothing to change."),
+        (("replace", here, gone, "x", "typing"), "unknown_paragraph", "no longer in the script"),
+        (("replace", here, ("ABC", 0), "x", "typing"), "unknown_paragraph", "not the ID"),
+        (("replace", here, (here[0], 4), "x", "typing"), "out_of_range", "outside the text"),
+        (("move", [here[0], here[0]], None), "not_together", "not next to each other"),
+        (("change_kind", [], "note"), "nothing", "nothing"),
+    ]
+    for (name, *args), reason, words in cases:
+        error = refusal(lambda name=name, args=args: page.do(name, *args))
+        assert isinstance(error, ValueError)
+        assert error.reason == reason
+        assert words in str(error)
+        assert error.__cause__ is None
+    page.anchor = gone
+    assert refusal(lambda: page.put("x")).reason == "unknown_paragraph"
+    assert refusal(lambda: page.session.text(gone[0])).reason == "unknown_paragraph"
+    assert (page.texts, page.session.version) == (["one"], 0)
+
+
+def test_the_stub_and_the_module_have_the_same_names() -> None:
+    stub = ast.parse((ROOT / "ecrit" / "_core.pyi").read_text(encoding="utf-8"))
+    described = {
+        node.name: node for node in stub.body if isinstance(node, ast.ClassDef | ast.FunctionDef)
+    }
+    assert set(described) == {name for name in dir(_core) if not name.startswith("__")}
+
+    def parameters(function: ast.FunctionDef) -> list[tuple[str, bool]]:
+        names = [arg.arg for arg in function.args.args if arg.arg not in ("self", "cls")]
+        plain = len(names) - len(function.args.defaults)
+        return [(name, n >= plain) for n, name in enumerate(names)]
+
+    def signature(function: Any) -> list[tuple[str, bool]]:
+        found = inspect.signature(function).parameters.values()
+        empty = inspect.Parameter.empty
+        return [(p.name, p.default is not empty) for p in found if p.name != "self"]
+
+    for name in ("Outcome", "Session"):
+        real = getattr(_core, name)
+        methods = {node.name: node for node in described[name].body if hasattr(node, "args")}
+        assert {method for method in methods if method != "__new__"} == {
+            method for method in dir(real) if not method.startswith("__")
+        }
+        for method, node in methods.items():
+            is_property = any(getattr(d, "id", "") == "property" for d in node.decorator_list)
+            found = real if method == "__new__" else getattr(real, method)
+            assert is_property == inspect.isdatadescriptor(found), method
+            if not is_property:
+                assert parameters(node) == signature(found), method
+    assert parameters(described["core_version"]) == signature(_core.core_version)
+
+
+def holds_only_tuples(value: object) -> bool:
+    if isinstance(value, tuple):
+        return all(holds_only_tuples(item) for item in value)
+    return isinstance(value, str | int | None)
+
+
+def test_nothing_in_an_outcome_can_be_changed() -> None:
+    page = Page("one", "two", "three")
+    first, second, _ = (para for para, _, _ in page.copy)
+    page.anchor, page.cursor = (first, 1), (second, 0)
+    outcomes = [
+        page.put("x\ny\nz"),
+        page.do("move", [second], None),
+        page.do("undo"),
+        page.do("undo"),
+    ]
+    for outcome in outcomes:
+        assert outcome.notices
+        assert holds_only_tuples((outcome.notices, outcome.anchor, outcome.cursor))
+
+
+# Threads.
+
+
+@pytest.fixture
+def no_switching() -> Iterator[None]:
+    """Python lets another thread run only when the running one lets go by itself."""
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1_000)
+    yield
+    sys.setswitchinterval(before)
+
+
+@pytest.mark.usefixtures("no_switching")
+@pytest.mark.parametrize(
+    ("text", "others_run"),
+    [("x", False), ("The lamp turns.\n" * 200_000, True), ("\n" * 64_000, True)],
+)
+def test_other_threads_run_during_a_large_edit_only(text: str, others_run: bool) -> None:
+    page = Page("one")
+    start = threading.Event()
+    ran = threading.Event()
+    other = threading.Thread(target=lambda: (start.wait(), ran.set()))
+    other.start()
+    here = page.cursor
+    start.set()
+    page.session.replace(here, here, text, "paste", 0, here, here)
+    did_run = ran.is_set()
+    other.join()
+    assert did_run == others_run
+
+
+def test_threads_can_share_a_session() -> None:
+    page = Page("")
+    here = (page.cursor[0], 0)
+    large = "line\n" * 200
+
+    def write(text: str) -> None:
+        for _ in range(100):
+            page.session.replace(here, here, text, "typing", 0, here, here)
+            page.session.paragraphs()
+
+    threads = [threading.Thread(target=write, args=(text,)) for text in ("a", "b", large)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    text = "\n".join(page.texts)
+    assert (text.count("a"), text.count("b"), text.count("line")) == (100, 100, 20_000)
+
+
+# A panic in the core.
+
+
+@pytest.fixture(scope="module")
+def core_that_panics() -> ModuleType:
+    """The same module, built with a method that panics. The normal build does not have it."""
+    command = ["cargo", "rustc", "--offline", "--locked", "--package", "ecrit-py", "--lib"]
+    command += ["--features", "test-panic", "--message-format", "json-render-diagnostics"]
+    if sys.platform == "darwin":
+        command += ["--", "-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
+    environment = os.environ | {"PYO3_BUILD_EXTENSION_MODULE": "1", "PYO3_PYTHON": sys.executable}
+    built = subprocess.run(
+        command, cwd=ROOT, env=environment, check=True, stdout=subprocess.PIPE, text=True
+    )
+    files = [
+        file
+        for line in built.stdout.splitlines()
+        if (message := json.loads(line)).get("target", {}).get("name") == "_core"
+        for file in message.get("filenames", [])
+        if file.endswith((".so", ".dylib", ".dll"))
+    ]
+    assert len(files) == 1
+    loader = importlib.machinery.ExtensionFileLoader("_core", files[0])
+    spec = importlib.util.spec_from_file_location("_core", files[0], loader=loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_the_normal_build_cannot_be_made_to_panic() -> None:
+    assert not hasattr(_core, "panic_after_for_test")
+
+
+@pytest.mark.parametrize("after", [1, 2, 3])
+@pytest.mark.parametrize("large", [False, True])
+def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
+    core_that_panics: ModuleType, after: int, large: bool
+) -> None:
+    core = core_that_panics
+    paras = [(None, "action", "one two"), (None, "dialogue", "three"), (None, "note", "four")]
+    session = core.Session(paras)
+    first, second, third = (para for para, _, _ in session.paragraphs())
+    here = (second, 5)
+    session.replace(here, here, " x", "typing", 0, here, here)
+    session.replace((second, 7), (second, 7), "y", "typing", 0, here, here)
+    script = session.paragraphs()
+    assert [text for _, _, text in script] == ["one two", "three xy", "four"]
+
+    # Both edits take words out before they put any in, and are longer than three commands.
+    core.panic_after_for_test(after)
+    with pytest.raises(core.CoreRefusal, match="The script core stopped") as caught:
+        if large:
+            session.move_range((first, 3), (second, 2), (third, 1), 0, here, here)
+        else:
+            session.replace((first, 0), (first, 7), "a\nb\nc", "typing", 0, here, here)
+    assert caught.value.reason == "stopped"
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert str(caught.value.__cause__) == "a test asked for this"
+
+    assert session.paragraphs() == script
+    assert session.version == 2
+    assert [session.text(para) for para, _, _ in script] == [text for _, _, text in script]
+    assert session.labels() == (None, None)
+
+    edits: list[Callable[[], object]] = [
+        lambda: session.replace(here, here, "x", "typing", 0, here, here),
+        lambda: session.move_range((first, 0), (first, 1), here, 0, here, here),
+        lambda: session.insert_paras(here, here, [(None, "note", "x")], "paste", 0, here, here),
+        lambda: session.split(here, "note", 0, here, here),
+        lambda: session.change_kind([first], "note", 0, here, here),
+        lambda: session.move([first], None, 0, here, here),
+        lambda: session.undo(0),
+        lambda: session.redo(0),
+    ]
+    for edit in edits:
+        with pytest.raises(core.CoreRefusal, match="The script core stopped") as caught:
+            edit()
+        assert caught.value.reason == "stopped"
+        assert caught.value.__cause__ is None
+    session.end_step()
+    assert session.paragraphs() == script
+
+    # Only that session has stopped.
+    other = core.Session()
+    here = (other.paragraphs()[0][0], 0)
+    assert other.replace(here, here, "x", "typing", 0, here, here).version == 1
+
+
+def test_a_panic_during_undo_keeps_the_words(core_that_panics: ModuleType) -> None:
+    core = core_that_panics
+    session = core.Session([(None, "action", "one"), (None, "action", "two")])
+    (first, _, _), (second, _, _) = session.paragraphs()
+    start, end = (first, 1), (second, 2)
+    session.replace(start, end, "x", "typing", 0, start, end)
+    script = session.paragraphs()
+    core.panic_after_for_test(1)
+    with pytest.raises(core.CoreRefusal, match="The script core stopped"):
+        session.undo(0)
+    assert session.paragraphs() == script == [(first, "action", "oxo")]

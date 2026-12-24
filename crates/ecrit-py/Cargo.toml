@@ -13,6 +13,10 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+[features]
+# Lets a test stop the core in the middle of an edit. Never on in a build for use.
+test-panic = ["ecrit-core/test-panic"]
+
 [dependencies]
 ecrit-core.workspace = true
 pyo3.workspace = true

@@ -10,7 +10,7 @@ The one living list. Update it whenever work finishes, plans change or problems 
 | Step | Change | Ends with | State |
 |---|---|---|---|
 | 0 | `rebuild-foundation` | Core builds in CI, old app tagged, roadmap in place | Done 2026-12-24 |
-| 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | In progress |
+| 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | Done 2026-12-24 |
 | 2 | `fountain-file` | Any sample script opens and saves back unchanged | Not started |
 | 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | Not started |
 | 4 | `linux-packages` | That window runs as a Flatpak and an AppImage | Not started |
@@ -24,12 +24,27 @@ The one living list. Update it whenever work finishes, plans change or problems 
 | 12 | `plan-documents` | Plan pages | Not started |
 | 13 | `proofread-deliver` | Notes list, page preview, title page | Not started |
 
+## Found while testing, for later steps
+
+From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`):
+
+- **Step 6:** follow the system's dark style and its large text setting. At 200% in half a screen, no box may cut off its text.
+- **Step 7:** a screen reader says nothing after Move Up, Move Down, Undo, Redo, Enter and Tab. It has to say what was
+  undone, where a paragraph went, and the type of a new line. Arrow keys in the closed line type box change the script at
+  every step.
+- **Steps 7 and 9:** the Orca screen reader still skips a change between types with similar names: Comic Page and Comic
+  Panel, and the section depths. An announcement of its own would get through.
+- **Step 8:** repeat the desktop check with emoji pickers, KDE, X11, a touchpad, high contrast and a real core failure.
+
 ## After that
 
 In rough order: Final Draft files and spell check, podcast and audio play formats, stage plays, git and cloud
 sync, sharing, voice read-back through Vocalist, dictation through Hex, alternates, a map of drafts
 (`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion, plugins,
 game scripts with branching dialogue, more languages.
+
+Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
+took 12.6 ms, against 16 ms for a whole frame.
 
 ## The 55 features of the September prototype
 
