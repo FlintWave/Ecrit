@@ -12,6 +12,10 @@ size of the window or the text.
 - **WHEN** the window is too narrow for 61 letters
 - **THEN** every word can be read without scrolling sideways
 
+#### Scenario: A computer without a fixed-width font
+- **WHEN** the system has no font whose letters are all equally wide
+- **THEN** the column and the dialogue are as wide as on any other computer
+
 #### Scenario: Clicking beside the column
 - **WHEN** the writer clicks in the empty space beside a line
 - **THEN** the cursor goes to the nearest end of that line
