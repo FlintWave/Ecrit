@@ -81,11 +81,11 @@
   - the line type shown is that of the selected paragraph, and the mouse wheel does not change it;
   - tests for the 15 planted bugs that were missed;
   - on CI, a wider limit for pasting 5 MB, and fonts for the offscreen tests on Windows.
-- [ ] 4.9 Findings of the desktop check (5.3), each fixed from a failing test: the middle mouse button pastes where the mouse is, and leaves a selection elsewhere alone; the page's description for screen readers is the line type alone, so that Orca says it when it changes; Ctrl+Y and Ctrl+Shift+Z redo on every system.
+- [x] 4.9 Findings of the desktop check (5.3), each fixed from a failing test: the middle mouse button pastes where the mouse is, and leaves a selection elsewhere alone; the page's description for screen readers is the line type alone, so that Orca says it when it changes; Ctrl+Y and Ctrl+Shift+Z redo on every system.
 
 ## 5. Proof
 
 - [x] 5.1 Opus reviews try to make the page and the core disagree, and to lose or duplicate text: the core (done 2026-12-24, nothing lost), then the page (done 2026-12-24, ordinary editing lost nothing, rare faults fixed in 4.8).
 - [x] 5.2 On a throwaway branch `trial/co-writer`, Loro runs beside the document while a simulated co-writer sends edits, splits, deletes and type changes during typing. Record in `openspec/research/` whether the cursor jumps, all copies end equal, and undo removes only the writer's own work. Delete the branch. Done 2026-12-24: Loro can be attached later and no stored format has to change. Undo of one's own work and speed need work then (`openspec/research/2026-12-24-co-writer-trial.md`).
-- [ ] 5.3 In a virtual machine with its own desktop: a real input method, real drag and drop, and the Orca screen reader reading the page. Record the result, or say plainly what could not be tested.
-- [ ] 5.4 CI is green, the roadmap and umbrella change are ticked, and this change is archived.
+- [x] 5.3 In a virtual machine with its own desktop: a real input method, real drag and drop, and the Orca screen reader reading the page. Record the result, or say plainly what could not be tested. Done 2026-12-24 on Fedora 45 with GNOME (`openspec/research/2026-12-24-desktop-check.md`).
+- [x] 5.4 CI is green, the roadmap and umbrella change are ticked, and this change is archived.

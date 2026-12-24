@@ -93,3 +93,27 @@ redo (Ctrl+Shift+Z does, as is usual on GNOME). Enter after a character name giv
 - A real core failure: the "stopped" message was triggered by calling the window's `_stop()`, so only its text,
   announcement, look and buttons were checked, not the read-only page.
 - Alt+Tab while the pinyin candidate list was open did not switch windows; not compared with another app.
+
+## Recheck of 672ece5
+
+Same setup (release core rebuilt from 672ece5, fresh live VM). Both fixes hold on the real desktop; no new problem
+found. Core and page never differed, and no drift error or app warning appeared.
+
+| Test | What happened | Result |
+|---|---|---|
+| Middle click, original steps and selection before or after the click, strict and not | Pasted at the mouse; selected words stayed; Ctrl+Z took back the paste alone | Pass |
+| Words and several lines from Text Editor (primary paste turned on in GNOME) | At the mouse; several lines split into paragraphs; Ctrl+Z took back the paste alone | Pass |
+| Whole paragraph selected in the page (strict) | Words only, as designed for this button: joins the line, or takes an empty line's type | Pass |
+| Middle click elsewhere while composing pinyin, strict and not | Unfinished text dropped (as on a plain click); nothing written lost or moved | Pass |
+| The same with hangul | Syllable finished where it was begun, then pasted at the mouse; Ctrl+Z took the paste only | Pass |
+| Orca, six line types down and up | Type spoken at all 12 changes; none dropped (last time 24 dropped, 8 spoken) | Pass |
+| Orca entering the page | "Script page, F6 to leave", "text", the first line, "Scene Heading" | Pass |
+| Ctrl+Y and Ctrl+Shift+Z | Both redo | Pass |
+| Typing after a click, drag move and Ctrl-copy inside the page | As before | Pass |
+| Composition over a selection (finish, Escape), click elsewhere while composing | As before for pinyin and hangul | Pass |
+
+Orca's log still shows 9 "too similar" drops, all for the key-timing label under the page, none for the line type.
+One non-strict undo check with Text Editor words read as wrong once; three repeats were correct, and the failing
+run did not record the text, so it was most likely a fault of the test script.
+Afterwards the same action was repeated 64,720 times offscreen in the same mode, and every undo was right.
+Not rechecked: the other findings (problems 3 to 7).
