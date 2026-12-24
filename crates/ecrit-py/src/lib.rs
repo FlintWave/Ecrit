@@ -18,4 +18,9 @@ mod _core {
     fn core_version() -> &'static str {
         ecrit_core::version()
     }
+
+    #[pyfunction]
+    fn is_debug_build() -> bool {
+        cfg!(debug_assertions)
+    }
 }

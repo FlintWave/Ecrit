@@ -18,6 +18,15 @@ pip install -e ".[dev]"
 
 Run the second line again after changing Rust code, because it rebuilds the core.
 
+That core is built for finding bugs and is many times slower than the one in a package. To measure speed or to try out
+typing, build the fast one:
+
+```bash
+SETUPTOOLS_RUST_CARGO_PROFILE=release pip install -e ".[dev]"
+```
+
+The speed tests of the page refuse to measure the slow core. On CI, where they only look for big changes, they accept it.
+
 ## Checks
 
 ```bash
