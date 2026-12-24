@@ -18,7 +18,7 @@ pub(crate) fn byte_at(text: &str, at: usize) -> Option<usize> {
 }
 
 /// Whether a character has no place in the text of a paragraph.
-fn is_foreign(letter: char) -> bool {
+pub(crate) fn is_foreign(letter: char) -> bool {
     match letter {
         '\n' | '\t' => false,
         '\u{2028}' | '\u{2029}' => true,

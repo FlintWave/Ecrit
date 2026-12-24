@@ -2,5 +2,5 @@
 //! Reads and writes Fountain, the plain text format for scripts described at
 //! <https://fountain.io/syntax/>.
 
-#[allow(dead_code, clippy::byte_char_slices)]
+#[allow(dead_code)]
 mod rustwell;

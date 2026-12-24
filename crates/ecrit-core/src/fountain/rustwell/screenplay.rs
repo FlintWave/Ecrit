@@ -211,6 +211,8 @@ pub enum DialogueElement {
     /// One source line of speech. Consecutive lines are consecutive elements, and a line that is
     /// only two spaces (an intentional blank line) is an empty line.
     Line(RichString),
+    /// One sung line, written with a leading `~`.
+    Lyric(RichString),
 }
 
 /// The title page of the screenplay.

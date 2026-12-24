@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-mod scanner;
+pub mod scanner;
 
 use std::borrow::Cow;
 use std::iter::Peekable;
@@ -14,8 +14,10 @@ use super::screenplay::Screenplay;
 use super::screenplay::SourceRange;
 use super::screenplay::Span;
 use super::screenplay::{TitleEntry, TitlePage};
+use crate::text::is_foreign;
 use scanner::LogicalLine;
 use scanner::Scan;
+use scanner::is_blank;
 
 /// Parses a Fountain source string into a [`Screenplay`] structure.
 ///
@@ -23,18 +25,110 @@ use scanner::Scan;
 /// boneyards, notes and normalizing tabs to spaces.
 #[must_use]
 pub fn parse(src: &str) -> Screenplay {
+    let (titlepage, start) = parse_title(src);
     let Scan {
         lines,
         notes,
         boneyards,
-    } = scanner::scan(src);
-    let (titlepage, elements) = Parser::new(src, &lines).parse();
+    } = scanner::scan_from(src, start);
+    let elements = parse_lines(src, &lines);
     Screenplay {
         titlepage,
         elements,
         notes,
         boneyards,
     }
+}
+
+/// Parses the lines of a script, which come after any title page.
+pub fn parse_lines(src: &str, lines: &[LogicalLine]) -> Vec<Span<Element>> {
+    Parser::new(src, lines).parse()
+}
+
+/// The keys that a title page can start with.
+const TITLE_KEYS: [&str; 15] = [
+    "Title",
+    "Credit",
+    "Author",
+    "Authors",
+    "Source",
+    "Draft",
+    "Draft date",
+    "Date",
+    "Contact",
+    "Copyright",
+    "Notes",
+    "Revision",
+    "Format",
+    "Fmt",
+    "Issue",
+];
+
+/// Splits a line of a title page behind its key, if it has one. A key starts in the first column.
+fn title_key(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_start_matches(is_foreign);
+    let (key, value) = line.split_once(':')?;
+    let starts_line = !key.starts_with(is_blank) && !key.is_empty();
+    starts_line.then_some((key, value))
+}
+
+/// Parses the title page, if `src` starts with one, and gives the offset where the line after it
+/// starts.
+///
+/// Only blank lines may stand before it, its first line has a known key, and it ends at the first
+/// blank line. A line without a key continues the value above. Notes and boneyards mean nothing here,
+/// so that one opened on the title page cannot reach into the script.
+pub fn parse_title(src: &str) -> (Option<TitlePage>, usize) {
+    let mut entries: Vec<TitleEntry> = Vec::new();
+    let mut end = 0;
+    let mut start = 0;
+    // The range of a piece of `src`.
+    let range_of = |piece: &str| {
+        let start = piece.as_ptr() as usize - src.as_ptr() as usize;
+        SourceRange::from(start..start + piece.len())
+    };
+    let skip = |letter: char| is_blank(letter) || is_foreign(letter);
+
+    for line in src.split('\n') {
+        let next = start + line.len() + 1;
+        start = next;
+        let trimmed = line.trim_matches(skip);
+        if trimmed.is_empty() {
+            if entries.is_empty() {
+                continue;
+            }
+            break;
+        }
+        let value = match title_key(line) {
+            Some((key, value)) => {
+                let key = key.trim_matches(skip);
+                let is_known = TITLE_KEYS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(key));
+                if entries.is_empty() && !is_known {
+                    return (None, 0);
+                }
+                entries.push(TitleEntry {
+                    key: Span::new(key.to_string(), range_of(key)),
+                    values: Vec::new(),
+                });
+                value.trim_matches(skip)
+            }
+            None => trimmed,
+        };
+        let Some(entry) = entries.last_mut() else {
+            return (None, 0);
+        };
+        if !value.is_empty() {
+            let value = Span::new(RichString::from(value), range_of(value));
+            entry.values.push(value);
+        }
+        end = next.min(src.len());
+    }
+    if entries.is_empty() {
+        return (None, 0);
+    }
+    (Some(TitlePage { entries }), end)
 }
 
 /// The text of a forced heading (`.HEADING`), if `trimmed` is one.
@@ -47,7 +141,7 @@ fn forced_heading_text(trimmed: &str) -> Option<&str> {
 
 /// If `trimmed` begins with a scene heading prefix (`INT.`, `EXT `, `I/E.` and so on).
 fn starts_like_heading(trimmed: &str) -> bool {
-    const PREFIXES: [&str; 6] = ["INT", "EXT", "EST", "I/E", "INT./EXT", "INT/EXT"];
+    const PREFIXES: [&str; 7] = ["INT", "EXT", "EST", "I/E", "INT./EXT", "INT/EXT", "EXT/INT"];
     let bytes = trimmed.as_bytes();
 
     PREFIXES.iter().any(|prefix| {
@@ -74,10 +168,10 @@ fn split_heading_number(text: &str) -> (&str, Option<&str>) {
 }
 
 /// If `trimmed` looks like a character cue: all caps outside of any extension,
-/// with at least one letter.
+/// with at least one capital letter. In writing without capitals nothing looks like a cue.
 fn looks_like_character(trimmed: &str) -> bool {
     let head = trimmed.split_once('(').map_or(trimmed, |(head, _)| head);
-    head.chars().any(char::is_alphabetic) && !head.chars().any(char::is_lowercase)
+    head.chars().any(char::is_uppercase) && !head.chars().any(char::is_lowercase)
 }
 
 /// The width of the whitespace `text` starts with.
@@ -131,7 +225,7 @@ fn parse_character(line: &LineView, forced: bool, cue: &str) -> Character {
 struct LineView<'t> {
     /// The text of the line, with boneyards and notes removed.
     raw: &'t str,
-    /// `raw` with surrounding whitespace removed.
+    /// `raw` with surrounding spaces and tabs removed.
     trimmed: &'t str,
     /// The byte range of the line in the source.
     range: SourceRange,
@@ -161,7 +255,6 @@ enum Block {
     Action,
     Lyrics,
     Centered,
-    Synopsis,
 }
 
 impl Block {
@@ -170,8 +263,7 @@ impl Block {
         match (self, element) {
             (Block::Action, Element::Action { lines, .. })
             | (Block::Lyrics, Element::Lyrics(lines))
-            | (Block::Centered, Element::CenteredText(lines))
-            | (Block::Synopsis, Element::Synopsis(lines)) => Some(lines),
+            | (Block::Centered, Element::CenteredText(lines)) => Some(lines),
             _ => None,
         }
     }
@@ -185,7 +277,6 @@ impl Block {
             },
             Block::Lyrics => Element::Lyrics(lines),
             Block::Centered => Element::CenteredText(lines),
-            Block::Synopsis => Element::Synopsis(lines),
         }
     }
 }
@@ -214,6 +305,8 @@ const DEFAULT_RULES: &[Rule] = rules![
     lyrics,
     // A forced heading (`.`) or an INT/EXT prefix.
     heading,
+    // `@` forces a character cue, also one that ends like a transition.
+    forced_dialogue_start,
     // `>` forces a transition, but `> text <` is centered, which comes first.
     transition,
     // All caps with something following, so after the more specific rules.
@@ -223,21 +316,31 @@ const DEFAULT_RULES: &[Rule] = rules![
 ];
 
 /// The rules for a line inside a dialogue, after its character cue.
-const IN_DIALOGUE_RULES: &[Rule] = rules![parenthetical, dialogue_line,];
+const IN_DIALOGUE_RULES: &[Rule] = rules![parenthetical, dialogue_lyric, dialogue_line,];
 
-/// The rules for a line directly after centered text, lyrics, a synopsis or action.
-const IN_BLOCK_RULES: &[Rule] = rules![centered, lyrics, synopsis, action];
+/// The rules for a line directly after centered text, lyrics, a heading, a transition or action.
+/// Without a blank line before it, a line is only what its mark says, and headings and page breaks
+/// need the blank line even so.
+const IN_BLOCK_RULES: &[Rule] = rules![
+    section,
+    synopsis,
+    forced_action,
+    centered,
+    lyrics,
+    forced_transition,
+    forced_dialogue_start,
+    action,
+];
 
 /// Internal parser state machine for Fountain.
 ///
 /// Keeps an iterator of the source, a accumulative list of [`Element`]s, and
-/// a state. Also tracks a [`TitlePage`] if such exists in the source.
+/// a state.
 struct Parser<'a> {
     src: &'a str,
     lines: Peekable<std::slice::Iter<'a, LogicalLine>>,
     state: State,
     elements: Vec<Span<Element>>,
-    title_page: Option<TitlePage>,
 }
 
 impl<'a> Parser<'a> {
@@ -248,29 +351,36 @@ impl<'a> Parser<'a> {
             lines: lines.iter().peekable(),
             state: State::Default,
             elements: Vec::new(),
-            title_page: None,
         }
     }
 
     /// Main entry point for parser
     ///
-    /// Starts by parsing a potential title. Before moving on to the main loop.
-    /// A line with two or more spaces is always treated as intentional empty lines.
+    /// In a dialogue, a line with two or more spaces is an intentional empty line.
     ///
     /// Each line is trimmed once, into a [`LineView`] that the rules read.
-    fn parse(mut self) -> (Option<TitlePage>, Vec<Span<Element>>) {
-        self.parse_title();
+    fn parse(mut self) -> Vec<Span<Element>> {
         while let Some(logical) = self.lines.next() {
             let range = logical.range;
             let line = self.text(logical);
             let view = LineView {
                 raw: &line,
-                trimmed: line.trim(),
+                trimmed: line.trim_matches(is_blank),
                 range,
                 logical,
             };
 
-            if view.trimmed.is_empty() && indent_width(view.raw) < 2 {
+            if logical.is_one_fragment(self.src) {
+                // A note or boneyard on lines of its own is no element. It counts as a blank line,
+                // but it does not end a dialogue.
+                if self.state != State::InDialogue {
+                    self.state = State::Default;
+                }
+                continue;
+            }
+            if self.is_empty(logical)
+                && (self.state != State::InDialogue || indent_width(view.raw) < 2)
+            {
                 self.state = State::Default;
                 continue;
             }
@@ -282,7 +392,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        (self.title_page, self.elements)
+        self.elements
     }
 
     /// The text of `line` as the parser sees it, boneyards and notes removed.
@@ -307,21 +417,23 @@ impl<'a> Parser<'a> {
             return false;
         }
 
+        // A section deeper than the depth can say keeps the other `#`s in its text.
+        let depth = u8::try_from(hashes).unwrap_or(u8::MAX);
+        let rest = &line.trimmed[usize::from(depth)..];
+        let heading = rest.trim_matches(is_blank);
         self.elements.push(Span::new(
             Element::Section {
-                depth: u8::try_from(hashes).unwrap_or(u8::MAX),
-                heading: Span::new(
-                    RichString::from(rest.trim()),
-                    line.source_range(rest.trim()),
-                ),
+                depth,
+                heading: Span::new(RichString::from(heading), line.source_range(heading)),
             },
             line.range,
         ));
+        self.state = State::Default;
         true
     }
 
     fn synopsis(&mut self, line: &LineView) -> bool {
-        // `===` is a page break, which only starts a line outside a block.
+        // `===` is a page break, or action if there is no blank line before it or more behind it.
         if line.trimmed.starts_with("===") {
             return false;
         }
@@ -329,17 +441,23 @@ impl<'a> Parser<'a> {
             return false;
         };
 
-        self.push_block_line(Block::Synopsis, inner, line.range);
+        let lines = vec![Span::new(RichString::from(inner), line.range)].into();
+        self.elements
+            .push(Span::new(Element::Synopsis(lines), line.range));
+        self.state = State::Default;
         true
     }
 
     fn page_break(&mut self, line: &LineView) -> bool {
-        if !line.trimmed.starts_with("===") {
+        // It holds no words, not even hidden ones.
+        let is_only_marks = line.trimmed.bytes().all(|byte| byte == b'=');
+        if line.trimmed.len() < 3 || !is_only_marks || line.logical.fragments().next().is_some() {
             return false;
         }
 
         self.elements
             .push(Span::new(Element::PageBreak, line.range));
+        self.state = State::Default;
         true
     }
 
@@ -348,14 +466,16 @@ impl<'a> Parser<'a> {
             return false;
         };
 
-        self.elements.push(Span::new(
-            Element::Action {
-                forced: true,
-                lines: vec![Span::new(RichString::from(inner), line.range)].into(),
-            },
-            line.range,
-        ));
-        self.state = State::InBlock;
+        // Directly under action, the line belongs to it like any other.
+        self.push_block_line(Block::Action, inner, line.range);
+        if let Some(Span {
+            inner: Element::Action { forced, lines },
+            ..
+        }) = self.elements.last_mut()
+            && lines.len() == 1
+        {
+            *forced = true;
+        }
         true
     }
 
@@ -368,7 +488,7 @@ impl<'a> Parser<'a> {
             return false;
         };
 
-        self.push_block_line(Block::Centered, inner.trim(), line.range);
+        self.push_block_line(Block::Centered, inner.trim_matches(is_blank), line.range);
         true
     }
 
@@ -410,7 +530,7 @@ impl<'a> Parser<'a> {
     fn heading(&mut self, line: &LineView) -> bool {
         let (forced, text) = if let Some(text) = forced_heading_text(line.trimmed) {
             (true, text)
-        } else if starts_like_heading(line.trimmed) && self.next_line_is_empty() {
+        } else if starts_like_heading(line.trimmed) {
             (false, line.trimmed)
         } else {
             return false;
@@ -427,10 +547,7 @@ impl<'a> Parser<'a> {
             line.range,
         ));
 
-        if !forced {
-            self.lines.next();
-        }
-
+        self.state = State::InBlock;
         true
     }
 
@@ -493,14 +610,20 @@ impl<'a> Parser<'a> {
     }
 
     fn dialogue_start(&mut self, line: &LineView) -> bool {
-        let (forced, cue) = if let Some(cue) = line.trimmed.strip_prefix('@') {
-            (true, cue)
-        } else if looks_like_character(line.trimmed) && !self.next_line_is_empty() {
-            (false, line.trimmed)
-        } else {
+        if !looks_like_character(line.trimmed) || !self.has_words_below() {
+            return false;
+        }
+        self.start_dialogue(line, false, line.trimmed)
+    }
+
+    fn forced_dialogue_start(&mut self, line: &LineView) -> bool {
+        let Some(cue) = line.trimmed.strip_prefix('@') else {
             return false;
         };
+        self.start_dialogue(line, true, cue)
+    }
 
+    fn start_dialogue(&mut self, line: &LineView, forced: bool, cue: &str) -> bool {
         let character = Span::new(parse_character(line, forced, cue), line.range);
         self.push_dialogue(character, line.range);
 
@@ -523,6 +646,21 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// Recognizes a sung line (`~`) in a dialogue.
+    fn dialogue_lyric(&mut self, line: &LineView) -> bool {
+        let Some(inner) = line.trimmed.strip_prefix('~') else {
+            return false;
+        };
+
+        self.extend_last_dialogue(line.range.end)
+            .elements
+            .push(Span::new(
+                DialogueElement::Lyric(RichString::from(inner)),
+                line.range,
+            ));
+        true
+    }
+
     fn dialogue_line(&mut self, line: &LineView) -> bool {
         self.extend_last_dialogue(line.range.end)
             .elements
@@ -534,19 +672,27 @@ impl<'a> Parser<'a> {
     }
 
     fn transition(&mut self, line: &LineView) -> bool {
-        let (forced, text) = if let Some(text) = line.trimmed.strip_prefix('>')
-            && !line.trimmed.ends_with('<')
+        if self.forced_transition(line) {
+            return true;
+        }
+        // A space behind the colon makes it action.
+        if !line.raw.ends_with("TO:")
+            || line.trimmed.chars().any(char::is_lowercase)
+            || !self.next_line_is_empty()
         {
-            (true, text)
-        } else if line.trimmed.ends_with("TO:")
-            && !line.trimmed.chars().any(char::is_lowercase)
-            && self.next_line_is_empty()
-        {
-            (false, line.trimmed)
-        } else {
             return false;
-        };
+        }
+        self.push_transition(line, false, line.trimmed)
+    }
 
+    fn forced_transition(&mut self, line: &LineView) -> bool {
+        match line.trimmed.strip_prefix('>') {
+            Some(text) if !text.ends_with('<') => self.push_transition(line, true, text),
+            _ => false,
+        }
+    }
+
+    fn push_transition(&mut self, line: &LineView, forced: bool, text: &str) -> bool {
         self.elements.push(Span::new(
             Element::Transition {
                 forced,
@@ -554,76 +700,25 @@ impl<'a> Parser<'a> {
             },
             line.range,
         ));
-
-        self.lines.next();
+        self.state = State::InBlock;
         true
     }
 
-    fn parse_title(&mut self) {
-        let mut entries = Vec::new();
-
-        while let Some(&logical) = self.lines.peek() {
-            let range = logical.range;
-            let text = self.text(logical);
-            let line = LineView {
-                raw: &text,
-                trimmed: text.trim(),
-                range,
-                logical,
-            };
-            let Some((key, val)) = text.split_once(':') else {
-                break;
-            };
-            self.lines.next(); // Consume the key line
-
-            let key = Span::new(key.trim().to_string(), line.source_range(key.trim()));
-            let values = if val.trim().is_empty() {
-                self.take_indented_block()
-            } else {
-                vec![Span::new(
-                    RichString::from(val.trim()),
-                    line.source_range(val.trim()),
-                )]
-            };
-            entries.push(TitleEntry { key, values });
-        }
-
-        if self.next_line_is_empty() {
-            self.lines.next();
-        }
-
-        if !entries.is_empty() {
-            self.title_page = Some(TitlePage { entries });
-        }
-    }
-
-    fn take_indented_block(&mut self) -> Vec<Span<RichString>> {
-        let mut out = Vec::new();
-        while let Some(&logical) = self.lines.peek() {
-            let next = self.text(logical);
-            if indent_width(&next) >= 3 {
-                self.lines.next();
-                let line = LineView {
-                    raw: &next,
-                    trimmed: next.trim(),
-                    range: logical.range,
-                    logical,
-                };
-                out.push(Span::new(
-                    RichString::from(next.trim()),
-                    line.source_range(next.trim()),
-                ));
-            } else {
-                break;
-            }
-        }
-        out
+    /// Whether nothing is in a line. Two notes on one line are something: together they are text.
+    fn is_empty(&self, line: &LogicalLine) -> bool {
+        line.fragments().next().is_none() && line.text(self.src).trim_matches(is_blank).is_empty()
     }
 
     fn next_line_is_empty(&mut self) -> bool {
-        self.lines
-            .peek()
-            .is_none_or(|line| line.text(self.src).trim().is_empty())
+        let next = self.lines.peek().copied();
+        next.is_none_or(|line| self.is_empty(line) || line.is_one_fragment(self.src))
+    }
+
+    /// Whether the next line has text, apart from notes and boneyards on lines of their own.
+    fn has_words_below(&self) -> bool {
+        let mut below = self.lines.clone();
+        let next = below.find(|line| !line.is_one_fragment(self.src));
+        next.is_some_and(|line| !self.is_empty(line))
     }
 }
 
@@ -668,8 +763,9 @@ mod tests {
             .elements
             .iter()
             .map(|e| match &e.inner {
-                DialogueElement::Line(s) => s.to_plain_string(),
-                DialogueElement::Parenthetical(s) => s.to_plain_string(),
+                DialogueElement::Line(s)
+                | DialogueElement::Lyric(s)
+                | DialogueElement::Parenthetical(s) => s.to_plain_string(),
             })
             .collect();
         assert_eq!(lines, ["One.", "", "Two."]);
@@ -884,9 +980,9 @@ mod tests {
         );
 
         test_screenplay!(
-            bang_after_action_is_not_forced,
-            "A plain action\n!not forced",
-            [action(&["A plain action", "!not forced"])]
+            bang_after_action_belongs_to_it,
+            "A plain action\n!INT. forced",
+            [action(&["A plain action", "INT. forced"])]
         );
 
         test_screenplay!(
@@ -1106,16 +1202,18 @@ House is empty.",
         );
 
         test_screenplay!(
-            filters_out_boneyard_unended,
+            not_filters_out_boneyard_unended,
             r"
 INT. HOUSE
 
-/* This is a boneyard
-                and should not be parsed
-, you understand?
+/* This is no boneyard
 
 House is empty.",
-            [heading("INT. HOUSE", None)]
+            [
+                heading("INT. HOUSE", None),
+                action(&["/* This is no boneyard"]),
+                action(&["House is empty."])
+            ]
         );
 
         test_screenplay!(
@@ -1286,7 +1384,6 @@ no",
                 ("~one\n~two", &["~one", "~two"]),
                 ("> one <\n> two <", &["> one <", "> two <"]),
                 ("!one\ntwo", &["!one", "two"]),
-                ("=one\n=two", &["=one", "=two"]),
             ];
             for (src, expected) in cases {
                 let screenplay = parse(src);
@@ -1295,8 +1392,7 @@ no",
                 };
                 let (Element::Action { lines, .. }
                 | Element::Lyrics(lines)
-                | Element::CenteredText(lines)
-                | Element::Synopsis(lines)) = inner
+                | Element::CenteredText(lines)) = inner
                 else {
                     panic!("expected a block element for {src:?}");
                 };

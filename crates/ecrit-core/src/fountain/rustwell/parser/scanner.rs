@@ -9,6 +9,7 @@ use std::borrow::Cow;
 
 use super::super::range::Range;
 use super::super::screenplay::{Boneyard, Note};
+use crate::text::is_foreign;
 
 /// A byte range into the source.
 pub type Span = Range<usize>;
@@ -35,16 +36,48 @@ pub struct LogicalLine {
     /// The above `range` split into visible text and removed fragments.
     /// Concatenating the [`Segment::Text`] pieces gives the line's content.
     pub segments: Vec<Segment>,
+    /// Every [`Segment::Text`], with the length of the visible text before it.
+    texts: Vec<(usize, Span)>,
 }
 
 impl LogicalLine {
+    fn new(start_line: usize, range: Span, segments: Vec<Segment>) -> Self {
+        let mut texts = Vec::new();
+        let mut before = 0;
+        for segment in &segments {
+            if let Segment::Text(span) = segment {
+                texts.push((before, *span));
+                before += span.end - span.start;
+            }
+        }
+        LogicalLine {
+            start_line,
+            range,
+            segments,
+            texts,
+        }
+    }
+
+    /// The notes and boneyards in the line, in order.
+    pub fn fragments(&self) -> impl Iterator<Item = Span> {
+        self.segments.iter().filter_map(|segment| match segment {
+            Segment::Ignored(span) => Some(*span),
+            _ => None,
+        })
+    }
+
+    /// Whether the line has no visible text and is not empty either, but one note or boneyard.
+    pub fn is_one_fragment(&self, src: &str) -> bool {
+        self.fragments().take(2).count() == 1 && self.text(src).trim_matches(is_blank).is_empty()
+    }
+
     /// The visible content of the line, that is its [`Segment::Text`] pieces joined.
     ///
     /// Borrows when possible, that is with zero or one [`Segment::Text`].
     pub fn text<'s>(&self, src: &'s str) -> Cow<'s, str> {
         let mut texts = self.segments.iter().filter_map(|segment| match segment {
             Segment::Text(span) => Some(&src[*span]),
-            Segment::Ignored(_) => None,
+            Segment::Ignored(_) | Segment::Foreign(_) => None,
         });
         match (texts.next(), texts.next()) {
             (None, _) => Cow::Borrowed(""),
@@ -78,22 +111,13 @@ impl LogicalLine {
     /// The offset at the very end of the visible text is the end of the last text piece for both a
     /// start and an end, so that an empty range there stays empty rather than reaching past a
     /// trailing removed fragment.
-    fn source_offset(&self, mut offset: usize, is_end: bool) -> usize {
-        let mut last_text_end = None;
-        for segment in &self.segments {
-            let Segment::Text(span) = segment else {
-                continue;
-            };
-            let len = span.end - span.start;
-            if offset < len || (is_end && offset == len) {
-                return span.start + offset;
-            }
-            offset -= len;
-            last_text_end = Some(span.end);
-        }
-        match last_text_end {
-            Some(end) if offset == 0 => end,
-            _ => self.range.end,
+    fn source_offset(&self, offset: usize, is_end: bool) -> usize {
+        let after = self
+            .texts
+            .partition_point(|(before, _)| *before < offset || (!is_end && *before == offset));
+        match self.texts.get(after.saturating_sub(1)) {
+            Some((before, span)) => (span.start + offset - before).min(span.end),
+            None => self.range.end,
         }
     }
 }
@@ -108,29 +132,49 @@ pub enum Segment {
     /// Either a boneyard or a note, these are also tracked on the
     /// resulting [`Scan`] struct.
     Ignored(Span),
+    /// Characters that nobody can see and that the document cannot hold.
+    Foreign(Span),
+}
+
+/// Whether a character is blank space to Fountain. Other kinds of space, like the non-breaking one,
+/// were put there on purpose.
+pub fn is_blank(letter: char) -> bool {
+    letter == ' ' || letter == '\t'
 }
 
 /// Splits `src` into logical lines without allocating a rewritten copy, pulling
 /// boneyards and notes aside as it goes.
 ///
 /// Tabs are left as-is and expanding them is left to the caller.
+#[cfg(test)]
 pub fn scan(src: &str) -> Scan {
+    scan_from(src, 0)
+}
+
+/// Like [`scan`], starting at `from`, where a line has to start.
+pub fn scan_from(src: &str, from: usize) -> Scan {
     let mut lines = Vec::new();
     let mut boneyards = Vec::new();
     let mut notes = Vec::new();
 
-    let mut physical_line = 1;
-    let mut line_start = 0;
-    let mut line_start_line = 1;
+    let mut physical_line = 1 + newlines(&src[..from]);
+    let mut line_start = from;
+    let mut line_start_line = physical_line;
 
     let mut segments: Vec<Segment> = Vec::new();
-    let mut segment_text_start = 0;
+    let mut segment_text_start = from;
 
-    let mut pos = 0;
+    // Where the last boneyard can close, and how far there is no end for a note. Without them, a file
+    // with many marks that are never closed would be searched to its end for each.
+    let last_boneyard_close = src.rfind("*/");
+    let mut no_note_close_before = from;
+
+    let mut pos = from;
     loop {
-        match find_marker(src, pos, NoteEdge::Open) {
-            Some(Marker::NoteEdge(open)) => match note_close(src, open) {
-                Some(close) => {
+        match find_marker(src, pos) {
+            Some(Marker::Note(open)) if open < no_note_close_before => pos = open + 2,
+            Some(Marker::Note(open)) => match note_close(src, open) {
+                Ok(close) => {
                     push_text(&mut segments, segment_text_start, open);
                     let span = Span::from(open..close);
                     let inner = Span::from(open + 2..close - 2);
@@ -141,18 +185,26 @@ pub fn scan(src: &str) -> Scan {
                         inner,
                         text: src[inner].to_string(),
                     });
-                    collect_boneyards(src, inner, &mut boneyards);
                     segment_text_start = close;
                     pos = close;
                 }
                 // Not a note so the `[[` is literal, keep it in the pending text run.
-                None => pos = open + 2,
+                Err(end) => {
+                    no_note_close_before = end;
+                    pos = open + 2;
+                }
             },
+            // Not a boneyard so the `/*` is literal.
+            Some(Marker::Boneyard(open)) if last_boneyard_close.is_none_or(|c| c < open + 2) => {
+                pos = open + 2;
+            }
             Some(Marker::Boneyard(open)) => {
                 push_text(&mut segments, segment_text_start, open);
-                let close = src[open + 2..].find("*/").map(|i| open + 2 + i);
-                let span = Span::from(open..close.map_or(src.len(), |c| c + 2));
-                let inner = Span::from(open + 2..close.unwrap_or(src.len()));
+                let close = src[open + 2..]
+                    .find("*/")
+                    .map_or(src.len(), |i| open + 2 + i);
+                let span = Span::from(open..close + 2);
+                let inner = Span::from(open + 2..close);
                 physical_line += newlines(&src[inner]);
                 segments.push(Segment::Ignored(span));
                 boneyards.push(Boneyard {
@@ -163,13 +215,19 @@ pub fn scan(src: &str) -> Scan {
                 segment_text_start = span.end;
                 pos = span.end;
             }
+            Some(Marker::Foreign(start, end)) => {
+                push_text(&mut segments, segment_text_start, start);
+                segments.push(Segment::Foreign(Span::from(start..end)));
+                segment_text_start = end;
+                pos = end;
+            }
             Some(Marker::Newline(nl)) => {
                 push_text(&mut segments, segment_text_start, nl);
-                lines.push(LogicalLine {
-                    start_line: line_start_line,
-                    range: Span::from(line_start..nl),
-                    segments: std::mem::take(&mut segments),
-                });
+                lines.push(LogicalLine::new(
+                    line_start_line,
+                    Span::from(line_start..nl),
+                    std::mem::take(&mut segments),
+                ));
                 physical_line += 1;
                 line_start = nl + 1;
                 line_start_line = physical_line;
@@ -178,15 +236,11 @@ pub fn scan(src: &str) -> Scan {
             }
             None => {
                 push_text(&mut segments, segment_text_start, src.len());
-                let line = LogicalLine {
-                    start_line: line_start_line,
-                    range: Span::from(line_start..src.len()),
-                    segments,
-                };
-                // Drop the final line when it has no visible text:
-                // a trailing newline, a note- or boneyard-only tail,
-                // or empty input.
-                if !line.text(src).is_empty() {
+                let range = Span::from(line_start..src.len());
+                let line = LogicalLine::new(line_start_line, range, segments);
+                // Drop the final line when there is nothing in it:
+                // a trailing newline or empty input.
+                if range.start < range.end {
                     lines.push(line);
                 }
                 break;
@@ -202,89 +256,71 @@ pub fn scan(src: &str) -> Scan {
 }
 
 /// If the `[[` at `open` starts a closed note, returns the offset just past the
-/// closing `]]`. Returns `None` when the `[[` is only literal text, because no
-/// `]]` arrives before an empty line or end of input.
+/// closing `]]`. When the `[[` is only literal text, because no `]]` arrives
+/// before an empty line or end of input, returns where that is.
 ///
-/// An empty line in this context means: with every `/* */` span deleted,
-/// two newlines separated by nothing or a single space.
-fn note_close(src: &str, open: usize) -> Option<usize> {
-    let mut i = open + 2;
-
-    // Whether a real newline has been seen yet, the `[[`'s own line cannot be
-    // the blank line that breaks a note.
-    let mut seen_newline = false;
-    // The current line since that newline, with boneyard spans deleted: whether
-    // it is all spaces, and how many bytes long. "" or " " breaks the note.
-    let mut all_spaces = true;
-    let mut len = 0;
-
+/// An empty line in this context has nothing in it that can be seen, and no more
+/// than a single space.
+fn note_close(src: &str, open: usize) -> Result<usize, usize> {
+    // The `[[`'s own line cannot be the blank line that breaks a note.
+    let mut start = open + 2;
     loop {
-        match find_marker(src, i, NoteEdge::Close) {
-            None => return None,
-            Some(Marker::NoteEdge(p)) => return Some(p + 2),
-            // Boneyard gets skipped here and collected later.
-            Some(Marker::Boneyard(p)) => {
-                let visible = &src[Span::from(i..p)];
-                all_spaces &= visible.bytes().all(|b| b == b' ');
-                len += visible.len();
-                i = src[p + 2..].find("*/").map_or(src.len(), |k| p + 2 + k + 2);
-            }
-            Some(Marker::Newline(p)) => {
-                let visible = &src[Span::from(i..p)];
-                all_spaces &= visible.bytes().all(|b| b == b' ');
-                len += visible.len();
-                if seen_newline && all_spaces && len <= 1 {
-                    return None;
-                }
-                seen_newline = true;
-                i = p + 1;
-                all_spaces = true;
-                len = 0;
-            }
+        let end = src[start..].find('\n').map_or(src.len(), |i| start + i);
+        let line = &src[start..end];
+        if let Some(i) = line.find("]]") {
+            return Ok(start + i + 2);
+        }
+        if end == src.len() {
+            return Err(end);
+        }
+        start = end + 1;
+        if breaks_note(&src[start..]) {
+            return Err(start);
         }
     }
 }
 
-/// Which edge of a `[[ ]]` note [`find_marker`] is looking for.
-enum NoteEdge {
-    /// The opening `[[`.
-    Open,
-    /// The closing `]]`.
-    Close,
-}
-
-impl NoteEdge {
-    fn bytes(self) -> [u8; 2] {
-        match self {
-            NoteEdge::Open => [b'[', b'['],
-            NoteEdge::Close => [b']', b']'],
-        }
+/// Whether `src` starts with an empty line, which ends the search for the `]]` of a note.
+pub fn breaks_note(src: &str) -> bool {
+    let line = src.split('\n').next().unwrap_or_default();
+    let mut letters = line.chars().filter(|letter| !is_foreign(*letter));
+    match letters.next() {
+        None => true,
+        Some(first) => first == ' ' && letters.next().is_none(),
     }
 }
 
 /// The earliest marker [`find_marker`] found.
 enum Marker {
-    /// The note edge passed to [`find_marker`].
-    NoteEdge(usize),
+    /// A `[[` note opener.
+    Note(usize),
     /// A `/*` boneyard opener.
     Boneyard(usize),
     /// A `\n`.
     Newline(usize),
+    /// The start and end of a character that the document cannot hold.
+    Foreign(usize, usize),
 }
 
-/// Scans `src[from..]` for the earliest of `edge` (an opening or
-/// closing note delimiter), a `/*` boneyard opener, or a newline.
-fn find_marker(src: &str, from: usize, edge: NoteEdge) -> Option<Marker> {
-    let delim = edge.bytes();
+/// Scans `src[from..]` for the earliest `[[` note opener, `/*` boneyard opener,
+/// newline, or character that the document cannot hold.
+fn find_marker(src: &str, from: usize) -> Option<Marker> {
     let bytes = src.as_bytes();
     let mut i = from;
     while i < bytes.len() {
         match bytes[i] {
             b'\n' => return Some(Marker::Newline(i)),
-            b if b == delim[0] && bytes.get(i + 1) == Some(&delim[1]) => {
-                return Some(Marker::NoteEdge(i));
-            }
+            b'[' if bytes.get(i + 1) == Some(&b'[') => return Some(Marker::Note(i)),
             b'/' if bytes.get(i + 1) == Some(&b'*') => return Some(Marker::Boneyard(i)),
+            // Every foreign character starts with one of these bytes.
+            0..0x20 | 0x7f | 0xc2 | 0xe2 | 0xef => {
+                let letter = src[i..].chars().next()?;
+                let end = i + letter.len_utf8();
+                if is_foreign(letter) {
+                    return Some(Marker::Foreign(i, end));
+                }
+                i = end;
+            }
             _ => i += 1,
         }
     }
@@ -301,27 +337,6 @@ fn newlines(text: &str) -> usize {
 fn push_text(segments: &mut Vec<Segment>, start: usize, end: usize) {
     if start < end {
         segments.push(Segment::Text(Span::from(start..end)));
-    }
-}
-
-/// Collects all boneyard spans inside a range.
-///
-/// Doesn't create any segments since this range is already processed.
-fn collect_boneyards(src: &str, range: Span, out: &mut Vec<Boneyard>) {
-    let mut i = range.start;
-    while let Some(rel) = src[Span::from(i..range.end)].find("/*") {
-        let open = i + rel;
-        let close = src[Span::from(open + 2..range.end)]
-            .find("*/")
-            .map(|k| open + 2 + k);
-        let span = Span::from(open..close.map_or(range.end, |c| c + 2));
-        let inner = Span::from(open + 2..close.unwrap_or(range.end));
-        out.push(Boneyard {
-            span,
-            inner,
-            text: src[inner].to_string(),
-        });
-        i = span.end;
     }
 }
 
@@ -435,17 +450,9 @@ mod tests {
     }
 
     #[test]
-    fn unterminated_boneyard_runs_to_end_of_input() {
-        assert_lines("foo /* bar", &[(1, "foo ")]);
-        let s = scan("foo /* bar");
-        assert_eq!(
-            s.boneyards,
-            [Boneyard {
-                span: Span::from(4..10),
-                inner: Span::from(6..10),
-                text: " bar".to_string(),
-            }]
-        );
+    fn unterminated_boneyard_is_text() {
+        assert_lines("foo /* bar", &[(1, "foo /* bar")]);
+        assert!(scan("foo /* bar").boneyards.is_empty());
     }
 
     #[test]
@@ -507,12 +514,12 @@ mod tests {
     }
 
     #[test]
-    fn boneyards_inside_a_closed_note_are_still_recorded() {
+    fn boneyards_inside_a_closed_note_are_part_of_the_note() {
         let src = "Hello [[a /* b1 */ note /* b2 */ here]] World";
         assert_lines(src, &[(1, "Hello  World")]);
         let s = scan(src);
         assert_eq!(s.notes.len(), 1);
-        assert_eq!(s.boneyards.len(), 2);
+        assert_eq!(s.boneyards.len(), 0);
     }
 
     #[test]
