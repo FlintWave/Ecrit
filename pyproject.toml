@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[build-system]
+requires = ["setuptools>=84", "setuptools-rust>=1.14"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ecrit"
+version = "0.1.0"
+description = "A calm place to write scripts. Screenplays and comics, on your own computer."
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [
+    { name = "FlintWave" },
+]
+dependencies = [
+    "PySide6-Essentials==6.12.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9",
+    "pytest-qt>=4.5",
+    "ruff>=0.17",
+]
+
+[project.gui-scripts]
+ecrit = "ecrit.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/FlintWave/Ecrit"
+Repository = "https://github.com/FlintWave/Ecrit"
+Issues = "https://github.com/FlintWave/Ecrit/issues"
+
+[tool.setuptools.packages.find]
+include = ["ecrit*"]
+
+[[tool.setuptools-rust.ext-modules]]
+target = "ecrit._core"
+path = "crates/ecrit-py/Cargo.toml"
+binding = "PyO3"
+py-limited-api = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
+addopts = "-ra --strict-markers"
+xfail_strict = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]

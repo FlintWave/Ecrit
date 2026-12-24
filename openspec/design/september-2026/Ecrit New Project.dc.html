@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="_ds/nocturne-556c4344-27c4-41d8-9fcf-b429dd63243f/styles.css">
+<script src="_ds/nocturne-556c4344-27c4-41d8-9fcf-b429dd63243f/_ds_bundle.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap');
+:root{--font-heading:'Tinos','Liberation Serif',serif !important;--font-body:'Tinos','Liberation Serif',serif !important;--font-heading-weight:500 !important}
+h1,h2,h3,h4,h5,h6{font-family:'Tinos','Liberation Serif',serif !important;font-weight:500 !important}
+.btn,.card-title,.nav-brand,.dialog-title,.seg-opt{font-family:'Tinos','Liberation Serif',serif !important}
+.btn{white-space:nowrap}
+html,body{height:100%}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:'Tinos','Liberation Serif','Times New Roman',serif}
+a{color:var(--color-accent);text-decoration:none}
+a:hover{color:var(--color-accent-300)}
+</style>
+</helmet>
+<div data-screen-label="New Project Wizard" style="height:100vh;display:flex;flex-direction:column">
+  <div style="height:44px;flex:none;display:flex;align-items:center;gap:16px;padding:0 16px;border-bottom:1px solid var(--color-divider);background:var(--color-surface)">
+    <div style="display:flex;gap:7px" aria-hidden="true">
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-800)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-800)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-800)"></span>
+    </div>
+    <span style="font:500 16px 'Tinos','Liberation Serif',serif;letter-spacing:-0.01em">Écrit<span style="color:var(--color-accent);margin-left:1px">.</span></span>
+    <span style="font-size:13px;color:var(--color-neutral-500)">New project</span>
+    <div style="margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--color-neutral-500)">
+      <span style="border:1px solid var(--color-neutral-800);border-radius:var(--radius-sm);padding:2px 8px">⌘K&nbsp; search formats</span>
+    </div>
+  </div>
+  <div style="flex:1;min-height:0;display:grid;grid-template-columns:240px 1fr 380px">
+    <div style="border-right:1px solid var(--color-divider);padding:20px 12px;display:flex;flex-direction:column;gap:2px;overflow-y:auto">
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);padding:0 10px 10px">Medium</div>
+      <sc-for list="{{ media }}" as="m" hint-placeholder-count="6">
+        <button onClick="{{ m.onSelect }}" style="display:flex;align-items:center;gap:10px;text-align:left;font:500 14.5px 'Tinos','Liberation Serif',serif;color: {{ m.fg }};background: {{ m.bg }};border:1px solid {{ m.bd }};border-radius:var(--radius-md);padding:9px 10px;cursor:pointer" style-hover="background: color-mix(in srgb, var(--color-accent) 8%, transparent)">
+          <span style="width:6px;height:6px;border-radius:50%;background: {{ m.dot }};flex:none"></span>
+          <span style="flex:1">{{ m.name }}</span>
+          <span style="font-size:12px;color:var(--color-neutral-500);font-family:'Tinos','Liberation Serif',serif">{{ m.count }}</span>
+        </button>
+      </sc-for>
+    </div>
+    <div style="padding:26px 30px;overflow-y:auto">
+      <h3 style="margin:0 0 4px">{{ mediaName }}</h3>
+      <p style="font-size:14px;color:var(--color-neutral-500);margin:0 0 20px">{{ mediaDesc }}</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:760px">
+        <sc-for list="{{ formats }}" as="f" hint-placeholder-count="4">
+          <button onClick="{{ f.onSelect }}" style="text-align:left;display:flex;flex-direction:column;gap:6px;background: {{ f.bg }};border:1px solid {{ f.bd }};border-radius:var(--radius-md);padding:14px 16px;cursor:pointer;color:var(--color-text)" style-hover="border-color: var(--color-accent-700)">
+            <span style="font:500 15px 'Tinos','Liberation Serif',serif">{{ f.name }}</span>
+            <span style="font-size:13px;line-height:1.5;color:var(--color-neutral-400)">{{ f.desc }}</span>
+            <span style="font-size:12px;color:var(--color-neutral-500)">{{ f.lineage }}</span>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+    <div style="border-left:1px solid var(--color-divider);background:color-mix(in srgb, var(--color-surface) 55%, var(--color-bg));padding:22px 22px 18px;display:flex;flex-direction:column;gap:14px;overflow-y:auto">
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Preview — {{ formatName }}</div>
+      <div style="background:var(--color-surface);border-radius:var(--radius-sm);box-shadow:var(--shadow-md);padding:22px 24px;min-height:250px;font-family: {{ previewFont }};font-size:12.5px;line-height:1.75;color:var(--color-neutral-300)">
+        <sc-if value="{{ isScreen }}" hint-placeholder-val="{{ true }}">
+          <div style="color:var(--color-accent-300)">INT. OBSERVATORY — NIGHT</div>
+          <div>Lena crosses to the brass telescope, breath fogging.</div>
+          <div style="text-align:center;margin-top:8px">LENA</div>
+          <div style="text-align:center;color:var(--color-neutral-500);font-size:12px">(quietly)</div>
+          <div style="padding:0 44px">It was never about the stars.</div>
+          <div style="text-align:right;margin-top:8px">CUT TO:</div>
+        </sc-if>
+        <sc-if value="{{ isComic }}" hint-placeholder-val="{{ false }}">
+          <div style="color:var(--color-accent-300)">PAGE FOUR (five panels)</div>
+          <div style="margin-top:6px"><b>PANEL 1.</b> Wide — the observatory dome splits open against a violet sky.</div>
+          <div style="margin-top:6px">1. LENA: It was never about the stars.</div>
+          <div>2. CAPTION: Three nights before the flood.</div>
+          <div style="margin-top:6px"><b>PANEL 2.</b> Close on her hands turning the wheel.</div>
+        </sc-if>
+        <sc-if value="{{ isAudio }}" hint-placeholder-val="{{ false }}">
+          <div style="color:var(--color-accent-300)">SCENE 4. INT. OBSERVATORY. NIGHT.</div>
+          <div style="margin-top:6px">FX: &nbsp;WIND AGAINST THE DOME. A GEARED WHEEL TURNS.</div>
+          <div style="margin-top:6px">LENA: &nbsp;(CLOSE) It was never about the stars.</div>
+          <div>GRAMS: LOW STRINGS, UNDER.</div>
+        </sc-if>
+        <sc-if value="{{ isStage }}" hint-placeholder-val="{{ false }}">
+          <div style="color:var(--color-accent-300)">ACT ONE — SCENE FOUR</div>
+          <div style="font-style:italic;margin-top:6px">(The observatory. LENA at the telescope, coat still on.)</div>
+          <div style="margin-top:6px">LENA. It was never about the stars.</div>
+          <div style="font-style:italic">(She does not turn around.)</div>
+        </sc-if>
+      </div>
+      <div style="font-size:12.5px;color:var(--color-neutral-500);line-height:1.55">{{ formatNote }}</div>
+      <sc-if value="{{ isComic }}" hint-placeholder-val="{{ false }}">
+        <div class="field"><label id="cfont">Comic script face</label>
+          <div class="seg" role="radiogroup" aria-labelledby="cfont">
+            <label class="seg-opt"><input type="radio" name="cfont" checked="{{ serifChecked }}" onChange="{{ pickSerif }}" />Liberation Serif</label>
+            <label class="seg-opt"><input type="radio" name="cfont" checked="{{ sansChecked }}" onChange="{{ pickSans }}" />Liberation Sans</label>
+          </div></div>
+      </sc-if>
+      <div style="height:1px;background:linear-gradient(to right,transparent,var(--color-divider) 48px,var(--color-divider) calc(100% - 48px),transparent)"></div>
+      <div class="field"><label id="pkind">Project kind</label>
+        <div class="seg" role="radiogroup" aria-labelledby="pkind"><label class="seg-opt"><input type="radio" name="pk" checked />Single script</label><label class="seg-opt"><input type="radio" name="pk" />Series</label></div></div>
+      <div style="font-size:12px;color:var(--color-neutral-500);line-height:1.6;margin-top:-6px">A series holds many episodes with one shared cast, location list and bible. Episodes are added from inside the project.</div>
+      <div class="field"><label for="pname">Project title</label><input class="input" id="pname" value="Saltwater" /></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="field"><label for="pauthor">Author</label><input class="input" id="pauthor" value="Ada Reyes" /></div>
+        <div class="field"><label for="ppaper">Paper</label><input class="input" id="ppaper" value="{{ paper }}" readOnly="{{ true }}" /></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:4px">
+        <a class="btn btn-primary" href="Ecrit Editor.dc.html" style="flex:1;justify-content:center">Create project</a>
+        <a class="btn btn-ghost" href="Ecrit Dashboard.dc.html">Cancel</a>
+      </div>
+    </div>
+  </div>
+  <a href="Ecrit Dashboard.dc.html" title="Projects" aria-label="Open projects" style="position:fixed;right:14px;bottom:12px;z-index:40;width:34px;height:34px;display:flex;align-items:center;justify-content:center;border-radius:var(--radius-md);border:1px solid var(--color-neutral-800);background:var(--color-surface);color:var(--color-neutral-400)" style-hover="color: var(--color-accent-300); border-color: var(--color-accent-700)">
+    <svg width="17" height="17" viewBox="0 0 256 256" fill="currentColor"><path d="M218.83,103.77l-80-75.48a1.14,1.14,0,0,1-.11-.11,16,16,0,0,0-21.53,0l-.11.11L37.17,103.77A16,16,0,0,0,32,115.55V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V160h32v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V115.55A16,16,0,0,0,218.83,103.77ZM208,208H160V160a16,16,0,0,0-16-16H112a16,16,0,0,0-16,16v48H48V115.55l.11-.1L128,40l79.9,75.43.11.1Z"/></svg>
+  </a>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;: {&quot;width&quot;: 1440, &quot;height&quot;: 900}}">
+class Component extends DCLogic {
+  state = { media: 'film', format: 0, comicFont: 'serif' };
+  data() {
+    return {
+      film: { name: 'Feature Film', desc: 'Master-scene screenplays, from the modern spec standard back to the studio-era house styles.', formats: [
+        { name: 'Standard Screenplay', dialect: 'fountain/core', desc: 'The modern spec standard — master scenes, Courier Prime 12pt, US Letter.', lineage: 'Industry standard since the 1980s spec boom', paper: 'US Letter' },
+        { name: 'Shooting Script', dialect: 'fountain+shooting', desc: 'Numbered scenes, locked pages, revision colors for production.', lineage: 'Production drafts — white through goldenrod', paper: 'US Letter' },
+        { name: 'Classic Studio', dialect: 'fountain+studio47', desc: 'Studio-era format: numbered master scenes, CONTINUEDs, wider dialogue block.', lineage: 'Hollywood studio system, 1930s–1950s', paper: 'US Letter' },
+        { name: 'European A4', dialect: 'fountain+a4', desc: 'Metric margins on A4 with continental title-page conventions.', lineage: 'UK & European features', paper: 'A4' } ] },
+      tv: { name: 'Television', desc: 'US and UK broadcast formats — single-cam, multi-cam and both BBC house styles.', formats: [
+        { name: 'US Single-Camera Drama', dialect: 'fountain/core', desc: 'Hour drama in feature format with act breaks and teaser.', lineage: 'Network & streaming drama standard', paper: 'US Letter' },
+        { name: 'US Multi-Camera Sitcom', dialect: 'fountain+multicam', desc: 'Double-spaced dialogue, UPPERCASE stage directions, scene lettering.', lineage: 'Taped-before-audience tradition', paper: 'US Letter' },
+        { name: 'BBC Screenplay', dialect: 'fountain+bbc-screen', desc: 'UK screen drama layout per BBC Writers commissioning spec.', lineage: 'BBC Writers Room house style', paper: 'A4' },
+        { name: 'BBC Scene Style', dialect: 'fountain+bbc-scene', desc: 'Numbered scenes with capitalised character/location intros, taped-drama lineage.', lineage: 'UK taped drama, inherited from studio TV', paper: 'A4' } ] },
+      audio: { name: 'Audio & Radio', desc: 'Radio drama and fiction podcasts — cue-numbered, FX and GRAMS as first-class lines.', formats: [
+        { name: 'BBC Radio Scene Style', dialect: 'fountain+radio-scene', desc: 'Scene-numbered radio drama with FX / GRAMS cues in the margin.', lineage: 'BBC Radio Drama house style', paper: 'A4' },
+        { name: 'BBC Radio Cue Style', dialect: 'fountain+radio-cue', desc: 'Every speech and effect numbered as a cue for the studio floor.', lineage: 'Broadcasting House studio practice', paper: 'A4' },
+        { name: 'US Audio Drama', dialect: 'fountain+audio-us', desc: 'Podcast-fiction format — numbered lines, sound-forward action.', lineage: 'Modern fiction-podcast standard', paper: 'US Letter' } ] },
+      comic: { name: 'Comics & Graphic Novels', desc: 'Full-script and plot-first house styles. Page and panel are the units of rhythm.', formats: [
+        { name: 'Full Script — DC House', dialect: 'fountain+comic-full', desc: 'Page and panel headers, numbered balloons, captions and SFX.', lineage: 'DC Comics house style', paper: 'US Letter' },
+        { name: 'Marvel Method', dialect: 'fountain+comic-plot', desc: 'Plot-first: prose pages for the artist, dialogue scripted after pencils.', lineage: 'Lee–Kirby working method, 1960s', paper: 'US Letter' },
+        { name: 'Panel-per-line', dialect: 'fountain+comic-lean', desc: 'Terse one-line panels for artist-led books and indie pitches.', lineage: 'Dark Horse & creator-owned practice', paper: 'US Letter' },
+        { name: 'Graphic Novel', dialect: 'fountain+comic-gn', desc: 'Chapter structure over page count — long-form pacing tools.', lineage: 'Long-form original graphic novels', paper: 'US Letter' } ] },
+      stage: { name: 'Stage', desc: 'Playscripts in the US and UK publishing traditions.', formats: [
+        { name: 'US Stage Play', dialect: 'fountain+stage-us', desc: 'Centered character names, parenthetical business, Samuel French layout.', lineage: 'US acting-edition standard', paper: 'US Letter' },
+        { name: 'UK Stage Play', dialect: 'fountain+stage-uk', desc: 'Left-margin names with full-measure stage directions.', lineage: 'UK publishing convention', paper: 'A4' } ] },
+      interactive: { name: 'Interactive', desc: 'Branching and systemic dialogue for games and interactive fiction.', formats: [
+        { name: 'Branching Dialogue', dialect: 'fountain+branch', desc: 'Nodes, choices and conditions inline — exports to engine-friendly JSON.', lineage: 'Game narrative practice', paper: '—' },
+        { name: 'Barks & Systemic VO', dialect: 'fountain+barks', desc: 'Line pools with triggers, weights and localisation IDs.', lineage: 'AAA VO pipeline convention', paper: '—' } ] }
+    };
+  }
+  renderVals() {
+    const d = this.data(), cur = d[this.state.media];
+    const fmt = cur.formats[Math.min(this.state.format, cur.formats.length - 1)];
+    const fam = { film: 'screen', tv: 'screen', audio: 'audio', comic: 'comic', stage: 'stage', interactive: 'screen' }[this.state.media];
+    const order = ['film', 'tv', 'audio', 'comic', 'stage', 'interactive'];
+    const serif = this.state.comicFont === 'serif';
+    return {
+      media: order.map(id => ({
+        name: d[id].name, count: d[id].formats.length,
+        fg: id === this.state.media ? 'var(--color-accent-200)' : 'var(--color-neutral-300)',
+        bg: id === this.state.media ? 'var(--color-accent-900)' : 'transparent',
+        bd: id === this.state.media ? 'var(--color-accent-800)' : 'transparent',
+        dot: id === this.state.media ? 'var(--color-accent)' : 'var(--color-neutral-700)',
+        onSelect: () => this.setState({ media: id, format: 0 })
+      })),
+      mediaName: cur.name, mediaDesc: cur.desc,
+      formats: cur.formats.map((f, i) => ({ ...f,
+        bg: i === this.state.format ? 'color-mix(in srgb, var(--color-accent) 9%, var(--color-surface))' : 'var(--color-surface)',
+        bd: i === this.state.format ? 'var(--color-accent-700)' : 'var(--color-neutral-800)',
+        onSelect: () => this.setState({ format: i })
+      })),
+      formatName: fmt.name, dialect: fmt.dialect, paper: fmt.paper,
+      formatNote: fmt.lineage + '. ' + fmt.desc,
+      isScreen: fam === 'screen', isComic: fam === 'comic', isAudio: fam === 'audio', isStage: fam === 'stage',
+      previewFont: fam === 'comic' ? (serif ? "'Tinos','Liberation Serif','Times New Roman',serif" : "'Liberation Sans','Arimo',Arial,sans-serif") : "'Courier Prime',Courier,monospace",
+      serifChecked: serif, sansChecked: !serif,
+      pickSerif: () => this.setState({ comicFont: 'serif' }),
+      pickSans: () => this.setState({ comicFont: 'sans' })
+    };
+  }
+}
+</script>
+</body>
+</html>

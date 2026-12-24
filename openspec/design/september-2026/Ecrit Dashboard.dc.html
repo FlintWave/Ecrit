@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="_ds/nocturne-556c4344-27c4-41d8-9fcf-b429dd63243f/styles.css">
+<script src="_ds/nocturne-556c4344-27c4-41d8-9fcf-b429dd63243f/_ds_bundle.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap');
+:root{--font-heading:'Tinos','Liberation Serif',serif !important;--font-body:'Tinos','Liberation Serif',serif !important;--font-heading-weight:500 !important}
+h1,h2,h3,h4,h5,h6{font-family:'Tinos','Liberation Serif',serif !important;font-weight:500 !important}
+.btn,.card-title,.nav-brand,.dialog-title,.seg-opt{font-family:'Tinos','Liberation Serif',serif !important}
+.btn{white-space:nowrap}
+html,body{height:100%}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:'Tinos','Liberation Serif','Times New Roman',serif}
+a{color:var(--color-accent);text-decoration:none}
+a:hover{color:var(--color-accent-300)}
+</style>
+</helmet>
+<div data-screen-label="Dashboard" style="height:100vh;display:flex;flex-direction:column">
+  <div style="height:44px;flex:none;display:flex;align-items:center;gap:16px;padding:0 16px;border-bottom:1px solid var(--color-divider);background:var(--color-surface)">
+    <div style="display:flex;gap:7px" aria-hidden="true">
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-800)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-800)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-800)"></span>
+    </div>
+    <span style="font:500 16px 'Tinos','Liberation Serif',serif;letter-spacing:-0.01em">Écrit<span style="color:var(--color-accent)">.</span></span>
+    <div style="margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--color-neutral-500)">
+      <span style="border:1px solid var(--color-neutral-800);border-radius:var(--radius-sm);padding:2px 8px">⌘K&nbsp; open anything</span>
+      <button onClick="{{ openSettings }}" title="Settings" aria-label="Open settings" style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;background:transparent;border:1px solid var(--color-neutral-800);border-radius:var(--radius-sm);color:var(--color-neutral-400);cursor:pointer" style-hover="color: var(--color-accent-300); border-color: var(--color-accent-700)">
+        <svg width="15" height="15" viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Z"/></svg>
+      </button>
+    </div>
+  </div>
+  <sc-if value="{{ settingsOpen }}" hint-placeholder-val="{{ false }}">
+  <div onClick="{{ closeSettings }}" style="position:fixed;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;z-index:50">
+    <div onClick="{{ stopClick }}" style="width:880px;max-width:94vw;height:600px;max-height:88vh;background:var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);display:grid;grid-template-columns:190px 1fr;overflow:hidden">
+      <div style="border-right:1px solid var(--color-divider);padding:18px 10px;display:flex;flex-direction:column;gap:2px;background:color-mix(in srgb, var(--color-bg) 40%, var(--color-surface))">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);padding:0 10px 10px">Settings</div>
+        <sc-for list="{{ settingsTabs }}" as="st" hint-placeholder-count="5">
+          <button onClick="{{ st.onSelect }}" style="text-align:left;font:500 13.5px 'Tinos','Liberation Serif',serif;color: {{ st.fg }};background: {{ st.bg }};border:0;border-radius:var(--radius-sm);padding:7px 10px;cursor:pointer" style-hover="color: var(--color-accent-300)">{{ st.name }}</button>
+        </sc-for>
+      </div>
+      <div style="overflow-y:auto;padding:22px 26px">
+        <sc-if value="{{ isSync }}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex;align-items:baseline;gap:10px">
+          <h5 style="margin:0;flex:1">Sync &amp; backup</h5>
+          <button onClick="{{ closeSettings }}" class="btn btn-ghost" aria-label="Close settings" style="padding:4px 9px">✕</button>
+        </div>
+        <p style="font-size:13px;color:var(--color-neutral-500);margin:6px 0 18px;line-height:1.6">Every project is a plain-text git repository on your disk. Connect an account to keep a copy anywhere else — sign-in happens in your browser on the provider's own page; Écrit never sees your password.</p>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;align-items:center;gap:12px;border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:11px 14px">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="color:var(--color-neutral-300);flex:none"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.34.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.78 1.05.78 2.12v3.14c0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+            <div style="flex:1;min-width:0">
+              <div style="font:500 13.5px 'Tinos','Liberation Serif',serif">GitHub</div>
+              <div style="font-size:12px;color:var(--color-neutral-500)">@adareyes · 3 repositories in use</div>
+            </div>
+            <span class="tag tag-accent">Connected</span>
+            <button class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">Disconnect</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:11px 14px">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="color:var(--color-neutral-300);flex:none"><path d="M22.65 14.39 12 22.13 1.35 14.39a.84.84 0 0 1-.3-.94l1.22-3.78 2.44-7.51a.42.42 0 0 1 .1-.16.46.46 0 0 1 .65 0 .42.42 0 0 1 .11.16l2.44 7.49h8l2.44-7.51a.42.42 0 0 1 .1-.16.46.46 0 0 1 .65 0 .42.42 0 0 1 .11.16l2.44 7.51L23 13.45a.84.84 0 0 1-.35.94z"/></svg>
+            <div style="flex:1;min-width:0">
+              <div style="font:500 13.5px 'Tinos','Liberation Serif',serif">GitLab</div>
+              <div style="font-size:12px;color:var(--color-neutral-500)">Not connected</div>
+            </div>
+            <button class="btn btn-secondary" style="padding:4px 10px;font-size:12.5px">Sign in with GitLab…</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:11px 14px">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color:var(--color-neutral-300);flex:none"><circle cx="12" cy="12" r="9"></circle><path d="M12 3v18M3 12h18"></path></svg>
+            <div style="flex:1;min-width:0">
+              <div style="font:500 13.5px 'Tinos','Liberation Serif',serif">Codeberg / self-hosted</div>
+              <div style="font-size:12px;color:var(--color-neutral-500)">Any git host over SSH or HTTPS</div>
+            </div>
+            <button class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">Add remote…</button>
+          </div>
+        </div>
+        <div style="background:color-mix(in srgb, var(--color-accent) 7%, var(--color-surface));border:1px solid var(--color-accent-800);border-radius:var(--radius-md);padding:10px 14px;margin-top:10px;display:flex;gap:10px;align-items:baseline">
+          <span style="font-size:12.5px;color:var(--color-accent-300);flex:none">↗</span>
+          <span style="font-size:12.5px;line-height:1.6;color:var(--color-neutral-300)">Connecting opens the provider's own sign-in page in your browser — standard OAuth, revocable from the provider at any time.</span>
+        </div>
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin:20px 0 8px">Project repositories</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:9px 14px">
+            <div style="min-width:0">
+              <span style="font:500 13px 'Tinos','Liberation Serif',serif">Saltwater</span>
+              <span style="font-size:11.5px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;margin-left:8px">adareyes/saltwater · private</span>
+            </div>
+            <span style="font-size:12px;color:var(--color-accent-300)">↑ 2m ago</span>
+            <button class="btn btn-ghost" style="padding:3px 9px;font-size:12px">Change…</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:9px 14px">
+            <div style="min-width:0">
+              <span style="font:500 13px 'Tinos','Liberation Serif',serif">The Ferry Ledger</span>
+              <span style="font-size:11.5px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;margin-left:8px">adareyes/ferry-ledger · private</span>
+            </div>
+            <span style="font-size:12px;color:var(--color-neutral-500)">↑ yesterday</span>
+            <button class="btn btn-ghost" style="padding:3px 9px;font-size:12px">Change…</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:9px 14px">
+            <div style="min-width:0">
+              <span style="font:500 13px 'Tinos','Liberation Serif',serif">The Longwave Hours</span>
+              <span style="font-size:11.5px;color:var(--color-neutral-500);margin-left:8px">local only — not backed up</span>
+            </div>
+            <span style="font-size:12px;color:var(--color-neutral-500)">41 snapshots</span>
+            <button class="btn btn-secondary" style="padding:3px 9px;font-size:12px">Publish…</button>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--color-neutral-500);margin-top:12px;line-height:1.6">New repositories are created private by default. Sync is automatic on snapshot and export; nothing uploads without a connected account.</div>
+        </sc-if>
+        <sc-if value="{{ isGeneral }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:18px">
+          <h5 style="margin:0;flex:1">General</h5>
+          <button onClick="{{ closeSettings }}" class="btn btn-ghost" aria-label="Close settings" style="padding:4px 9px">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:22px;max-width:560px">
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Appearance</div>
+            <div class="field"><label id="g-theme">Theme</label><div class="seg" role="radiogroup" aria-labelledby="g-theme"><label class="seg-opt"><input type="radio" name="theme" />Light</label><label class="seg-opt"><input type="radio" name="theme" checked />Dark</label><label class="seg-opt"><input type="radio" name="theme" />System</label></div></div>
+            <div class="field"><label for="g-lang">Language</label><select class="input" id="g-lang"><option>English (UK)</option><option>English (US)</option><option>Français</option><option>Deutsch</option><option>Español</option></select></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Projects</div>
+            <div class="field"><label for="g-dir">Default project folder</label><div style="display:flex;gap:8px"><input class="input" id="g-dir" style="flex:1;font-family:ui-monospace,Menlo,monospace;font-size:12.5px" value="~/Documents/Écrit" /><button class="btn btn-secondary" style="padding:6px 12px">Change…</button></div></div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Reopen last project on launch</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Snapshot automatically every <input class="input" value="10" style="width:52px;padding:2px 8px;text-align:center" /> minutes while writing</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" style="accent-color:var(--color-accent)" />Show daily word target on the dashboard</label>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Author defaults</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div class="field"><label for="g-name">Name</label><input class="input" id="g-name" value="Ada Reyes" /></div>
+              <div class="field"><label for="g-email">Email</label><input class="input" id="g-email" value="ada@harrowline.co" /></div>
+            </div>
+            <div class="field"><label for="g-rep">Representation / contact block</label><textarea class="input" id="g-rep" rows="3">Harrow &amp; Line Management
+ada@harrowline.co
++44 20 7946 0114</textarea></div>
+            <div style="font-size:12.5px;color:var(--color-neutral-500);line-height:1.6">Prefills the New Project wizard and every cover page. Each project can still override it.</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Updates</div>
+            <div style="display:flex;align-items:center;gap:10px;font-size:13.5px"><span style="flex:1">Écrit 1.4.2 — up to date</span><button class="btn btn-ghost" style="padding:5px 12px;font-size:12.5px">Check now</button></div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Install updates automatically</label>
+          </div>
+        </div>
+        </sc-if>
+        <sc-if value="{{ isEditorTab }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:18px">
+          <h5 style="margin:0;flex:1">Editor</h5>
+          <button onClick="{{ closeSettings }}" class="btn btn-ghost" aria-label="Close settings" style="padding:4px 9px">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:22px;max-width:560px">
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Manuscript text</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div class="field"><label for="e-font">Script font</label><select class="input" id="e-font"><option>Courier Prime</option><option>Courier Screenplay</option><option>Courier New</option></select></div>
+              <div class="field"><label for="e-size">Editing size</label><select class="input" id="e-size"><option>14 px</option><option>15 px</option><option>16 px</option><option>18 px</option></select></div>
+            </div>
+            <div class="field"><label id="e-syntax">Fountain markup</label><div class="seg" role="radiogroup" aria-labelledby="e-syntax"><label class="seg-opt"><input type="radio" name="syn" />Shown</label><label class="seg-opt"><input type="radio" name="syn" checked />Live-styled</label><label class="seg-opt"><input type="radio" name="syn" />Hidden</label></div></div>
+            <div style="font-size:12.5px;color:var(--color-neutral-500);line-height:1.6">Printed output always uses the format's own font and sizes — this only changes what you see while writing.</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Behaviour</div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Typewriter scrolling — keep the cursor line centred</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Autocomplete character names and sluglines</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Smart quotes and dashes</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" style="accent-color:var(--color-accent)" />Focus mode — dim everything but the current paragraph</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Show page breaks while writing</label>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Rails</div>
+            <div class="field"><label id="e-rail">Character &amp; scene rail</label><div class="seg" role="radiogroup" aria-labelledby="e-rail"><label class="seg-opt"><input type="radio" name="rail" />Left</label><label class="seg-opt"><input type="radio" name="rail" checked />Right</label><label class="seg-opt"><input type="radio" name="rail" />Hidden</label></div></div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Remember rail widths per project</label>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Proofreading</div>
+            <div class="field"><label for="e-dict">Spelling dictionary</label><select class="input" id="e-dict"><option>English (UK)</option><option>English (US)</option><option>English (AU)</option><option>Français</option></select></div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Treat character names as correctly spelled</label>
+            <div style="display:flex;align-items:center;gap:10px;font-size:13.5px"><span style="flex:1">Personal dictionary — 41 words</span><button class="btn btn-ghost" style="padding:5px 12px;font-size:12.5px">Edit…</button></div>
+          </div>
+        </div>
+        </sc-if>
+        <sc-if value="{{ isFormats }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:18px">
+          <h5 style="margin:0;flex:1">Formats</h5>
+          <button onClick="{{ closeSettings }}" class="btn btn-ghost" aria-label="Close settings" style="padding:4px 9px">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:22px;max-width:600px">
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Defaults for new projects</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <div class="field"><label for="f-def">Starting format</label><select class="input" id="f-def"><option>Standard Screenplay</option><option>BBC Screenplay</option><option>US Single-Camera Drama</option><option>Full Script — DC House</option></select></div>
+              <div class="field"><label id="f-paper">Paper</label><div class="seg" role="radiogroup" aria-labelledby="f-paper"><label class="seg-opt"><input type="radio" name="paper" />US Letter</label><label class="seg-opt"><input type="radio" name="paper" checked />A4</label><label class="seg-opt"><input type="radio" name="paper" />By format</label></div></div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);flex:1">Installed formats</span><span style="font-size:12px;color:var(--color-neutral-500)">19 built in · 2 added</span></div>
+            <div style="border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);overflow:hidden">
+              <div style="display:grid;grid-template-columns:1fr 150px 90px 60px;gap:10px;padding:8px 14px;font-size:11.5px;letter-spacing:0.06em;text-transform:uppercase;color:var(--color-neutral-500);border-bottom:1px solid var(--color-neutral-800)"><span>Format</span><span>Dialect</span><span>Paper</span><span></span></div>
+              <div style="display:grid;grid-template-columns:1fr 150px 90px 60px;gap:10px;padding:9px 14px;font-size:13px;align-items:center;border-bottom:1px solid var(--color-neutral-800)"><span>Standard Screenplay</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--color-neutral-400)">fountain/core</span><span style="color:var(--color-neutral-400)">Letter</span><span class="tag tag-neutral" style="justify-self:end">built in</span></div>
+              <div style="display:grid;grid-template-columns:1fr 150px 90px 60px;gap:10px;padding:9px 14px;font-size:13px;align-items:center;border-bottom:1px solid var(--color-neutral-800)"><span>BBC Scene Style</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--color-neutral-400)">fountain+bbc-scene</span><span style="color:var(--color-neutral-400)">A4</span><span class="tag tag-neutral" style="justify-self:end">built in</span></div>
+              <div style="display:grid;grid-template-columns:1fr 150px 90px 60px;gap:10px;padding:9px 14px;font-size:13px;align-items:center;border-bottom:1px solid var(--color-neutral-800)"><span>Full Script — DC House</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--color-neutral-400)">fountain+comic-full</span><span style="color:var(--color-neutral-400)">Letter</span><span class="tag tag-neutral" style="justify-self:end">built in</span></div>
+              <div style="display:grid;grid-template-columns:1fr 150px 90px 60px;gap:10px;padding:9px 14px;font-size:13px;align-items:center;border-bottom:1px solid var(--color-neutral-800)"><span>Image Comics House</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--color-neutral-400)">fountain+comic-image</span><span style="color:var(--color-neutral-400)">Letter</span><a href="#" style="font-size:12.5px;justify-self:end">Edit</a></div>
+              <div style="display:grid;grid-template-columns:1fr 150px 90px 60px;gap:10px;padding:9px 14px;font-size:13px;align-items:center"><span>Netflix Delivery Spec</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--color-neutral-400)">fountain+nflx</span><span style="color:var(--color-neutral-400)">Letter</span><a href="#" style="font-size:12.5px;justify-self:end">Edit</a></div>
+            </div>
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-secondary" style="padding:6px 12px;font-size:12.5px">New format from…</button>
+              <button class="btn btn-ghost" style="padding:6px 12px;font-size:12.5px">Import format file</button>
+              <a href="#" style="margin-left:auto;font-size:12.5px;align-self:center">Browse community formats →</a>
+            </div>
+            <div style="font-size:12.5px;color:var(--color-neutral-500);line-height:1.6">A format is a small plain-text file: margins, element indents, page rules and any extra Fountain elements it adds. Duplicate a built-in one to start.</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Delivery</div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Embed fonts in PDFs</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Include cover page by default</label>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" style="accent-color:var(--color-accent)" />Scene numbers on by default</label>
+          </div>
+        </div>
+        </sc-if>
+        <sc-if value="{{ isModules }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:18px">
+          <h5 style="margin:0;flex:1">Modules</h5>
+          <button onClick="{{ closeSettings }}" class="btn btn-ghost" aria-label="Close settings" style="padding:4px 9px">✕</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:22px;max-width:600px">
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="display:flex;align-items:baseline;gap:10px"><span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);flex:1">Installed</span><a href="#" style="font-size:12.5px">Browse gallery →</a></div>
+            <sc-for list="{{ modules }}" as="m" hint-placeholder-count="3">
+            <div style="border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:12px 14px;display:flex;align-items:center;gap:12px;opacity: {{ m.opacity }}">
+              <div style="flex:1;min-width:0"><div style="font-size:14px">{{ m.name }}</div><div style="font-size:12.5px;color:var(--color-neutral-500)">{{ m.meta }}</div></div>
+              <a href="#" style="font-size:12.5px">Settings</a>
+              <span role="switch" aria-checked="{{ m.on }}" aria-label="{{ m.name }}" style="position:relative;width:34px;height:20px;cursor:pointer;display:inline-block"><span style="position:absolute;inset:0;border-radius:10px;background: {{ m.trackBg }}"></span><span style="position:absolute;top:2px;width:16px;height:16px;border-radius:50%;left: {{ m.knobLeft }};background: {{ m.knobBg }}"></span></span>
+            </div>
+            </sc-for>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Updates</div>
+            <div style="border:1px solid var(--color-accent-800);background:var(--color-accent-900);border-radius:var(--radius-md);padding:10px 14px;display:flex;align-items:center;gap:12px;font-size:13px"><span style="flex:1;color:var(--color-accent-200)">Scene Colour Tags 1.4 is available</span><a href="#" style="font-size:12.5px">What's new</a><button class="btn btn-primary" style="padding:4px 12px;font-size:12.5px">Update</button></div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" checked style="accent-color:var(--color-accent)" />Update modules automatically</label>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Developer</div>
+            <div class="field"><label for="m-dir">Modules folder</label><div style="display:flex;gap:8px"><input class="input" id="m-dir" style="flex:1;font-family:ui-monospace,Menlo,monospace;font-size:12.5px" value="~/.ecrit/modules" /><button class="btn btn-secondary" style="padding:6px 12px">Open</button></div></div>
+            <label style="display:flex;align-items:center;gap:10px;font-size:13.5px;cursor:pointer"><input type="checkbox" style="accent-color:var(--color-accent)" />Load unpacked modules from this folder</label>
+            <div style="font-size:12.5px;color:var(--color-neutral-500);line-height:1.6">Modules are folders with a manifest and a script. They can add rails, export formats, Fountain elements and corkboard node types — never change how the core saves your text.</div>
+          </div>
+        </div>
+        </sc-if>
+        <sc-if value="{{ isOtherTab }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:baseline;gap:10px">
+          <h5 style="margin:0;flex:1">{{ otherTabName }}</h5>
+          <button onClick="{{ closeSettings }}" class="btn btn-ghost" aria-label="Close settings" style="padding:4px 9px">✕</button>
+        </div>
+        <p style="font-size:13px;color:var(--color-neutral-500);margin:6px 0 0">Not part of this mockup — Sync &amp; backup is the focus here.</p>
+        </sc-if>
+      </div>
+    </div>
+  </div>
+  </sc-if>
+  <div style="flex:1;min-height:0;overflow-y:auto">
+    <div style="max-width:1060px;margin:0 auto;padding:44px 40px 60px">
+      <div style="display:flex;align-items:baseline;gap:14px">
+        <h2 style="margin:0">Good evening, Ada.</h2>
+        <span style="font-size:14px;color:var(--color-neutral-500)">Thursday, 28 August</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1.6fr 1fr;gap:16px;margin-top:26px">
+        <a href="Ecrit Editor.dc.html" style="display:flex;flex-direction:column;gap:14px;background:linear-gradient(135deg, color-mix(in srgb, var(--color-accent) 7%, var(--color-surface)), var(--color-surface) 55%);border:1px solid var(--color-accent-800);border-radius:var(--radius-lg);padding:22px 24px;color:var(--color-text)" style-hover="border-color: var(--color-accent-700)">
+          <div style="display:flex;align-items:baseline;gap:10px">
+            <span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-accent-300)">Continue writing</span>
+            <span style="margin-left:auto;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--color-neutral-500)"><button onClick="{{ openSettingsFromCard }}" title="Synced to GitHub — manage" aria-label="Repository sync status: synced" style="display:flex;align-items:center;gap:5px;background:transparent;border:0;padding:0;cursor:pointer;font-size:11.5px;color:var(--color-accent-300)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>synced</button>2 hours ago</span>
+          </div>
+          <div>
+            <div style="font:500 22px 'Tinos','Liberation Serif',serif;letter-spacing:-0.015em">Saltwater</div>
+            <div style="font-size:13.5px;color:var(--color-neutral-500);margin-top:2px">Feature film · fountain/core · draft 4</div>
+          </div>
+          <div style="font-family:'Courier Prime',monospace;font-size:13.5px;line-height:1.7;color:var(--color-neutral-400);border-left:2px solid var(--color-accent-800);padding-left:12px">INT. OBSERVATORY — NIGHT<br />It was never about the stars.</div>
+          <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--color-neutral-500)">
+            <span>Left off p. 34 · Act Two</span>
+            <span style="color:var(--color-neutral-700)">·</span>
+            <span style="color:var(--color-accent-300)">+9 pages this week</span>
+          </div>
+        </a>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <a class="btn btn-primary" href="Ecrit New Project.dc.html" style="justify-content:center;height:44px;padding:0 16px;white-space:nowrap">＋&nbsp; New project</a>
+          <a class="btn btn-secondary" href="Ecrit Import.dc.html" style="justify-content:center;height:44px;padding:0 16px;white-space:nowrap">↓&nbsp; Import script</a>
+          <div style="background:var(--color-surface);border:1px solid var(--color-neutral-800);border-radius:var(--radius-lg);padding:16px 18px;flex:1">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:10px">This week</div>
+            <div style="display:flex;flex-direction:column;gap:8px;font-size:13.5px;color:var(--color-neutral-300)">
+              <div style="display:flex;justify-content:space-between"><span>Words written</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-400)">9,340</span></div>
+              <div style="display:flex;justify-content:space-between"><span>Scenes finished</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-400)">6</span></div>
+              <div style="display:flex;justify-content:space-between"><span>Streak</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-300)">11 days</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:baseline;gap:12px;margin-top:36px;margin-bottom:14px">
+        <h5 style="margin:0">Projects</h5>
+        <span style="font-size:13px;color:var(--color-neutral-500)">4 open</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px">
+        <a href="Ecrit Editor.dc.html" style="display:flex;flex-direction:column;gap:8px;background:var(--color-surface);border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:16px 18px;color:var(--color-text)" style-hover="border-color: var(--color-accent-700)">
+          <div style="display:flex;gap:6px;align-items:center"><span class="tag tag-accent">Comics</span><span style="font-size:12px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;align-self:center">fountain+comic-full</span></div>
+          <div style="font:500 16px 'Tinos','Liberation Serif',serif">The Ferry Ledger</div>
+          <div style="font-size:13px;color:var(--color-neutral-500)">Issue #3 · page 14 of 22 · DC house style</div>
+          <div style="display:flex;align-items:center;font-size:12px;color:var(--color-neutral-500);margin-top:auto">Edited yesterday<button onClick="{{ openSettingsFromCard }}" title="Synced to GitHub — manage" aria-label="Repository sync status: synced" style="margin-left:auto;display:flex;align-items:center;gap:5px;background:transparent;border:0;padding:0;cursor:pointer;font-size:11.5px;color:var(--color-accent-300)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>synced</button></div>
+        </a>
+        <a href="Ecrit Editor.dc.html" style="display:flex;flex-direction:column;gap:8px;background:var(--color-surface);border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:16px 18px;color:var(--color-text)" style-hover="border-color: var(--color-accent-700)">
+          <div style="display:flex;gap:6px;align-items:center"><span class="tag tag-neutral">Audio</span><span style="font-size:12px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;align-self:center">fountain+radio-scene</span></div>
+          <div style="font:500 16px 'Tinos','Liberation Serif',serif">The Longwave Hours</div>
+          <div style="font-size:13px;color:var(--color-neutral-500)">Ep. 2 · BBC Radio Scene Style · 28 min</div>
+          <div style="display:flex;align-items:center;font-size:12px;color:var(--color-neutral-500);margin-top:auto">Edited Monday<button onClick="{{ openSettingsFromCard }}" title="Local only — set up backup" aria-label="Repository sync status: local only" style="margin-left:auto;display:flex;align-items:center;gap:5px;background:transparent;border:0;padding:0;cursor:pointer;font-size:11.5px;color:var(--color-neutral-500)" style-hover="color: var(--color-accent-300)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15" stroke-dasharray="2.5 3"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9" stroke-dasharray="2.5 3"></path></svg>local</button></div>
+        </a>
+        <a href="Ecrit Editor.dc.html" style="display:flex;flex-direction:column;gap:8px;background:var(--color-surface);border:1px solid var(--color-neutral-800);border-radius:var(--radius-md);padding:16px 18px;color:var(--color-text)" style-hover="border-color: var(--color-accent-700)">
+          <div style="display:flex;gap:6px;align-items:center"><span class="tag tag-neutral">Television</span><span style="font-size:12px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;align-self:center">fountain+bbc-scene</span></div>
+          <div style="font:500 16px 'Tinos','Liberation Serif',serif">Harbour Watch</div>
+          <div style="font-size:13px;color:var(--color-neutral-500)">Series · 3 episodes · BBC Scene Style</div>
+          <div style="display:flex;align-items:center;font-size:12px;color:var(--color-neutral-500);margin-top:auto">Edited last week<button onClick="{{ openSettingsFromCard }}" title="Local only — set up backup" aria-label="Repository sync status: local only" style="margin-left:auto;display:flex;align-items:center;gap:5px;background:transparent;border:0;padding:0;cursor:pointer;font-size:11.5px;color:var(--color-neutral-500)" style-hover="color: var(--color-accent-300)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15" stroke-dasharray="2.5 3"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9" stroke-dasharray="2.5 3"></path></svg>local</button></div>
+        </a>
+      </div>
+      <div style="margin-top:30px;display:flex;align-items:center;gap:14px;font-size:13px;color:var(--color-neutral-500)">
+        <span>Start from a format:</span>
+        <a href="Ecrit New Project.dc.html" class="tag tag-outline">Standard Screenplay</a>
+        <a href="Ecrit New Project.dc.html" class="tag tag-outline">BBC Scene Style</a>
+        <a href="Ecrit New Project.dc.html" class="tag tag-outline">Full Script — DC House</a>
+        <a href="Ecrit New Project.dc.html" class="tag tag-outline">Marvel Method</a>
+        <a href="Ecrit New Project.dc.html" class="tag tag-outline">US Multi-Cam</a>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;: {&quot;width&quot;: 1440, &quot;height&quot;: 900}}">
+class Component extends DCLogic {
+  state = { settingsOpen: (typeof location !== 'undefined' && location.hash === '#settings'), settingsTab: 'Sync & backup' };
+  renderVals() {
+    const tabs = ['General', 'Editor', 'Formats', 'Modules', 'Sync & backup'];
+    const t = this.state.settingsTab;
+    return {
+      settingsOpen: this.state.settingsOpen,
+      openSettings: () => this.setState({ settingsOpen: true }),
+      openSettingsFromCard: (e) => { e.preventDefault(); e.stopPropagation(); this.setState({ settingsOpen: true, settingsTab: 'Sync & backup' }); },
+      closeSettings: () => this.setState({ settingsOpen: false }),
+      stopClick: (e) => e.stopPropagation(),
+      settingsTabs: tabs.map(name => ({ name,
+        fg: name === t ? 'var(--color-accent-200)' : 'var(--color-neutral-400)',
+        bg: name === t ? 'var(--color-accent-900)' : 'transparent',
+        onSelect: () => this.setState({ settingsTab: name })
+      })),
+      isSync: t === 'Sync & backup',
+      isGeneral: t === 'General', isEditorTab: t === 'Editor', isFormats: t === 'Formats', isModules: t === 'Modules',
+      isOtherTab: false,
+      modules: [
+        { name: 'Scene Colour Tags', meta: 'Colour threads, moods or shoot days on the corkboard · v1.3 · community', on: true },
+        { name: 'Index Card Export', meta: 'Print the corkboard as 3×5 cards · v0.9 · community', on: true },
+        { name: 'Table Read Timer', meta: 'Estimates running time from dialogue and action · v2.0 · Écrit', on: false }
+      ].map(m => ({ ...m, opacity: m.on ? 1 : 0.7, trackBg: m.on ? 'var(--color-accent-700)' : 'var(--color-neutral-800)', knobLeft: m.on ? '16px' : '2px', knobBg: m.on ? 'var(--color-accent-200)' : 'var(--color-neutral-500)' })),
+      otherTabName: t
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+# Roadmap
+
+The one living list. Update it whenever work finishes, plans change or problems are found. The design is
+`changes/first-working-version/design.md`.
+
+**Is it safe to write in? No.** It stays that way until step 8 passes.
+
+## First working version
+
+| Step | Change | Ends with | State |
+|---|---|---|---|
+| 0 | `rebuild-foundation` | Core builds in CI, old app tagged, roadmap in place | In progress |
+| 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | Not started |
+| 2 | `fountain-file` | Any sample script opens and saves back unchanged | Not started |
+| 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | Not started |
+| 4 | `linux-packages` | That window runs as a Flatpak and an AppImage | Not started |
+| 5 | `screenplay-pages` | A script becomes a correct PDF from the command line | Not started |
+| 6 | `app-frame` | Projects, new project, menus, settings and both themes | Not started |
+| 7 | `writing-screen` | Real screenplay writing. First Try-out | Not started |
+| 8 | `safe-to-use` | Every check green, then the two-week trial | Not started |
+| 9 | `comic-script` | A comic script from typing to PDF | Not started |
+| 10 | `drafts-and-versions` | Named versions, drafts, compare | Not started |
+| 11 | `story-map` | Acts and scenes that open and close, scene colors, one undo | Not started |
+| 12 | `plan-documents` | Plan pages | Not started |
+| 13 | `proofread-deliver` | Notes list, page preview, title page | Not started |
+
+## After that
+
+In rough order: Final Draft files and spell check, podcast and audio play formats, stage plays, git and cloud
+sync, sharing, voice read-back through Vocalist, dictation through Hex, alternates, a map of drafts
+(`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion, plugins,
+game scripts with branching dialogue, more languages.
+
+## The 55 features of the September prototype
+
+It listed all of them as done. This is what testing and code reading found on 2026-12-23. The code is readable
+under the tag `prototype-2026-09`.
+
+| Feature | Old milestone | Tested state | Comes back in |
+|---|---|---|---|
+| rust-core | v0.1 | Works in part | Steps 1 to 3 |
+| fountain-parser | v0.1 | Works in part | Steps 1 to 3 |
+| design-system | v0.1 | Does what it says | Step 6 |
+| dashboard | v0.1 | Works in part | Step 6 |
+| manuscript-editor-basic | v0.1 | Works in part | Step 7 |
+| project-file-management | v0.1 | Loses or damages work | Steps 1 to 3 |
+| plan-phase | v0.2 | Loses or damages work | Step 12 |
+| outline-graph | v0.2 | Loses or damages work | Step 11 |
+| proofread-phase | v0.2 | Works in part | Step 13 |
+| deliver-phase | v0.2 | Works in part | Step 13 |
+| character-sheets | v0.2 | Shown but never saved or connected | Next, after step 13 |
+| scene-navigator | v0.2 | Works in part | Step 7 |
+| new-project-wizard | v0.3 | Works in part | Step 6 |
+| import-screen | v0.3 | Loses or damages work | Step 6 |
+| settings-modal | v0.3 | Does what it says | Step 6 |
+| format-system | v0.3 | Works in part | Step 6 |
+| find-replace | v0.4 | Does what it says | Step 7 |
+| statistics-modal | v0.4 | Works in part | Next, after step 13 |
+| keyboard-shortcuts | v0.4 | Works in part | Step 6 |
+| compare-drafts | v0.4 | Works in part | Step 10 |
+| reading-mode | v0.4 | Works in part | Next, after step 13 |
+| sprint-timer | v0.4 | Does what it says | Next, after step 13 |
+| theme-toggle | v0.4 | Does what it says | Step 6 |
+| command-palette | v0.4 | Does what it says | Next, after step 13 |
+| scratchpad | v0.4 | Works in part | Next, after step 13 |
+| pdf-export | v0.5 | Wrong output | Step 5 |
+| odt-export | v0.5 | Wrong output | Next, after step 13 |
+| fountain-export | v0.5 | Does what it says | Step 7 |
+| git-snapshots | v0.5 | Works in part | Steps 1 to 3 |
+| remote-sync | v0.5 | Loses or damages work | Online pass |
+| cloud-drive-export | v0.5 | Placeholder | Online pass |
+| series-projects | v1.0 | Loses or damages work | Series pass |
+| module-system | v1.0 | Works in part | Plugins pass |
+| production-reports | v1.0 | Works in part | Production pass |
+| share-for-review | v1.0 | Works in part | Online pass |
+| contest-presets | v1.0 | Wrong output | Production pass |
+| logline-builder | v1.0 | Does what it says | Next, after step 13 |
+| structure-templates | v1.0 | Works in part | Next, after step 13 |
+| revisions-wga | v1.0 | Shown but never saved or connected | Production pass |
+| scene-numbers | v1.0 | Shown but never saved or connected | Production pass |
+| i18n | v1.5 | Works in part | Languages pass |
+| plugin-marketplace | v1.5 | Shown but never saved or connected | Plugins pass |
+| android-companion | v1.5 | Shown but never saved or connected | Online pass |
+| real-time-collaboration | v1.5 | Loses or damages work | Online pass |
+| fdx-import | v1.5 | Works in part | Next, after step 13 |
+| bookmarks | v2.0 | Shown but never saved or connected | Next, after step 13 |
+| scene-tags | v2.0 | Shown but never saved or connected | Step 11 |
+| autosave | v2.0 | Loses or damages work | Steps 1 to 3 |
+| epub-export | v2.0 | Works in part | Next, after step 13 |
+| orphan-finder | v2.0 | Works in part | Next, after step 13 |
+| annotations | v2.0 | Shown but never saved or connected | Step 13 |
+| analytics | v2.0 | Works in part | Next, after step 13 |
+| spellcheck | v2.0 | Wrong output | Next, after step 13 |
+| title-templates | v2.0 | Does what it says | Step 7 |
+| character-cards | v2.0 | Works in part | Next, after step 13 |
+
+Designed in September but never built: writing inside an outline card, alternates, read aloud, smart quotes,
+locked pages, omitted scenes, a true print preview, a cover page editor, import from PDF, RTF, ODT, Celtx and
+Highland, custom format files, panels that remember their width, an episode switcher, expiring review links,
+and contest export without the writer's name.

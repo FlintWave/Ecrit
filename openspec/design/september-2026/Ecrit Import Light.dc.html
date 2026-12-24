@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="_ds/organic-a5f8dfd5-df56-4aa4-9aa2-93f0337c1ace/styles.css">
+<script src="_ds/organic-a5f8dfd5-df56-4aa4-9aa2-93f0337c1ace/_ds_bundle.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap');
+:root{--font-heading:'Tinos','Liberation Serif',serif !important;--font-body:'Tinos','Liberation Serif',serif !important;--font-heading-weight:500 !important}
+h1,h2,h3,h4,h5,h6{font-family:'Tinos','Liberation Serif',serif !important;font-weight:500 !important}
+.btn,.card-title,.nav-brand,.dialog-title,.seg-opt{font-family:'Tinos','Liberation Serif',serif !important}
+.btn{white-space:nowrap}
+html,body{height:100%}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:'Tinos','Liberation Serif','Times New Roman',serif}
+a{color:var(--color-accent);text-decoration:none}
+a:hover{color:var(--color-accent-700)}
+</style>
+</helmet>
+<div data-screen-label="Import" style="height:100vh;display:flex;flex-direction:column">
+  <div style="height:44px;flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--color-divider);background:var(--color-surface)">
+    <div style="display:flex;gap:7px" aria-hidden="true">
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-200)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-200)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-200)"></span>
+    </div>
+    <span style="font:500 16px 'Tinos','Liberation Serif',serif">Écrit<span style="color:var(--color-accent)">.</span></span>
+    <span style="font-size:13px;color:var(--color-neutral-500)">Import a script</span>
+    <a href="Ecrit Dashboard Light.dc.html" style="margin-left:auto;font-size:13px">Cancel</a>
+  </div>
+  <div style="flex:1;min-height:0;display:grid;grid-template-columns:1fr 380px">
+    <div style="overflow-y:auto;padding:40px 44px">
+      <div style="max-width:640px">
+        <h3 style="margin:0 0 6px">Import</h3>
+        <p style="font-size:14px;color:var(--color-neutral-500);margin:0 0 28px;line-height:1.6">Bring in an existing script. Drop a file, paste text, or pull from cloud storage — Écrit melts it into editable Fountain.</p>
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div style="border:2px dashed var(--color-accent-300);border-radius:var(--radius-lg);padding:44px 20px;display:flex;flex-direction:column;align-items:center;gap:12px;cursor:pointer" style-hover="border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 5%, transparent)">
+            <svg width="32" height="32" viewBox="0 0 256 256" fill="currentColor" style="color:var(--color-accent-700)"><path d="M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Z"/></svg>
+            <span style="font:500 16px 'Tinos','Liberation Serif',serif;color:var(--color-neutral-800)">Drop a file here, or click to browse</span>
+            <span style="font-size:13px;color:var(--color-neutral-500)">.pdf · .fdx · .fountain · .txt · .rtf · .odt · .highland · .celtx</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px">
+            <span style="flex:1;height:1px;background:var(--color-divider)"></span>
+            <span style="font-size:12px;color:var(--color-neutral-500)">or</span>
+            <span style="flex:1;height:1px;background:var(--color-divider)"></span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <button class="btn btn-secondary btn-block" style="gap:8px;padding:14px">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor"><path d="M168,152a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,152Zm-8-40H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16Zm56-64V216a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V40A16,16,0,0,1,56,24H168a8,8,0,0,1,5.66,2.34l40,40A8,8,0,0,1,216,72Z"/></svg>
+              Paste Fountain text
+            </button>
+            <button class="btn btn-secondary btn-block" style="gap:8px;padding:14px">
+              <svg width="16" height="16" viewBox="0 0 256 256" fill="currentColor"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216ZM172,128a44,44,0,1,1-44-44A44.05,44.05,0,0,1,172,128Z"/></svg>
+              Paste a URL
+            </button>
+          </div>
+          <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-top:8px">Import from cloud</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+            <button class="btn btn-ghost btn-block" style="flex-direction:column;gap:6px;padding:16px;border:1px solid var(--color-neutral-200)">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--color-neutral-700)"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg>
+              <span style="font-size:12.5px">Google Drive</span>
+            </button>
+            <button class="btn btn-ghost btn-block" style="flex-direction:column;gap:6px;padding:16px;border:1px solid var(--color-neutral-200)">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--color-neutral-700)"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path><path d="M12 12v9"></path><path d="m8 17 4-5 4 5"></path></svg>
+              <span style="font-size:12.5px">iCloud</span>
+            </button>
+            <button class="btn btn-ghost btn-block" style="flex-direction:column;gap:6px;padding:16px;border:1px solid var(--color-neutral-200)">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--color-neutral-700)"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path><path d="M12 12v9"></path><path d="m8 17 4-5 4 5"></path></svg>
+              <span style="font-size:12.5px">Dropbox</span>
+            </button>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+            <button class="btn btn-ghost btn-block" style="flex-direction:column;gap:6px;padding:16px;border:1px solid var(--color-neutral-200)">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--color-neutral-700)"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path><path d="M12 12v9"></path><path d="m8 17 4-5 4 5"></path></svg>
+              <span style="font-size:12.5px">OneDrive</span>
+            </button>
+            <button class="btn btn-ghost btn-block" style="flex-direction:column;gap:6px;padding:16px;border:1px solid var(--color-neutral-200)">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="color:var(--color-neutral-700)"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.34.96.1-.75.4-1.25.73-1.54-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.78 1.05.78 2.12v3.14c0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+              <span style="font-size:12.5px">GitHub repo</span>
+            </button>
+            <button class="btn btn-ghost btn-block" style="flex-direction:column;gap:6px;padding:16px;border:1px dashed var(--color-neutral-200)">
+              <span style="font-size:16px;color:var(--color-neutral-500)">＋</span>
+              <span style="font-size:12.5px;color:var(--color-neutral-500)">Other…</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div style="border-left:1px solid var(--color-divider);overflow-y:auto;padding:22px 20px;display:flex;flex-direction:column;gap:14px;background:color-mix(in srgb, var(--color-surface) 45%, var(--color-bg))">
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">How PDF import works</div>
+      <div style="border:1px solid var(--color-accent-200);background:var(--color-accent-100);border-radius:var(--radius-md);padding:14px 16px">
+        <div style="font-size:13px;color:var(--color-accent-700);margin-bottom:8px">PDF import</div>
+        <div style="font-size:13px;line-height:1.6;color:var(--color-neutral-700)">Drop a screenplay PDF and Écrit turns it back into an editable script — scene headings, dialogue, action, all in the right place. Review anything it's unsure about, then you're writing.</div>
+      </div>
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-top:4px">Sample result</div>
+      <div style="background:var(--color-surface);border-radius:var(--radius-sm);box-shadow:var(--shadow-md);padding:16px 18px;font-family:'Courier Prime',monospace;font-size:12px;line-height:1.75;color:var(--color-neutral-700)">
+        <div style="color:var(--color-accent-700);font-weight:700">INT. COFFEE SHOP — DAY</div>
+        <div style="margin-top:8px"><span style="background:color-mix(in srgb, var(--color-accent) 16%, transparent);border-radius:2px;padding:0 2px">Two men enter. The taller one takes the window seat.</span></div>
+        <div style="margin-top:8px;text-align:center"><span style="background:color-mix(in srgb, var(--color-accent) 16%, transparent);border-radius:2px;padding:0 2px">JAMES</span></div>
+        <div style="padding:0 42px"><span style="background:color-mix(in srgb, var(--color-accent) 16%, transparent);border-radius:2px;padding:0 2px">I thought you'd never show.</span></div>
+      </div>
+      <div style="font-size:13px;line-height:1.6;color:var(--color-neutral-500)">After import, any lines Écrit wasn't sure about are <span style="color:var(--color-accent-700)">highlighted</span> — click one to tell it what it is. Most scripts need zero corrections.</div>
+      <div style="height:1px;background:var(--color-divider)"></div>
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Supported formats</div>
+      <div style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--color-neutral-700)">
+        <div style="display:flex;justify-content:space-between"><span>.pdf</span><span style="color:var(--color-neutral-500)">melted → Fountain</span></div>
+        <div style="display:flex;justify-content:space-between"><span>.fdx</span><span style="color:var(--color-neutral-500)">Final Draft XML → Fountain</span></div>
+        <div style="display:flex;justify-content:space-between"><span>.fountain / .txt</span><span style="color:var(--color-neutral-500)">native — opened directly</span></div>
+        <div style="display:flex;justify-content:space-between"><span>.highland</span><span style="color:var(--color-neutral-500)">Highland package → Fountain</span></div>
+        <div style="display:flex;justify-content:space-between"><span>.celtx</span><span style="color:var(--color-neutral-500)">Celtx archive → Fountain</span></div>
+        <div style="display:flex;justify-content:space-between"><span>.rtf / .odt</span><span style="color:var(--color-neutral-500)">rich text → best-effort parse</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;: {&quot;width&quot;: 1440, &quot;height&quot;: 900}}"></script>
+</body>
+</html>

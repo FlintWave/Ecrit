@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}
+
+      - name: Qt system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+
+      # Editable, so that the compiled core is placed inside ecrit/ and the tests
+      # run from the checkout can import it.
+      - name: Fetch, with the network on
+        run: |
+          cargo fetch --locked
+          pip install -e ".[dev]"
+
+      - name: Format and lint
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --offline --locked -- -D warnings
+          ruff check .
+          ruff format --check .
+
+      # sudo drops LD_LIBRARY_PATH, which the setup-python interpreter may need,
+      # so it is handed back through env. The inner script is single-quoted and
+      # must not contain a single quote.
+      - name: Test, with the network off
+        run: |
+          sudo unshare --net -- sudo -u "$USER" --preserve-env=PATH,HOME,QT_QPA_PLATFORM,CARGO_TERM_COLOR env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" bash -euo pipefail -c '
+          if curl -sS --max-time 5 https://github.com >/dev/null 2>&1; then echo "The network is still on."; exit 1; fi
+          cargo test --workspace --offline --locked | tee /tmp/cargo.txt
+          if grep -qE "[1-9][0-9]* ignored" /tmp/cargo.txt; then echo "Ignored tests count as failures here."; exit 1; fi
+          python -m pytest -q --import-mode=importlib -p no:cacheprovider -W error::pytest.PytestUnhandledThreadExceptionWarning | tee /tmp/pytest.txt
+          if grep -qE "[0-9]+ skipped" /tmp/pytest.txt; then echo "Skipped tests count as failures here."; exit 1; fi
+          cd / && python -m ecrit --self-check
+          '
+
+      # Built from a clean export of the commit, so that the core left in ecrit/
+      # by the editable install cannot end up in the wheel.
+      - name: The package contains the core
+        run: |
+          mkdir "$RUNNER_TEMP/src"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/src"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/dist" "$RUNNER_TEMP/src"
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "$RUNNER_TEMP"/dist/*.whl
+          cd /
+          "$RUNNER_TEMP/venv/bin/python" -m ecrit --self-check
+
+  documents:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Validate OpenSpec
+        run: npx --yes @fission-ai/openspec@2.3.0 validate --all --strict .
+
+  recent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    outputs:
+      changed: ${{ steps.log.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 50
+
+      - name: Look for commits in the last 24 hours
+        id: log
+        run: |
+          commits="$(git log --since="24 hours ago" --oneline)"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] || [ -n "$commits" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  other-systems:
+    needs: recent
+    if: needs.recent.outputs.changed == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Rust toolchain
+        run: rustup default stable
+
+      - name: Test the core
+        run: cargo test --workspace --locked
+
+      - name: Build and test the package
+        run: |
+          pip install -e ".[dev]"
+          python -m pytest -q --import-mode=importlib
+          python -m ecrit --self-check

@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="_ds/organic-a5f8dfd5-df56-4aa4-9aa2-93f0337c1ace/styles.css">
+<script src="_ds/organic-a5f8dfd5-df56-4aa4-9aa2-93f0337c1ace/_ds_bundle.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap');
+:root{--font-heading:'Tinos','Liberation Serif',serif !important;--font-body:'Tinos','Liberation Serif',serif !important;--font-heading-weight:500 !important}
+h1,h2,h3,h4,h5,h6{font-family:'Tinos','Liberation Serif',serif !important;font-weight:500 !important}
+.btn,.card-title,.nav-brand,.dialog-title,.seg-opt{font-family:'Tinos','Liberation Serif',serif !important}
+.btn{white-space:nowrap}
+html,body{height:100%}
+body{margin:0;background:var(--color-bg);color:var(--color-text);font-family:'Tinos','Liberation Serif','Times New Roman',serif}
+a{color:var(--color-accent);text-decoration:none}
+a:hover{color:var(--color-accent-700)}
+@keyframes caret{0%,55%{opacity:1}56%,100%{opacity:0}}
+</style>
+</helmet>
+<div data-screen-label="Editor" style="height:100vh;display:flex;flex-direction:column">
+  <div style="height:44px;flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--color-divider);background:var(--color-surface)">
+    <div style="display:flex;gap:7px" aria-hidden="true">
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-200)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-200)"></span>
+      <span style="width:11px;height:11px;border-radius:50%;background:var(--color-neutral-200)"></span>
+    </div>
+    <span style="font:500 16px 'Tinos','Liberation Serif',serif">Écrit<span style="color:var(--color-accent)">.</span></span>
+    <span style="font-size:13px;color:var(--color-neutral-500);flex:none">Saltwater — Ada Reyes</span>
+    <button onClick="{{ toggleEpisodes }}" aria-haspopup="listbox" aria-expanded="{{ episodesOpen }}" title="Switch episode" style="flex:none;display:flex;align-items:center;gap:6px;font:500 12.5px 'Tinos','Liberation Serif',serif;color:var(--color-neutral-700);background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-sm);padding:3px 9px;cursor:pointer" style-hover="border-color: var(--color-accent-300)">
+      <span style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:var(--color-accent-700)">E1</span>
+      <span>Spring Tide</span>
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+    </button>
+    <div role="tablist" aria-label="Writing phases" style="flex:1;display:flex;justify-content:center;gap:2px;min-width:0">
+      <sc-for list="{{ tabs }}" as="t" hint-placeholder-count="5">
+        <button onClick="{{ t.onSelect }}" role="tab" aria-selected="{{ t.selected }}" style="position:relative;font:500 13.5px 'Tinos','Liberation Serif',serif;color: {{ t.fg }};background:transparent;border:0;padding:12px 13px;cursor:pointer" style-hover="color: var(--color-accent-700)">
+          {{ t.name }}
+          <span style="position:absolute;left:13px;right:13px;bottom:0;height:2px;background: {{ t.mark }}"></span>
+        </button>
+      </sc-for>
+    </div>
+    <div style="flex:none;display:flex;align-items:center;gap:10px">
+      <span style="font-size:12px;color:var(--color-neutral-500);border:1px solid var(--color-neutral-200);border-radius:var(--radius-sm);padding:2px 8px">⌘K</span>
+      <span style="width:7px;height:7px;border-radius:50%;background:var(--color-accent);box-shadow:0 0 8px var(--color-accent)" title="Saved"></span>
+    </div>
+  </div>
+
+  <sc-if value="{{ isManuscript }}" hint-placeholder-val="{{ true }}">
+  <div style="flex:1;min-height:0;display:grid;grid-template-columns: {{ msCols }}">
+    <div style="overflow-y:auto;padding:14px 8px">
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);padding:0 10px 10px">Scenes</div>
+      <div style="display:flex;flex-direction:column;gap:1px">
+        <sc-for list="{{ scenes }}" as="s" hint-placeholder-count="8">
+          <button style="display:flex;gap:8px;align-items:baseline;text-align:left;background: {{ s.bg }};border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;color: {{ s.fg }}" style-hover="background: color-mix(in srgb, var(--color-accent) 8%, transparent)">
+            <span style="font-size:11.5px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;flex:none;width:14px">{{ s.n }}</span>
+            <span style="flex:1;font-size:12.5px;line-height:1.35;font-family:'Courier Prime',monospace">{{ s.slug }}</span>
+            <span style="font-size:11.5px;color:var(--color-neutral-500);flex:none">{{ s.pg }}</span>
+          </button>
+        </sc-for>
+      </div>
+    </div>
+    <div onMouseDown="{{ dragMsL }}" title="Drag to resize" style="cursor:col-resize;background:linear-gradient(to right,transparent 2px,var(--color-divider) 2px,var(--color-divider) 3px,transparent 3px)" style-hover="background: linear-gradient(to right,transparent 1px,var(--color-accent-300) 1px,var(--color-accent-300) 4px,transparent 4px)"></div>
+    <div style="overflow-y:auto;padding:48px 56px">
+      <div style="max-width:620px;margin:0 auto;font-family:'Courier Prime',Courier,monospace;font-size:15px;line-height:1.8;color:var(--color-neutral-800)">
+        <div style="color:var(--color-neutral-500);font-size:12px;text-align:right;margin-bottom:20px">34.</div>
+        <div style="color:var(--color-accent-700);font-weight:700">INT. OBSERVATORY — NIGHT</div>
+        <div style="margin-top:14px">The dome is cracked open a hand's width. Cold light falls across brass and dust. LENA, 40s, salt-stiff coat, works a geared wheel until it groans.</div>
+        <div style="margin-top:14px;text-align:center">MARCUS</div>
+        <div style="margin:0 auto;max-width:340px">You said the ledger burned with the boat.</div>
+        <div style="margin-top:14px;text-align:center">LENA</div>
+        <div style="text-align:center;color:var(--color-neutral-500);font-size:13px">(quietly)</div>
+        <div style="margin:0 auto;max-width:340px">It was never about the stars.<span style="display:inline-block;width:2px;height:15px;background:var(--color-accent);vertical-align:text-bottom;margin-left:1px;animation:caret 1.1s infinite"></span></div>
+        <div style="display:flex;justify-content:center;align-items:center;gap:8px;margin-top:4px;font-family:'Tinos','Liberation Serif',serif;font-size:12px;color:var(--color-neutral-500)">
+          <button aria-label="Previous alternate line" style="background:transparent;border:0;color:var(--color-neutral-500);cursor:pointer;padding:2px 4px" style-hover="color: var(--color-accent-700)">‹</button>
+          <span title="Alternate takes of this line">alt 2 of 3</span>
+          <button aria-label="Next alternate line" style="background:transparent;border:0;color:var(--color-neutral-500);cursor:pointer;padding:2px 4px" style-hover="color: var(--color-accent-700)">›</button>
+          <button style="background:transparent;border:0;color:var(--color-neutral-500);cursor:pointer;padding:2px 4px" style-hover="color: var(--color-accent-700)">＋ add take</button>
+        </div>
+        <div style="margin-top:10px">She doesn't turn around. Marcus's shadow reaches the telescope before he does.</div>
+        <div style="margin-top:14px;text-align:right;color:var(--color-neutral-600)">CUT TO:</div>
+        <div style="margin-top:14px;color:var(--color-accent-700);font-weight:700">EXT. HARBOUR ROAD — NIGHT</div>
+        <div style="margin-top:14px">Sodium lamps. A van idles with its lights off.</div>
+      </div>
+      <div style="max-width:680px;margin:10px auto 0;text-align:center;font-size:12px;color:var(--color-neutral-500)">chrome fades while typing — move the cursor to bring it back</div>
+    </div>
+    <div onMouseDown="{{ dragMsR }}" title="Drag to resize" style="cursor:col-resize;background:linear-gradient(to right,transparent 2px,var(--color-divider) 2px,var(--color-divider) 3px,transparent 3px)" style-hover="background: linear-gradient(to right,transparent 1px,var(--color-accent-300) 1px,var(--color-accent-300) 4px,transparent 4px)"></div>
+    <div style="overflow-y:auto;padding:16px 14px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb, var(--color-surface) 45%, var(--color-bg))">
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);flex:1">Panel · Scene 12</div>
+        <span title="Move rail to left side" style="font-size:12px;color:var(--color-neutral-500);border:1px solid var(--color-neutral-200);border-radius:var(--radius-sm);padding:1px 7px;cursor:pointer" style-hover="color: var(--color-accent-700); border-color: var(--color-accent-300)">⇄ side</span>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:11px 12px">
+        <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px">
+          <div style="font-size:12px;color:var(--color-neutral-500);flex:1">History</div>
+          <span style="font-size:12px;font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">⎇ draft-4</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--color-neutral-700)">
+          <div style="display:flex;gap:8px;align-items:baseline"><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">e3a91c</span><span style="flex:1">observatory confession rework</span><span style="color:var(--color-neutral-500)">2m</span></div>
+          <div style="display:flex;gap:8px;align-items:baseline"><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">b7204f</span><span style="flex:1">snapshot before rewrite · sc. 12</span><span style="color:var(--color-neutral-500)">1h</span></div>
+          <div style="display:flex;gap:8px;align-items:baseline"><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">4c88d0</span><span style="flex:1">act two pass</span><span style="color:var(--color-neutral-500)">yest</span></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
+          <button class="btn btn-secondary" style="padding:3px 10px;font-size:12px">Snapshot</button>
+          <button class="btn btn-ghost" style="padding:3px 10px;font-size:12px">Compare</button>
+          <span style="margin-left:auto;font-size:11.5px;color:var(--color-neutral-500)" title="Synced to GitHub">↑ synced</span>
+        </div>
+        <div style="display:flex;align-items:baseline;gap:8px;margin-top:6px">
+          <span style="font-size:11.5px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;flex:1">github.com/adareyes/saltwater</span>
+          <a href="Ecrit Dashboard Light.dc.html#settings" style="font-size:11.5px">Manage…</a>
+        </div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:11px 12px">
+        <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:6px">
+          <div style="font-size:12px;color:var(--color-neutral-500);flex:1">Scratchpad</div>
+          <span style="font-size:11.5px;color:var(--color-neutral-500)">4 clippings</span>
+        </div>
+        <div style="font-size:12.5px;line-height:1.5;color:var(--color-neutral-700);font-family:'Courier Prime',monospace;background:color-mix(in srgb, var(--color-neutral-200) 40%, transparent);border-radius:var(--radius-sm);padding:7px 9px">MARCUS: You count the names, you carry them. That's the whole job.</div>
+        <div style="font-size:11.5px;color:var(--color-neutral-500);margin-top:6px">Cut text lands here — drag it back in anywhere.</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:11px 12px">
+        <div style="font-size:12px;color:var(--color-neutral-500);margin-bottom:6px">Scene notes</div>
+        <div style="font-size:13px;line-height:1.5;color:var(--color-neutral-700)">Confession beat — Lena gives up the second copy too early? Check against sc. 14 flashback before locking.</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:11px 12px">
+        <div style="font-size:12px;color:var(--color-neutral-500);margin-bottom:6px">Formatting</div>
+        <div style="font-size:13px;line-height:1.5;color:var(--color-neutral-700)">Every line is a Fountain paragraph — <b>Tab</b> cycles its type, <b>Enter</b> follows the format's flow.</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:11px 12px">
+        <div style="display:flex;align-items:center;gap:4px;margin-bottom:8px">
+          <div style="font-size:12px;color:var(--color-neutral-500);flex:1">Characters</div>
+          <button onClick="{{ charScene }}" style="font:500 12px 'Tinos','Liberation Serif',serif;color: {{ tabSceneFg }};background: {{ tabSceneBg }};border:0;border-radius:var(--radius-sm);padding:3px 9px;cursor:pointer">Scene</button>
+          <button onClick="{{ charAll }}" style="font:500 12px 'Tinos','Liberation Serif',serif;color: {{ tabAllFg }};background: {{ tabAllBg }};border:0;border-radius:var(--radius-sm);padding:3px 9px;cursor:pointer">All</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:2px">
+          <sc-for list="{{ chars }}" as="ch" hint-placeholder-count="2">
+            <button onClick="{{ ch.onOpen }}" style="display:flex;align-items:center;gap:8px;background:transparent;border:0;border-radius:var(--radius-sm);padding:5px 6px;cursor:pointer;text-align:left;color:var(--color-neutral-700)" style-hover="background: color-mix(in srgb, var(--color-accent) 8%, transparent)">
+              <span style="width:22px;height:22px;flex:none;border-radius:50%;background:var(--color-accent-100);color:var(--color-accent-700);font:500 12px 'Tinos','Liberation Serif',serif;display:flex;align-items:center;justify-content:center">{{ ch.init }}</span>
+              <span style="flex:1;font-size:13px">{{ ch.name }}</span>
+              <span style="font-size:12px;color:var(--color-neutral-500)">{{ ch.meta }}</span>
+            </button>
+          </sc-for>
+        </div>
+        <div style="font-size:12px;margin-top:6px;color:var(--color-neutral-500)">Click a name to open its sheet</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:11px 12px">
+        <div style="font-size:12px;color:var(--color-neutral-500);margin-bottom:6px">Modules · 6 installed</div>
+        <div style="display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--color-neutral-700)">
+          <div style="display:flex;justify-content:space-between"><span>Beat Board · structure templates</span><span style="color:var(--color-neutral-500)">on</span></div>
+          <div style="display:flex;justify-content:space-between"><span>Sprint Timer</span><span style="color:var(--color-accent-700)">14:22</span></div>
+          <div style="display:flex;justify-content:space-between"><span>Representation Stats</span><span style="color:var(--color-neutral-500)">on</span></div>
+          <div style="display:flex;justify-content:space-between"><span>Word Analysis</span><span style="color:var(--color-neutral-500)">on</span></div>
+          <div style="display:flex;justify-content:space-between"><span>Radio Stopwatch</span><span style="color:var(--color-neutral-500)">off</span></div>
+          <div style="display:flex;justify-content:space-between"><span>Name Bank</span><span style="color:var(--color-neutral-500)">on</span></div>
+        </div>
+        <div style="font-size:12px;margin-top:8px"><a href="#">Browse module gallery →</a></div>
+      </div>
+    </div>
+  </div>
+  </sc-if>
+
+
+  <sc-if value="{{ isPlan }}" hint-placeholder-val="{{ false }}">
+  <div style="flex:1;min-height:0;display:grid;grid-template-columns: {{ plCols }}">
+    <div style="overflow-y:auto;padding:14px 8px">
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);padding:0 10px 10px">Documents</div>
+      <div style="display:flex;flex-direction:column;gap:1px">
+        <sc-for list="{{ planDocs }}" as="d" hint-placeholder-count="5">
+        <button onClick="{{ d.pick }}" style="display:flex;justify-content:space-between;gap:8px;text-align:left;background: {{ d.bg }};border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;color: {{ d.fg }};font-size:13px" style-hover="background: color-mix(in srgb, var(--color-accent) 8%, transparent)"><span>{{ d.name }}</span><span style="font-size:12px;color:var(--color-neutral-500)">{{ d.meta }}</span></button>
+        </sc-for>
+        <button style="text-align:left;background:transparent;border:1px dashed var(--color-neutral-200);border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;color:var(--color-neutral-500);font-size:12.5px;margin-top:8px" style-hover="color: var(--color-accent-700); border-color: var(--color-accent-300)">＋ New document</button>
+      </div>
+    </div>
+    <div onMouseDown="{{ dragPl }}" title="Drag to resize" style="cursor:col-resize;background:linear-gradient(to right,transparent 2px,var(--color-divider) 2px,var(--color-divider) 3px,transparent 3px)" style-hover="background: linear-gradient(to right,transparent 1px,var(--color-accent-300) 1px,var(--color-accent-300) 4px,transparent 4px)"></div>
+    <div style="overflow-y:auto;padding:48px 56px">
+      <sc-if value="{{ isPlanLogline }}" hint-placeholder-val="{{ false }}">
+      <div style="max-width:620px;margin:0 auto">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:8px">Logline</div>
+        <h4 style="margin:0 0 18px">Saltwater</h4>
+        <div style="font-size:12px;color:var(--color-neutral-500);margin-bottom:8px">Shape</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:22px">
+          <sc-for list="{{ loglineFormulas }}" as="f" hint-placeholder-count="4">
+          <button style="font-size:12.5px;padding:4px 10px;border-radius:999px;border:1px solid {{ f.bd }};background: {{ f.bg }};color: {{ f.fg }};cursor:pointer" style-hover="border-color: var(--color-accent-300)">{{ f.name }}</button>
+          </sc-for>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:26px">
+          <sc-for list="{{ loglineParts }}" as="lp" hint-placeholder-count="5">
+          <div style="display:grid;grid-template-columns:72px 1fr;gap:12px;align-items:start">
+            <span style="font-size:14px;color:var(--color-neutral-500);text-align:right;font-style:italic;padding-top:8px">{{ lp.label }}</span>
+            <div class="field" style="margin:0"><input class="input" value="{{ lp.value }}" aria-label="{{ lp.hint }}" /><span style="font-size:11.5px;color:var(--color-neutral-500);padding-left:2px">{{ lp.hint }}</span></div>
+          </div>
+          </sc-for>
+        </div>
+        <div style="font-size:12px;color:var(--color-neutral-500);margin-bottom:8px">Reads as</div>
+        <div style="border:1px solid var(--color-accent-200);background:var(--color-accent-100);border-radius:var(--radius-md);padding:16px 18px;font-size:16px;line-height:1.6;color:var(--color-neutral-900)">When the spring tide gives back a sunk ferry, a salvage diver with a debt to the town must decide whether to hand over the ledger that names the guilty before the town buries the wreck for good — or eleven drowned names stay unspoken.</div>
+        <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
+          <button class="btn btn-secondary" style="padding:6px 12px;font-size:12.5px">Edit as free text</button>
+          <button class="btn btn-ghost" style="padding:6px 12px;font-size:12.5px">Shuffle a variant</button>
+          <span style="margin-left:auto;font-size:12px;color:var(--color-neutral-500)">38 words · used on the cover page and pitch</span>
+        </div>
+      </div>
+      </sc-if>
+      <sc-if value="{{ isPlanSynopsis }}" hint-placeholder-val="{{ true }}">
+      <div style="max-width:620px;margin:0 auto">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:8px">Synopsis · draft 2</div>
+        <h4 style="margin:0 0 16px">Saltwater</h4>
+        <div style="font-size:15px;line-height:1.75;color:var(--color-neutral-800);display:flex;flex-direction:column;gap:14px">
+          <p style="margin:0">When the spring tide gives back the ferry that sank with eleven aboard, salvage diver Lena Voss recovers the one thing the town hoped had drowned with it: the harbour ledger, and the page that names who signed the overloaded boat out of port.</p>
+          <p style="margin:0">The town closes ranks. Marcus — her oldest friend, the harbourmaster's son — offers to buy the salvage rights for more than they're worth, and Lena lets everyone believe the ledger burned. It didn't. She kept a second copy, and the lie buys her three days to decide what a small town's peace is worth against eleven names.<span style="display:inline-block;width:2px;height:16px;background:var(--color-accent);vertical-align:text-bottom;margin-left:1px;animation:caret 1.1s infinite"></span></p>
+        </div>
+        <div style="margin-top:22px;font-size:12.5px;color:var(--color-neutral-500)">Plan documents live beside the script in the same plain-text project — deliverable as a pitch PDF from the Deliver phase.</div>
+      </div>
+      </sc-if>
+      <sc-if value="{{ isPlanBible }}" hint-placeholder-val="{{ false }}">
+      <div style="max-width:760px;margin:0 auto">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:8px">Series bible · shared across all episodes</div>
+        <h4 style="margin:0 0 6px">Saltwater</h4>
+        <p style="margin:0 0 22px;font-size:13.5px;line-height:1.6;color:var(--color-neutral-600)">The bible is the series' single source of truth. Characters and locations here are the same ones every episode's Cast rail and scene headings draw from — rename one here and it renames everywhere.</p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:22px">
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Premise</div>
+            <textarea class="input" rows="4" aria-label="Series premise" style="font-size:14px;line-height:1.6">A salvage diver in a Cornish harbour town recovers a ledger the town buried with a ferry — and spends a season deciding what silence is worth.</textarea>
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-top:6px">Tone &amp; rules</div>
+            <textarea class="input" rows="4" aria-label="Tone and rules" style="font-size:14px;line-height:1.6">No villains — only people protecting what they have. Weather is a character. One flashback per episode, always underwater.</textarea>
+            <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-top:6px">Season arc</div>
+            <textarea class="input" rows="3" aria-label="Season arc" style="font-size:14px;line-height:1.6">E1 the ledger surfaces · E2 the lie buys time · E3 the names are read · E4–6 the town decides.</textarea>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:14px">
+            <div>
+              <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px"><span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);flex:1">Episodes</span><button class="btn btn-ghost" style="padding:2px 10px;font-size:12px">＋ Episode</button></div>
+              <div style="display:flex;flex-direction:column;gap:4px">
+                <sc-for list="{{ episodes }}" as="e" hint-placeholder-count="3">
+                <div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--radius-sm);background: {{ e.bg }}">
+                  <span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--color-accent-700);width:22px">{{ e.n }}</span>
+                  <span style="font-size:13.5px;color: {{ e.fg }};flex:1">{{ e.title }}</span>
+                  <span style="font-size:12px;color:var(--color-neutral-500)">{{ e.meta }}</span>
+                </div>
+                </sc-for>
+              </div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px"><span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);flex:1">Shared cast</span><span style="font-size:12px;color:var(--color-neutral-500)">7 · edited in any episode</span></div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                <span class="tag tag-accent">LENA</span><span class="tag tag-neutral">MARCUS</span><span class="tag tag-neutral">ELIAS</span><span class="tag tag-neutral">BREEN</span><span class="tag tag-neutral">DOTTIE</span><span class="tag tag-neutral">HARBOURMASTER</span><span class="tag tag-neutral">THE DIVER (V.O.)</span>
+              </div>
+            </div>
+            <div>
+              <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:8px"><span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);flex:1">Recurring locations</span><span style="font-size:12px;color:var(--color-neutral-500)">from sluglines</span></div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                <span class="tag tag-outline">OBSERVATORY</span><span class="tag tag-outline">SALVAGE YARD</span><span class="tag tag-outline">HARBOUR ROAD</span><span class="tag tag-outline">FERRY CABIN</span><span class="tag tag-outline">THE ANCHOR (PUB)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      </sc-if>
+      <sc-if value="{{ isPlanStructure }}" hint-placeholder-val="{{ false }}">
+      <div style="max-width:760px;margin:0 auto">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:8px">Structure</div>
+        <h4 style="margin:0 0 6px">Pick a shape, or none</h4>
+        <p style="margin:0 0 20px;font-size:13.5px;line-height:1.6;color:var(--color-neutral-600)">A structure adds beat markers to the Outline graph and matching section headers in the Manuscript, each with a one-line synopsis you fill in. Swap or remove it any time — your scenes stay where they are.</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-bottom:26px">
+          <sc-for list="{{ structures }}" as="s" hint-placeholder-count="8">
+          <button onClick="{{ s.pick }}" aria-pressed="{{ s.on }}" style="text-align:left;background: {{ s.bg }};border:1px solid {{ s.bd }};border-radius:var(--radius-md);padding:12px 14px;cursor:pointer;display:flex;flex-direction:column;gap:4px" style-hover="border-color: var(--color-accent-300)">
+            <span style="font-size:14px;color:var(--color-neutral-900)">{{ s.name }}</span>
+            <span style="font-size:11.5px;font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">{{ s.beats }}</span>
+            <span style="font-size:12.5px;line-height:1.5;color:var(--color-neutral-500)">{{ s.desc }}</span>
+          </button>
+          </sc-for>
+        </div>
+        <sc-if value="{{ hasStructure }}" hint-placeholder-val="{{ false }}">
+        <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:10px">
+          <span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);flex:1">Beats · {{ structureName }}</span>
+          <span style="font-size:12px;color:var(--color-neutral-500)">6 of 15 placed</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:2px">
+          <sc-for list="{{ beats }}" as="b" hint-placeholder-count="9">
+          <div style="display:grid;grid-template-columns:22px 150px 1fr 60px 70px;gap:12px;align-items:center;padding:8px 10px;border-radius:var(--radius-sm)" style-hover="background: color-mix(in srgb, var(--color-accent) 6%, transparent)">
+            <span style="width:8px;height:8px;border-radius:50%;background: {{ b.dot }};justify-self:center"></span>
+            <span style="font-size:13.5px;color: {{ b.fg }}">{{ b.name }}</span>
+            <input class="input" value="{{ b.hint }}" aria-label="Synopsis for {{ b.name }}" style="font-size:13px;padding:5px 9px;background:transparent;border-color:transparent" style-hover="border-color: var(--color-neutral-200)" style-focus="border-color: var(--color-accent-300); background: var(--color-surface)" />
+            <span style="font-size:12px;font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">p. {{ b.pg }}</span>
+            <span style="font-size:12px;font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">{{ b.sc }}</span>
+          </div>
+          </sc-for>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:16px;align-items:center;font-size:12.5px;color:var(--color-neutral-500)">
+          <span style="width:8px;height:8px;border-radius:50%;background:var(--color-accent)"></span> placed in the graph
+          <span style="width:8px;height:8px;border-radius:50%;background:var(--color-neutral-300);margin-left:10px"></span> not yet — drag scenes onto the beat in Outline, or write under its header in Manuscript
+          <button class="btn btn-ghost" style="margin-left:auto;padding:5px 12px;font-size:12.5px">Remove structure</button>
+        </div>
+        </sc-if>
+      </div>
+      </sc-if>
+    </div>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{ isCorkboard }}" hint-placeholder-val="{{ false }}">
+  <div style="flex:1;min-height:0;display:grid;grid-template-columns: {{ cbCols }}">
+    <div style="position:relative;min-height:0">
+      <div ref="{{ setGraphEl }}" onContextMenu="{{ onCanvasCtx }}" onClick="{{ closeCtx }}" style="position:absolute;inset:0;overflow:auto;display:flex;background:var(--color-bg);background-image:radial-gradient(color-mix(in srgb, var(--color-neutral-200) 60%, transparent) 1px, transparent 1px);background-size:22px 22px">
+        <div style="position:relative;flex:none;margin:auto;width: {{ gW }};height: {{ gH }};transform: scale({{ zoomVal }});transform-origin:0 0">
+          <sc-if value="{{ isGraphH }}" hint-placeholder-val="{{ true }}">
+          <svg width="1460" height="420" style="position:absolute;inset:0;pointer-events:none" aria-hidden="true">
+            <path d="M130,60 L130,90" stroke="var(--color-accent-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M210,136 C227,136 223,136 240,136" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M430,136 C447,136 443,136 460,136" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M650,136 C667,136 663,136 680,136" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M870,136 C885,136 885,136 900,136" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M1010,136 C1030,136 1030,136 1050,136" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M1145,182 C1145,225 1145,225 1145,268" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M775,182 C775,225 775,225 775,268" stroke="var(--color-neutral-300)" stroke-width="1.5" stroke-dasharray="4 4" fill="none"></path>
+            <path d="M1240,136 C1257,136 1253,136 1270,136" stroke="var(--color-neutral-200)" stroke-width="1.5" stroke-dasharray="4 4" fill="none"></path>
+          </svg>
+          </sc-if>
+          <sc-if value="{{ isGraphV }}" hint-placeholder-val="{{ false }}">
+          <svg width="540" height="880" style="position:absolute;inset:0;pointer-events:none" aria-hidden="true">
+            <path d="M135,64 L135,90" stroke="var(--color-accent-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M135,182 L135,210" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M135,302 L135,330" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M135,422 L135,450" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M135,542 L135,565" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M135,601 L135,630" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M230,676 C255,676 255,676 280,676" stroke="var(--color-neutral-300)" stroke-width="1.5" fill="none"></path>
+            <path d="M230,496 C255,496 255,482 280,482" stroke="var(--color-neutral-300)" stroke-width="1.5" stroke-dasharray="4 4" fill="none"></path>
+            <path d="M135,722 L135,750" stroke="var(--color-neutral-200)" stroke-width="1.5" stroke-dasharray="4 4" fill="none"></path>
+          </svg>
+          </sc-if>
+          <sc-for list="{{ gNodes }}" as="n" hint-placeholder-count="6">
+            <sc-if value="{{ n.isAct }}" hint-placeholder-val="{{ false }}">
+              <div style="position:absolute;left: {{ n.x }};top: {{ n.y }};width:220px;display:flex;align-items:center;gap:8px;background:var(--color-accent-100);border:1px solid var(--color-accent-200);border-radius:var(--radius-md);padding:9px 12px">
+                <span style="font:500 13px 'Tinos','Liberation Serif',serif;color:var(--color-accent-800);flex:1">{{ n.label }}</span>
+                <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">#</span>
+                <span title="Output — first scene of the act" style="position:absolute;width:9px;height:9px;border-radius:50%;background:var(--color-surface);border:1.5px solid var(--color-accent-400);box-sizing:border-box;{{ portOut }}"></span>
+              </div>
+            </sc-if>
+            <sc-if value="{{ n.isScene }}" hint-placeholder-val="{{ true }}">
+              <button onClick="{{ n.onSelect }}" style="position:absolute;left: {{ n.x }};top: {{ n.y }};width:190px;height:92px;text-align:left;background: {{ n.bg }};border:1px solid {{ n.bd }};border-radius:var(--radius-md);box-shadow:var(--shadow-sm);padding:9px 11px;display:flex;flex-direction:column;gap:4px;cursor:pointer;font-family:'Tinos','Liberation Serif',serif" style-hover="box-shadow: var(--shadow-md)">
+                <span style="font:700 11.5px 'Courier Prime',monospace;color:var(--color-accent-700)">{{ n.title }}</span>
+                <span style="font-size:12px;line-height:1.4;color:var(--color-neutral-600)">{{ n.sub }}</span>
+                <span style="margin-top:auto;width:22px;height:3px;border-radius:2px;background: {{ n.thread }}"></span>
+                <span title="Input — reading order in" style="position:absolute;width:9px;height:9px;border-radius:50%;background:var(--color-surface);border:1.5px solid var(--color-accent-400);box-sizing:border-box;{{ portIn }}"></span>
+                <span title="Output — reading order out" style="position:absolute;width:9px;height:9px;border-radius:50%;background:var(--color-surface);border:1.5px solid var(--color-accent-400);box-sizing:border-box;{{ portOut }}"></span>
+              </button>
+            </sc-if>
+            <sc-if value="{{ n.isCut }}" hint-placeholder-val="{{ false }}">
+              <div style="position:absolute;left: {{ n.x }};top: {{ n.y }};width:110px;height:36px;display:flex;align-items:center;justify-content:center;gap:6px;background:var(--color-surface);border:1px solid var(--color-neutral-300);border-radius:999px;font-size:12px;color:var(--color-neutral-700)">CUT TO: <span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:var(--color-neutral-500)">&gt;</span><span title="Input" style="position:absolute;width:9px;height:9px;border-radius:50%;background:var(--color-surface);border:1.5px solid var(--color-accent-400);box-sizing:border-box;{{ portIn }}"></span><span title="Output" style="position:absolute;width:9px;height:9px;border-radius:50%;background:var(--color-surface);border:1.5px solid var(--color-accent-400);box-sizing:border-box;{{ portOut }}"></span></div>
+            </sc-if>
+            <sc-if value="{{ n.isNote }}" hint-placeholder-val="{{ false }}">
+              <div style="position:absolute;left: {{ n.x }};top: {{ n.y }};width:190px;height:64px;border:1px dashed var(--color-neutral-300);border-radius:var(--radius-md);padding:8px 11px;display:flex;flex-direction:column;gap:3px">
+                <span style="font-size:11px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace">[[ note ]]</span><span title="Attached to" style="position:absolute;width:9px;height:9px;border-radius:50%;background:var(--color-surface);border:1.5px solid var(--color-accent-400);box-sizing:border-box;{{ portIn }}"></span>
+                <span style="font-size:12px;line-height:1.4;color:var(--color-neutral-600)">Costume: coat dry in sc. 33 — check crossing time.</span>
+              </div>
+            </sc-if>
+            <sc-if value="{{ n.isAdd }}" hint-placeholder-val="{{ false }}">
+              <div style="position:absolute;left: {{ n.x }};top: {{ n.y }};width:150px;height:92px;border:1px dashed var(--color-neutral-300);border-radius:var(--radius-md);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:var(--color-neutral-500);font-size:12.5px;cursor:pointer" style-hover="color: var(--color-accent-700); border-color: var(--color-accent-300)">
+                <span style="font-size:18px;line-height:1">＋</span>
+                <span>New node</span>
+              </div>
+            </sc-if>
+          </sc-for>
+          <sc-if value="{{ paletteOpen }}" hint-placeholder-val="{{ false }}">
+            <span title="Drop here to insert between scenes 10 and 11" style="position:absolute;left: {{ spliceX }};top: {{ spliceY }};width:16px;height:16px;border-radius:50%;border:2px dashed var(--color-accent-500);background:color-mix(in srgb, var(--color-accent) 15%, transparent);box-sizing:border-box"></span>
+          </sc-if>
+        </div>
+      </div>
+      <div style="position:absolute;left:50%;top:12px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;z-index:5">
+        <h4 style="margin:0;text-shadow:0 1px 6px var(--color-bg)">Outline</h4>
+        <div style="display:flex;gap:2px;background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:2px;box-shadow:var(--shadow-sm)">
+          <button onClick="{{ setDirH }}" title="Horizontal layout" style="font:500 12.5px 'Tinos','Liberation Serif',serif;color: {{ dirHFg }};background: {{ dirHBg }};border:0;border-radius:var(--radius-sm);padding:5px 12px;cursor:pointer">⇢</button>
+          <button onClick="{{ setDirV }}" title="Vertical layout" style="font:500 12.5px 'Tinos','Liberation Serif',serif;color: {{ dirVFg }};background: {{ dirVBg }};border:0;border-radius:var(--radius-sm);padding:5px 12px;cursor:pointer">⇣</button>
+        </div>
+        <button onClick="{{ togglePalette }}" class="btn btn-primary" style="padding:5px 14px;font-size:12.5px">＋ Add node</button>
+      </div>
+      <sc-if value="{{ paletteOpen }}" hint-placeholder-val="{{ false }}">
+        <div style="position:absolute;left:50%;top:52px;transform:translateX(-50%);z-index:10;display:flex;flex-direction:column;gap:8px;background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);box-shadow:var(--shadow-lg);padding:12px 14px">
+          <div style="display:flex;gap:8px">
+            <span draggable="true" style="display:flex;align-items:center;gap:7px;border:1px dashed var(--color-accent-300);border-radius:var(--radius-sm);padding:6px 12px;font-size:12.5px;color:var(--color-accent-700);cursor:grab">Scene <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">INT.</span></span>
+            <span draggable="true" style="display:flex;align-items:center;gap:7px;border:1px dashed var(--color-neutral-300);border-radius:var(--radius-sm);padding:6px 12px;font-size:12.5px;color:var(--color-neutral-700);cursor:grab">Dialogue <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">NAME</span></span>
+            <span draggable="true" style="display:flex;align-items:center;gap:7px;border:1px dashed var(--color-neutral-300);border-radius:var(--radius-sm);padding:6px 12px;font-size:12.5px;color:var(--color-neutral-700);cursor:grab">Transition <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">&gt;</span></span>
+          </div>
+          <div style="display:flex;gap:8px">
+            <span draggable="true" style="display:flex;align-items:center;gap:7px;border:1px dashed var(--color-neutral-300);border-radius:var(--radius-sm);padding:6px 12px;font-size:12.5px;color:var(--color-neutral-700);cursor:grab">Note <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">[[ ]]</span></span>
+            <span draggable="true" style="display:flex;align-items:center;gap:7px;border:1px dashed var(--color-accent-300);border-radius:var(--radius-sm);padding:6px 12px;font-size:12.5px;color:var(--color-accent-700);cursor:grab">Act break <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">#</span></span>
+            <span draggable="true" style="display:flex;align-items:center;gap:7px;border:1px dashed var(--color-neutral-300);border-radius:var(--radius-sm);padding:6px 12px;font-size:12.5px;color:var(--color-neutral-700);cursor:grab">Page break <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">===</span></span>
+          </div>
+          <div style="font-size:11.5px;color:var(--color-neutral-500)">Drag onto the canvas — drop on a wire to splice it into the flow; connectors rewire automatically.</div>
+        </div>
+      </sc-if>
+      <div style="position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:2px;z-index:5;box-shadow:var(--shadow-sm)">
+        <button onClick="{{ zoomOut }}" aria-label="Zoom out" style="font-size:14px;color:var(--color-neutral-600);background:transparent;border:0;border-radius:var(--radius-sm);padding:3px 10px;cursor:pointer" style-hover="color: var(--color-accent-700)">−</button>
+        <span style="font-size:12px;color:var(--color-neutral-600);font-family:ui-monospace,Menlo,monospace;min-width:42px;text-align:center">{{ zoomPct }}</span>
+        <button onClick="{{ zoomIn }}" aria-label="Zoom in" style="font-size:14px;color:var(--color-neutral-600);background:transparent;border:0;border-radius:var(--radius-sm);padding:3px 10px;cursor:pointer" style-hover="color: var(--color-accent-700)">＋</button>
+        <button onClick="{{ zoomFit }}" style="font-size:12px;color:var(--color-neutral-600);background:transparent;border:0;border-radius:var(--radius-sm);padding:3px 10px;cursor:pointer" style-hover="color: var(--color-accent-700)">Fit</button>
+        <span style="font-size:12px;color:var(--color-neutral-500);padding:0 10px;border-left:1px solid var(--color-neutral-200);margin-left:4px;white-space:nowrap">Right-click to add nodes</span>
+      </div>
+      <sc-if value="{{ ctxVisible }}" hint-placeholder-val="{{ false }}">
+        <div style="position:absolute;left: {{ ctxX }};top: {{ ctxY }};z-index:20;width:210px;background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);box-shadow:var(--shadow-lg);padding:5px;display:flex;flex-direction:column">
+          <button onClick="{{ closeCtx }}" style="display:flex;align-items:center;gap:8px;text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-accent-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)"><span style="flex:1">＋ Scene</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">INT.</span></button>
+          <button onClick="{{ closeCtx }}" style="display:flex;align-items:center;gap:8px;text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)"><span style="flex:1">＋ Dialogue</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">NAME</span></button>
+          <button onClick="{{ closeCtx }}" style="display:flex;align-items:center;gap:8px;text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)"><span style="flex:1">＋ Transition</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">&gt;</span></button>
+          <button onClick="{{ closeCtx }}" style="display:flex;align-items:center;gap:8px;text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)"><span style="flex:1">＋ Note</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">[[ ]]</span></button>
+          <button onClick="{{ closeCtx }}" style="display:flex;align-items:center;gap:8px;text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)"><span style="flex:1">＋ Act break</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">#</span></button>
+          <button onClick="{{ closeCtx }}" style="display:flex;align-items:center;gap:8px;text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)"><span style="flex:1">＋ Page break</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">===</span></button>
+          <div style="height:1px;background:var(--color-divider);margin:4px 6px"></div>
+          <button onClick="{{ setDirH }}" style="text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)">Lay out horizontally</button>
+          <button onClick="{{ setDirV }}" style="text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)">Lay out vertically</button>
+          <button onClick="{{ closeCtx }}" style="text-align:left;background:transparent;border:0;border-radius:var(--radius-sm);padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--color-neutral-700);font-family:'Tinos','Liberation Serif',serif" style-hover="background: color-mix(in srgb, var(--color-accent) 10%, transparent)">Align to grid</button>
+        </div>
+      </sc-if>
+    </div>
+    <div onMouseDown="{{ dragCb }}" title="Drag to resize" style="cursor:col-resize;background:linear-gradient(to right,transparent 2px,var(--color-divider) 2px,var(--color-divider) 3px,transparent 3px)" style-hover="background: linear-gradient(to right,transparent 1px,var(--color-accent-300) 1px,var(--color-accent-300) 4px,transparent 4px)"></div>
+    <div style="overflow-y:auto;padding:20px 18px;display:flex;flex-direction:column;gap:12px;background:color-mix(in srgb, var(--color-surface) 45%, var(--color-bg))">
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Node · Scene {{ selN }}</div>
+      <div class="field"><label for="cb-type">Type</label><input class="input" id="cb-type" value="Scene heading" readOnly="{{ true }}" /></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="field"><label id="cb-ie">Setting</label>
+          <div class="seg" role="radiogroup" aria-labelledby="cb-ie"><label class="seg-opt"><input type="radio" name="cbie" checked />INT</label><label class="seg-opt"><input type="radio" name="cbie" />EXT</label></div></div>
+        <div class="field"><label id="cb-tod">Time</label>
+          <div class="seg" role="radiogroup" aria-labelledby="cb-tod"><label class="seg-opt"><input type="radio" name="cbtod" />DAY</label><label class="seg-opt"><input type="radio" name="cbtod" checked />NIGHT</label></div></div>
+      </div>
+      <div class="field"><label for="cb-loc">Location</label><input class="input" id="cb-loc" value="OBSERVATORY" /></div>
+      <div class="field"><label for="cb-syn">Synopsis</label><textarea class="input" id="cb-syn" rows="3" defaultValue="{{ selSynopsis }}"></textarea></div>
+      <div class="field"><label for="cb-thread">Thread</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <span class="tag tag-accent" style="cursor:pointer">ledger</span>
+          <span class="tag tag-outline" style="cursor:pointer">Lena &amp; Marcus</span>
+          <span class="tag tag-outline" style="cursor:pointer">the town</span>
+        </div>
+      </div>
+      <div class="field"><label for="cb-notes">Scene notes</label><textarea class="input" id="cb-notes" rows="4" defaultValue="{{ selNotes }}"></textarea></div>
+      <div class="field" style="flex:1;display:flex;flex-direction:column;min-height:180px">
+        <label for="cb-script" style="display:flex;align-items:baseline;gap:8px">Script<span style="margin-left:auto;font-size:11px;color:var(--color-neutral-500);font-family:ui-monospace,Menlo,monospace;text-transform:none;letter-spacing:0">fountain · live</span></label>
+        <textarea class="input" id="cb-script" rows="9" spellCheck="{{ false }}" style="flex:1;font-family:'Courier Prime',Courier,monospace;font-size:12.5px;line-height:1.7;resize:vertical" defaultValue="INT. OBSERVATORY — NIGHT
+
+The dome is cracked open a hand's width. Cold light falls across brass and dust. LENA, 40s, salt-stiff coat, works a geared wheel until it groans.
+
+MARCUS
+You said the ledger burned with the boat.
+
+LENA
+(quietly)
+It was never about the stars."></textarea>
+      </div>
+      <div style="font-size:12px;color:var(--color-neutral-500);line-height:1.6">This is the manuscript itself, scoped to the node — write here, in Manuscript, or both; it's one text. Synopsis and notes live under the slug as <span style="font-family:ui-monospace,Menlo,monospace">= synopsis</span> / <span style="font-family:ui-monospace,Menlo,monospace">[[note]]</span>.</div>
+      <a href="#" style="font-size:12.5px">Open in Manuscript →</a>
+    </div>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{ isProofread }}" hint-placeholder-val="{{ false }}">
+  <div style="flex:1;min-height:0;display:grid;grid-template-columns: {{ prCols }}">
+    <div style="overflow-y:auto;padding:22px 40px 48px">
+      <div style="max-width:860px;margin:0 auto">
+        <div style="display:flex;align-items:center;gap:6px">
+          <button title="Select" aria-label="Select tool" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:var(--color-accent-100);color:var(--color-accent-700);border:1px solid var(--color-accent-200);border-radius:var(--radius-md);cursor:pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path><path d="m13 13 6 6"></path></svg></button>
+          <button title="Highlight" aria-label="Highlight tool" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:transparent;color:var(--color-neutral-500);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);cursor:pointer" style-hover="color: var(--color-accent-700); border-color: var(--color-accent-300)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 11-6 6v3h9l3-3"></path><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4a2 2 0 0 1 2.8 0l5.2 5.2a2 2 0 0 1 0 2.8Z"></path></svg></button>
+          <button title="Add note" aria-label="Add note tool" style="width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:transparent;color:var(--color-neutral-500);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);cursor:pointer" style-hover="color: var(--color-accent-700); border-color: var(--color-accent-300)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M12 7v6"></path><path d="M9 10h6"></path></svg></button>
+          <span style="width:1px;height:18px;background:var(--color-neutral-200);margin:0 4px"></span>
+          <span style="display:flex;gap:4px;align-items:center">
+            <button title="Rename…" style="display:flex;align-items:center;gap:6px;background:var(--color-accent-100);border:1px solid var(--color-accent-200);border-radius:var(--radius-sm);padding:3px 9px;cursor:pointer;font-size:12px;color:var(--color-accent-800)"><span style="width:10px;height:10px;border-radius:3px;background:color-mix(in srgb, var(--color-accent) 40%, transparent);border:1px solid var(--color-accent-300)"></span>Fix</button>
+            <button title="Rename…" style="display:flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--color-neutral-200);border-radius:var(--radius-sm);padding:3px 9px;cursor:pointer;font-size:12px;color:var(--color-neutral-600)" style-hover="border-color: var(--color-accent-300)"><span style="width:10px;height:10px;border-radius:3px;background:color-mix(in srgb, var(--color-accent-2-600) 30%, transparent);border:1px solid var(--color-neutral-300)"></span>Phrasing</button>
+            <button title="Rename…" style="display:flex;align-items:center;gap:6px;background:transparent;border:1px solid var(--color-neutral-200);border-radius:var(--radius-sm);padding:3px 9px;cursor:pointer;font-size:12px;color:var(--color-neutral-600)" style-hover="border-color: var(--color-accent-300)"><span style="width:10px;height:10px;border-radius:3px;background:color-mix(in srgb, var(--color-neutral-600) 25%, transparent);border:1px solid var(--color-neutral-300)"></span>Maybe</button>
+          </span>
+          <span style="font-size:12.5px;color:var(--color-neutral-500);margin-left:8px">select text, then highlight or attach a note — double-click a color to rename it</span>
+        </div>
+        <div style="display:flex;gap:28px;margin-top:26px">
+          <div style="flex:1;max-width:620px;font-family:'Courier Prime',Courier,monospace;font-size:15px;line-height:1.8;color:var(--color-neutral-800)">
+            <div style="color:var(--color-accent-700);font-weight:700">INT. OBSERVATORY — NIGHT</div>
+            <div style="margin-top:14px">The dome is cracked open a hand's width. Cold light falls across brass and dust. LENA, 40s, <span style="background:color-mix(in srgb, var(--color-accent) 26%, transparent);border-radius:3px;padding:0 2px;cursor:pointer">salt-stiff coat<sup style="font-size:10px;color:var(--color-accent-700)">1</sup></span>, works a geared wheel until it <span style="border-bottom:2px dotted var(--color-accent);cursor:pointer">groans</span>.</div>
+            <div style="margin-top:14px;text-align:center"><span style="background:color-mix(in srgb, var(--color-accent) 18%, transparent);border-radius:3px;padding:0 3px">MARCS</span></div>
+            <div style="margin:0 auto;max-width:340px"><span style="background:color-mix(in srgb, var(--color-neutral-600) 20%, transparent);border-radius:3px;padding:0 2px;cursor:pointer">You said the ledger burned with the boat.<sup style="font-size:10px;color:var(--color-neutral-600)">2</sup></span></div>
+            <div style="margin-top:14px;text-align:center">LENA</div>
+            <div style="text-align:center;color:var(--color-neutral-500);font-size:13px"><span style="background:color-mix(in srgb, var(--color-accent) 18%, transparent);border-radius:3px;padding:0 3px">(quietly</span></div>
+            <div style="margin:0 auto;max-width:340px">It was never about the stars.</div>
+          </div>
+          <div style="width:200px;flex:none;display:flex;flex-direction:column;gap:10px;padding-top:34px">
+            <div style="background:var(--color-surface);border:1px solid var(--color-accent-200);border-radius:var(--radius-md);padding:10px 12px">
+              <div style="display:flex;align-items:baseline;gap:6px"><span style="font-size:12px;color:var(--color-accent-700);font-family:ui-monospace,Menlo,monospace">1</span><span style="font-size:12px;color:var(--color-neutral-500)">Ada · 2h ago</span></div>
+              <div style="font-size:13px;line-height:1.5;color:var(--color-neutral-700);margin-top:4px">Costume: she was dry in sc. 33 — check the crossing time.</div>
+            </div>
+            <div style="background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:10px 12px">
+              <div style="display:flex;align-items:baseline;gap:6px"><span style="font-size:12px;color:var(--color-neutral-600);font-family:ui-monospace,Menlo,monospace">2</span><span style="font-size:12px;color:var(--color-neutral-500)">note to self</span></div>
+              <div style="font-size:13px;line-height:1.5;color:var(--color-neutral-700);margin-top:4px">Read aloud — "burned with her" might land harder.</div>
+            </div>
+            <button style="text-align:left;background:transparent;border:1px dashed var(--color-neutral-200);border-radius:var(--radius-md);padding:8px 12px;cursor:pointer;color:var(--color-neutral-500);font-size:12.5px" style-hover="color: var(--color-accent-700); border-color: var(--color-accent-300)">＋ Add note</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div onMouseDown="{{ dragPr }}" title="Drag to resize" style="cursor:col-resize;background:linear-gradient(to right,transparent 2px,var(--color-divider) 2px,var(--color-divider) 3px,transparent 3px)" style-hover="background: linear-gradient(to right,transparent 1px,var(--color-accent-300) 1px,var(--color-accent-300) 4px,transparent 4px)"></div>
+    <div style="overflow-y:auto;padding:16px 14px;display:flex;flex-direction:column;gap:10px;background:color-mix(in srgb, var(--color-surface) 45%, var(--color-bg))">
+      <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px"><span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Revisions</span></div>
+      <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:6px">
+        <div style="display:flex;align-items:center;gap:8px;font-size:12.5px"><span style="width:10px;height:10px;border-radius:2px;background:#e6e6e6;border:1px solid var(--color-neutral-300)"></span><span style="color:var(--color-neutral-700);flex:1">White (1st)</span><span style="font-size:11.5px;color:var(--color-accent-700)">locked</span></div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:12.5px"><span style="width:10px;height:10px;border-radius:2px;background:#6bafef;border:1px solid var(--color-neutral-300)"></span><span style="color:var(--color-neutral-800);flex:1">Blue (2nd)</span><span style="font-size:11.5px;color:var(--color-neutral-500)">current</span></div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;opacity:0.5"><span style="width:10px;height:10px;border-radius:2px;background:#f5c0d0;border:1px solid var(--color-neutral-300)"></span><span style="color:var(--color-neutral-500);flex:1">Pink (3rd)</span></div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:12.5px;opacity:0.5"><span style="width:10px;height:10px;border-radius:2px;background:#ffe08a;border:1px solid var(--color-neutral-300)"></span><span style="color:var(--color-neutral-500);flex:1">Yellow (4th)</span></div>
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:6px">
+        <button class="btn btn-primary" style="padding:4px 10px;font-size:12.5px">Lock pages</button>
+        <button class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">Next revision</button>
+      </div>
+      <div style="font-size:12px;line-height:1.6;color:var(--color-neutral-500);margin-bottom:6px">Locking marks today's text as final. Edits after that get * in the margin and print on the next colour.</div>
+      <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:6px">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Scene numbers</div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-secondary" style="padding:3px 10px;font-size:12px">Lock numbers</button>
+          <button class="btn btn-ghost" style="padding:3px 10px;font-size:12px">Renumber</button>
+        </div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">Inserted scenes get A-numbers (12A, 12B). Omitted scenes keep their number struck through.</div>
+      </div>
+      <div style="height:1px;background:var(--color-divider);margin:4px 0"></div>
+      <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Proof pass</span><span style="margin-left:auto;font-size:12px;color:var(--color-neutral-500)">14 flags</span></div>
+      <div style="border:1px solid var(--color-accent-200);background:var(--color-accent-100);border-radius:var(--radius-md);padding:10px 12px">
+        <div style="font-size:12px;color:var(--color-accent-700)">Character · p. 34</div>
+        <div style="font-size:13px;line-height:1.5;color:var(--color-accent-800);margin-top:3px">MARCS — likely MARCUS (appears 118×). Fix all?</div>
+        <div style="display:flex;gap:8px;margin-top:8px"><button class="btn btn-primary" style="padding:3px 10px;font-size:12.5px">Fix all</button><button class="btn btn-ghost" style="padding:3px 10px;font-size:12.5px">Ignore</button></div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:10px 12px">
+        <div style="font-size:12px;color:var(--color-neutral-500)">Format · p. 34</div>
+        <div style="font-size:13px;line-height:1.5;color:var(--color-neutral-700);margin-top:3px">Unclosed parenthetical after LENA.</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:10px 12px">
+        <div style="font-size:12px;color:var(--color-neutral-500)">Style · p. 34</div>
+        <div style="font-size:13px;line-height:1.5;color:var(--color-neutral-700);margin-top:3px">"groans" used 4× this act. Alternatives on hover.</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:10px 12px">
+        <div style="font-size:12px;color:var(--color-neutral-500)">Pacing</div>
+        <div style="font-size:13px;line-height:1.5;color:var(--color-neutral-700);margin-top:3px">Act Two dialogue runs 68% — heavier than your Act One (54%).</div>
+      </div>
+    </div>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{ isDeliver }}" hint-placeholder-val="{{ false }}">
+  <div style="flex:1;min-height:0;display:grid;grid-template-columns: {{ dlCols }}">
+    <div style="overflow-y:auto;padding:30px 40px">
+      <div style="display:flex;align-items:center;gap:14px;margin:0 0 6px">
+        <h4 style="margin:0;flex:1">Deliver</h4>
+        <div style="display:flex;gap:2px;background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:2px">
+          <button onClick="{{ pickCover }}" style="font:500 12.5px 'Tinos','Liberation Serif',serif;color: {{ segCoverFg }};background: {{ segCoverBg }};border:0;border-radius:var(--radius-sm);padding:5px 12px;cursor:pointer">Cover page</button>
+          <button onClick="{{ pickPages }}" style="font:500 12.5px 'Tinos','Liberation Serif',serif;color: {{ segPagesFg }};background: {{ segPagesBg }};border:0;border-radius:var(--radius-sm);padding:5px 12px;cursor:pointer">Script pages</button>
+        </div>
+      </div>
+      <p style="font-size:14px;color:var(--color-neutral-500);margin:0 0 22px">Paginated against fountain/core · US Letter · Courier Prime 12pt</p>
+      <sc-if value="{{ isDeliverCover }}" hint-placeholder-val="{{ false }}">
+      <div style="display:grid;grid-template-columns:380px 1fr;gap:26px;align-items:start;max-width:900px">
+        <div style="aspect-ratio:8.5/11;background:var(--color-surface);border-radius:2px;box-shadow:var(--shadow-md);position:relative;font-family:'Courier Prime',monospace;color:var(--color-neutral-700)">
+          <div style="position:absolute;top:33%;left:0;right:0;text-align:center">
+            <div style="font-size:14px;letter-spacing:0.14em;color:var(--color-neutral-900)">SALTWATER</div>
+            <div style="font-size:10px;margin-top:16px">written by</div>
+            <div style="font-size:10px;margin-top:12px">Ada Reyes</div>
+          </div>
+          <div style="position:absolute;left:32px;bottom:32px;font-size:8.5px;line-height:1.8">Ada Reyes<br />Harrow &amp; Line Management<br />ada@harrowline.co<br />+44 20 7946 0114</div>
+          <div style="position:absolute;right:32px;bottom:32px;font-size:8.5px;line-height:1.8;text-align:right">Draft 4 · 28 Aug 2026<br />© 2026 Ada Reyes<br />WGGB registered #88214</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="field"><label for="cv-title">Title</label><input class="input" id="cv-title" value="Saltwater" /></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div class="field"><label for="cv-credit">Credit line</label><input class="input" id="cv-credit" value="written by" /></div>
+            <div class="field"><label for="cv-author">Author</label><input class="input" id="cv-author" value="Ada Reyes" /></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div class="field"><label for="cv-draft">Draft label</label><input class="input" id="cv-draft" value="Draft 4" /></div>
+            <div class="field"><label for="cv-date">Date</label><input class="input" id="cv-date" value="28 Aug 2026" /></div>
+          </div>
+          <div class="field"><label for="cv-contact">Contact block · bottom left</label><textarea class="input" id="cv-contact" rows="4">Ada Reyes
+Harrow &amp; Line Management
+ada@harrowline.co
++44 20 7946 0114</textarea></div>
+          <div class="field"><label for="cv-notice">Notices · bottom right</label><textarea class="input" id="cv-notice" rows="2">© 2026 Ada Reyes
+WGGB registered #88214</textarea></div>
+          <div style="font-size:12.5px;color:var(--color-neutral-500);line-height:1.6">Prefilled from the New Project wizard — title, author and paper follow the project until you edit them here. Blocks are free text and anchor to any corner; drag them on the preview.</div>
+        </div>
+      </div>
+      </sc-if>
+      <sc-if value="{{ isDeliverPages }}" hint-placeholder-val="{{ true }}">
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <sc-for list="{{ pages }}" as="p" hint-placeholder-count="3">
+          <div style="width:190px">
+            <div style="aspect-ratio:8.5/11;background:var(--color-surface);border-radius:2px;box-shadow: {{ p.shadow }};padding:16px 18px;font-family:'Courier Prime',monospace;font-size:5.5px;line-height:1.9;color:var(--color-neutral-600);overflow:hidden">
+              <div style="text-align:right;color:var(--color-neutral-500)">{{ p.n }}.</div>
+              <div style="color:var(--color-accent-700)">{{ p.slug }}</div>
+              <div style="margin-top:4px">{{ p.body }}</div>
+              <div style="margin-top:4px;text-align:center">{{ p.char }}</div>
+              <div style="padding:0 24px">{{ p.dial }}</div>
+            </div>
+            <div style="font-size:12px;color:var(--color-neutral-500);text-align:center;margin-top:6px">p. {{ p.n }}</div>
+          </div>
+        </sc-for>
+      </div>
+      <div style="margin-top:22px;font-size:13px;color:var(--color-neutral-500);max-width:520px;line-height:1.6">112 pages · no widowed sluglines · 2 MOREs · dialogue breaks verified. Pagination is deterministic — the same plain-text source always yields the same page.</div>
+      </sc-if>
+    </div>
+    <div onMouseDown="{{ dragDl }}" title="Drag to resize" style="cursor:col-resize;background:linear-gradient(to right,transparent 2px,var(--color-divider) 2px,var(--color-divider) 3px,transparent 3px)" style-hover="background: linear-gradient(to right,transparent 1px,var(--color-accent-300) 1px,var(--color-accent-300) 4px,transparent 4px)"></div>
+    <div style="overflow-y:auto;padding:22px 20px;display:flex;flex-direction:column;gap:14px;background:color-mix(in srgb, var(--color-surface) 45%, var(--color-bg))">
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Export</div>
+      <div class="field"><label id="dl-t">Title page</label>
+        <div class="seg" role="radiogroup" aria-labelledby="dl-t"><label class="seg-opt"><input type="radio" name="tp" checked />Include</label><label class="seg-opt"><input type="radio" name="tp" />Omit</label></div></div>
+      <div class="field"><label id="dl-s">Scene numbers</label>
+        <div class="seg" role="radiogroup" aria-labelledby="dl-s"><label class="seg-opt"><input type="radio" name="sn" />On</label><label class="seg-opt"><input type="radio" name="sn" checked />Off</label></div></div>
+      <div class="field"><label id="dl-r">Revision marks</label>
+        <div class="seg" role="radiogroup" aria-labelledby="dl-r"><label class="seg-opt"><input type="radio" name="rv" />Show</label><label class="seg-opt"><input type="radio" name="rv" checked />Clean</label></div></div>
+      <div class="field"><label for="dl-wm">Watermark</label><input class="input" id="dl-wm" placeholder="e.g. recipient name — one PDF per name" value="For: J. Okafor — CAA" /></div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:10px 12px">
+        <div style="display:flex;align-items:baseline;gap:8px">
+          <span style="font-size:12px;color:var(--color-neutral-500);flex:1">Version</span>
+          <span style="font-size:12px;font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">⎇ draft-4 · e3a91c</span>
+        </div>
+        <div style="font-size:12px;color:var(--color-neutral-500);margin-top:4px">Export tags this commit — any PDF can be traced back to the exact text it came from.</div>
+      </div>
+      <div style="height:1px;background:linear-gradient(to right,transparent,var(--color-divider) 48px,var(--color-divider) calc(100% - 48px),transparent)"></div>
+      <button class="btn btn-primary btn-block">Export PDF</button>
+      <button class="btn btn-secondary btn-block">Export ODT</button>
+      <div style="font-size:12px;color:var(--color-neutral-500);margin-top:2px">Also export as</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        <span class="tag tag-outline" style="cursor:pointer">Fountain</span>
+        <span class="tag tag-outline" style="cursor:pointer">Plain text</span>
+        <span class="tag tag-outline" style="cursor:pointer">Final Draft .fdx</span>
+        <span class="tag tag-outline" style="cursor:pointer">Rich Text .rtf</span>
+        <span class="tag tag-outline" style="cursor:pointer">HTML</span>
+        <span class="tag tag-outline" style="cursor:pointer">EPUB</span>
+      </div>
+      <div style="font-size:12px;color:var(--color-neutral-500);line-height:1.6;font-family:ui-monospace,Menlo,monospace">saltwater-draft4.pdf<br />saltwater-draft4.odt<br />saltwater.fountain — the source itself</div>
+      <div style="height:1px;background:linear-gradient(to right,transparent,var(--color-divider) 48px,var(--color-divider) calc(100% - 48px),transparent)"></div>
+      <div style="font-size:12px;color:var(--color-neutral-500)">Save exports to</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        <span class="tag tag-accent" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"></path><path d="M12 12v9"></path><path d="m8 17 4-5 4 5"></path></svg>This computer</span>
+        <span class="tag tag-outline" style="cursor:pointer">Google Drive</span>
+        <span class="tag tag-outline" style="cursor:pointer">Dropbox</span>
+        <span class="tag tag-outline" style="cursor:pointer">OneDrive</span>
+        <span class="tag tag-outline" style="cursor:pointer">Nextcloud</span>
+      </div>
+      <div style="font-size:12px;color:var(--color-neutral-500)">Whole project</div>
+      <button class="btn btn-secondary btn-block" style="justify-content:space-between"><span>Export project bundle</span><span style="font-size:11.5px;opacity:0.75">.zip</span></button>
+      <button class="btn btn-ghost btn-block" style="justify-content:space-between;border:1px dashed var(--color-neutral-300)"><span>Import project…</span><span style="font-size:11.5px;opacity:0.75">.zip / folder</span></button>
+      <div style="font-size:12px;color:var(--color-neutral-500);line-height:1.6">One zip for two jobs: import it on another machine and keep writing, or drop it on any drive as an offline backup. Plain files inside — the script opens in any text editor even without Écrit.</div>
+      <div style="height:1px;background:linear-gradient(to right,transparent,var(--color-divider) 48px,var(--color-divider) calc(100% - 48px),transparent);margin:4px 0"></div>
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Production reports</div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button class="btn btn-ghost btn-block" style="justify-content:space-between;font-size:12.5px;padding:7px 12px"><span>Scene report</span><span style="font-size:11.5px;opacity:0.6">48 scenes · INT/EXT · D/N</span></button>
+        <button class="btn btn-ghost btn-block" style="justify-content:space-between;font-size:12.5px;padding:7px 12px"><span>Cast report</span><span style="font-size:11.5px;opacity:0.6">7 characters · scenes per</span></button>
+        <button class="btn btn-ghost btn-block" style="justify-content:space-between;font-size:12.5px;padding:7px 12px"><span>Location report</span><span style="font-size:11.5px;opacity:0.6">19 locations</span></button>
+        <button class="btn btn-ghost btn-block" style="justify-content:space-between;font-size:12.5px;padding:7px 12px"><span>Day / night breakdown</span><span style="font-size:11.5px;opacity:0.6">32 day · 16 night</span></button>
+        <button class="btn btn-ghost btn-block" style="justify-content:space-between;font-size:12.5px;padding:7px 12px"><span>Sides</span><span style="font-size:11.5px;opacity:0.6">scenes for one actor</span></button>
+      </div>
+      <div style="font-size:12px;color:var(--color-neutral-500);line-height:1.6">Reports generate from the script — no separate data entry. Export as PDF or print directly.</div>
+      <div style="height:1px;background:linear-gradient(to right,transparent,var(--color-divider) 48px,var(--color-divider) calc(100% - 48px),transparent);margin:4px 0"></div>
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Share for review</div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:13px;color:var(--color-neutral-800)">Send a read-only link</div>
+        <div style="font-size:12.5px;color:var(--color-neutral-500);line-height:1.6">The reader sees the formatted script in a browser — no app needed. They can highlight lines and leave margin notes. Notes come back into your Proofread rail.</div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-primary" style="padding:5px 14px;font-size:12.5px">Create link</button>
+          <button class="btn btn-ghost" style="padding:5px 14px;font-size:12.5px">Email to…</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--color-neutral-500)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+          Watermarked with the recipient's name · expires after 14 days
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        <div style="display:flex;align-items:center;gap:8px;font-size:12.5px"><span style="width:8px;height:8px;border-radius:50%;background:var(--color-accent)"></span><span style="color:var(--color-neutral-700);flex:1">J. Okafor — CAA</span><span style="color:var(--color-neutral-500)">active · 3 notes</span></div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:12.5px"><span style="width:8px;height:8px;border-radius:50%;background:var(--color-neutral-400)"></span><span style="color:var(--color-neutral-600);flex:1">K. Marsh — BBC</span><span style="color:var(--color-neutral-500)">expired</span></div>
+      </div>
+      <div style="height:1px;background:linear-gradient(to right,transparent,var(--color-divider) 48px,var(--color-divider) calc(100% - 48px),transparent);margin:4px 0"></div>
+      <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Contest presets</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        <span class="tag tag-outline" style="cursor:pointer">Nicholl</span>
+        <span class="tag tag-outline" style="cursor:pointer">BBC Writersroom</span>
+        <span class="tag tag-outline" style="cursor:pointer">Austin Film</span>
+        <span class="tag tag-outline" style="cursor:pointer">PAGE Awards</span>
+        <span class="tag tag-outline" style="cursor:pointer">BlueCat</span>
+      </div>
+      <div style="font-size:12px;color:var(--color-neutral-500);line-height:1.6">One click: strips your name, sets their title-page rules, and exports a clean PDF ready to upload.</div>
+    </div>
+  </div>
+  </sc-if>
+
+
+  <sc-if value="{{ episodesOpen }}" hint-placeholder-val="{{ false }}">
+  <div onClick="{{ closeEpisodes }}" style="position:fixed;inset:0;z-index:39"></div>
+  <div role="listbox" aria-label="Episodes" style="position:fixed;top:40px;left:250px;z-index:40;width:320px;background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);box-shadow:var(--shadow-lg);padding:6px;display:flex;flex-direction:column;gap:2px">
+    <sc-for list="{{ episodes }}" as="e" hint-placeholder-count="3">
+    <button role="option" aria-selected="{{ e.cur }}" onClick="{{ closeEpisodes }}" style="display:flex;align-items:center;gap:10px;text-align:left;padding:8px 10px;border:0;border-radius:var(--radius-sm);background: {{ e.bg }};cursor:pointer" style-hover="background: color-mix(in srgb, var(--color-accent) 8%, transparent)">
+      <span style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--color-accent-700);width:22px">{{ e.n }}</span>
+      <span style="font-size:13.5px;color: {{ e.fg }};flex:1">{{ e.title }}</span>
+      <span style="font-size:12px;color:var(--color-neutral-500)">{{ e.meta }}</span>
+    </button>
+    </sc-for>
+    <div style="height:1px;background:var(--color-divider);margin:4px 6px"></div>
+    <button onClick="{{ closeEpisodes }}" style="display:flex;align-items:center;gap:10px;text-align:left;padding:8px 10px;border:0;border-radius:var(--radius-sm);background:transparent;cursor:pointer;font-size:13px;color:var(--color-neutral-600)" style-hover="background: color-mix(in srgb, var(--color-accent) 8%, transparent)">＋ New episode</button>
+    <button onClick="{{ closeEpisodes }}" style="display:flex;align-items:center;gap:10px;text-align:left;padding:8px 10px;border:0;border-radius:var(--radius-sm);background:transparent;cursor:pointer;font-size:13px;color:var(--color-neutral-600)" style-hover="background: color-mix(in srgb, var(--color-accent) 8%, transparent)">Series bible…</button>
+  </div>
+  </sc-if>
+
+  <sc-if value="{{ findOpen }}" hint-placeholder-val="{{ false }}">
+  <div style="position:fixed;top:44px;right:24px;z-index:40;width:420px;background:var(--color-surface);border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);box-shadow:var(--shadow-lg);padding:16px 18px;display:flex;flex-direction:column;gap:12px">
+  <div style="display:flex;align-items:center;gap:10px">
+    <span style="font:500 14px 'Tinos','Liberation Serif',serif;flex:1">Find &amp; Replace</span>
+    <button onClick="{{ closeFind }}" class="btn btn-ghost" aria-label="Close" style="padding:3px 8px">✕</button>
+  </div>
+  <div class="field"><input class="input" placeholder="Find in script…" value="ledger" /></div>
+  <div class="field"><input class="input" placeholder="Replace with…" /></div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <span style="font-size:12px;color:var(--color-neutral-500)">Scope:</span>
+    <button class="tag tag-accent" style="cursor:pointer">Everywhere</button>
+    <button class="tag tag-outline" style="cursor:pointer">Dialogue only</button>
+    <button class="tag tag-outline" style="cursor:pointer">Action only</button>
+    <button class="tag tag-outline" style="cursor:pointer">Character names</button>
+    <button class="tag tag-outline" style="cursor:pointer">Sluglines</button>
+  </div>
+  <div style="display:flex;gap:6px;align-items:center">
+    <label style="display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--color-neutral-600);cursor:pointer"><input type="checkbox" style="accent-color:var(--color-accent)" /> Case sensitive</label>
+    <label style="display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--color-neutral-600);cursor:pointer"><input type="checkbox" style="accent-color:var(--color-accent)" /> Whole word</label>
+    <label style="display:flex;align-items:center;gap:4px;font-size:12.5px;color:var(--color-neutral-600);cursor:pointer"><input type="checkbox" style="accent-color:var(--color-accent)" /> Regex</label>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <span style="font-size:13px;color:var(--color-accent-700)">14 matches</span>
+    <span style="flex:1"></span>
+    <button class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">‹ Prev</button>
+    <button class="btn btn-ghost" style="padding:4px 10px;font-size:12.5px">Next ›</button>
+    <button class="btn btn-secondary" style="padding:4px 10px;font-size:12.5px">Replace</button>
+    <button class="btn btn-primary" style="padding:4px 10px;font-size:12.5px">All</button>
+  </div>
+</div>
+  </sc-if>
+
+  <sc-if value="{{ kbOpen }}" hint-placeholder-val="{{ false }}">
+  <div onClick="{{ closeKb }}" style="position:fixed;inset:0;background:rgba(0,0,0,0.25);display:flex;align-items:center;justify-content:center;z-index:50">
+  <div onClick="{{ stopClick }}" style="width:620px;max-width:94vw;max-height:80vh;overflow-y:auto;background:var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:26px 28px">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px">
+      <h4 style="margin:0;flex:1">Keyboard shortcuts</h4>
+      <button onClick="{{ closeKb }}" class="btn btn-ghost" aria-label="Close" style="padding:4px 9px">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Navigation</div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Command palette</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘K</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Find &amp; replace</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘F</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Go to scene</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘G</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Next phase tab</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘]</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Toggle reading mode</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘⇧R</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Toggle dark/light</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘⇧D</span></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500)">Writing</div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Cycle line type</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">Tab</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">New scene heading</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘⏎</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Add alternate line</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘⇧A</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Snapshot</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘S</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Cut to scratchpad</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘⇧X</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Highlight selection</span><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-500)">⌘H</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+  </sc-if>
+
+  <sc-if value="{{ statsOpen }}" hint-placeholder-val="{{ false }}">
+  <div onClick="{{ closeStats }}" style="position:fixed;inset:0;background:rgba(0,0,0,0.25);display:flex;align-items:center;justify-content:center;z-index:50">
+  <div onClick="{{ stopClick }}" style="width:780px;max-width:94vw;max-height:85vh;overflow-y:auto;background:var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:26px 28px">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px">
+      <h4 style="margin:0;flex:1">Script statistics — Saltwater</h4>
+      <button onClick="{{ closeStats }}" class="btn btn-ghost" aria-label="Close" style="padding:4px 9px">✕</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:22px">
+      <div style="background:var(--color-bg);border-radius:var(--radius-md);padding:14px 16px;text-align:center"><div style="font-size:28px;font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">112</div><div style="font-size:12.5px;color:var(--color-neutral-500)">pages</div></div>
+      <div style="background:var(--color-bg);border-radius:var(--radius-md);padding:14px 16px;text-align:center"><div style="font-size:28px;font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">24,610</div><div style="font-size:12.5px;color:var(--color-neutral-500)">words</div></div>
+      <div style="background:var(--color-bg);border-radius:var(--radius-md);padding:14px 16px;text-align:center"><div style="font-size:28px;font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">48</div><div style="font-size:12.5px;color:var(--color-neutral-500)">scenes</div></div>
+      <div style="background:var(--color-bg);border-radius:var(--radius-md);padding:14px 16px;text-align:center"><div style="font-size:28px;font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">7</div><div style="font-size:12.5px;color:var(--color-neutral-500)">characters</div></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+      <div>
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:10px">Dialogue balance</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;align-items:center;gap:10px"><span style="width:70px;font-size:12.5px;color:var(--color-neutral-700)">LENA</span><div style="flex:1;height:8px;border-radius:4px;background:var(--color-neutral-200);overflow:hidden"><div style="width:38%;height:100%;background:var(--color-accent);border-radius:4px"></div></div><span style="font-size:12px;color:var(--color-neutral-500)">38%</span></div>
+          <div style="display:flex;align-items:center;gap:10px"><span style="width:70px;font-size:12.5px;color:var(--color-neutral-700)">MARCUS</span><div style="flex:1;height:8px;border-radius:4px;background:var(--color-neutral-200);overflow:hidden"><div style="width:24%;height:100%;background:var(--color-accent-300);border-radius:4px"></div></div><span style="font-size:12px;color:var(--color-neutral-500)">24%</span></div>
+          <div style="display:flex;align-items:center;gap:10px"><span style="width:70px;font-size:12.5px;color:var(--color-neutral-700)">ELIAS</span><div style="flex:1;height:8px;border-radius:4px;background:var(--color-neutral-200);overflow:hidden"><div style="width:14%;height:100%;background:var(--color-accent-300);border-radius:4px"></div></div><span style="font-size:12px;color:var(--color-neutral-500)">14%</span></div>
+          <div style="display:flex;align-items:center;gap:10px"><span style="width:70px;font-size:12.5px;color:var(--color-neutral-700)">BREEN</span><div style="flex:1;height:8px;border-radius:4px;background:var(--color-neutral-200);overflow:hidden"><div style="width:12%;height:100%;background:var(--color-accent-300);border-radius:4px"></div></div><span style="font-size:12px;color:var(--color-neutral-500)">12%</span></div>
+          <div style="display:flex;align-items:center;gap:10px"><span style="width:70px;font-size:12.5px;color:var(--color-neutral-700)">DOTTIE</span><div style="flex:1;height:8px;border-radius:4px;background:var(--color-neutral-200);overflow:hidden"><div style="width:7%;height:100%;background:var(--color-accent-300);border-radius:4px"></div></div><span style="font-size:12px;color:var(--color-neutral-500)">7%</span></div>
+        </div>
+      </div>
+      <div>
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin-bottom:10px">Content breakdown</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Dialogue</span><span style="color:var(--color-neutral-500)">54%</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Action</span><span style="color:var(--color-neutral-500)">32%</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Scene headings</span><span style="color:var(--color-neutral-500)">8%</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Parentheticals</span><span style="color:var(--color-neutral-500)">4%</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Transitions</span><span style="color:var(--color-neutral-500)">2%</span></div>
+        </div>
+        <div style="font-size:12px;letter-spacing:0.09em;text-transform:uppercase;color:var(--color-neutral-500);margin:18px 0 10px">Pacing</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Avg scene length</span><span style="color:var(--color-neutral-500)">2.3 pages</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Longest scene</span><span style="color:var(--color-neutral-500)">sc. 12 · 5.1 pp</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Shortest scene</span><span style="color:var(--color-neutral-500)">sc. 31 · ⅓ pp</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Act One</span><span style="color:var(--color-neutral-500)">31 pp (28%)</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Act Two</span><span style="color:var(--color-neutral-500)">58 pp (52%)</span></div>
+          <div style="display:flex;justify-content:space-between;font-size:13px"><span style="color:var(--color-neutral-700)">Act Three</span><span style="color:var(--color-neutral-500)">23 pp (20%)</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+  </sc-if>
+
+  <sc-if value="{{ diffOpen }}" hint-placeholder-val="{{ false }}">
+  <div onClick="{{ closeDiff }}" style="position:fixed;inset:0;background:rgba(0,0,0,0.25);display:flex;align-items:center;justify-content:center;z-index:50">
+  <div onClick="{{ stopClick }}" style="width:900px;max-width:96vw;height:80vh;background:var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;overflow:hidden">
+    <div style="display:flex;align-items:center;gap:12px;padding:18px 22px;border-bottom:1px solid var(--color-divider)">
+      <h4 style="margin:0;flex:1">Compare drafts</h4>
+      <div class="seg" role="radiogroup"><label class="seg-opt"><input type="radio" name="diffmode" checked />Inline</label><label class="seg-opt"><input type="radio" name="diffmode" />Side by side</label></div>
+      <button onClick="{{ closeDiff }}" class="btn btn-ghost" aria-label="Close" style="padding:4px 9px">✕</button>
+    </div>
+    <div style="display:flex;gap:14px;padding:12px 22px;border-bottom:1px solid var(--color-divider);font-size:13px;color:var(--color-neutral-500)">
+      <div style="display:flex;align-items:center;gap:6px"><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-neutral-600)">b7204f</span> snapshot before rewrite · 1h ago</div>
+      <span>→</span>
+      <div style="display:flex;align-items:center;gap:6px"><span style="font-family:ui-monospace,Menlo,monospace;color:var(--color-accent-700)">e3a91c</span> observatory confession rework · 2m ago</div>
+    </div>
+    <div style="flex:1;overflow-y:auto;padding:22px 28px;font-family:'Courier Prime',monospace;font-size:13.5px;line-height:1.8;color:var(--color-neutral-700)">
+      <div style="color:var(--color-accent-700);font-weight:700">INT. OBSERVATORY — NIGHT</div>
+      <div style="margin-top:12px">The dome is cracked open a hand's width. Cold light falls across brass and dust.</div>
+      <div style="margin-top:12px;background:color-mix(in srgb, #e5484d 12%, transparent);border-radius:3px;padding:2px 4px;text-decoration:line-through;color:var(--color-neutral-500)">LENA, mid-40s, still in her dive suit, cranks the wheel.</div>
+      <div style="background:color-mix(in srgb, #30a46c 14%, transparent);border-radius:3px;padding:2px 4px">LENA, 40s, salt-stiff coat, works a geared wheel until it groans.</div>
+      <div style="margin-top:12px;text-align:center">MARCUS</div>
+      <div style="margin:0 auto;max-width:340px">You said the ledger burned with the boat.</div>
+      <div style="margin-top:12px;text-align:center">LENA</div>
+      <div style="margin-top:4px;text-align:center;background:color-mix(in srgb, #30a46c 14%, transparent);border-radius:3px;padding:2px 4px;color:var(--color-neutral-600)">(quietly)</div>
+      <div style="margin:0 auto;max-width:340px">It was never about the stars.</div>
+      <div style="margin-top:12px;background:color-mix(in srgb, #e5484d 12%, transparent);border-radius:3px;padding:2px 4px;text-decoration:line-through;color:var(--color-neutral-500)">She turns to face him, hands still on the wheel.</div>
+      <div style="background:color-mix(in srgb, #30a46c 14%, transparent);border-radius:3px;padding:2px 4px">She doesn't turn around. Marcus's shadow reaches the telescope before he does.</div>
+    </div>
+    <div style="padding:12px 22px;border-top:1px solid var(--color-divider);display:flex;align-items:center;gap:14px;font-size:13px;color:var(--color-neutral-500)">
+      <span style="color:color-mix(in srgb, #30a46c 80%, var(--color-text))">+3 lines added</span>
+      <span style="color:color-mix(in srgb, #e5484d 80%, var(--color-text))">−2 lines removed</span>
+      <span style="flex:1"></span>
+      <button class="btn btn-ghost" style="padding:4px 12px;font-size:12.5px">‹ Prev change</button>
+      <button class="btn btn-ghost" style="padding:4px 12px;font-size:12.5px">Next change ›</button>
+    </div>
+  </div>
+</div>
+  </sc-if>
+
+  <sc-if value="{{ modulesOpen }}" hint-placeholder-val="{{ false }}">
+  <div onClick="{{ closeModules }}" style="position:fixed;inset:0;background:rgba(0,0,0,0.25);display:flex;align-items:center;justify-content:center;z-index:50">
+  <div onClick="{{ stopClick }}" style="width:860px;max-width:96vw;height:80vh;background:var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;overflow:hidden">
+    <div style="display:flex;align-items:center;gap:12px;padding:18px 22px;border-bottom:1px solid var(--color-divider)">
+      <h4 style="margin:0;flex:1">Module gallery</h4>
+      <input class="input" placeholder="Search modules…" style="width:220px" />
+      <button onClick="{{ closeModules }}" class="btn btn-ghost" aria-label="Close" style="padding:4px 9px">✕</button>
+    </div>
+    <div style="flex:1;overflow-y:auto;padding:20px 22px;display:grid;grid-template-columns:repeat(2,1fr);gap:12px;align-content:start">
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">Beat Board</span><span class="tag tag-accent">installed</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Structure templates — Save the Cat!, Story Circle, three-act, five-act. Pre-fill an outline skeleton and write into it.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by Écrit · 12k installs</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">Sprint Timer</span><span class="tag tag-accent">installed</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Timed writing sprints with word-count tracking. Set a duration, write, review your pace.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by Écrit · 9.4k installs</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">Representation Stats</span><span class="tag tag-accent">installed</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Gender and speaking-role analysis. See who talks, how much, and who shares scenes.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by Écrit · 6.1k installs</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">Word Analysis</span><span class="tag tag-accent">installed</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Most-used words, repeated phrases, dictionary misses. Pairs with the Proofread pass.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by Écrit · 5.2k installs</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">Name Bank</span><span class="tag tag-accent">installed</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Random name generator by era, region and gender. Avoids collisions with your existing cast.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by Écrit · 7.8k installs</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">Radio Stopwatch</span><span class="tag tag-outline">available</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Real-time duration estimator for audio scripts. Reads your dialogue and estimates airtime per scene.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by Écrit · 2.1k installs</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">PDF Melter</span><span class="tag tag-outline">available</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Import screenplay PDFs as editable Fountain. Also available from the Import screen.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by Écrit · 14k installs</div>
+      </div>
+      <div style="border:1px solid var(--color-neutral-200);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font:500 14.5px 'Tinos','Liberation Serif',serif;flex:1">Scene Colour Tags</span><span class="tag tag-outline">available</span></div>
+        <div style="font-size:13px;color:var(--color-neutral-600);line-height:1.5">Tag scenes with custom colours for threads, moods or production days. Visible on corkboard and outline.</div>
+        <div style="font-size:12px;color:var(--color-neutral-500)">by community · 3.4k installs</div>
+      </div>
+    </div>
+  </div>
+</div>
+  </sc-if>
+
+  <sc-if value="{{ readingMode }}" hint-placeholder-val="{{ false }}">
+  <div style="position:fixed;inset:0;z-index:45;background:var(--color-bg);display:flex;flex-direction:column;align-items:center;overflow-y:auto">
+  <div style="position:fixed;top:16px;right:16px;z-index:46">
+    <button onClick="{{ toggleReading }}" class="btn btn-ghost" style="padding:6px 14px;font-size:13px;background:color-mix(in srgb, var(--color-surface) 80%, transparent);backdrop-filter:blur(8px)">Exit reading mode</button>
+  </div>
+  <div style="max-width:620px;padding:56px 32px 80px;font-family:'Courier Prime',Courier,monospace;font-size:15px;line-height:1.85;color:var(--color-neutral-800)">
+    <div style="color:var(--color-accent-700);font-weight:700">INT. OBSERVATORY — NIGHT</div>
+    <div style="margin-top:16px">The dome is cracked open a hand's width. Cold light falls across brass and dust. LENA, 40s, salt-stiff coat, works a geared wheel until it groans.</div>
+    <div style="margin-top:16px;text-align:center">MARCUS</div>
+    <div style="margin:0 auto;max-width:340px">You said the ledger burned with the boat.</div>
+    <div style="margin-top:16px;text-align:center">LENA</div>
+    <div style="text-align:center;color:var(--color-neutral-500);font-size:13px">(quietly)</div>
+    <div style="margin:0 auto;max-width:340px">It was never about the stars.</div>
+    <div style="margin-top:16px">She doesn't turn around. Marcus's shadow reaches the telescope before he does.</div>
+    <div style="margin-top:16px;text-align:right;color:var(--color-neutral-600)">CUT TO:</div>
+    <div style="margin-top:16px;color:var(--color-accent-700);font-weight:700">EXT. HARBOUR ROAD — NIGHT</div>
+    <div style="margin-top:16px">Sodium lamps. A van idles with its lights off. In the wing mirror, the observatory dome closes like an eye.</div>
+    <div style="margin-top:16px;text-align:center">MARCUS (V.O.)</div>
+    <div style="margin:0 auto;max-width:340px">You count the names, you carry them. That's the whole job.</div>
+  </div>
+</div>
+  </sc-if>
+
+    <sc-if value="{{ charOpen }}" hint-placeholder-val="{{ false }}">
+  <div onClick="{{ closeChar }}" style="position:fixed;inset:0;background:rgba(0,0,0,0.25);display:flex;align-items:center;justify-content:center;z-index:50">
+    <div onClick="{{ stopClick }}" style="width:840px;max-width:94vw;max-height:88vh;overflow-y:auto;background:var(--color-surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);padding:24px 26px">
+      <div style="display:flex;align-items:center;gap:14px;margin-bottom:20px">
+        <span style="width:44px;height:44px;flex:none;border-radius:50%;background:var(--color-accent-100);color:var(--color-accent-700);font:500 17px 'Tinos','Liberation Serif',serif;display:flex;align-items:center;justify-content:center">L</span>
+        <div style="flex:1">
+          <div style="font:500 19px 'Tinos','Liberation Serif',serif;letter-spacing:-0.01em">LENA VOSS</div>
+          <div style="font-size:12.5px;color:var(--color-neutral-500)">Protagonist · appears in 14 scenes · 118 lines · first p. 4</div>
+        </div>
+        <button onClick="{{ closeChar }}" class="btn btn-ghost" aria-label="Close character sheet" style="padding:6px 10px">✕</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:22px">
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div class="field"><label for="ch-age">Age</label><input class="input" id="ch-age" value="44" /></div>
+            <div class="field"><label for="ch-pro">Pronouns</label><input class="input" id="ch-pro" value="she/her" /></div>
+          </div>
+          <div class="field"><label for="ch-occ">Occupation</label><input class="input" id="ch-occ" value="Salvage diver" /></div>
+          <div class="field"><label for="ch-want">Want</label><input class="input" id="ch-want" value="To sell the rights and leave the island for good" /></div>
+          <div class="field"><label for="ch-need">Need</label><input class="input" id="ch-need" value="To stop carrying the town's silence for it" /></div>
+          <div class="field"><label for="ch-voice">Voice &amp; speech</label><textarea class="input" id="ch-voice" rows="2">Short declaratives. Nautical vocabulary. Never asks twice.</textarea></div>
+          <div class="field"><label for="ch-arc">Arc</label><textarea class="input" id="ch-arc" rows="3">Keeper of the second copy → confessor → the one who reads the names aloud. Turns at sc. 12 when she tells Marcus the truth.</textarea></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="field"><label>Moodboard</label>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+              <div style="aspect-ratio:1;border-radius:var(--radius-md);background:linear-gradient(160deg,var(--color-neutral-100),var(--color-accent-100))"></div>
+              <div style="aspect-ratio:1;border-radius:var(--radius-md);background:linear-gradient(20deg,var(--color-neutral-100),var(--color-neutral-200))"></div>
+              <div style="aspect-ratio:1;border-radius:var(--radius-md);background:linear-gradient(300deg,var(--color-accent-100),var(--color-neutral-100))"></div>
+              <div style="aspect-ratio:1;border:1px dashed var(--color-neutral-300);border-radius:var(--radius-md);display:flex;align-items:center;justify-content:center;color:var(--color-neutral-500);font-size:12px;cursor:pointer" style-hover="color: var(--color-accent-700); border-color: var(--color-accent-300)">＋ drop image</div>
+              <div style="aspect-ratio:1;border:1px dashed var(--color-neutral-200);border-radius:var(--radius-md)"></div>
+              <div style="aspect-ratio:1;border:1px dashed var(--color-neutral-200);border-radius:var(--radius-md)"></div>
+            </div>
+          </div>
+          <div class="field" style="flex:1;display:flex;flex-direction:column"><label for="ch-notes">Notes</label><textarea class="input" id="ch-notes" rows="6" style="flex:1">Named for the wreck diver in the 1911 Fastnet account. Keeps her mother's watch — stopped at 3:12, the crossing time. Don't let her explain herself in dialogue; other people explain her wrong and she lets them.</textarea></div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:12px;color:var(--color-neutral-500);flex:1">Scenes with</span><span style="font-size:11.5px;color:var(--color-neutral-500)">from the script</span></div>
+            <div style="display:flex;flex-direction:column;gap:5px">
+              <div style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:22px;height:22px;border-radius:50%;background:var(--color-accent-100);color:var(--color-accent-800);display:inline-flex;align-items:center;justify-content:center;font-size:11px">M</span><span style="color:var(--color-neutral-800);flex:1">MARCUS</span><span style="font-size:12px;color:var(--color-neutral-500)">14 scenes</span></div>
+              <div style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:22px;height:22px;border-radius:50%;background:var(--color-neutral-200);color:var(--color-neutral-700);display:inline-flex;align-items:center;justify-content:center;font-size:11px">E</span><span style="color:var(--color-neutral-800);flex:1">ELIAS</span><span style="font-size:12px;color:var(--color-neutral-500)">7 scenes</span></div>
+              <div style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:22px;height:22px;border-radius:50%;background:var(--color-neutral-200);color:var(--color-neutral-700);display:inline-flex;align-items:center;justify-content:center;font-size:11px">B</span><span style="color:var(--color-neutral-800);flex:1">BREEN</span><span style="font-size:12px;color:var(--color-neutral-500)">5 scenes</span></div>
+              <div style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="width:22px;height:22px;border-radius:50%;background:var(--color-neutral-200);color:var(--color-neutral-700);display:inline-flex;align-items:center;justify-content:center;font-size:11px">D</span><span style="color:var(--color-neutral-800);flex:1">DOTTIE</span><span style="font-size:12px;color:var(--color-neutral-500)">2 scenes</span></div>
+            </div>
+            <div class="field"><label for="ch-rel">Relationships</label><textarea class="input" id="ch-rel" rows="3">Marcus — oldest friend, the one she lets lie for her.
+Elias — her father's business partner; she trusts him wrongly.
+Dottie — the only one who tells her the truth, sc. 31.</textarea></div>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:20px">
+        <span style="font-size:12px;color:var(--color-neutral-500);flex:1;font-family:ui-monospace,Menlo,monospace">characters/lena-voss.md · saved</span>
+        <button class="btn btn-secondary" onClick="{{ closeChar }}">Close</button>
+      </div>
+    </div>
+  </div>
+  </sc-if>
+
+  <div style="height:28px;flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;border-top:1px solid var(--color-divider);background:var(--color-surface);font-size:12px;color:var(--color-neutral-500);white-space:nowrap;overflow:hidden">
+    <span style="flex:none">Page 34 of 112</span>
+    <span style="color:var(--color-neutral-300)">·</span>
+    <span style="font-family:'Courier Prime',monospace;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis">INT. OBSERVATORY — NIGHT</span>
+    <span style="color:var(--color-neutral-300)">·</span>
+    <span style="flex:none;display:flex;align-items:center;gap:7px">1,842 / 2,500 today
+      <span style="width:56px;height:3px;border-radius:2px;background:var(--color-neutral-100);overflow:hidden;display:inline-block"><span style="display:block;width:74%;height:100%;background:var(--color-accent)"></span></span>
+    </span>
+    <span style="color:var(--color-neutral-300)">·</span>
+    <span title="Sprint · 14:22 left" style="flex:none;color:var(--color-accent-700)">⏱ 14:22</span>
+    <span style="color:var(--color-neutral-300)">·</span>
+    <span title="Typewriter scrolling on" style="flex:none">typewriter</span>
+    <span style="flex:none;margin-left:auto;display:flex;align-items:center;gap:6px">
+      <button onClick="{{ toggleFind }}" title="Find & Replace ⌘F" aria-label="Find and replace" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background:transparent;border:0;border-radius:var(--radius-sm);color:var(--color-neutral-500);cursor:pointer" style-hover="color: var(--color-accent-700)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg></button>
+      <button onClick="{{ toggleStats }}" title="Statistics" aria-label="Statistics" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background:transparent;border:0;border-radius:var(--radius-sm);color:var(--color-neutral-500);cursor:pointer" style-hover="color: var(--color-accent-700)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"></path><path d="m19 9-5 5-4-4-3 3"></path></svg></button>
+      <button onClick="{{ toggleDiff }}" title="Compare drafts" aria-label="Compare drafts" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background:transparent;border:0;border-radius:var(--radius-sm);color:var(--color-neutral-500);cursor:pointer" style-hover="color: var(--color-accent-700)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"></path><path d="M8 3H3v5"></path><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3"></path><path d="m15 9 6-6"></path></svg></button>
+      <button onClick="{{ toggleReading }}" title="Reading mode" aria-label="Reading mode" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background:transparent;border:0;border-radius:var(--radius-sm);color:var(--color-neutral-500);cursor:pointer" style-hover="color: var(--color-accent-700)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg></button>
+      <button onClick="{{ toggleModules }}" title="Module gallery" aria-label="Module gallery" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background:transparent;border:0;border-radius:var(--radius-sm);color:var(--color-neutral-500);cursor:pointer" style-hover="color: var(--color-accent-700)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="14" rx="1"></rect><rect width="7" height="7" x="3" y="14" rx="1"></rect></svg></button>
+      <button onClick="{{ toggleKb }}" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background:transparent;border:0;border-radius:var(--radius-sm);color:var(--color-neutral-500);cursor:pointer" style-hover="color: var(--color-accent-700)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2" ry="2"></rect><path d="M6 8h.001"></path><path d="M10 8h.001"></path><path d="M14 8h.001"></path><path d="M18 8h.001"></path><path d="M8 12h.001"></path><path d="M12 12h.001"></path><path d="M16 12h.001"></path><path d="M7 16h10"></path></svg></button>
+      <button onClick="{{ toggleTheme }}" title="Toggle light/dark" aria-label="Toggle theme" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;background:transparent;border:0;border-radius:var(--radius-sm);color:var(--color-neutral-500);cursor:pointer" style-hover="color: var(--color-accent-700)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path></svg></button>
+      <span style="width:1px;height:14px;background:var(--color-neutral-200)"></span>
+      <span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--color-neutral-500)">fountain/core</span>
+    </span>
+    <a href="Ecrit Dashboard Light.dc.html" title="Projects" aria-label="Open projects" style="display:flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:var(--radius-sm);color:var(--color-neutral-500)" style-hover="color: var(--color-accent-700); background: color-mix(in srgb, var(--color-accent) 10%, transparent)">
+      <svg width="15" height="15" viewBox="0 0 256 256" fill="currentColor"><path d="M218.83,103.77l-80-75.48a1.14,1.14,0,0,1-.11-.11,16,16,0,0,0-21.53,0l-.11.11L37.17,103.77A16,16,0,0,0,32,115.55V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V160h32v48a16,16,0,0,0,16,16h48a16,16,0,0,0,16-16V115.55A16,16,0,0,0,218.83,103.77ZM208,208H160V160a16,16,0,0,0-16-16H112a16,16,0,0,0-16,16v48H48V115.55l.11-.1L128,40l79.9,75.43.11.1Z"/></svg>
+    </a>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;: {&quot;width&quot;: 1440, &quot;height&quot;: 900}}">
+class Component extends DCLogic {
+  state = { phase: 'Manuscript', outlineView: 'list', charTab: 'scene', charOpen: false, deliverView: 'pages', graphDir: 'h', zoom: 1, ctxV: false, ctxX: 0, ctxY: 0, rails: { pl: 216, msL: 216, msR: 264, cb: 300, pr: 300, dl: 360 }, planDoc: 'synopsis', structure: 'none', episodesOpen: false, deliverTab: 'export', revLock: true, reviewOpen: false, findOpen: false, kbOpen: false, statsOpen: false, readingMode: false, diffOpen: false, modulesOpen: false, darkMode: true };
+  railDrag(key, side, min, max) {
+    return (e) => {
+      e.preventDefault();
+      const sx = e.clientX, sw = this.state.rails[key];
+      const mv = (ev) => {
+        const d = ev.clientX - sx;
+        const w = Math.max(min, Math.min(max, side === 'left' ? sw + d : sw - d));
+        this.setState(s => ({ rails: { ...s.rails, [key]: w } }));
+      };
+      const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+      window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+    };
+  }
+  graphLayout() {
+    const H = { act: [20, 16], s9: [20, 90], s10: [240, 90], s11: [460, 90], s12: [680, 90], cut: [900, 118], s13: [1050, 90], s14: [1050, 268], note: [680, 268], add: [1270, 90], W: 1460, HH: 420 };
+    const V = { act: [40, 20], s9: [40, 90], s10: [40, 210], s11: [40, 330], s12: [40, 450], cut: [80, 565], s13: [40, 630], s14: [280, 630], note: [280, 450], add: [40, 750], W: 540, HH: 880 };
+    return this.state.graphDir === 'v' ? V : H;
+  }
+  cardData() {
+    return [
+      { n: '9', slug: 'EXT. TIDAL FLATS', synopsis: 'The tide gives back the ferry. Lena finds the strongbox before the town wakes.', thread: 'var(--color-accent-600)', label: 'ledger', pg: 'p. 28' },
+      { n: '10', slug: 'INT. LIGHTHOUSE KITCHEN', synopsis: 'Breakfast with her father; he lies about the crew list without blinking.', thread: 'var(--color-neutral-500)', label: 'the town', pg: 'p. 30' },
+      { n: '11', slug: 'EXT. SALVAGE YARD', synopsis: 'Marcus offers to buy the rights. Too fast, too generous.', thread: 'var(--color-neutral-700)', label: 'Lena & Marcus', pg: 'p. 31' },
+      { n: '12', slug: 'INT. OBSERVATORY', synopsis: 'Lena admits the second copy exists. The confession costs her the upper hand.', thread: 'var(--color-accent-600)', label: 'ledger', pg: 'p. 34' },
+      { n: '13', slug: 'EXT. HARBOUR ROAD', synopsis: 'A van idles with its lights off. Someone already knows.', thread: 'var(--color-neutral-500)', label: 'the town', pg: 'p. 36' },
+      { n: '14', slug: 'INT. FERRY CABIN — FLASHBACK', synopsis: 'The night of the crossing: what the ledger actually recorded.', thread: 'var(--color-accent-600)', label: 'ledger', pg: 'p. 38' },
+      { n: '15', slug: 'INT. HARBOURMASTER OFFICE', synopsis: 'The harbourmaster burns a page of his own. Parallel cut.', thread: 'var(--color-neutral-500)', label: 'the town', pg: 'p. 41' },
+      { n: '16', slug: 'EXT. BREAKWATER', synopsis: 'Marcus chooses a side. Wrong one, maybe.', thread: 'var(--color-neutral-700)', label: 'Lena & Marcus', pg: 'p. 44' }
+    ];
+  }
+  corkItems() {
+    const sel = this.state.corkSel || '12';
+    const card = c => ({ ...c, isCard: true, isDivider: false, isMarker: false,
+      bd: c.n === sel ? 'var(--color-accent-300)' : 'transparent',
+      onSelect: () => this.setState({ corkSel: c.n }) });
+    const cd = this.cardData();
+    return [
+      { isDivider: true, isCard: false, isMarker: false, label: 'Act Two — The Second Copy', mark: '# Act Two' },
+      ...cd.slice(0, 4).map(card),
+      { isMarker: true, isCard: false, isDivider: false, label: 'CUT TO:', mark: '> CUT TO:' },
+      ...cd.slice(4).map(card)
+    ];
+  }
+  graphVals() {
+    const L = this.graphLayout(), sel = this.state.corkSel || '12', dir = this.state.graphDir;
+    const px = (k) => ({ x: L[k][0] + 'px', y: L[k][1] + 'px' });
+    const scenes = [
+      { id: 's9', n: '9', title: '9 · EXT. TIDAL FLATS', sub: 'The tide gives back the ferry.', thread: 'var(--color-accent-600)' },
+      { id: 's10', n: '10', title: '10 · INT. LIGHTHOUSE KITCHEN', sub: 'Her father lies about the crew list.', thread: 'var(--color-neutral-500)' },
+      { id: 's11', n: '11', title: '11 · EXT. SALVAGE YARD', sub: 'Marcus offers to buy the rights.', thread: 'var(--color-neutral-700)' },
+      { id: 's12', n: '12', title: '12 · INT. OBSERVATORY', sub: 'Lena admits the second copy exists.', thread: 'var(--color-accent-600)' },
+      { id: 's13', n: '13', title: '13 · EXT. HARBOUR ROAD', sub: 'A van idles with its lights off.', thread: 'var(--color-neutral-500)' },
+      { id: 's14', n: '14', title: '14 · INT. FERRY CABIN — FLASHBACK', sub: 'What the ledger actually recorded.', thread: 'var(--color-accent-600)' }
+    ];
+    const z = this.state.zoom;
+    return {
+      gNodes: [
+        { isAct: true, label: 'Act Two — The Second Copy', ...px('act') },
+        ...scenes.map(s => ({ isScene: true, ...s, ...px(s.id),
+          bg: s.n === sel ? 'color-mix(in srgb, var(--color-accent) 9%, var(--color-surface))' : 'var(--color-surface)',
+          bd: s.n === sel ? 'var(--color-accent-300)' : 'var(--color-neutral-200)',
+          onSelect: (e) => { e.stopPropagation(); this.setState({ corkSel: s.n, ctxV: false }); } })),
+        { isCut: true, ...px('cut') },
+        { isNote: true, ...px('note') },
+        { isAdd: true, ...px('add') }
+      ],
+      gW: Math.ceil(L.W * z) + 'px', gH: Math.ceil(L.HH * z) + 'px',
+      isGraphH: dir === 'h', isGraphV: dir === 'v',
+      dirHFg: dir === 'h' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      dirHBg: dir === 'h' ? 'var(--color-accent-100)' : 'transparent',
+      dirVFg: dir === 'v' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      dirVBg: dir === 'v' ? 'var(--color-accent-100)' : 'transparent',
+      setDirH: (e) => { e.stopPropagation(); this.setState({ graphDir: 'h', ctxV: false }); },
+      setDirV: (e) => { e.stopPropagation(); this.setState({ graphDir: 'v', ctxV: false }); },
+      zoomVal: z, zoomPct: Math.round(z * 100) + '%',
+      zoomIn: () => this.setState(s => ({ zoom: Math.min(1.6, +(s.zoom + 0.1).toFixed(2)) })),
+      zoomOut: () => this.setState(s => ({ zoom: Math.max(0.5, +(s.zoom - 0.1).toFixed(2)) })),
+      zoomFit: () => this.setState({ zoom: 1 }),
+      paletteOpen: !!this.state.paletteOpen,
+      togglePalette: (e) => { e.stopPropagation(); this.setState(s => ({ paletteOpen: !s.paletteOpen, ctxV: false })); },
+      portIn: dir === 'v' ? 'top:-5px;left:50%;margin-left:-4.5px' : 'left:-5px;top:50%;margin-top:-4.5px',
+      portOut: dir === 'v' ? 'bottom:-5px;left:50%;margin-left:-4.5px' : 'right:-5px;top:50%;margin-top:-4.5px',
+      spliceX: (dir === 'v' ? 127 : 437) + 'px',
+      spliceY: (dir === 'v' ? 308 : 128) + 'px',
+      setGraphEl: (el) => {
+        if (el && el !== this._gEl) {
+          if (this._gEl) this._gEl.removeEventListener('wheel', this._gWheel);
+          this._gEl = el;
+          this._gWheel = (e) => { e.preventDefault(); this.setState(s => ({ zoom: Math.max(0.5, Math.min(1.6, +(s.zoom * (e.deltaY > 0 ? 0.94 : 1.06)).toFixed(3))) })); };
+          el.addEventListener('wheel', this._gWheel, { passive: false });
+          el.style.cursor = 'grab';
+          el.addEventListener('mousedown', (e) => {
+            if (e.button !== 0 || e.target.closest('button')) return;
+            const sx = e.clientX, sy = e.clientY, sl = el.scrollLeft, st = el.scrollTop;
+            el.style.cursor = 'grabbing';
+            const mv = (ev) => { el.scrollLeft = sl - (ev.clientX - sx); el.scrollTop = st - (ev.clientY - sy); };
+            const up = () => { el.style.cursor = 'grab'; window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+            window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+          });
+        }
+      },
+      ctxVisible: this.state.ctxV, ctxX: this.state.ctxX + 'px', ctxY: this.state.ctxY + 'px',
+      onCanvasCtx: (e) => { e.preventDefault(); const r = e.currentTarget.closest('[style*="position"]').getBoundingClientRect(); this.setState({ ctxV: true, ctxX: Math.min(e.clientX - r.left, r.width - 220), ctxY: Math.min(e.clientY - r.top, r.height - 330) }); },
+      closeCtx: () => { if (this.state.ctxV) this.setState({ ctxV: false }); }
+    };
+  }
+  renderVals() {
+    const phases = ['Plan', 'Outline', 'Manuscript', 'Proofread', 'Deliver'];
+    const p = this.state.phase;
+    const ov = this.state.outlineView, ct = this.state.charTab;
+    const sceneChars = [
+      { init: 'L', name: 'LENA', meta: '6 lines' },
+      { init: 'M', name: 'MARCUS', meta: '4 lines' } ];
+    const allChars = [
+      { init: 'L', name: 'LENA', meta: '118 lines · 14 sc.' },
+      { init: 'M', name: 'MARCUS', meta: '74 · 11 sc.' },
+      { init: 'E', name: 'ELIAS', meta: '31 · 5 sc.' },
+      { init: 'B', name: 'BREEN', meta: '22 · 4 sc.' },
+      { init: 'D', name: 'DOTTIE', meta: '9 · 2 sc.' } ];
+    return {
+      isPlan: p === 'Plan',
+      episodesOpen: this.state.episodesOpen,
+      toggleEpisodes: () => this.setState(s => ({ episodesOpen: !s.episodesOpen })),
+      closeEpisodes: () => this.setState({ episodesOpen: false }),
+      episodes: [
+        { n: 'E1', title: 'Spring Tide', meta: '48 scenes · 112 pp · draft 4', cur: true },
+        { n: 'E2', title: 'The Second Copy', meta: '31 scenes · 68 pp · draft 2', cur: false },
+        { n: 'E3', title: 'Eleven Names', meta: 'outline only', cur: false }
+      ].map(e => ({ ...e, bg: e.cur ? 'var(--color-accent-100)' : 'transparent', fg: e.cur ? 'var(--color-accent-800)' : 'var(--color-neutral-700)' })),
+      isPlanBible: this.state.planDoc === 'bible',
+      isPlanLogline: this.state.planDoc === 'logline', isPlanSynopsis: this.state.planDoc === 'synopsis', isPlanStructure: this.state.planDoc === 'structure',
+      planDocs: [
+        { id: 'logline', name: 'Logline', meta: '1 line' }, { id: 'synopsis', name: 'Synopsis', meta: '420 w' }, { id: 'structure', name: 'Structure', meta: this.state.structure === 'none' ? 'none' : this.state.structure }, { id: 'pitch', name: 'One-page pitch', meta: 'draft' }, { id: 'treatment', name: 'Treatment', meta: '—' }, { id: 'bible', name: 'Series bible', meta: 'shared' }
+      ].map(d => ({ ...d, bg: this.state.planDoc === d.id ? 'var(--color-accent-100)' : 'transparent', fg: this.state.planDoc === d.id ? 'var(--color-accent-800)' : 'var(--color-neutral-600)', pick: () => this.setState({ planDoc: d.id }) })),
+      structures: [
+        { id: 'none', name: 'Freeform', beats: 'No overlay', desc: 'Just the graph and the page.' },
+        { id: 'three-act', name: 'Three acts', beats: '3 acts · 8 beats', desc: 'Setup, confrontation, resolution — the shape most formats already expect.' },
+        { id: 'save-the-cat', name: 'Save the Cat', beats: '15 beats', desc: 'Snyder\'s beat sheet with page targets for a 110-page feature.' },
+        { id: 'heros-journey', name: "Hero's Journey", beats: '12 stages', desc: 'Vogler\'s stages, grouped into departure, initiation, return.' },
+        { id: 'story-circle', name: 'Story Circle', beats: '8 steps', desc: 'Harmon\'s you / need / go / search / find / take / return / change.' },
+        { id: 'sequence', name: 'Eight sequences', beats: '8 sequences', desc: 'The reel-length sequence method; good for long features.' },
+        { id: 'tv-4act', name: 'TV four-act + teaser', beats: 'teaser + 4 acts + tag', desc: 'US hour drama with commercial breaks.' },
+        { id: 'kishotenketsu', name: 'Kishōtenketsu', beats: '4 parts', desc: 'Introduction, development, twist, reconciliation — no central conflict required.' }
+      ].map(s => ({ ...s, on: this.state.structure === s.id, bg: this.state.structure === s.id ? 'var(--color-accent-100)' : 'var(--color-surface)', bd: this.state.structure === s.id ? 'var(--color-accent-300)' : 'var(--color-neutral-200)', pick: () => this.setState({ structure: s.id }) })),
+      hasStructure: this.state.structure !== 'none',
+      structureName: ({ 'three-act': 'Three acts', 'save-the-cat': 'Save the Cat', 'heros-journey': "Hero's Journey", 'story-circle': 'Story Circle', 'sequence': 'Eight sequences', 'tv-4act': 'TV four-act', 'kishotenketsu': 'Kishōtenketsu' })[this.state.structure] || '',
+      beats: [
+        { n: '1', name: 'Opening image', pg: '1', sc: 'sc. 1', hint: 'A frozen picture of the world before — the tide out, the ferry still down there.', done: true },
+        { n: '2', name: 'Theme stated', pg: '5', sc: 'sc. 3', hint: 'Someone says what the film is about, and nobody listens.', done: true },
+        { n: '3', name: 'Set-up', pg: '1–10', sc: 'sc. 1–6', hint: 'Lena, the town, the missing ledger, Marcus.', done: true },
+        { n: '4', name: 'Catalyst', pg: '12', sc: 'sc. 7', hint: 'The spring tide gives the ferry back.', done: true },
+        { n: '5', name: 'Debate', pg: '12–25', sc: 'sc. 8–11', hint: 'Should she dive it? Who\'s asking her not to?', done: true },
+        { n: '6', name: 'Break into two', pg: '25', sc: 'sc. 12', hint: 'She lies about the ledger. The story turns.', done: true },
+        { n: '7', name: 'B story', pg: '30', sc: '—', hint: 'Marcus. What they were before.', done: false },
+        { n: '8', name: 'Fun and games', pg: '30–55', sc: '—', hint: 'The promise of the premise: a whole town trying to buy silence.', done: false },
+        { n: '9', name: 'Midpoint', pg: '55', sc: '—', hint: 'False victory or false defeat. Raise the stakes.', done: false }
+      ].map(b => ({ ...b, dot: b.done ? 'var(--color-accent)' : 'var(--color-neutral-300)', fg: b.done ? 'var(--color-neutral-800)' : 'var(--color-neutral-500)' })),
+      loglineParts: [
+        { label: 'When', value: 'the spring tide gives back a sunk ferry', hint: 'inciting incident' },
+        { label: 'a', value: 'salvage diver with a debt to the town', hint: 'protagonist + flaw' },
+        { label: 'must', value: 'decide whether to hand over the ledger that names the guilty', hint: 'goal' },
+        { label: 'before', value: 'the town buries the wreck for good', hint: 'stakes / clock' },
+        { label: 'or else', value: 'eleven drowned names stay unspoken', hint: 'what\'s lost' }
+      ],
+      loglineFormulas: ['When … a … must … before … or else', 'In a world where … a … must …', 'A … who … until …', 'After …, a … discovers … and must …'].map((f, i) => ({ name: f, bg: i === 0 ? 'var(--color-accent-100)' : 'transparent', fg: i === 0 ? 'var(--color-accent-800)' : 'var(--color-neutral-600)', bd: i === 0 ? 'var(--color-accent-300)' : 'var(--color-neutral-200)' })),
+      isOutlineList: p === 'Outline' && ov === 'list',
+      segCardsFg: ov === 'cards' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      segCardsBg: ov === 'cards' ? 'var(--color-accent-100)' : 'transparent',
+      segListFg: ov === 'list' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      segListBg: ov === 'list' ? 'var(--color-accent-100)' : 'transparent',
+      pickCards: () => this.setState({ outlineView: 'cards' }),
+      pickList: () => this.setState({ outlineView: 'list' }),
+      tabSceneFg: ct === 'scene' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      tabSceneBg: ct === 'scene' ? 'var(--color-accent-100)' : 'transparent',
+      tabAllFg: ct === 'all' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      tabAllBg: ct === 'all' ? 'var(--color-accent-100)' : 'transparent',
+      charScene: () => this.setState({ charTab: 'scene' }),
+      charAll: () => this.setState({ charTab: 'all' }),
+      chars: (ct === 'scene' ? sceneChars : allChars).map(c => ({ ...c, onOpen: () => this.setState({ charOpen: true }) })),
+      charOpen: this.state.charOpen,
+      closeChar: () => this.setState({ charOpen: false }),
+      stopClick: (e) => e.stopPropagation(),
+      findOpen: this.state.findOpen,
+      toggleFind: () => this.setState(s => ({ findOpen: !s.findOpen })),
+      closeFind: () => this.setState({ findOpen: false }),
+      kbOpen: this.state.kbOpen,
+      toggleKb: () => this.setState(s => ({ kbOpen: !s.kbOpen })),
+      closeKb: () => this.setState({ kbOpen: false }),
+      statsOpen: this.state.statsOpen,
+      toggleStats: () => this.setState(s => ({ statsOpen: !s.statsOpen })),
+      closeStats: () => this.setState({ statsOpen: false }),
+      readingMode: this.state.readingMode,
+      toggleReading: () => this.setState(s => ({ readingMode: !s.readingMode })),
+      diffOpen: this.state.diffOpen,
+      toggleDiff: () => this.setState(s => ({ diffOpen: !s.diffOpen })),
+      closeDiff: () => this.setState({ diffOpen: false }),
+      modulesOpen: this.state.modulesOpen,
+      toggleModules: () => this.setState(s => ({ modulesOpen: !s.modulesOpen })),
+      closeModules: () => this.setState({ modulesOpen: false }),
+      darkMode: this.state.darkMode,
+      toggleTheme: () => this.setState(s => ({ darkMode: !s.darkMode })),
+      tabs: phases.map(name => ({ name, selected: name === p,
+        fg: name === p ? 'var(--color-text)' : 'var(--color-neutral-500)',
+        mark: name === p ? 'var(--color-accent)' : 'transparent',
+        onSelect: () => this.setState({ phase: name })
+      })),
+      isDeliverPages: this.state.deliverView === 'pages',
+      isDeliverCover: this.state.deliverView === 'cover',
+      segPagesFg: this.state.deliverView === 'pages' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      segPagesBg: this.state.deliverView === 'pages' ? 'var(--color-accent-100)' : 'transparent',
+      segCoverFg: this.state.deliverView === 'cover' ? 'var(--color-accent-800)' : 'var(--color-neutral-500)',
+      segCoverBg: this.state.deliverView === 'cover' ? 'var(--color-accent-100)' : 'transparent',
+      pickPages: () => this.setState({ deliverView: 'pages' }),
+      pickCover: () => this.setState({ deliverView: 'cover' }),
+      isCorkboard: p === 'Outline', isManuscript: p === 'Manuscript',
+      isProofread: p === 'Proofread', isDeliver: p === 'Deliver',
+      scenes: [
+        { n: '9', slug: 'EXT. TIDAL FLATS — DAWN', pg: '28', bg: 'transparent', fg: 'var(--color-neutral-600)' },
+        { n: '10', slug: 'INT. LIGHTHOUSE KITCHEN — MORNING', pg: '30', bg: 'transparent', fg: 'var(--color-neutral-600)' },
+        { n: '11', slug: 'EXT. SALVAGE YARD — DAY', pg: '31', bg: 'transparent', fg: 'var(--color-neutral-600)' },
+        { n: '12', slug: 'INT. OBSERVATORY — NIGHT', pg: '34', bg: 'var(--color-accent-100)', fg: 'var(--color-accent-800)' },
+        { n: '13', slug: 'EXT. HARBOUR ROAD — NIGHT', pg: '36', bg: 'transparent', fg: 'var(--color-neutral-600)' },
+        { n: '14', slug: 'INT. FERRY CABIN (FLASHBACK) — DAY', pg: '38', bg: 'transparent', fg: 'var(--color-neutral-600)' },
+        { n: '15', slug: 'INT. HARBOURMASTER OFFICE — NIGHT', pg: '41', bg: 'transparent', fg: 'var(--color-neutral-600)' },
+        { n: '16', slug: 'EXT. BREAKWATER — DAWN', pg: '44', bg: 'transparent', fg: 'var(--color-neutral-600)' }
+      ],
+      msCols: this.state.rails.msL + 'px 5px 1fr 5px ' + this.state.rails.msR + 'px',
+      plCols: this.state.rails.pl + 'px 5px 1fr',
+      cbCols: '1fr 5px ' + this.state.rails.cb + 'px',
+      prCols: '1fr 5px ' + this.state.rails.pr + 'px',
+      dlCols: '1fr 5px ' + this.state.rails.dl + 'px',
+      dragMsL: this.railDrag('msL', 'left', 150, 380),
+      dragMsR: this.railDrag('msR', 'right', 210, 480),
+      dragPl: this.railDrag('pl', 'left', 150, 380),
+      dragCb: this.railDrag('cb', 'right', 240, 520),
+      dragPr: this.railDrag('pr', 'right', 240, 520),
+      dragDl: this.railDrag('dl', 'right', 280, 560),
+      ...this.graphVals(),
+      selN: this.state.corkSel || '12',
+      selSlug: (this.cardData().find(c => c.n === (this.state.corkSel || '12')) || {}).slug,
+      selSynopsis: (this.cardData().find(c => c.n === (this.state.corkSel || '12')) || {}).synopsis,
+      selNotes: 'Confession beat — Lena gives up the second copy too early? Check against sc. 14 flashback before locking.',
+      cards: this.corkItems(),
+      cardsOld: [
+        { n: '9', slug: 'EXT. TIDAL FLATS', synopsis: 'The tide gives back the ferry. Lena finds the strongbox before the town wakes.', thread: 'var(--color-accent-600)', label: 'ledger', pg: 'p. 28' },
+        { n: '10', slug: 'INT. LIGHTHOUSE KITCHEN', synopsis: 'Breakfast with her father; he lies about the crew list without blinking.', thread: 'var(--color-neutral-500)', label: 'the town', pg: 'p. 30' },
+        { n: '11', slug: 'EXT. SALVAGE YARD', synopsis: 'Marcus offers to buy the rights. Too fast, too generous.', thread: 'var(--color-neutral-700)', label: 'Lena & Marcus', pg: 'p. 31' },
+        { n: '12', slug: 'INT. OBSERVATORY', synopsis: 'Lena admits the second copy exists. The confession costs her the upper hand.', thread: 'var(--color-accent-600)', label: 'ledger', pg: 'p. 34' },
+        { n: '13', slug: 'EXT. HARBOUR ROAD', synopsis: 'A van idles with its lights off. Someone already knows.', thread: 'var(--color-neutral-500)', label: 'the town', pg: 'p. 36' },
+        { n: '14', slug: 'INT. FERRY CABIN — FLASHBACK', synopsis: 'The night of the crossing: what the ledger actually recorded.', thread: 'var(--color-accent-600)', label: 'ledger', pg: 'p. 38' },
+        { n: '15', slug: 'INT. HARBOURMASTER OFFICE', synopsis: 'The harbourmaster burns a page of his own. Parallel cut.', thread: 'var(--color-neutral-500)', label: 'the town', pg: 'p. 41' },
+        { n: '16', slug: 'EXT. BREAKWATER', synopsis: 'Marcus chooses a side. Wrong one, maybe.', thread: 'var(--color-neutral-700)', label: 'Lena & Marcus', pg: 'p. 44' }
+      ],
+      pages: [
+        { n: 33, slug: 'EXT. SALVAGE YARD — DAY (CONT\u2019D)', body: 'Chains sway. Marcus counts bills out of a rubber band, watching her face for the number that lands.', char: 'MARCUS', dial: 'Call it sentiment. The yard was your mother\u2019s.', shadow: 'var(--shadow-sm)' },
+        { n: 34, slug: 'INT. OBSERVATORY — NIGHT', body: 'The dome is cracked open a hand\u2019s width. Cold light falls across brass and dust. Lena works a geared wheel until it groans.', char: 'LENA', dial: 'It was never about the stars.', shadow: 'var(--shadow-md)' },
+        { n: 35, slug: 'EXT. HARBOUR ROAD — NIGHT', body: 'Sodium lamps. A van idles with its lights off. In the wing mirror, the observatory dome closes like an eye.', char: '', dial: '', shadow: 'var(--shadow-sm)' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

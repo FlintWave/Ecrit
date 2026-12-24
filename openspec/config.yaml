@@ -1,0 +1,18 @@
+schema: spec-driven
+
+context: |
+  The approved design is openspec/changes/first-working-version/design.md. It decides wherever documents disagree.
+  Rust core plus Python with PySide6 Essentials 6.12.1 (Qt Widgets), one process. No Tauri, no web view.
+  Local-first: no waits, no spinners, being offline never stops writing. No network code in the first version.
+  Audience: writers who are not technical, many coming from Macs. Equal on Linux, Windows and macOS.
+  Accessibility: WCAG 2.2 AA, text 14 px or more, body 16 to 18 px, 100 to 200% text size, never color alone.
+  No AI features. Interface text is American English and never uses the words node, graph, commit or branch.
+  Tests never start a nested desktop session (no dbus-run-session, no compositor). Qt runs with QT_QPA_PLATFORM=offscreen.
+  Never upload project documents to a web host. The only remote is the project's own git repository.
+
+rules:
+  proposal:
+    - Link the design section and research note each change implements.
+  tasks:
+    - Every task ends with a test or command that proves it.
+    - Each change ends in something that runs.

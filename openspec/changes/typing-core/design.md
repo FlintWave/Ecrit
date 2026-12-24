@@ -1,0 +1,84 @@
+# Design: typing-core
+
+## Decisions
+
+### D1. The core is told first
+The page never edits its own text. It works out what the writer asked for, sends a command, and draws the
+answer. The other way round (let Qt edit, then copy the change to Rust) is less code, but the core could not
+refuse anything, and one missed case would leave two different scripts. A guard watches Qt's `contentsChange`: any
+change that did not come from the core is an error in tests, and in a release the page is redrawn from the core.
+
+### D2. One entry point for ranges
+Typing over a selection, pasting, dropping and committing an input method are all "replace this range with
+this text". The core's `replace_range` turns that into named commands (delete, join, insert, split), applied together
+as one undo step or not at all.
+
+### D3. Offsets
+The core counts Unicode code points. Qt counts UTF-16. The binding converts in both directions, so Python only
+ever sees Qt's numbers. A line break inside a paragraph is `\n` in the core and U+2028 in Qt.
+
+### D4. Time comes from outside
+Undo steps depend on pauses, so callers pass `now_ms`. The core has no clock, which keeps tests exact.
+
+### D5. Notices carry IDs
+Every notice names paragraphs by ID. The page keeps a plain list of IDs, one per Qt block, in step with them.
+
+### D6. Undo is recorded, not rewound
+Undoing applies the reverse commands and moves a pointer. The log stays a straight line in time, which step 3
+stores. Undone steps are kept when someone types afterwards, marked as set aside.
+
+### D7. Drafts from the start
+Every command names a draft, though this step has only one, so step 10 does not change the command format.
+
+## Interfaces
+
+```rust
+// ecrit-core
+pub struct ParaId(u128);          pub struct DraftId(u128);
+pub enum ParaKind { SceneHeading, Action, Character, Dialogue, Parenthetical, Transition, Lyric, Centered,
+                    Section(u8), Synopsis, Note, PageBreak, CutText, ComicPage, ComicPanel }
+pub struct Paragraph { pub id: ParaId, pub kind: ParaKind, pub text: String }
+pub struct Place { pub para: ParaId, pub at: usize }                      // code points
+pub enum Command {
+    InsertText { draft: DraftId, at: Place, text: String },
+    DeleteText { draft: DraftId, para: ParaId, start: usize, end: usize },
+    Split      { draft: DraftId, at: Place, new_id: ParaId, new_kind: ParaKind },
+    Join       { draft: DraftId, first: ParaId, second: ParaId },         // keeps the first one's ID and kind
+    ChangeKind { draft: DraftId, para: ParaId, kind: ParaKind },
+    InsertParas{ draft: DraftId, after: Option<ParaId>, paras: Vec<Paragraph> },
+    DeleteParas{ draft: DraftId, ids: Vec<ParaId> },
+    MoveParas  { draft: DraftId, ids: Vec<ParaId>, after: Option<ParaId> },
+}
+pub enum Origin { Typing, Paste, Drop, InputMethod, Menu, StoryMap, OutsideFile, Restore, Dictation, CoWriter, Undo, Redo }
+pub struct Record { pub format: u16, pub session: u128, pub seq: u64, pub base: u64, pub origin: Origin,
+                    pub now_ms: u64, pub command: Command }
+pub enum Notice {
+    TextInserted { para, at, text }, TextDeleted { para, start, end }, Split { para, at, new: Paragraph },
+    Joined { first, at, second }, KindChanged { para, kind }, ParasInserted { after, paras },
+    ParasDeleted { ids }, ParasMoved { ids, after } }
+pub struct Selection { pub anchor: Place, pub cursor: Place }
+pub struct Outcome { pub version: u64, pub notices: Vec<Notice>, pub selection: Selection, pub label: Option<String> }
+pub enum Refusal { UnknownDraft, UnknownParagraph, OutOfRange, DuplicateId, NotNeighbors, NotTogether, WouldEmpty, Nothing }
+
+impl Session {
+    pub fn new(paras: Vec<Paragraph>) -> Session;                 // an empty list becomes one empty Action
+    pub fn run(&mut self, commands: Vec<Command>, origin: Origin, now_ms: u64, before: Selection, after: Selection) -> Result<Outcome, Refusal>;
+    pub fn replace_range(&mut self, start: Place, end: Place, text: &str, origin: Origin, now_ms: u64) -> Result<Outcome, Refusal>;
+    pub fn undo(&mut self, now_ms: u64) -> Result<Outcome, Refusal>;
+    pub fn redo(&mut self, now_ms: u64) -> Result<Outcome, Refusal>;
+    pub fn end_step(&mut self);                                   // the cursor moved
+    pub fn snapshot(&self) -> Snapshot;                           // cheap, immutable, Send + Sync
+    pub fn records(&self) -> &[Record];
+}
+```
+
+`run` applies every command or none. Python sees `ecrit._core.Session` with the same methods in snake_case, IDs as
+32-character hex strings, kinds as strings such as `"scene_heading"`, places as `(id, utf16_offset)`, notices as tuples
+whose first item is the name, and `CoreRefusal(ValueError)` with the reason in plain words.
+
+## Risks
+
+- **Input methods** replace text before the cursor and show unfinished text. Only the finished part may reach the
+  core. Offscreen tests send the events by hand. Real ones are tried in a virtual machine.
+- **PySide and Qt edits hidden in menus or gestures.** The guard in D1 finds them.
+- **Speed on the laptop** is unknown until it is measured there.
