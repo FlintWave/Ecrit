@@ -10,6 +10,7 @@ Rules and sources: `openspec/research/2026-12-23-screenplay-layout-and-editing.m
 | `crates/ecrit-core/src/fountain/mod.rs` | The public face: `read`, `write`, `Opened`, `Written` |
 | `.../fountain/read.rs` | Turns what the parser found into paragraphs, blank lines and a title page |
 | `.../fountain/write.rs` | Writes paragraphs, and checks the result by reading it |
+| `.../fountain/spell.rs` | Spells one paragraph, plainly or with its mark |
 | `.../fountain/source.rs` | Remembers the bytes each paragraph came from |
 | `.../fountain/rustwell/` | The parser files of `rustwell`, its license, and a README listing every change we made |
 
@@ -122,6 +123,23 @@ an ordinary paragraph.
 - **Characters that the document cannot hold** are ignored when a line's kind is judged. A form feed does not end a paragraph.
 - **UTF-16 without a byte order mark** can pass for UTF-8 full of control characters. A file is refused as not being text when
   more than one character in ten is a control character other than a tab or a line ending.
+
+### D15. Found while building
+- **A `/*` or `[[` that is meant as text** swallows everything up to the next end mark, and the settings of Beat always have one.
+  No force mark helps. Where an end follows, the file gets a word joiner (U+2060) between the two characters. Nobody can
+  see it, no program takes it for a mark, and reading drops it. Without an end nothing is added.
+- **An empty paragraph between two parts of a speech** is written as a blank line held with two spaces, and comes back as a blank
+  line of the speech. An ordinary one would leave the second part without a name. An empty name does end the speech.
+- **Two speeches in a row** come back as one with a line break. `stored_differently` names the second one, with the same kind
+  twice. It does the same for a paragraph that comes back as several.
+- **A line break in a heading, name, transition, section or synopsis** makes a paragraph of the same kind for each line.
+- **The second blank line above a heading** goes where the heading goes.
+- **`Source` remembers two files,** the one that was opened and the one written last. So a script in which everything was undone is
+  the opened file again, also when it was saved in between.
+- **Control characters** are left out of a file that would have too few words among them to be opened again (D14).
+- **Interfaces:** `Unreadable::NotUtf8` also has the line and what the file looks like, and `Unreadable::NotText` is new.
+  `TitlePage` has the text and the entries. `Source::written` gives a paragraph as it stands in the file. Files over 256 MB are
+  refused.
 
 ## Risks
 

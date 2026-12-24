@@ -9,7 +9,8 @@ version = "0.1.0"
 description = "A calm place to write scripts. Screenplays and comics, on your own computer."
 readme = "README.md"
 license = "GPL-3.0-or-later"
-license-files = ["LICENSE"]
+# The core contains the parser of rustwell, whose MIT license has to come along.
+license-files = ["LICENSE", "crates/ecrit-core/src/fountain/rustwell/LICENSE"]
 requires-python = ">=3.12"
 authors = [
     { name = "FlintWave" },
