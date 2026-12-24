@@ -497,7 +497,7 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
         empty = inspect.Parameter.empty
         return [(p.name, p.default is not empty) for p in found if p.name != "self"]
 
-    for name in ("Outcome", "Session"):
+    for name in ("FountainSource", "OpenedScript", "Outcome", "Session", "WrittenScript"):
         real = getattr(_core, name)
         methods = {node.name: node for node in described[name].body if hasattr(node, "args")}
         assert {method for method in methods if method != "__new__"} == {
@@ -509,7 +509,8 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
             assert is_property == inspect.isdatadescriptor(found), method
             if not is_property:
                 assert parameters(node) == signature(found), method
-    assert parameters(described["core_version"]) == signature(_core.core_version)
+    for name in ("core_version", "read_fountain", "write_fountain"):
+        assert parameters(described[name]) == signature(getattr(_core, name))
 
 
 def holds_only_tuples(value: object) -> bool:
@@ -665,6 +666,8 @@ def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
         assert caught.value.__cause__ is None
     session.end_step()
     assert session.paragraphs() == script
+    written = core.write_fountain(session, core.FountainSource())
+    assert written.file == b"one two\n\nthree xy\n\n[[four]]\n"
 
     # Only that session has stopped.
     other = core.Session()

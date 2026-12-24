@@ -67,6 +67,9 @@ type Reason = Literal[
     "duplicate_id",
     "not_neighbors",
     "would_empty",
+    "not_utf8",
+    "not_text",
+    "too_large",
 ]
 
 class CoreRefusal(ValueError):
@@ -238,6 +241,63 @@ class Session:
 
     def undo(self, now_ms: int) -> Outcome: ...
     def redo(self, now_ms: int) -> Outcome: ...
+
+@final
+class FountainSource:
+    """How a script was spelled in a file, so that what nobody touched goes back as it came. It
+    never changes, and any thread can use it."""
+
+    def __new__(cls) -> FountainSource:
+        """That of a script that was never in a file."""
+
+@final
+class OpenedScript:
+    """What was in a Fountain file."""
+
+    @property
+    def paragraphs(self) -> tuple[Para, ...]:
+        """The script, with new IDs. Empty when the file holds none. Give this to `Session`."""
+
+    @property
+    def source(self) -> FountainSource:
+        """What to give to `write_fountain`."""
+
+    @property
+    def title_page(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """Every key on the title page with its values. The page itself is kept in `source`."""
+
+@final
+class WrittenScript:
+    """A script as a Fountain file."""
+
+    @property
+    def file(self) -> bytes: ...
+    @property
+    def source(self) -> FountainSource:
+        """What to give to the next `write_fountain`."""
+
+    @property
+    def stored_differently(self) -> tuple[tuple[str, Kind, Kind], ...]:
+        """Paragraphs that will not come back as they are: the ID, the kind, and the kind that the
+        words are stored as. Fountain has no way to say a speech without a name, for example. Both
+        kinds are the same when the words come back as several paragraphs, or join the speech above.
+        Empty paragraphs are not named here."""
+
+def read_fountain(data: bytes) -> OpenedScript:
+    """Reads a Fountain file. Every visible character of it is in the title page or in a paragraph,
+    except marks and the hidden settings of Beat, which `source` keeps.
+
+    A file that is not UTF-8 text is refused with `CoreRefusal`, and nothing is guessed at. The
+    `reason` is `not_utf8`, `not_text` or `too_large`, and the message names the line.
+    """
+
+def write_fountain(session: Session, source: FountainSource) -> WrittenScript:
+    """Writes the script as it is now. `source` is that of the file it was read from, or of the last
+    time it was written. Paragraphs that nobody touched since are copied byte for byte.
+
+    This never leaves out a word. It works on a session that has stopped, too, and then writes the
+    script from before the edit that failed. It touches no file on disk.
+    """
 
 def core_version() -> str: ...
 def is_debug_build() -> bool:
