@@ -198,6 +198,8 @@ class Chance:
             self.writer.compose(letters, attributes=marks)
             assert self.writer.session.version == before
             assert self.writer.composing == letters
+        if dice.random() < 0.2:
+            self.resize()
         match dice.randrange(5):
             case 0:
                 self.note("give up")
@@ -342,6 +344,18 @@ class Chance:
         self.note("move up" if up else "move down")
         (self.writer.page.move_up if up else self.writer.page.move_down)()
 
+    def resize(self) -> None:
+        """The window gets wider or narrower, often past the point where the look changes. What is
+        being composed stays."""
+        page, composing = self.writer.page, self.writer.composing
+        width = self.dice.choice([450, 520, 900, 900, 1300])
+        height = self.dice.choice([400, 700])
+        self.note(f"resize to {width} by {height}")
+        version = self.writer.session.version
+        page.resize(width, height)
+        QApplication.processEvents()
+        assert (self.writer.composing, self.writer.session.version) == (composing, version)
+
     def undo(self) -> None:
         times = self.dice.choice([1, 1, 2, 5, 20])
         self.note(f"undo {times} times")
@@ -383,6 +397,7 @@ class Chance:
             self.move: 4,
             self.undo: 5,
             self.redo: 1,
+            self.resize: 3,
         }
         [action] = self.dice.choices(list(actions), list(actions.values()))
         self.writer.now += self.dice.choice([10, 80, 300, 2_500])

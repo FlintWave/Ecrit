@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The plain window of `python -m ecrit --typing-test`."""
 
+import re
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QFontInfo, QTextCursor, QWheelEvent
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QWidget
+from PySide6.QtGui import QContextMenuEvent, QFontInfo, QKeyEvent, QTextCursor, QWheelEvent
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButton, QWidget
 
+import ecrit
 import ecrit.app.typing_test as module
 from ecrit.__main__ import main
 from ecrit._core import CoreRefusal, Session
@@ -65,7 +68,8 @@ def test_everything_asked_for_is_there(open_window) -> None:
 
     assert SAVED_NOWHERE == "Test window. Nothing you type is saved."
     assert SAVED_NOWHERE in words(window)
-    assert any("F6" in line for line in words(window))
+    assert any("Press Escape to leave the page" in line for line in words(window))
+    assert any("Tab does nothing on the page yet" in line for line in words(window))
     names = {button.text() for button in window.findChildren(QPushButton) if button.isVisible()}
     assert names == {"Move Up", "Move Down", "Nothing to Undo", "Nothing to Redo"}
     assert window.kinds.count() == len(KINDS)
@@ -180,7 +184,7 @@ def test_the_whole_window_works_with_the_keyboard(open_window, qtbot) -> None:
     assert window.page.hasFocus()
     qtbot.keyClick(window.page, Key.Key_Tab)
     assert window.page.hasFocus()
-    qtbot.keyClick(window.page, Key.Key_F6)
+    qtbot.keyClick(window.page, Key.Key_Escape)
     assert not window.page.hasFocus()
 
     reached = []
@@ -199,8 +203,79 @@ def test_the_whole_window_works_with_the_keyboard(open_window, qtbot) -> None:
         window.sizes,
     }
     if not window.page.hasFocus():
-        qtbot.keyClick(QApplication.focusWidget(), Key.Key_F6)
+        qtbot.keyClick(QApplication.focusWidget(), Key.Key_Escape)
     assert window.page.hasFocus()
+
+
+@pytest.mark.parametrize("name", ["kinds", "sizes", "up", "down", "undo", "redo"])
+def test_escape_gives_the_keyboard_back_to_the_same_place(open_window, qtbot, name: str) -> None:
+    window = open_window()
+    qtbot.keyClicks(window.page, "abc")
+    there = window.page.textCursor().position()
+    control = getattr(window, name)
+    control.setFocus()
+    assert control.hasFocus()
+
+    qtbot.keyClick(control, Key.Key_Escape)
+
+    assert window.page.hasFocus()
+    assert window.page.textCursor().position() == there
+    qtbot.keyClick(window.page, Key.Key_Escape)
+    assert window.kinds.hasFocus()
+
+
+@pytest.mark.parametrize("name", ["kinds", "sizes"])
+def test_escape_closes_an_open_list_first(open_window, qtbot, name: str) -> None:
+    window = open_window()
+    box = getattr(window, name)
+    box.setFocus()
+    box.showPopup()
+    QApplication.processEvents()
+    assert QApplication.activePopupWidget() is not None
+
+    qtbot.keyClick(QApplication.focusWidget(), Key.Key_Escape)
+    QApplication.processEvents()
+
+    assert QApplication.activePopupWidget() is None
+    assert box.hasFocus()
+
+
+def test_escape_closes_the_menu_first(open_window, qtbot) -> None:
+    window = open_window()
+    at = window.page.rect().center()
+    reason = QContextMenuEvent.Reason.Keyboard
+    QApplication.sendEvent(window.page, QContextMenuEvent(reason, at, window.page.mapToGlobal(at)))
+    QApplication.processEvents()
+    menu = QApplication.activePopupWidget()
+    assert isinstance(menu, QMenu)
+
+    qtbot.keyClick(menu, Key.Key_Escape)
+
+    assert not menu.isVisible()
+    assert window.page.hasFocus()
+
+
+def test_holding_escape_down_does_not_go_to_and_fro(open_window) -> None:
+    window = open_window()
+    held = Qt.KeyboardModifier.NoModifier
+    again = QKeyEvent(QEvent.Type.KeyPress, Key.Key_Escape, held, "", True)
+    QApplication.sendEvent(window.page, again)
+
+    assert window.page.hasFocus()
+
+
+def test_no_key_of_ecrit_is_an_f_key() -> None:
+    """Many keyboards and all Macs use them for brightness, sound and the like."""
+    f_key = re.compile(r"""\bKey_F[0-9]+\b|["'](?:(?:Ctrl|Shift|Alt|Meta)\+)*F[0-9]{1,2}["']""")
+    sources = sorted(Path(ecrit.__file__).parent.rglob("*.py"))
+    found = [
+        f"{source.name}: {match[0]}"
+        for source in sources
+        for match in f_key.finditer(source.read_text(encoding="utf-8"))
+    ]
+
+    assert len(sources) > 5
+    assert found == []
 
 
 def test_clicking_a_button_leaves_the_keyboard_on_the_page(open_window, qtbot) -> None:
@@ -236,6 +311,10 @@ def test_text_size(open_window, size: int) -> None:
     assert window.undo.sizeHint().width() <= window.undo.width()
 
 
+def press(key: Qt.Key) -> QKeyEvent:
+    return QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier)
+
+
 class Stopped:
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -260,6 +339,13 @@ def test_a_core_that_has_stopped(open_window) -> None:
         assert not control.isEnabled()
     window.copy_all.click()
     assert QApplication.clipboard().text() == "kept\nwords"
+
+    # The page can still be left and come back to.
+    window.page.setFocus()
+    QApplication.sendEvent(window.page, press(Key.Key_Escape))
+    assert window.copy_all.hasFocus()
+    QApplication.sendEvent(window.copy_all, press(Key.Key_Escape))
+    assert window.page.hasFocus()
 
 
 def test_nothing_about_stopping_is_shown_while_all_is_well(open_window) -> None:
