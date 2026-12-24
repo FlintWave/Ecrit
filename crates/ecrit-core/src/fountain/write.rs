@@ -299,10 +299,13 @@ impl<'a> Writer<'a> {
     }
 
     fn copied(&self, text: &'a str) -> Cow<'a, str> {
-        if self.is_clean && text.contains(is_control) {
-            return Cow::Owned(text.replace(is_control, ""));
+        if !self.is_clean || !text.contains(is_control) {
+            return Cow::Borrowed(text);
         }
-        Cow::Borrowed(text)
+        let mut clean = String::with_capacity(text.len());
+        text.split(is_control)
+            .for_each(|piece| push(&mut clean, piece));
+        Cow::Owned(clean)
     }
 
     /// Puts the file together and notes where everything stands.
@@ -602,9 +605,12 @@ impl<'a> Writer<'a> {
                     false
                 }
             };
-            if part.way == Way::Opened && part.joined == OpenMarks::default() && !self.is_clean {
+            let is_as_opened = |kept: &Kept| kept.written == part.written;
+            if part.opened.is_some_and(is_as_opened) {
                 continue;
             }
+            // How a blank line has to be spelled depends only on what is around it.
+            let is_blank = matches!(part.role, Role::Blank | Role::Held);
             last.insert(
                 part.para.id,
                 Kept {
@@ -612,7 +618,7 @@ impl<'a> Writer<'a> {
                     text: part.para.text.clone(),
                     written: part.written.clone().into_owned(),
                     space: None,
-                    may_copy: is_same || part.way <= Way::Last,
+                    may_copy: !is_blank && (is_same || part.way <= Way::Last),
                 },
             );
         }

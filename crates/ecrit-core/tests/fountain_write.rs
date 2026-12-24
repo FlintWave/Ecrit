@@ -294,6 +294,25 @@ fn space_that_would_mean_something_else_now() {
         "BOB\n~la\n  \n\n> x <\n\nTwo."
     );
     assert_eq!(edit(file, |desk| desk.delete(0)), "~la\n\n  \nTwo.");
+    // A blank line loses the spaces that held it when it is not in a speech any more.
+    let mut desk = Desk::open("");
+    desk.insert(0, &[(Character, "BOB")]);
+    desk.insert(2, &[(Dialogue, "Hi.")]);
+    assert_eq!(desk.saves(), "@BOB\n  \nHi.\n");
+    desk.delete(2);
+    assert_eq!(desk.saves(), "@BOB\n\n\n");
+    desk.delete(0);
+    assert_eq!(desk.saves(), "");
+    // The source knows how it stands in the file now.
+    let mut desk = Desk::open("@BOB\n\n\nHi.");
+    desk.change_kind(2, Dialogue);
+    assert_eq!(desk.saves(), "@BOB\n  \nHi.");
+    assert_eq!(desk.source.written(desk.id(1)), Some("  "));
+    // A lyric that became part of a speech does not take the line below it along.
+    assert_eq!(
+        edit("So.\n~la\n> Fade.", |desk| desk.change_kind(0, Character)),
+        "@So.\n~la\n\n> Fade."
+    );
     // A page break that got words does not touch what stood right below it.
     assert_eq!(
         edit("===\nINT. X", |desk| desk.change_text(0, "Words")),
@@ -866,6 +885,10 @@ fn control_characters_never_make_a_file_that_cannot_be_opened() {
     assert_eq!(saved, "AB\n");
     let saved = edit("Ten letters.\n\x1a", |desk| desk.change_text(0, "x"));
     assert_eq!(saved, "x\n");
+    // A blank line stays one when the only character in it is left out.
+    let file = "Enough words to pass for text.\n\nOne\r\u{c}\n\nB";
+    let saved = edit(file, |desk| desk.delete(0));
+    assert_eq!(saved, "One\r\r\n\nB");
 }
 
 #[test]

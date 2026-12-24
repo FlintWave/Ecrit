@@ -55,8 +55,8 @@ pub(super) struct Kept {
     pub written: String,
     /// What stands before it. The first paragraph of a file has nothing here.
     pub space: Option<Space>,
-    /// Whether the next file starts with this spelling. One that did not come back as itself is found
-    /// anew each time, because the paragraphs around it may have changed.
+    /// Whether the next file starts with this spelling. That of a blank line, or of a paragraph that did
+    /// not come back as itself, is found anew each time, because what is around it may have changed.
     pub may_copy: bool,
 }
 
