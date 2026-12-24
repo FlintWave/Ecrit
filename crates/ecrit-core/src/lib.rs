@@ -8,13 +8,16 @@ pub mod edit;
 mod ids;
 mod notice;
 mod paragraph;
+mod session;
 mod snapshot;
+pub mod undo;
 
 pub use command::{Command, Origin, RECORD_FORMAT, Record, Refusal};
 pub use document::Document;
 pub use ids::{BadId, DraftId, ParaId, SessionId};
 pub use notice::Notice;
 pub use paragraph::{ParaKind, Paragraph, Place, Selection};
+pub use session::{Outcome, Session};
 pub use snapshot::Snapshot;
 
 /// The version this core was built as.

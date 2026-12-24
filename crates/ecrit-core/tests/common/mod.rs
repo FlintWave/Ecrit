@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ecrit_core::{
-    Command, Document, DraftId, Notice, ParaId, ParaKind, Paragraph, Place, Selection,
+    Command, Document, DraftId, Notice, Origin, Outcome, ParaId, ParaKind, Paragraph, Place,
+    Refusal, Selection, Session,
 };
 
 pub const DRAFT: DraftId = DraftId::from_u128(0xd);
@@ -360,4 +361,187 @@ pub fn assert_sound(document: &Document) {
     let ids: HashSet<ParaId> = paras.iter().map(|p| p.id).collect();
     assert!(!paras.is_empty(), "a script must keep one paragraph");
     assert_eq!(ids.len(), paras.len(), "two paragraphs share an ID");
+}
+
+/// Someone at the keyboard: a session, a clock, a cursor and a copy that follows the notices.
+pub struct Writer {
+    pub session: Session,
+    pub now: u64,
+    pub selection: Selection,
+    pub mirror: Mirror,
+}
+
+impl Writer {
+    /// Starts with the cursor at the end of the script.
+    pub fn new(paras: Vec<Paragraph>) -> Self {
+        let session = Session::new(paras);
+        let paras = plain(session.document().paragraphs());
+        let last = paras.last().unwrap();
+        let end = Place {
+            para: last.id,
+            at: last.text.chars().count(),
+        };
+        Self {
+            session,
+            now: 1_000_000,
+            selection: Selection::cursor(end),
+            mirror: Mirror(paras),
+        }
+    }
+
+    pub fn script(&self) -> Vec<Paragraph> {
+        plain(self.session.document().paragraphs())
+    }
+
+    /// The text of every paragraph.
+    pub fn texts(&self) -> Vec<String> {
+        self.script().into_iter().map(|p| p.text).collect()
+    }
+
+    /// Checks everything an outcome promises.
+    pub fn take(&mut self, result: Result<Outcome, Refusal>) -> Result<Outcome, Refusal> {
+        if let Ok(outcome) = &result {
+            assert_eq!(outcome.version, self.session.version());
+            assert_eq!(outcome.version, self.session.records().len() as u64);
+            self.mirror.follow(&outcome.notices);
+            self.session
+                .document()
+                .check(outcome.selection.anchor)
+                .unwrap();
+            self.session
+                .document()
+                .check(outcome.selection.cursor)
+                .unwrap();
+            self.selection = outcome.selection;
+        }
+        assert_eq!(self.mirror.0, self.script());
+        assert_sound(self.session.document());
+        result
+    }
+
+    /// Replaces what is selected, as a key press or a paste does.
+    pub fn put(&mut self, text: &str, origin: Origin) -> Result<Outcome, Refusal> {
+        let Selection { anchor, cursor } = self.selection;
+        let result = self
+            .session
+            .replace_range(anchor, cursor, text, origin, self.now);
+        self.take(result)
+    }
+
+    /// Types one letter after another, a tenth of a second apart.
+    pub fn types(&mut self, text: &str) {
+        for letter in text.chars() {
+            self.now += 100;
+            self.put(&letter.to_string(), Origin::Typing).unwrap();
+        }
+    }
+
+    /// Presses Backspace inside a paragraph.
+    pub fn erases(&mut self, times: usize) {
+        for _ in 0..times {
+            self.now += 100;
+            let end = self.selection.cursor;
+            let start = Place {
+                at: end.at - 1,
+                ..end
+            };
+            let result = self.session.replace_range_from(
+                self.selection,
+                start,
+                end,
+                "",
+                Origin::Typing,
+                self.now,
+            );
+            self.take(result).unwrap();
+        }
+    }
+
+    /// Clicks somewhere else, or selects something.
+    pub fn moves_to(&mut self, selection: Selection) {
+        self.selection = selection;
+        self.session.end_step();
+    }
+
+    pub fn runs(&mut self, commands: Vec<Command>, after: Selection) -> Result<Outcome, Refusal> {
+        let before = self.selection;
+        let result = self
+            .session
+            .run(commands, Origin::Menu, self.now, before, after);
+        self.take(result)
+    }
+
+    pub fn undo(&mut self) -> Result<Outcome, Refusal> {
+        let result = self.session.undo(self.now);
+        self.take(result)
+    }
+
+    pub fn redo(&mut self) -> Result<Outcome, Refusal> {
+        let result = self.session.redo(self.now);
+        self.take(result)
+    }
+
+    /// Does one random thing that writers do, which may be refused.
+    pub fn anything(&mut self, random: &mut Random) -> Result<Outcome, Refusal> {
+        const ORIGINS: [Origin; 5] = [
+            Origin::Typing,
+            Origin::Paste,
+            Origin::Drop,
+            Origin::InputMethod,
+            Origin::Menu,
+        ];
+        let most = if random.one_in(20) { 5_000 } else { 200 };
+        self.now += random.below(most) as u64;
+        let op = Op::random(random);
+        let place = |document: &Document, row, at| op.place(document, row, at);
+        if random.one_in(12) {
+            let cursor = place(self.session.document(), op.a, op.b);
+            let anchor = place(self.session.document(), op.a + op.b % 3, op.c);
+            let anchor = if random.one_in(2) { anchor } else { cursor };
+            self.moves_to(Selection { anchor, cursor });
+        }
+        let end = self.selection.cursor;
+        match random.below(20) {
+            0..=9 => self.put(random.pick(&PIECES), Origin::Typing),
+            10..=12 if end.at > 0 && self.selection.anchor == end => {
+                self.erases(1);
+                self.now += 1;
+                self.put("e", Origin::Typing)
+            }
+            10..=12 => self.put("", Origin::Typing),
+            13 | 14 => {
+                let text = [op.text(), "\n".to_owned(), op.text()].concat();
+                self.put(&text, *random.pick(&ORIGINS))
+            }
+            15 if random.one_in(10) => {
+                let paras = self.session.document().paragraphs();
+                let (first, last) = (&paras[0], &paras[paras.len() - 1]);
+                let anchor = Place {
+                    para: first.id,
+                    at: 0,
+                };
+                let cursor = Place {
+                    para: last.id,
+                    at: last.text.chars().count(),
+                };
+                self.moves_to(Selection { anchor, cursor });
+                self.put("", Origin::Typing)
+            }
+            _ => {
+                let commands = vec![op.command(self.session.document())];
+                let mut trial = self.session.document().clone();
+                let after = match trial.apply_all(&commands) {
+                    Ok(_) => Selection {
+                        anchor: place(&trial, op.b, op.c),
+                        cursor: place(&trial, op.c, op.a),
+                    },
+                    Err(_) => self.selection,
+                };
+                let origin = *random.pick(&ORIGINS);
+                let before = self.selection;
+                let result = self.session.run(commands, origin, self.now, before, after);
+                self.take(result)
+            }
+        }
+    }
 }
