@@ -5,8 +5,10 @@
 ### D1. The core is told first
 The page never edits its own text. It works out what the writer asked for, sends a command, and draws the
 answer. The other way round (let Qt edit, then copy the change to Rust) is less code, but the core could not
-refuse anything, and one missed case would leave two different scripts. A guard watches Qt's `contentsChange`: any
-change that did not come from the core is an error in tests, and in a release the page is redrawn from the core.
+refuse anything, and one missed case would leave two different scripts. A guard watches Qt's `contentsChange` for any
+change that did not come from the core. In tests that is an error. In a release the change is sent to the core as an
+ordinary edit and the page is redrawn from the core's answer, so words that arrive by an unexpected route, such as an
+accessibility tool, are kept.
 
 ### D2. One entry point for ranges
 Typing over a selection, pasting, dropping and committing an input method are all "replace this range with

@@ -15,7 +15,7 @@ The page SHALL send every edit to the core and draw the core's answer, for typin
 
 #### Scenario: A change the core did not make
 - **WHEN** something changes the page's text without the core
-- **THEN** the page notices and redraws itself from the core
+- **THEN** the page sends that change to the core as an edit, redraws itself from the answer, and no words are lost
 
 ### Requirement: No waiting
 A key press SHALL appear on the page within 16 milliseconds in a 120-page script.
