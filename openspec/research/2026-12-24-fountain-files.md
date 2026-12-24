@@ -180,3 +180,23 @@ BEAT: … END_BEAT */`, and alternative line versions as `/** ALTERNATIVES: … 
 - Blank lines holding 0 to 3 spaces; two to five blank lines before action, before a heading, at both ends.
 - A Beat settings block and an alternatives comment; add a paragraph at the end of the script.
 - Local only: the three fountain.io samples.
+
+## How the reader and writer held up
+
+Checked on 2026-12-24, after building.
+
+- **Two readers.** `tests/second_reader.py` was written from the syntax page and the design alone, by someone who did not see
+  the Rust code. Both agree on all 73 samples. On random texts the first comparisons found two real mistakes in the Rust
+  reader (`JOHN (30s) walks in.` was a name, and a tab held a speech together), which are fixed. What still differs:
+  - which spaces stay beside a mark that was taken out;
+  - U+2028 or U+2029 alone on a line, and next to a title page key;
+  - a tab followed by two spaces in a speech; ours calls the line blank;
+  - a name with a bracket that is never closed, `INT` followed by nothing but a space, and `Draft : x` with a space before the
+    colon.
+
+  None of these loses a word. Without them, 297 of 2.9 million texts differ, all for one reason: a line of spaces behind the
+  hidden settings of Beat. Ours is right there.
+- **An attack** by an agent that did not write the code: 6 million random files and 11 million saves in random sessions. No
+  word was lost, changed, doubled or moved. Seven smaller faults were found and fixed.
+- **Real scripts:** Big Fish, the two other fountain.io samples and the Fountain files on the owner's computer come back
+  byte for byte, also after hundreds of random edits that were undone. None of them is in the repository.

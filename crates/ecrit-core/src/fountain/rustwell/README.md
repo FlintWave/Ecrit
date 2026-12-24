@@ -31,8 +31,9 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
   speech, and a tab holds none (D3).
 - **Headings:** `EXT/INT` is one, and so is a heading with text directly below it. What stands there is action (D9, D14).
 - **Transitions:** a space behind `CUT TO:` makes it action. The line below a transition was skipped, and its text was lost.
-- **Names** end behind their brackets, so `JOHN (30s) walks in.` is none. They need a capital letter, and text on the line below, not counting notes and cut text on lines of their own. `@` makes a
-  name directly below action too, and out of a line that ends in `TO:` (D9, D14).
+- **Names** end behind their brackets, so `JOHN (30s) walks in.` is none. They need a capital letter, and text on the line
+  below, not counting notes and cut text on lines of their own. `@` makes a name directly below action too, and out of a line
+  that ends in `TO:` (D9, D14).
 - **What needs no blank line above:** `#`, `=`, `!`, `>`, `~` and `@`, except in a speech. Headings, page breaks, natural
   transitions and natural names need one. A section, a synopsis, a page break and a note or cut text on lines of its own count as
   one (D14).

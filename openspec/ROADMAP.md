@@ -11,7 +11,7 @@ The one living list. Update it whenever work finishes, plans change or problems 
 |---|---|---|---|
 | 0 | `rebuild-foundation` | Core builds in CI, old app tagged, roadmap in place | Done 2026-12-24 |
 | 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | Done 2026-12-24 |
-| 2 | `fountain-file` | Any sample script opens and saves back unchanged | Not started |
+| 2 | `fountain-file` | Any sample script opens and saves back unchanged | Done 2026-12-24 |
 | 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | Not started |
 | 4 | `linux-packages` | That window runs as a Flatpak and an AppImage | Not started |
 | 5 | `screenplay-pages` | A script becomes a correct PDF from the command line | Not started |
@@ -26,8 +26,10 @@ The one living list. Update it whenever work finishes, plans change or problems 
 
 ## Found while testing, for later steps
 
-From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`):
+From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`) and from building step 2:
 
+- **Step 3:** files over 32 MB are not opened. So a script that grew that large, by a paste gone wrong, must not be saved
+  without a word about it. A file of 32 MB with millions of tiny paragraphs needs up to 7 GB of memory.
 - **Step 6:** follow the system's dark style and its large text setting. At 200% in half a screen, no box may cut off its text.
 - **Step 7:** a screen reader says nothing after Move Up, Move Down, Undo, Redo, Enter and Tab. It has to say what was
   undone, where a paragraph went, and the type of a new line. Arrow keys in the closed line type box change the script at
