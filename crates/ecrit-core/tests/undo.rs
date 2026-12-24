@@ -403,6 +403,41 @@ fn typing_over_a_selection_is_undone_together() {
     assert_eq!(writer.undo(), Err(Refusal::Nothing));
 }
 
+#[test]
+fn typing_over_several_paragraphs_is_undone_together() {
+    let mut writer = Writer::new(three());
+    let selected = Selection {
+        anchor: place(1, 5),
+        cursor: place(3, 6),
+    };
+    writer.moves_to(selected);
+    writer.types("LOFT ");
+    assert_eq!(writer.texts(), ["INT. LOFT there?"]);
+    let outcome = writer.undo().unwrap();
+    assert_eq!(writer.script(), three());
+    assert_eq!(outcome.label.as_deref(), Some("Typing"));
+    assert_eq!(outcome.selection, selected);
+    assert_eq!(writer.undo(), Err(Refusal::Nothing));
+}
+
+#[test]
+fn joining_paragraphs_is_a_step_of_its_own() {
+    let mut writer = Writer::new(three());
+    writer.types("x");
+    writer.selection = cursor(3, 0);
+    let (start, end) = (place(2, 5), place(3, 0));
+    let (before, now) = (writer.selection, writer.now);
+    let result = writer
+        .session
+        .replace_range_from(before, start, end, "", Origin::Typing, now);
+    writer.take(result).unwrap();
+    writer.types("y");
+    let left = undo_all(&mut writer);
+    assert_eq!(left.len(), 3);
+    assert_eq!(left[0], "INT. BARN\nDust.Who’s there?x");
+    assert_eq!(left[1], "INT. BARN\nDust.\nWho’s there?x");
+}
+
 // Undo, redo and new typing in turn.
 
 #[test]

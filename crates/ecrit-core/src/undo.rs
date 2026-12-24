@@ -134,11 +134,18 @@ impl UndoProvider for UndoLog {
         for step in self.undone.drain(..) {
             self.steps[step].set_aside = true;
         }
-        let typing = is_typing(change.origin) && change.commands.iter().all(is_text);
-        let stays_open = typing && !change.ends_sentence;
+        let typing = is_typing(change.origin);
+        let continues = typing && change.commands.iter().all(is_text);
+        // Typing over several paragraphs cannot continue a step, but the letters after it belong to it.
+        let stays_open = typing
+            && !change.ends_sentence
+            && change.commands.last().is_some_and(is_text)
+            && !change.commands.iter().any(adds_paragraphs);
         let last = self.done.last().map(|&step| &mut self.steps[step]);
         match last {
-            Some(step) if self.open && typing && step.is_continued_by(&change) => step.add(change),
+            Some(step) if self.open && continues && step.is_continued_by(&change) => {
+                step.add(change)
+            }
             _ => {
                 self.done.push(self.steps.len());
                 self.steps.push(Step::new(change));
@@ -202,6 +209,10 @@ fn is_text(command: &Command) -> bool {
         command,
         Command::InsertText { .. } | Command::DeleteText { .. }
     )
+}
+
+fn adds_paragraphs(command: &Command) -> bool {
+    matches!(command, Command::Split { .. } | Command::InsertParas { .. })
 }
 
 /// The name of a step, as in "Undo Typing".
