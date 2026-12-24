@@ -51,7 +51,28 @@ that still carries such characters is refused with `BadText`, so the page and th
 ### D11. Records know their step
 Each record carries the number of the undo step it belongs to, so undo works the same after reopening (step 3).
 
-### D12. Left for later steps
+### D12. One record per edit
+A record holds one whole edit: its commands, the step it belongs to, and the selection before and after. A history that
+is cut off can then only lose whole edits. A step is named by its session and number, so later sessions never clash.
+Step 3 adds the time of day when it stores a record.
+
+### D13. A failed core still has the words
+Before each edit the binding keeps the last good snapshot. If the core panics halfway, reading returns that snapshot.
+
+### D14. What a screenwriter expects
+- **A deleted scene is gone.** Erasing or replacing several paragraphs, starting with the whole of the first, never leaves
+  that paragraph's ID behind. The empty line that remains is a new Action. Text typed over them is a new paragraph
+  of the first one's kind. Retyping inside one paragraph keeps its ID.
+- **Backspace then Enter gives the line back.** If Enter comes at the exact spot where the previous edit joined two
+  paragraphs, the second one returns with its own ID and kind.
+- **Cut and paste keeps a scene whole.** `insert_paras` takes paragraphs with kinds and IDs. An ID already in the script is
+  replaced by a new one, so a copy is a new scene and a moved scene is the same scene.
+- **A word is a word.** One paragraph's words, selected without the line break and dropped among other words, are moved as
+  words. Dropped between paragraphs, they move as a paragraph.
+- **Pasted lines do not all become headings.** After a scene heading, transition, section, synopsis, comic page or panel the
+  next pasted lines are Action. After a character or parenthetical they are Dialogue. Other kinds repeat.
+
+### D15. Left for later steps
 A page break can still hold typed text. Step 2, `fountain-file`, decides how one is typed around and written.
 
 ## Interfaces

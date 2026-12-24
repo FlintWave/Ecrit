@@ -56,6 +56,8 @@
 - [x] 3.2 `Session` with `run`-level methods Python needs: `replace(start, end, text, origin, now_ms, anchor, cursor)`, `move_range(start, end, to, now_ms, anchor, cursor)`, `split(place, kind, now_ms, anchor, cursor)`, `change_kind(ids, kind, now_ms, anchor, cursor)`, `move(ids, after, now_ms, anchor, cursor)`, `labels()`, `undo(now_ms)`, `redo(now_ms)`, `end_step()`, `paragraphs() -> list[tuple[str, str, str]]`, `text(id)`, `version`. Every method is typed in `_core.pyi`, and a test compares the stub's names with the module's.
 - [x] 3.3 A refusal raises `CoreRefusal` with plain words. A panic in Rust reaches Python as an exception and leaves the session refusing further edits with "The script core stopped".
 
+- [ ] 3.4 Findings of the first adversarial review and decisions D12 to D14: records per edit, words kept after a panic halfway, drops beside the selection, honest labels, the lock rule counting line breaks, invisible characters, the listed test gaps, `insert_paras`. Each fix starts from a failing test.
+
 ## 4. The page
 
 **Files:** `ecrit/ui/page/{__init__,script_page,places,look}.py`, `ecrit/app/typing_test.py`, `ecrit/__main__.py`, tests in `tests/page/`.
@@ -70,7 +72,7 @@
 
 ## 5. Proof
 
-- [ ] 5.1 An Opus review tries to make the page and the core disagree, and to lose or duplicate text. Findings fixed.
+- [ ] 5.1 Opus reviews try to make the page and the core disagree, and to lose or duplicate text: the core (done 2026-12-24, nothing lost), then the page. Findings fixed.
 - [ ] 5.2 On a throwaway branch `trial/co-writer`, Loro runs beside the document while a simulated co-writer sends edits, splits, deletes and type changes during typing. Record in `openspec/research/` whether the cursor jumps, all copies end equal, and undo removes only the writer's own work. Delete the branch.
 - [ ] 5.3 In a virtual machine with its own desktop: a real input method, real drag and drop, and the Orca screen reader reading the page. Record the result, or say plainly what could not be tested.
 - [ ] 5.4 CI is green, the roadmap and umbrella change are ticked, and this change is archived.
