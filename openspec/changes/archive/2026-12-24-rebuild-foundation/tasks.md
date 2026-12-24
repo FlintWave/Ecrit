@@ -60,9 +60,9 @@ binding into the Python package as `ecrit._core`. A self-check proves a finished
   `cargo test --offline --locked`, `pytest -q -W error::pytest.PytestUnhandledThreadExceptionWarning`, `python -m ecrit --self-check`.
   Fail when any test is skipped. A second job runs `openspec validate --all --strict`.
 - [x] 3.2 A nightly job on `macos-15` and `windows-latest` builds and tests, and does nothing when `main` has no commit in the last 24 hours.
-- [ ] 3.3 The pull request's own CI run is green.
+- [x] 3.3 The pull request's own CI run is green.
 
 ## 4. Documents
 
 - [x] 4.1 `README.md` and `CONTRIBUTING.md` describe what exists now: not ready to write in, how to build, where the design and roadmap are.
-- [ ] 4.2 Tick step 0 in the roadmap and the umbrella change, then archive this change.
+- [x] 4.2 Tick step 0 in the roadmap and the umbrella change, then archive this change.
