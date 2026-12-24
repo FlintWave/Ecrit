@@ -30,7 +30,32 @@ stores. Undone steps are kept when someone types afterwards, marked as set aside
 ### D7. Drafts from the start
 Every command names a draft, though this step has only one, so step 10 does not change the command format.
 
+### D8. Whole lines keep what they are
+A scene is its heading's ID, so ordinary editing must not move that ID onto something else.
+- Erasing whole lines, from the start of one paragraph to the start of a later one, deletes those paragraphs. The
+  paragraph after them keeps its ID, kind and text.
+- Enter at the start of a paragraph with text puts a new empty paragraph above it. The words keep their ID.
+- Joining an empty paragraph with the one after it removes the empty one.
+
+### D9. Dragging text is one step
+`move_range` moves a selection to another place. Whole paragraphs are moved as `MoveParas` and keep their IDs. Part of a
+paragraph is taken out and put in as one group. Dropping a selection inside itself is refused with `Nothing`.
+
+### D10. Only clean text gets in
+Vertical tab becomes a line break inside the paragraph. Form feed, U+0085 and U+2029 start a new paragraph, like any line
+ending. Other control characters except tab are dropped. This happens in `replace_range` and `Session::new`. A raw command
+that still carries such characters is refused with `BadText`, so the page and the core cannot drift apart.
+
+### D11. Records know their step
+Each record carries the number of the undo step it belongs to, so undo works the same after reopening (step 3).
+
+### D12. Left for later steps
+A page break can still hold typed text. Step 2, `fountain-file`, decides how one is typed around and written.
+
 ## Interfaces
+
+The names below were refined while building. `crates/ecrit-core` is the exact version. Additions: `replace_range_from`
+takes the real selection so undo can restore it, `move_range`, `Record.step`, `Refusal::BadText`, and `labels()` for menus.
 
 ```rust
 // ecrit-core
@@ -51,14 +76,14 @@ pub enum Command {
 }
 pub enum Origin { Typing, Paste, Drop, InputMethod, Menu, StoryMap, OutsideFile, Restore, Dictation, CoWriter, Undo, Redo }
 pub struct Record { pub format: u16, pub session: u128, pub seq: u64, pub base: u64, pub origin: Origin,
-                    pub now_ms: u64, pub command: Command }
+                    pub now_ms: u64, pub step: u64, pub command: Command }
 pub enum Notice {
     TextInserted { para, at, text }, TextDeleted { para, start, end }, Split { para, at, new: Paragraph },
     Joined { first, at, second }, KindChanged { para, kind }, ParasInserted { after, paras },
     ParasDeleted { ids }, ParasMoved { ids, after } }
 pub struct Selection { pub anchor: Place, pub cursor: Place }
 pub struct Outcome { pub version: u64, pub notices: Vec<Notice>, pub selection: Selection, pub label: Option<String> }
-pub enum Refusal { UnknownDraft, UnknownParagraph, OutOfRange, DuplicateId, NotNeighbors, NotTogether, WouldEmpty, Nothing }
+pub enum Refusal { UnknownDraft, UnknownParagraph, OutOfRange, DuplicateId, NotNeighbors, NotTogether, WouldEmpty, Nothing, BadText }
 
 impl Session {
     pub fn new(paras: Vec<Paragraph>) -> Session;                 // an empty list becomes one empty Action

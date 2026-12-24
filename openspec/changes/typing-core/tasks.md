@@ -46,12 +46,14 @@
 - [x] 2.3 `Session` per the contract. Tests: every scenario in the `undo-history` spec by name; 10,000 random edits undone and redone exactly (5 seeds of 2,000).
 - [x] 2.4 Criterion-free timing test in release, printed and asserted: one typed letter in 4,200 paragraphs, median under 20 microseconds, worst under 1 ms.
 
+- [ ] 2.5 Decisions D8 to D11: whole-line erasing, Enter at the start, joining an empty paragraph, `move_range`, `BadText`, and `Record.step`. Tests name each rule, and the fuzzer's own model is updated to match before it runs again.
+
 ## 3. The binding
 
 **Files:** `crates/ecrit-py/src/{lib,convert,session}.rs`, `ecrit/_core.pyi`, `tests/test_core_binding.py`.
 
 - [ ] 3.1 Offset conversion both ways with a fast path for text without surrogate pairs. Tests with `"a😀é\u0301🇨🇦z"` at every UTF-16 offset; an offset inside a surrogate pair is refused.
-- [ ] 3.2 `Session` with `run`-level methods Python needs: `replace(start, end, text, origin, now_ms)`, `split(place, kind, now_ms)`, `change_kind(ids, kind, now_ms)`, `move(ids, after, now_ms)`, `undo(now_ms)`, `redo(now_ms)`, `end_step()`, `paragraphs() -> list[tuple[str, str, str]]`, `text(id)`, `version`. Every method is typed in `_core.pyi`, and a test compares the stub's names with the module's.
+- [ ] 3.2 `Session` with `run`-level methods Python needs: `replace(start, end, text, origin, now_ms, anchor, cursor)`, `move_range(start, end, to, now_ms, anchor, cursor)`, `split(place, kind, now_ms, anchor, cursor)`, `change_kind(ids, kind, now_ms, anchor, cursor)`, `move(ids, after, now_ms, anchor, cursor)`, `labels()`, `undo(now_ms)`, `redo(now_ms)`, `end_step()`, `paragraphs() -> list[tuple[str, str, str]]`, `text(id)`, `version`. Every method is typed in `_core.pyi`, and a test compares the stub's names with the module's.
 - [ ] 3.3 A refusal raises `CoreRefusal` with plain words. A panic in Rust reaches Python as an exception and leaves the session refusing further edits with "The script core stopped".
 
 ## 4. The page
