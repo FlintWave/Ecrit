@@ -4,7 +4,8 @@
 //! reported, and one edit changes the bytes of one paragraph.
 //!
 //! `ECRIT_ROUNDS` multiplies the work and `ECRIT_SEED` changes it. `ECRIT_ONLY` runs one seed that failed
-//! and prints every step.
+//! and prints every step. `ECRIT_LINES` is how much of a long script is edited, and `ECRIT_SCRIPTS` is a
+//! folder with more scripts.
 mod common;
 mod fountain;
 
@@ -172,6 +173,12 @@ fn change(writer: &mut Writer, random: &mut Random) {
     let _ = writer.runs(vec![command], after);
 }
 
+/// How many characters there are that make a file look like something other than text.
+fn odd_characters(file: &[u8]) -> usize {
+    let file = String::from_utf8_lossy(file);
+    file.chars().filter(|letter| letter.is_control()).count()
+}
+
 /// The file that was written last counts, whether or not it was ever opened.
 fn assert_one_more_letter_changes_one_paragraph(
     session: &Session,
@@ -196,13 +203,9 @@ fn assert_one_more_letter_changes_one_paragraph(
     let changed = paras[row].clone();
     let after = write(&Session::new(paras).snapshot(), &before.source);
     // Among very few words, control characters are left out of the file, and come back with more words.
-    let odd = |file: &[u8]| {
-        String::from_utf8_lossy(file)
-            .chars()
-            .filter(|c| c.is_control())
-            .count()
-    };
-    if !after.stored_differently.is_empty() || odd(&after.file) != odd(&before.file) {
+    if !after.stored_differently.is_empty()
+        || odd_characters(&after.file) != odd_characters(&before.file)
+    {
         return;
     }
     let is_same_around = after.file.starts_with(&before.file[..start])
@@ -295,6 +298,10 @@ fn one_random_edit_changes_the_bytes_of_one_paragraph() {
             // It became something else, and the next one may need a mark because of that.
             return;
         }
+        if odd_characters(&written.file) < odd_characters(file.as_bytes()) {
+            // Too few words are left for the control characters that were in it.
+            return;
+        }
         let place = &places[row];
         let (before, after) = (&file[..place.start], &file[place.end..]);
         let is_same_around = written.file.starts_with(before.as_bytes())
@@ -324,9 +331,10 @@ fn random_edits_on_the_samples() {
     repeat(200, |random| {
         let (_, file) = random.pick(&scripts);
         // Long scripts take their time, so only a piece of one, cut anywhere between two lines.
+        let most = number("ECRIT_LINES", 120) as usize;
         let lines: Vec<&str> = file.split_inclusive('\n').collect();
         let start = random.below(lines.len().max(1));
-        let piece: String = lines.iter().skip(start).take(120).copied().collect();
+        let piece: String = lines.iter().skip(start).take(most).copied().collect();
         if read(piece.as_bytes()).is_ok() {
             edit_at_random(&piece, random, 25);
         }

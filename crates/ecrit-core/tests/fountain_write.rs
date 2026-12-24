@@ -262,6 +262,46 @@ fn blank_space_that_belongs_to_nobody() {
 }
 
 #[test]
+fn space_that_would_mean_something_else_now() {
+    // Three spaces hold nothing between two paragraphs of action. Below a speech they would.
+    assert_eq!(
+        edit("One.\n   \nTwo.", |desk| {
+            desk.change_kind(0, Dialogue);
+            desk.insert(0, &[(Character, "BOB")]);
+        }),
+        "BOB\nOne.\n\nTwo."
+    );
+    // Only the paragraph that looks like a name gets a mark, and not the one it would have talked over.
+    assert_eq!(
+        edit("One.\n   \nTwo.", |desk| desk
+            .change_text(0, "ONE\nand more")),
+        "!ONE\nand more\n   \nTwo."
+    );
+    assert_eq!(
+        edit("So.\n~la\n[[x]]\n# Act", |desk| desk.change_text(0, "SO")),
+        "!SO\n~la\n[[x]]\n# Act"
+    );
+    // An old Mac line ending and a Unix one stay two when the spaces between them go.
+    assert_eq!(
+        edit("One.\n\r \nTwo.", |desk| desk.change_kind(1, Note)),
+        "One.\n\r\r\nTwo."
+    );
+    // A blank line that was held in a speech stays in it, whatever comes below, and is an ordinary one
+    // when the name is gone.
+    let file = "BOB\n~la\n  \n\nTwo.";
+    assert_eq!(
+        edit(file, |desk| desk.insert(3, &[(Centered, "x")])),
+        "BOB\n~la\n  \n\n> x <\n\nTwo."
+    );
+    assert_eq!(edit(file, |desk| desk.delete(0)), "~la\n\n  \nTwo.");
+    // A page break that got words does not touch what stood right below it.
+    assert_eq!(
+        edit("===\nINT. X", |desk| desk.change_text(0, "Words")),
+        "===\n\nWords\n\nINT. X"
+    );
+}
+
+#[test]
 fn files_without_a_paragraph() {
     let typed = |file: &str| {
         let mut desk = Desk::open(file);

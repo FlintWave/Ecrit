@@ -207,12 +207,14 @@ impl<'a> Writer<'a> {
             let is_empty = self.is_empty(row);
             let role = if is_empty { Role::Blank } else { Role::Alone };
             self.parts[row].role = role;
+            // A blank line that was held in a speech of the file holds this one, too.
+            let is_held = self.copy(row, self.parts[row].way).is_some_and(is_held);
             match kind {
                 ParaKind::Character if !is_empty => {
                     self.parts[row].role = Role::Name;
                     open = Some(row + 1);
                 }
-                ParaKind::Dialogue | ParaKind::Parenthetical if !is_empty => {
+                ParaKind::Dialogue | ParaKind::Parenthetical if !is_empty || is_held => {
                     let Some(from) = open else { continue };
                     for between in &mut self.parts[from..=row] {
                         let is_empty = between.role == Role::Blank;
@@ -226,22 +228,11 @@ impl<'a> Writer<'a> {
                         self.parts[row].role = Role::Sung;
                     }
                 }
-                // A held line at the end of a speech, as it stood in the file.
-                ParaKind::Dialogue if open == Some(row) && self.is_held_as_opened(row) => {
-                    self.parts[row].role = Role::Held;
-                    open = Some(row + 1);
-                }
                 ParaKind::Lyric | ParaKind::Note | ParaKind::CutText => {}
                 ParaKind::Action | ParaKind::Dialogue | ParaKind::Parenthetical if is_empty => {}
                 _ => open = None,
             }
         }
-    }
-
-    fn is_held_as_opened(&self, row: usize) -> bool {
-        let copy = self.copy(row, self.parts[row].way);
-        let space = self.space_as_opened(row);
-        copy.is_some_and(is_held) && space.is_some_and(|space| space.blank_lines == 0)
     }
 
     /// Whether a paragraph is written as a blank line. A mark with nothing behind it, copied from the
@@ -432,14 +423,16 @@ impl<'a> Writer<'a> {
     fn is_as_opened(&self, row: usize) -> bool {
         let part = &self.parts[row];
         let kept = self.source.opened.paras.get(&part.para.id);
-        let is_blank = matches!(part.role, Role::Blank | Role::Held);
-        // Words on a page break end up below it.
-        let has_words_below =
-            part.para.kind == ParaKind::PageBreak && !is_blank_text(&part.para.text);
         kept.is_some_and(|kept| {
-            kept.kind == part.para.kind
-                && is_blank_text(&kept.written) == is_blank
-                && (is_blank || part.kind == part.para.kind && !has_words_below)
+            let was_blank = is_blank_text(&kept.written);
+            let is_still = match part.role {
+                Role::Blank => was_blank && kept.kind != ParaKind::Dialogue,
+                Role::Held => was_blank && kept.kind == ParaKind::Dialogue,
+                // Words on a page break end up below it.
+                _ if part.kind == ParaKind::PageBreak => is_blank_text(&part.para.text),
+                _ => !was_blank && part.kind == part.para.kind,
+            };
+            is_still && kept.kind == part.para.kind
         })
     }
 
@@ -705,7 +698,7 @@ fn judge(part: &Part<'_>, lines: &[Line]) -> Outcome {
     if matches!(part.role, Role::Blank | Role::Held) {
         return Outcome::Same;
     }
-    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+    let Some(first) = lines.first() else {
         return Outcome::Wrong(ParaKind::Action);
     };
     let is_one = first.starts && lines[1..].iter().all(|line| !line.starts);
@@ -719,8 +712,7 @@ fn judge(part: &Part<'_>, lines: &[Line]) -> Outcome {
                 .join("\n"),
         ),
     };
-    let is_whole = last.end <= part.end;
-    if is_whole && is_one && first.kind == para.kind && is_same_text(para.kind, &read, &para.text) {
+    if is_one && first.kind == para.kind && is_same_text(para.kind, &read, &para.text) {
         return Outcome::Same;
     }
     let is_other = |line: &&Line| line.kind != para.kind && !is_blank_text(&line.text);
@@ -733,7 +725,7 @@ fn judge(part: &Part<'_>, lines: &[Line]) -> Outcome {
         kind => line.kind == kind,
     };
     let is_as_meant = lines.iter().enumerate().all(is_meant);
-    if is_whole && is_as_meant && words(&read).eq(words(&para.text)) {
+    if is_as_meant && words(&read).eq(words(&para.text)) {
         Outcome::Differs(other)
     } else {
         Outcome::Wrong(other)

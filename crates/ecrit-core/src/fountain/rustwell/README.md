@@ -41,7 +41,6 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
   line such as `=x` could not be written.
 - **Page breaks** hold nothing but `=`. `=== x` was a page break, and its text was lost (D14).
 - **Synopses** are one line each.
-- **Sections** deeper than 255 keep the other `#` in their text.
 - **The title page** starts with a known key, may have blank lines above it and ends at the first blank line. A line without a key
   goes on with the value above. Notes and cut text mean nothing in it, so that a mark there cannot reach into the script (D8, D14).
 

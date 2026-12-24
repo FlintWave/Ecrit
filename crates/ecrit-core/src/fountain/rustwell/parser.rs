@@ -417,14 +417,13 @@ impl<'a> Parser<'a> {
             return false;
         }
 
-        // A section deeper than the depth can say keeps the other `#`s in its text.
-        let depth = u8::try_from(hashes).unwrap_or(u8::MAX);
-        let rest = &line.trimmed[usize::from(depth)..];
-        let heading = rest.trim_matches(is_blank);
         self.elements.push(Span::new(
             Element::Section {
-                depth,
-                heading: Span::new(RichString::from(heading), line.source_range(heading)),
+                depth: u8::try_from(hashes).unwrap_or(u8::MAX),
+                heading: Span::new(
+                    RichString::from(rest.trim()),
+                    line.source_range(rest.trim()),
+                ),
             },
             line.range,
         ));
