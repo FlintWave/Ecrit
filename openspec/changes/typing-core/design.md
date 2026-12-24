@@ -70,6 +70,8 @@ panics halfway, reading returns that script.
   replaced by a new one, so a copy is a new scene and a moved scene is the same scene. It takes a range, like `replace`,
   so pasting over a selection is one undo step. Words left at either end of the range keep their own paragraph and ID.
   An ID that only the replaced range held counts as free, so pasting a scene over itself changes nothing about it.
+- **A line break inside a paragraph survives copying.** Inside Écrit, copied words keep their Shift+Enter breaks. Other
+  programs get ordinary line endings.
 - **A word is a word.** One paragraph's words, selected without the line break and dropped among other words, are moved as
   words. Dropped between paragraphs, they move as a paragraph. A heading whose words were dragged away stays, empty.
 - **A drop right beside the selection does nothing** when the selection is whole paragraphs or spans several. Part of one
@@ -80,6 +82,9 @@ panics halfway, reading returns that script.
   one that repeats, they are Action, so pasting in front of a heading makes no new scene.
 
 ### D15. Left for later steps
+One script is shown by one page. A second page on the same session is not supported until something needs it. Whether the
+words parted from the middle of a heading stay a heading is settled with the Enter table in step 7.
+
 A page break can still hold typed text. Step 2, `fountain-file`, decides how one is typed around and written. It also
 reads pasted plain text as Fountain, so that headings and names in it are recognised. Until then the rules in D14 decide.
 

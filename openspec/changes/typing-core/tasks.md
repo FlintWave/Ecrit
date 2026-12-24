@@ -70,6 +70,17 @@
 - [x] 4.5 One named test for each line of the Review focus, and one for each scenario in the `page-editing` spec.
 - [x] 4.6 `tests/page/test_speed.py`: 4,200 paragraphs, 500 letters in the middle, key press through paint: worst under 16 ms, median under 4 ms. On CI only the median is checked, at 12 ms, because shared machines stall.
 - [x] 4.7 `python -m ecrit --typing-test [PAGES]` opens a plain window: the page, a line type box, Move Up and Move Down, Undo and Redo, the time of the last and the slowest key from press to paint, and a line reading "Test window. Nothing you type is saved."
+- [ ] 4.8 Findings of the page review of 2026-12-24, each fixed from a failing test:
+  - the guard checks the paragraph that starts where a change ends, and never trusts a stale block of a composition (crash);
+  - copied words keep their Shift+Enter line breaks when pasted in Écrit, also as part of a paragraph;
+  - a drop is refused if the script changed, or another one was opened, since the drag began;
+  - words marked by an input method are not erased when it gives up;
+  - `set_session` first finishes pending work in the script that is being left;
+  - words written from outside stay on the page if the core stops while taking them in;
+  - copying takes in a pending outside change first; pasted paragraphs without a usable character are refused;
+  - the line type shown is that of the selected paragraph, and the mouse wheel does not change it;
+  - tests for the 15 planted bugs that were missed;
+  - on CI, a wider limit for pasting 5 MB, and fonts for the offscreen tests on Windows.
 
 ## 5. Proof
 
