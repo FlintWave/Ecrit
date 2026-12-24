@@ -605,7 +605,8 @@ impl<'a> Writer<'a> {
                     false
                 }
             };
-            if part.way == Way::Opened && part.joined == OpenMarks::default() && !self.is_clean {
+            let is_as_opened = |kept: &Kept| kept.written == part.written;
+            if part.opened.is_some_and(is_as_opened) {
                 continue;
             }
             // How a blank line has to be spelled depends only on what is around it.

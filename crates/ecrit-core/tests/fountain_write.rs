@@ -303,6 +303,11 @@ fn space_that_would_mean_something_else_now() {
     assert_eq!(desk.saves(), "@BOB\n\n\n");
     desk.delete(0);
     assert_eq!(desk.saves(), "");
+    // The source knows how it stands in the file now.
+    let mut desk = Desk::open("@BOB\n\n\nHi.");
+    desk.change_kind(2, Dialogue);
+    assert_eq!(desk.saves(), "@BOB\n  \nHi.");
+    assert_eq!(desk.source.written(desk.id(1)), Some("  "));
     // A lyric that became part of a speech does not take the line below it along.
     assert_eq!(
         edit("So.\n~la\n> Fade.", |desk| desk.change_kind(0, Character)),
