@@ -13,6 +13,10 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+[features]
+# Adds a method that panics, so that a test can prove what happens then. Never on in a build for use.
+test-panic = []
+
 [dependencies]
 ecrit-core.workspace = true
 pyo3.workspace = true

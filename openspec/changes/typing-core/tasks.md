@@ -52,9 +52,9 @@
 
 **Files:** `crates/ecrit-py/src/{lib,convert,session}.rs`, `ecrit/_core.pyi`, `tests/test_core_binding.py`.
 
-- [ ] 3.1 Offset conversion both ways with a fast path for text without surrogate pairs. Tests with `"a😀é\u0301🇨🇦z"` at every UTF-16 offset; an offset inside a surrogate pair is refused.
-- [ ] 3.2 `Session` with `run`-level methods Python needs: `replace(start, end, text, origin, now_ms, anchor, cursor)`, `move_range(start, end, to, now_ms, anchor, cursor)`, `split(place, kind, now_ms, anchor, cursor)`, `change_kind(ids, kind, now_ms, anchor, cursor)`, `move(ids, after, now_ms, anchor, cursor)`, `labels()`, `undo(now_ms)`, `redo(now_ms)`, `end_step()`, `paragraphs() -> list[tuple[str, str, str]]`, `text(id)`, `version`. Every method is typed in `_core.pyi`, and a test compares the stub's names with the module's.
-- [ ] 3.3 A refusal raises `CoreRefusal` with plain words. A panic in Rust reaches Python as an exception and leaves the session refusing further edits with "The script core stopped".
+- [x] 3.1 Offset conversion both ways with a fast path for text without surrogate pairs. Tests with `"a😀é\u0301🇨🇦z"` at every UTF-16 offset; an offset inside a surrogate pair is refused.
+- [x] 3.2 `Session` with `run`-level methods Python needs: `replace(start, end, text, origin, now_ms, anchor, cursor)`, `move_range(start, end, to, now_ms, anchor, cursor)`, `split(place, kind, now_ms, anchor, cursor)`, `change_kind(ids, kind, now_ms, anchor, cursor)`, `move(ids, after, now_ms, anchor, cursor)`, `labels()`, `undo(now_ms)`, `redo(now_ms)`, `end_step()`, `paragraphs() -> list[tuple[str, str, str]]`, `text(id)`, `version`. Every method is typed in `_core.pyi`, and a test compares the stub's names with the module's.
+- [x] 3.3 A refusal raises `CoreRefusal` with plain words. A panic in Rust reaches Python as an exception and leaves the session refusing further edits with "The script core stopped".
 
 ## 4. The page
 

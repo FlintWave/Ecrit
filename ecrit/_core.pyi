@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The script core, written in Rust. It holds the only copy of the script that can be edited.
+
+Everything here counts the way Qt does. A position is a number of UTF-16 units from the start of the
+paragraph, as in `QTextBlock.position()` and `QTextCursor.positionInBlock()`. A line break inside a
+paragraph is U+2028, as in `QTextBlock.text()`.
+
+The type names (`Place`, `Notice` and so on) exist only for type checkers. Import them under
+`if TYPE_CHECKING:`.
+"""
+
+from collections.abc import Sequence
+from typing import Literal, final
+
+type Place = tuple[str, int]
+"""The ID of a paragraph, which is 32 hexadecimal characters, and a position in its text."""
+
+type Kind = str
+"""One of `scene_heading`, `action`, `character`, `dialogue`, `parenthetical`, `transition`,
+`lyric`, `centered`, `synopsis`, `note`, `page_break`, `cut_text`, `comic_page`, `comic_panel`, or a
+section with its depth from 0 to 255, such as `section_1`."""
+
+type Origin = Literal[
+    "typing",
+    "paste",
+    "drop",
+    "input_method",
+    "menu",
+    "story_map",
+    "outside_file",
+    "restore",
+    "dictation",
+    "co_writer",
+]
+"""What a change came from. `typing` and `input_method` join into one undo step while someone types.
+Everything else is a step of its own."""
+
+type Para = tuple[str, Kind, str]
+"""The ID, the kind and the text of a paragraph."""
+
+type Notice = (
+    tuple[Literal["text_inserted"], str, int, str]  # paragraph, position, text
+    | tuple[Literal["text_deleted"], str, int, int]  # paragraph, start, end
+    | tuple[Literal["split"], str, int, Para]  # paragraph, position, the new paragraph below it
+    | tuple[Literal["joined"], str, int, str]  # first, its length before, second (now gone)
+    | tuple[Literal["kind_changed"], str, Kind]  # paragraph, its kind now
+    | tuple[Literal["paras_inserted"], str | None, list[Para]]  # after which one, the new ones
+    | tuple[Literal["paras_deleted"], list[str]]  # neighbors, from the top down
+    | tuple[Literal["paras_moved"], list[str], str | None]  # neighbors, after which one now
+)
+"""One change that has happened. Positions are those at that moment, so notices have to be followed
+in order. Where a notice says after which paragraph, `None` means at the start of the script. The
+text of a `split` stood behind the position, and has to be taken out of the first paragraph."""
+
+type Reason = Literal[
+    "nothing",
+    "stopped",
+    "out_of_range",
+    "unknown_paragraph",
+    "bad_text",
+    "not_together",
+    "unknown_kind",
+    "unknown_origin",
+    "unknown_draft",
+    "duplicate_id",
+    "not_neighbors",
+    "would_empty",
+]
+
+class CoreRefusal(ValueError):
+    """The core did not do what was asked, and nothing changed. The message is in plain words.
+
+    `reason` is `nothing` when there was nothing to change, undo or redo. That is ordinary, and
+    needs no message. It is `stopped` when the core has failed. Then every later edit is refused
+    too, but `paragraphs()` and `text()` still work, so that the words can be saved. If it failed in
+    this very call, `__cause__` is a `RuntimeError` with what it said.
+    """
+
+    reason: Reason
+
+@final
+class Outcome:
+    """What an edit did."""
+
+    @property
+    def version(self) -> int:
+        """The version of the script now. It goes up by one with every notice."""
+
+    @property
+    def notices(self) -> list[Notice]:
+        """What changed, in order. Following them turns a copy from before into the script now."""
+
+    @property
+    def anchor(self) -> Place:
+        """Where the selection belongs now. The same place as `cursor` if nothing is selected."""
+
+    @property
+    def cursor(self) -> Place: ...
+    @property
+    def label(self) -> str | None:
+        """The name of the step that was undone or redone, such as `Typing`. Otherwise `None`."""
+
+@final
+class Session:
+    """One open script.
+
+    Every edit is applied whole and returned as an `Outcome`, or refused with `CoreRefusal`. Every
+    edit takes `anchor` and `cursor`, which are what is selected on the page before the edit. Undo
+    gives them back. `now_ms` is a clock in milliseconds that only has to go forward. It decides
+    where one step of typing ends.
+
+    The methods can be called from any thread.
+    """
+
+    def __new__(cls, paras: Sequence[tuple[str | None, Kind, str]] = ...) -> Session:
+        """Starts with these paragraphs, each an ID or `None` for a new one, a kind and a text.
+
+        With no paragraphs there is one empty `action`. If two have the same ID, the later one gets
+        a new one. Text is cleaned as in `replace`, except that both `\\n` and U+2028 are line
+        breaks inside the paragraph.
+        """
+
+    @property
+    def version(self) -> int: ...
+    def paragraphs(self) -> list[Para]:
+        """The whole script. There is always at least one paragraph."""
+
+    def text(self, id: str) -> str: ...
+    def labels(self) -> tuple[str | None, str | None]:
+        """The names of the steps that undo and redo would act on, or `None` when there is none."""
+
+    def end_step(self) -> None:
+        """Call this when the writer moves the cursor or selects something, so that what they type
+        next is a new undo step. Do not call it for the cursor moving along with the typing."""
+
+    def replace(
+        self,
+        start: Place,
+        end: Place,
+        text: str,
+        origin: Origin,
+        now_ms: int,
+        anchor: Place,
+        cursor: Place,
+    ) -> Outcome:
+        """Replaces everything between two places, in either order, with text.
+
+        Every kind of line ending starts a new paragraph. U+2028 and the vertical tab are line
+        breaks inside one. Control characters other than the tab are dropped. Text with nothing else
+        in it is refused with `nothing`, and what was to be replaced stays.
+        """
+
+    def move_range(
+        self,
+        start: Place,
+        end: Place,
+        to: Place,
+        now_ms: int,
+        anchor: Place,
+        cursor: Place,
+    ) -> Outcome:
+        """Moves everything between two places to a third, as dragging does. Whole paragraphs keep
+        their IDs. Dropping a range into itself is refused with `nothing`. A copy is a `replace`."""
+
+    def split(
+        self,
+        place: Place,
+        kind: Kind,
+        now_ms: int,
+        anchor: Place,
+        cursor: Place,
+    ) -> Outcome:
+        """Starts a new paragraph of the given kind, as Enter does. It stands below and takes the
+        text behind the place. At the start of a paragraph with text it stands above and is empty.
+        """
+
+    def change_kind(
+        self,
+        ids: Sequence[str],
+        kind: Kind,
+        now_ms: int,
+        anchor: Place,
+        cursor: Place,
+    ) -> Outcome:
+        """Changes the kind of these paragraphs. Those already of that kind are left out."""
+
+    def move(
+        self,
+        ids: Sequence[str],
+        after: str | None,
+        now_ms: int,
+        anchor: Place,
+        cursor: Place,
+    ) -> Outcome:
+        """Moves neighbors, named from the top down, to after another paragraph or to the start."""
+
+    def undo(self, now_ms: int) -> Outcome: ...
+    def redo(self, now_ms: int) -> Outcome: ...
+
+def core_version() -> str: ...
