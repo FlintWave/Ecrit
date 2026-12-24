@@ -64,9 +64,13 @@ does not come back with its kind and words, it gets its force mark, and if that 
 misled the reader, even if it was untouched. This ends after a fixed number of rounds.
 
 ### D7. Words come before kinds
-Some things cannot be said in Fountain: a speech with no name above it, a note with `]]` in it, words on a page break, a
-blank line inside an action paragraph. Then the words are written as Action, after the page break, or as two paragraphs, and `stored_differently` names the paragraph. `write` never fails and
-never leaves out a word. Step 7 tells the writer. The document itself keeps the kind, and so does the history.
+Some things cannot be said in Fountain: a speech with no name above it, words on a page break, a blank line inside an action
+paragraph. Then the words are written as Action, after the page break, or as two paragraphs, and `stored_differently` names
+the paragraph. `write` never fails and never leaves out a word. Step 7 tells the writer. The document itself keeps the kind,
+and so does the history.
+
+What is hidden stays hidden: a note and cut text are never stored as anything else, because their words would be printed. Nor
+do words that can be seen ever end up in a note.
 
 ### D8. Title page
 The block at the top is a title page only if its first line starts with a known key: Title, Credit, Author, Authors, Source,
@@ -134,6 +138,11 @@ an ordinary paragraph.
 - **A `/*` or `[[` that is meant as text** swallows everything up to the next end mark, and the settings of Beat always have one.
   No force mark helps. Where an end follows, the file gets a word joiner (U+2060) between the two characters. Nobody can
   see it, no program takes it for a mark, and reading drops it. Without an end nothing is added.
+- **A note with `]]` in it, or cut text with `*/`,** gets the same joiner in those marks, and in the last one if its text ends in
+  half a mark. It comes back exactly.
+- **Marks in two paragraphs that join.** `a [[` and `b ]]` in two speeches of one name would be one paragraph on opening, and its
+  text would hold a note that is none in the file. The reader keeps such lines apart. Only joiners make this possible, so
+  files without them are read as before.
 - **An empty paragraph between two parts of a speech** is written as a blank line held with two spaces, and comes back as a blank
   line of the speech. An ordinary one would leave the second part without a name. An empty name does end the speech.
 - **Two speeches in a row** come back as one with a line break. `stored_differently` names the second one, with the same kind

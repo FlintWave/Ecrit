@@ -5,7 +5,7 @@ use super::rustwell::parser::scanner::{Segment, is_blank, scan_from};
 use super::source::is_blank_text;
 use crate::paragraph::ParaKind;
 
-/// Stands between the two halves of a mark that is meant as text. Nobody can see it, no program takes
+/// Stands between the two halves of a mark that is meant as words. Nobody can see it, no program takes
 /// the halves for a mark, and it is dropped when the file is read.
 pub(super) const JOINER: char = '\u{2060}';
 
@@ -113,14 +113,35 @@ pub(super) fn spell(kind: ParaKind, text: &str, marked: bool) -> String {
                 }
                 .to_owned()
             });
-            format!("[[{}]]", join(lines, "\n"))
+            let lines = join(lines, "\n");
+            format!("[[{}]]", without_end(&lines, (']', ']')))
         }
-        // The mark is for cut text that would be taken for the hidden settings of Beat.
-        ParaKind::CutText if marked => {
-            format!("/*{}*/", text.replace("BEAT:", &format!("BEAT{JOINER}:")))
+        ParaKind::CutText => {
+            let text = without_end(text, ('*', '/'));
+            // The mark is for cut text that would be taken for the hidden settings of Beat.
+            let settings = format!("BEAT{JOINER}:");
+            let text = if marked {
+                text.replace("BEAT:", &settings)
+            } else {
+                text
+            };
+            format!("/*{text}*/")
         }
-        ParaKind::CutText => format!("/*{text}*/"),
     }
+}
+
+/// Parts every mark in a note or in cut text that would end it too early, and the one that its last
+/// letter would make together with the end. What is hidden must never become something that can be seen.
+fn without_end(text: &str, end: (char, char)) -> String {
+    let mut parted = String::with_capacity(text.len());
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        parted.push(letter);
+        if (letter, *letters.peek().unwrap_or(&end.0)) == end {
+            parted.push(JOINER);
+        }
+    }
+    parted
 }
 
 /// Action keeps its lines together. A blank line parts it in two, except at the start and at the end,

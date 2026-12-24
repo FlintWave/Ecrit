@@ -11,6 +11,7 @@ use super::rustwell::parser::{parse_lines, parse_title};
 use super::rustwell::range::Range as Span;
 use super::rustwell::screenplay::{Dialogue, DialogueElement, Element};
 use super::source::{File, Kept, Space, line_ending};
+use super::spell::open_marks;
 use super::{Encoding, Opened, Source, TitlePage, Unreadable};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
@@ -141,6 +142,8 @@ pub(super) fn read_lines(file: &str) -> Script {
 
     let mut lines: Vec<Line> = vec![];
     let mut blank: Vec<Span<usize>> = vec![];
+    // Marks in the paragraph so far that open a note or cut text only once their joiners are gone.
+    let (mut opens_note, mut opens_cut) = (false, false);
     for logical in &scanned[..shown] {
         let (kind, starts) = match found.next_if(|(_, _, range)| *range == logical.range) {
             Some((kind, starts, _)) => (kind, starts),
@@ -165,13 +168,26 @@ pub(super) fn read_lines(file: &str) -> Script {
                 });
             }
         }
-        let goes_on = |above: &Line| !starts && blank.is_empty() && above.kind == kind;
+        let text = text_of(src, kind, logical);
+        // In one paragraph they would find an end that they do not have in the file, and what can be
+        // seen would be hidden.
+        let would_close = opens_note && text.contains("]]") || opens_cut && text.contains("*/");
+        let goes_on =
+            |above: &Line| !starts && !would_close && blank.is_empty() && above.kind == kind;
         let starts = !lines.last().is_some_and(goes_on);
         blank.clear();
+        if starts {
+            (opens_note, opens_cut) = (false, false);
+        }
+        if text.contains("[[") || text.contains("/*") {
+            let (notes, cuts) = open_marks(&text);
+            opens_note |= !notes.is_empty();
+            opens_cut |= !cuts.is_empty();
+        }
         lines.push(Line {
             kind,
             starts,
-            text: text_of(src, kind, logical),
+            text,
             start: view.place(logical.range.start),
             end: view.place(logical.range.end),
         });

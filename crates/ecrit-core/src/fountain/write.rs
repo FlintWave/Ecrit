@@ -29,7 +29,7 @@ enum Way {
     Plain,
     /// With the mark that forces its kind.
     Marked,
-    /// As action, or in a speech as part of the speech.
+    /// As action, or in a speech as part of the speech. Notes and cut text stay what they are.
     Words,
     MarkedWords,
 }
@@ -266,6 +266,8 @@ impl<'a> Writer<'a> {
             ParaKind::Dialogue | ParaKind::Parenthetical if part.role != Role::Speech => {
                 ParaKind::Action
             }
+            // Their words would be printed.
+            kind @ (ParaKind::Note | ParaKind::CutText) => kind,
             _ if is_words && matches!(part.role, Role::Speech | Role::Sung) => ParaKind::Dialogue,
             _ if is_words => ParaKind::Action,
             ParaKind::ComicPage | ParaKind::ComicPanel => ParaKind::SceneHeading,
@@ -286,7 +288,8 @@ impl<'a> Writer<'a> {
         if let Some(copy) = copy {
             return (kind, self.copied(copy));
         }
-        let marked = matches!(way, Way::Marked | Way::MarkedWords);
+        let marked =
+            matches!(way, Way::Marked | Way::MarkedWords) || is_words && kind == part.para.kind;
         let mut written = spell(kind, text, marked);
         if self.line_ending() != "\n" {
             written = written.replace('\n', self.line_ending());
@@ -497,14 +500,21 @@ impl<'a> Writer<'a> {
             reach = stray.iter().map(|line| line.end).fold(reach, usize::max);
 
             let is_swallowed = reach > part.start;
-            let outcome = judge(part, own);
+            // Outside a speech, one that came back as part of the same kind above only needs a blank line.
+            let goes_on = |line: &Line| !line.starts && line.kind == part.kind;
+            let is_joined = own.first().is_some_and(goes_on) && !part.role.is_in_speech();
+            let outcome = if is_joined {
+                Outcome::Wrong(part.para.kind)
+            } else {
+                judge(part, own)
+            };
             let is_wrong = matches!(outcome, Outcome::Wrong(_));
             // Only the one that misled the reader is changed, and not those that it misled about.
             let touches = above_is_wrong && self.touches_above(row);
             let is_misled = is_swallowed
                 || part.role.is_in_speech() && part.role != Role::Name && name_is_wrong
                 || touches;
-            if is_wrong && !is_misled {
+            if is_wrong && !is_misled && !is_joined {
                 wrong.push(row);
             }
             // In a long row of lines without a blank one between, each would wait for the one above.
@@ -522,7 +532,7 @@ impl<'a> Writer<'a> {
             };
             above_is_wrong = is_wrong || touches && goes_through;
             reach = own.iter().map(|line| line.end).fold(reach, usize::max);
-            if !stray.is_empty() {
+            if !stray.is_empty() || is_joined {
                 odd_space.push(row);
             }
             self.parts[row].outcome = outcome;

@@ -661,7 +661,7 @@ fn a_neighbor_that_would_mean_something_else_gets_its_mark() {
     );
     assert_eq!(
         edit("[[a]]\nINT. X", |desk| desk.change_text(0, "a ]] b")),
-        "a ]] b\n\nINT. X"
+        "[[a ]\u{2060}] b]]\nINT. X"
     );
     // A page break next to text.
     assert_eq!(
@@ -799,21 +799,108 @@ fn a_speech_that_looks_like_a_parenthetical_or_a_lyric() {
 }
 
 #[test]
-fn a_note_or_cut_text_with_its_own_end_in_it() {
-    assert_eq!(writes(&[(Note, "a ]] b")]), "a ]] b\n");
-    assert_eq!(differs(&[(Note, "a ]] b")]), [(0, Action)]);
-    assert_eq!(writes(&[(Note, "a]"), (Note, "[[a]]")]), "a]\n\n![[a]]\n");
-    assert_eq!(differs(&[(Note, "a]")]), [(0, Action)]);
-    let cut = "INT. X\n\nHe /* x */ sits.\n\nBOB\nHi.";
+fn a_note_or_cut_text_with_its_own_end_in_it_stays_hidden() {
+    let j = '\u{2060}';
+    let rows = [
+        (Note, "a ]] b", format!("[[a ]{j}] b]]")),
+        (Note, "a]", format!("[[a]{j}]]")),
+        (Note, "]]", format!("[[]{j}]{j}]]")),
+        (Note, "]a", "[[]a]]".to_owned()),
+        (Note, "[[a]]", format!("[[[[a]{j}]{j}]]")),
+        (Note, "a ]]\n\nb\n", format!("[[a ]{j}]\n  \nb\n]]")),
+        (Note, "\n\na", "[[\n  \na]]".to_owned()),
+        (Note, "*/ a /*", "[[*/ a /*]]".to_owned()),
+        (
+            CutText,
+            "He /* x */ sits.",
+            format!("/*He /* x *{j}/ sits.*/"),
+        ),
+        (CutText, "*/", format!("/**{j}/*/")),
+        (CutText, "/", "/*/*/".to_owned()),
+        (CutText, "a*", "/*a**/".to_owned()),
+        (CutText, "[[a ]] b", "/*[[a ]] b*/".to_owned()),
+        (
+            CutText,
+            "\n\nINT. X\n\nBOB\nHi */.\n",
+            format!("/*\n\nINT. X\n\nBOB\nHi *{j}/.\n*/"),
+        ),
+        (
+            CutText,
+            "BEAT: */ END_BEAT",
+            format!("/*BEAT{j}: *{j}/ END_BEAT*/"),
+        ),
+    ];
+    for (kind, text, wanted) in &rows {
+        let alone = [(*kind, *text)];
+        assert_eq!(writes(&alone), format!("{wanted}\n"));
+        assert_eq!(differs(&alone), [], "{text:?}");
+        // The same in a speech, where what follows stays part of the speech.
+        let speech = [(Character, "BOB"), (*kind, *text), (Dialogue, "Hi.")];
+        let wanted = wanted.replace(&format!("BEAT{j}:"), "BEAT:");
+        assert_eq!(writes(&speech), format!("BOB\n{wanted}\nHi.\n"));
+        assert_eq!(differs(&speech), [], "{text:?}");
+        let between = [
+            (Action, "a [[ b /* c"),
+            (*kind, *text),
+            (Action, "d ]] e */ f"),
+        ];
+        assert_eq!(differs(&between), [], "{text:?}");
+    }
+    // A file that has such a mark already comes back as it was, and so does one after an edit elsewhere.
+    let file = format!("One.\n\n[[a ]{j}] b]]\n\n/* c *{j}/ d */\n");
     assert_eq!(
-        writes(&[(CutText, cut)]),
-        "!INT. X\n\n!He /* x */ sits.\n\n!BOB\nHi.\n"
+        opens(&file)[1..],
+        [
+            (Note, "a ]] b".to_owned()),
+            (CutText, " c */ d ".to_owned())
+        ]
     );
-    assert_eq!(differs(&[(CutText, cut)]), [(0, Action)]);
-    // In a speech the words stay in the speech, so that what follows is not without a name.
-    let script = [(Character, "BOB"), (Note, "a ]] b"), (Dialogue, "Hi.")];
-    assert_eq!(writes(&script), "BOB\na ]] b\nHi.\n");
-    assert_eq!(differs(&script), [(1, Dialogue), (2, Dialogue)]);
+    assert_eq!(
+        edit(&file, |desk| desk.change_text(0, "Two.")),
+        file.replace("One.", "Two.")
+    );
+    let saved = edit(&file, |desk| desk.change_text(1, "x ]] y"));
+    assert_eq!(
+        saved,
+        file.replace(&format!("a ]{j}] b"), &format!("x ]{j}] y"))
+    );
+}
+
+#[test]
+fn marks_in_two_speeches_do_not_become_a_note_together() {
+    let j = '\u{2060}';
+    for (open, close, wanted) in [
+        ("[[", "]]", format!("[{j}[")),
+        ("/*", "*/", format!("/{j}*")),
+    ] {
+        let (first, last) = (format!("a {open} b"), format!("c {close} d"));
+        let script = [
+            (Character, "BOB"),
+            (Dialogue, first.as_str()),
+            (Dialogue, last.as_str()),
+        ];
+        assert_eq!(writes(&script), format!("BOB\na {wanted} b\nc {close} d\n"));
+        // They come back as two, because in one paragraph they would be a note.
+        assert_eq!(differs(&script), []);
+        let lyrics = [
+            (Character, "BOB"),
+            (Lyric, first.as_str()),
+            (Lyric, last.as_str()),
+            (Dialogue, "e"),
+        ];
+        assert_eq!(differs(&lyrics), []);
+        // The same lines in action, from another program.
+        let file = format!("So, a {wanted} b\nc {close} d\n");
+        assert_eq!(opens(&file).len(), 2);
+        assert_eq!(
+            edit(&file, |desk| desk.change_text(0, "x")),
+            format!("x\n\nc {close} d\n")
+        );
+        assert_eq!(
+            edit(&file, |desk| desk.change_text(1, "x")),
+            format!("So, a {wanted} b\n\nx\n")
+        );
+    }
 }
 
 #[test]

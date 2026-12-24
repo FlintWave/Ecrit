@@ -58,12 +58,23 @@ def test_an_edit_changes_its_own_bytes_and_undo_takes_them_back() -> None:
 
 def test_what_fountain_cannot_say_is_named() -> None:
     session = Session(
-        [(None, "action", "One."), (None, "dialogue", "a\u2028b"), (None, "note", "]]")]
+        [(None, "action", "One."), (None, "dialogue", "a\u2028b"), (None, "section_0", "Act")]
     )
-    _, (speech, _, _), (note, _, _) = session.paragraphs()
+    _, (speech, _, _), (section, _, _) = session.paragraphs()
     written = write_fountain(session, FountainSource())
-    assert written.file == b"One.\n\na\nb\n\n]]\n"
-    assert written.stored_differently == ((speech, "dialogue", "action"), (note, "note", "action"))
+    assert written.file == b"One.\n\na\nb\n\n# Act\n"
+    assert written.stored_differently == (
+        (speech, "dialogue", "action"),
+        (section, "section_0", "section_1"),
+    )
+
+
+def test_what_is_hidden_stays_hidden() -> None:
+    session = Session([(None, "note", "a ]] b"), (None, "cut_text", "a */ b")])
+    written = write_fountain(session, FountainSource())
+    assert written.stored_differently == ()
+    again = read_fountain(written.file).paragraphs
+    assert [para[1:] for para in again] == [para[1:] for para in session.paragraphs()]
 
 
 @pytest.mark.parametrize(

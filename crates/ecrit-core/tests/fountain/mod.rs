@@ -229,6 +229,34 @@ fn words(para: &Paragraph) -> String {
     letters.filter(|letter| !"[]/*".contains(*letter)).collect()
 }
 
+/// Every visible character of a script, and whether it is hidden from the reader of the finished script
+/// because it stands in a note or in cut text. The marks around those are left out, as in `words`. A
+/// mark that opens something ends with the first mark that closes it, and without one it is text.
+fn words_and_hiding(paras: &[Paragraph]) -> Vec<(char, bool)> {
+    let mut all = vec![];
+    for para in paras {
+        let is_hidden = matches!(para.kind, ParaKind::Note | ParaKind::CutText);
+        let mut rest = para.text.as_str();
+        while !rest.is_empty() {
+            let inside = [("[[", "]]"), ("/*", "*/")]
+                .iter()
+                .find_map(|(open, close)| {
+                    let inside = rest.strip_prefix(open)?;
+                    Some(&inside[..inside.find(close)?])
+                });
+            let (part, hides) = match inside {
+                Some(inside) => (&rest[..inside.len() + 4], true),
+                None => (&rest[..rest.chars().next().unwrap().len_utf8()], false),
+            };
+            let letters = visible(part).map(|(_, letter)| letter);
+            let letters = letters.filter(|letter| !"[]/*".contains(*letter));
+            all.extend(letters.map(|letter| (letter, is_hidden || hides)));
+            rest = &rest[part.len()..];
+        }
+    }
+    all
+}
+
 fn plain(paras: &Snapshot) -> Vec<Paragraph> {
     let paras = paras.paragraphs().iter();
     paras.map(|para| para.as_ref().clone()).collect()
@@ -242,6 +270,15 @@ pub fn assert_written(script: &Snapshot, source: &Source) -> Written {
     let about = || format!("{:#?}\nwas written as\n{file:?}", shape(&paras));
     let opened = read(&written.file).unwrap_or_else(|error| panic!("{error}: {}", about()));
     assert_nothing_missing(&file, &opened);
+
+    // What was hidden stays hidden, and what could be seen can still be seen.
+    let (got, wanted) = (words_and_hiding(&opened.paras), words_and_hiding(&paras));
+    if got != wanted {
+        let same = got.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
+        let rest =
+            |words: &[(char, bool)]| words[same..].iter().take(20).copied().collect::<Vec<_>>();
+        panic!("got {:?}\nnot {:?}\n{}", rest(&got), rest(&wanted), about());
+    }
 
     // The same words in the same order.
     let all = |paras: &[Paragraph]| paras.iter().map(words).collect::<String>();
@@ -280,6 +317,10 @@ pub fn assert_written(script: &Snapshot, source: &Source) -> Written {
 /// marks of notes and cut text or with line breaks in them are left out, so `false` may mean "not sure".
 fn can_be_said(paras: &[Paragraph], n: usize) -> bool {
     let para = &paras[n];
+    if matches!(para.kind, ParaKind::Note | ParaKind::CutText) {
+        // Whatever is in it. These must never become something that can be seen.
+        return true;
+    }
     let text = para.text.trim_matches([' ', '\t']);
     if para.text.contains(['[', ']', '/', '*', '\n']) {
         return false;
