@@ -205,7 +205,7 @@ fn time_does_not_grow_with_the_square_of_the_size() {
             // What is over in no time says nothing.
             pairs.any(|(small, large)| large > small * 24 + Duration::from_millis(3))
         };
-        assert!((0..5).any(|_| !grows_too_fast()), "{name}");
+        assert!((0..3).any(|_| !grows_too_fast()), "{name}");
     }
 }
 

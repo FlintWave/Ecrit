@@ -542,6 +542,16 @@ fn notes() {
     check("[[a\n \nb]]", &[(Action, "[[a"), (Action, "b]]")]);
     check("A [[ b\nc", &[(Action, "A [[ b\nc")]);
     check("[[", &[(Action, "[[")]);
+    // Such a mark means nothing to the paragraphs after it.
+    check(
+        "A [[ b.\n\nSo it\nends ]] here.\n\n/* c\n\nSo\n] it",
+        &[
+            (Action, "A [[ b."),
+            (Action, "So it\nends ]] here."),
+            (Action, "/* c"),
+            (Action, "So\n] it"),
+        ],
+    );
     check("[[]]", &[(Note, "")]);
     // They are not nested, and several on one line are action.
     check("[[a [[b]] c]]", &[(Action, "[[a [[b]] c]]")]);
@@ -908,7 +918,7 @@ fn a_file_full_of_control_characters_is_not_text() {
 
 #[test]
 fn a_file_too_large_to_be_a_script_is_refused() {
-    let file = vec![b'\n'; 32 * 1024 * 1024 + 1];
+    let file = vec![b'a'; 32 * 1024 * 1024 + 1];
     assert_eq!(read(&file).unwrap_err(), Unreadable::TooLarge);
-    assert!(read(&file[1..]).unwrap().paras.is_empty());
+    assert_eq!(read(&file[1..]).unwrap().paras.len(), 1);
 }
