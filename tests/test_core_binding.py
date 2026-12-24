@@ -720,6 +720,27 @@ def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
     assert other.replace(here, here, "x", "typing", 0, here, here).version == 1
 
 
+@pytest.mark.parametrize("after", [1, 2])
+def test_a_script_whose_core_stopped_is_saved_whole(
+    core_that_panics: ModuleType, after: int
+) -> None:
+    core = core_that_panics
+    data = (ROOT / "tests" / "scripts" / "odd" / "kinds-side-by-side.fountain").read_bytes()
+    script = core.read_fountain(b"Title: Low Water\r\n\r\n\t" + data)
+    session = core.Session(script.paragraphs)
+    first, last = session.paragraphs()[0][0], session.paragraphs()[-1][0]
+    here = (first, 0)
+    session.replace(here, here, "New words ", "typing", 0, here, here)
+    whole = core.write_fountain(session, script.source).file
+    assert whole.count(b"New words") == 1
+
+    # A paste over everything takes all the words out before it puts new ones in.
+    core.panic_after_for_test(after)
+    with pytest.raises(core.CoreRefusal, match="The script core stopped"):
+        session.replace(here, (last, 0), "gone\nx", "paste", 0, here, here)
+    assert core.write_fountain(session, script.source).file == whole
+
+
 def test_a_panic_during_undo_keeps_the_words(core_that_panics: ModuleType) -> None:
     core = core_that_panics
     session = core.Session([(None, "action", "one"), (None, "action", "two")])

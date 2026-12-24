@@ -78,19 +78,11 @@ fn a_script_of_120_pages() {
     within("write them again", taken, limit(10));
 }
 
-/// Files that make a simple reader search the same text over and over. Each is read, written untouched,
-/// changed in every way and written as a new script.
-#[test]
-fn odd_files() {
-    // A debug build is many times slower and checks no times, so it only has to get through.
-    let many = if cfg!(debug_assertions) {
-        5_000
-    } else {
-        100_000
-    };
+/// Files that make a simple reader search the same text over and over, each with `many` of something.
+fn odd_files(many: usize) -> Vec<(&'static str, String)> {
     let bytes = many * 50;
     let speech = |line: &str| "BOB\n".to_owned() + &line.repeat(many);
-    let files = [
+    vec![
         ("5 MB of script", long_script().repeat(bytes / 190_000 + 1)),
         ("5 MB in one line", "The lamp turns. ".repeat(bytes / 16)),
         (
@@ -136,51 +128,84 @@ fn odd_files() {
             "a\u{200b}\u{2060}".repeat(many),
         ),
         ("hidden blocks", "/* BEAT: END_BEAT */\n".repeat(many)),
-    ];
-    let limit = Duration::from_secs(1);
-    let time = |what: &str, work: &mut dyn FnMut()| {
+    ]
+}
+
+/// Reads a file, writes it untouched, as a new script, and changed in every way. Tells how long each
+/// took.
+fn time_everything(file: &str) -> [(&'static str, Duration); 4] {
+    fn timed<T>(work: impl FnOnce() -> T) -> (Duration, T) {
         let start = Instant::now();
-        work();
-        within(what, start.elapsed(), limit);
+        let done = black_box(work());
+        (start.elapsed(), done)
+    }
+    let (reading, opened) = timed(|| read(file.as_bytes()).unwrap());
+    let snapshot = Session::new(opened.paras.clone()).snapshot();
+    let (untouched, written) = timed(|| write(&snapshot, &opened.source));
+    assert!(written.file == file.as_bytes());
+    let (new, _) = timed(|| write(&snapshot, &Source::default()));
+
+    // Every kind changes, and an end for every mark comes in at the bottom.
+    let kinds = [
+        ParaKind::Action,
+        ParaKind::Dialogue,
+        ParaKind::Lyric,
+        ParaKind::Character,
+    ];
+    let paras = opened.paras.into_iter().enumerate();
+    let changed = paras.map(|(n, para)| Paragraph {
+        kind: kinds[n % kinds.len()],
+        ..para
+    });
+    let mut changed: Vec<Paragraph> = changed.collect();
+    changed.push(Paragraph {
+        id: ParaId::random(),
+        kind: ParaKind::Dialogue,
+        text: "]] */".to_owned(),
+    });
+    let snapshot = Session::new(changed).snapshot();
+    let (changed, _) = timed(|| write(&snapshot, &opened.source));
+    [
+        ("read", reading),
+        ("write", untouched),
+        ("write new", new),
+        ("write changed", changed),
+    ]
+}
+
+#[test]
+fn odd_files_take_less_than_a_second() {
+    // A debug build is many times slower and checks no times, so it only has to get through.
+    let many = if cfg!(debug_assertions) {
+        5_000
+    } else {
+        100_000
     };
-    for (name, file) in files {
-        let mut opened = None;
-        time(&format!("{name}: read"), &mut || {
-            opened = read(file.as_bytes()).ok()
-        });
-        let opened = opened.unwrap();
-        let snapshot = Session::new(opened.paras.clone()).snapshot();
-        time(&format!("{name}: write"), &mut || {
-            assert!(write(&snapshot, &opened.source).file == file.as_bytes());
-        });
-        time(&format!("{name}: write new"), &mut || {
-            black_box(write(&snapshot, &Source::default()));
-        });
-        // Every kind changes, and an end for every mark comes in at the bottom.
-        let kinds = [
-            ParaKind::Action,
-            ParaKind::Dialogue,
-            ParaKind::Lyric,
-            ParaKind::Character,
-        ];
-        let changed = opened
-            .paras
-            .into_iter()
-            .enumerate()
-            .map(|(n, para)| Paragraph {
-                kind: kinds[n % kinds.len()],
-                ..para
-            });
-        let mut changed: Vec<Paragraph> = changed.collect();
-        changed.push(Paragraph {
-            id: ParaId::random(),
-            kind: ParaKind::Dialogue,
-            text: "]] */".to_owned(),
-        });
-        let snapshot = Session::new(changed).snapshot();
-        time(&format!("{name}: write changed"), &mut || {
-            black_box(write(&snapshot, &opened.source));
-        });
+    for (name, file) in odd_files(many) {
+        for (what, taken) in time_everything(&file) {
+            within(&format!("{name}: {what}"), taken, Duration::from_secs(1));
+        }
+    }
+}
+
+/// A time says nothing about a debug build on a busy machine, but this does: eight times as much may take
+/// about eight times as long, and not sixty-four times. The best of a few tries counts, and the limit
+/// is three times what it should be.
+#[test]
+fn time_does_not_grow_with_the_square_of_the_size() {
+    let best = |file: &str| {
+        let tries = [time_everything(file), time_everything(file)];
+        [0, 1, 2, 3].map(|n| tries[0][n].1.min(tries[1][n].1))
+    };
+    let small = odd_files(1_000).into_iter();
+    for ((name, small), (_, large)) in small.zip(odd_files(8_000)) {
+        let grows_too_fast = || {
+            let (small, large) = (best(&small), best(&large));
+            let mut pairs = small.into_iter().zip(large);
+            // What is over in no time says nothing.
+            pairs.any(|(small, large)| large > small * 24 + Duration::from_millis(3))
+        };
+        assert!((0..5).any(|_| !grows_too_fast()), "{name}");
     }
 }
 
