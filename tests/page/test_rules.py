@@ -113,6 +113,64 @@ def test_dropping_a_selection_into_itself(open_page, to: tuple[int, int]) -> Non
     assert writer.session.labels() == (None, None)
 
 
+# What a screenwriter expects, D14 in the design
+
+
+@pytest.mark.parametrize("end", [(2, 14), (3, 0)])
+def test_erasing_a_whole_scene_leaves_no_empty_heading(open_page, end: tuple[int, int]) -> None:
+    writer = open_page(("scene_heading", "INT. PIER"), "one", "A lamp swings.", ("dialogue", ""))
+    gone = writer.ids[0]
+    writer.place(0, 0, *end)
+    writer.press(Key.Key_Backspace)
+
+    assert writer.paras[0] in [("action", ""), ("dialogue", "")]
+    assert gone not in writer.ids
+    writer.check_look()
+
+
+def test_erasing_the_only_scene_leaves_an_empty_action(open_page) -> None:
+    writer = open_page(("scene_heading", "INT. PIER"), ("character", "Mara"), ("dialogue", "Yes."))
+    gone = writer.ids
+    writer.place(0, 0, 2, 4)
+    writer.press(Key.Key_Backspace)
+
+    assert writer.paras == [("action", "")]
+    assert writer.ids[0] not in gone[:1]
+    writer.check_look()
+
+
+def test_backspace_and_then_enter_brings_the_paragraph_back(open_page) -> None:
+    writer = open_page(("character", "Mara"), ("dialogue", "Yes."))
+    before = writer.session.paragraphs()
+    writer.place(1, 0)
+    writer.press(Key.Key_Backspace)
+    assert writer.texts == ["MaraYes."]
+    writer.type("\n")
+
+    assert writer.session.paragraphs() == before
+    assert writer.selection == (1, 0, 1, 0)
+    writer.check_look()
+
+
+@pytest.mark.parametrize(
+    ("kind", "then"),
+    [("scene_heading", "action"), ("character", "dialogue"), ("dialogue", "dialogue")],
+)
+def test_lines_pasted_after_a_line_take_the_kind_that_follows(
+    open_page, kind: str, then: str
+) -> None:
+    writer = open_page((kind, "INT. PIER"))
+    writer.place(0, 9)
+    writer.paste(" 9\r\nA lamp swings.\r\nNobody moves.")
+
+    assert writer.paras == [
+        (kind, "INT. PIER 9"),
+        (then, "A lamp swings."),
+        (then, "Nobody moves."),
+    ]
+    writer.check_look()
+
+
 # The scenarios
 
 

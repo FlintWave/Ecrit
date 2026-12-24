@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """How each kind of paragraph looks, and what it is called. Plain on purpose for now."""
 
+import re
 from functools import cache
 
 from PySide6.QtCore import Qt
@@ -28,10 +29,17 @@ _ALIGNMENTS = {
     "centered": Qt.AlignmentFlag.AlignHCenter,
     "page_break": Qt.AlignmentFlag.AlignHCenter,
 }
+_SECTION = re.compile("section_(0|[1-9][0-9]{0,2})")
 _CAPITALS = {"scene_heading", "character", "transition", "comic_page"}
 _BOLD = {"scene_heading", "section", "comic_page", "comic_panel"}
 _ITALIC = {"lyric", "synopsis", "note"}
 _NO_SPACE_ABOVE = {"dialogue", "parenthetical", "lyric"}
+
+
+def is_kind(kind: str) -> bool:
+    """Whether there is such a kind. A section can be up to 255 deep."""
+    section = _SECTION.fullmatch(kind)
+    return int(section[1]) <= 255 if section else kind in KINDS
 
 
 def name_of(kind: str) -> str:

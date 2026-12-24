@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
@@ -36,11 +35,11 @@ from PySide6.QtGui import (
     QTextBlock,
     QTextCursor,
     QTextDocument,
-    QTextDocumentFragment,
 )
 from PySide6.QtWidgets import QApplication, QMenu, QTextEdit, QWidget
 
 from ecrit._core import CoreRefusal
+from ecrit.ui.page.clipboard import FORMAT, Copied, clean, pack, plain_text, unpack
 from ecrit.ui.page.drawing import Drawing
 from ecrit.ui.page.look import Look, kind_of, name_of
 from ecrit.ui.page.places import Places, text_of, units
@@ -221,6 +220,10 @@ class ScriptPage(QTextEdit):
         if self._begin():
             self._ask("redo", self.clock(), show=True)
 
+    def copy(self) -> None:
+        if self.textCursor().hasSelection():
+            QGuiApplication.clipboard().setMimeData(self._packed_selection())
+
     def cut(self) -> None:
         if self._begin() and self.textCursor().hasSelection():
             self.copy()
@@ -294,7 +297,7 @@ class ScriptPage(QTextEdit):
 
     def _insert(self, start: Place, end: Place, text: str, origin: Origin) -> bool:
         """Puts text in, in place of what stands there. If nothing in it is usable, that stays."""
-        text = _clean(text)
+        text = clean(text)
         return bool(text) and self._ask("replace", start, end, text, origin, *self._now())
 
     def _remove(self, start: Place, end: Place, origin: Origin) -> bool:
@@ -315,7 +318,7 @@ class ScriptPage(QTextEdit):
             return
         if refusal.reason == "stopped":
             log.error("The script core stopped: %s", refusal.__cause__)
-            self._finish_composing()
+            self._drop_composing()
             self.setTextInteractionFlags(
                 _Flag.TextSelectableByMouse | _Flag.TextSelectableByKeyboard
             )
@@ -520,8 +523,9 @@ class ScriptPage(QTextEdit):
         self._composing_in = None
 
     def _drop_composing(self) -> None:
-        """Ends a composition whose place on the page is lost."""
-        QGuiApplication.inputMethod().reset()
+        """Ends a composition that can no longer be finished."""
+        if self._is_composing():
+            QGuiApplication.inputMethod().reset()
         self._hide_composing()
         self._forget_composing_over()
 
@@ -583,9 +587,11 @@ class ScriptPage(QTextEdit):
             self._finish_composing()
         super().focusOutEvent(event)
 
-    # The clipboard. Copy, paste and the middle mouse button are Qt's own, and come through here.
+    # The clipboard. Paste and the middle mouse button are Qt's own, and come through here.
 
     def createMimeDataFromSelection(self) -> QMimeData:
+        """The selected words. On Linux, Qt asks for this whenever the selection changes, for the
+        middle mouse button, so it has to be quick even when the whole script is selected."""
         # The clipboard may keep this until after Python has shut down, and then one made in Python
         # crashes the app on its way out. An empty text field makes one that is Qt's own.
         mime = QTextEdit.createMimeDataFromSelection(self._blank)
@@ -593,12 +599,58 @@ class ScriptPage(QTextEdit):
         mime.setText(words.replace(_BREAK, "\n").replace(_LINE, "\n"))
         return mime
 
+    def _packed_selection(self) -> QMimeData:
+        """The selected words, and for Écrit itself the paragraphs."""
+        mime = self.createMimeDataFromSelection()
+        if copied := self._selected_paras():
+            mime.setData(FORMAT, pack(copied))
+        return mime
+
+    def _selected_paras(self) -> Copied | None:
+        """What is selected, paragraph by paragraph. `None` for part of a single one. A break at
+        either edge is easily selected by accident, so it adds no empty paragraph."""
+        cursor = self.textCursor()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        first, last = self.document().findBlock(start), self.document().findBlock(end)
+        if not self.ids or start == end:
+            return None
+        lines = first != last
+        if lines and start > first.position() and start == first.position() + first.length() - 1:
+            first = first.next()
+        if last.position() == end and first != last:
+            last = last.previous()
+        paras = []
+        for row in range(first.blockNumber(), last.blockNumber() + 1):
+            block = self._places.block(row)
+            from_, to = block.position(), block.position() + block.length() - 1
+            cursor.setPosition(max(start, from_))
+            cursor.setPosition(min(end, to), _KEEP)
+            is_whole = start <= from_ and to <= end
+            para = self.ids[row] if is_whole else None
+            paras.append((para, kind_of(block), cursor.selectedText()))
+        if not lines and paras[0][0] is None:
+            return None
+        return Copied(paras, lines)
+
     def canInsertFromMimeData(self, source: QMimeData) -> bool:
         return source.hasFormat("text/plain") or source.hasHtml()
 
     def insertFromMimeData(self, source: QMimeData) -> None:
-        if self._begin():
-            self._insert(*self._selected, _plain_text(source), "paste")
+        if not self._begin():
+            return
+        cursor = self.textCursor()
+        start = self._places.at(cursor.selectionStart())
+        end = self._places.at(cursor.selectionEnd())
+        # The words of one paragraph become a paragraph only where nothing else is left of a line.
+        is_own_line = start[1] == 0 and end[1] == self._length(end[0])
+        copied = unpack(source)
+        if copied is not None and (copied.lines or is_own_line):
+            self._ask("insert_paras", *self._selected, copied.paras, "paste", *self._now())
+        else:
+            self._insert(*self._selected, plain_text(source), "paste")
+
+    def _length(self, para: str) -> int:
+        return self._places.block(self._places.row(para)).length() - 1
 
     # The mouse, and dragging. Qt would erase text that was dragged away by itself, so a press on
     # the selection never reaches Qt. The page starts the drag and cleans up after it.
@@ -644,7 +696,9 @@ class ScriptPage(QTextEdit):
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         super().mouseDoubleClickEvent(event)
-        wait = QApplication.doubleClickInterval()
+        # Qt waits for a third click too. This has to give up first, or Qt would get a press on the
+        # selection as an ordinary one, and drag the text in its own way.
+        wait = max(0, QApplication.doubleClickInterval() - 50)
         self._second_click = QDeadlineTimer(wait), event.position().toPoint()
 
     def _is_on_selection(self, at: QPoint) -> bool:
@@ -662,7 +716,7 @@ class ScriptPage(QTextEdit):
         self._dragged = start, end, self.textCursor().selectedText()
         self._landed_here = False
         drag = QDrag(self.viewport())
-        drag.setMimeData(self.createMimeDataFromSelection())
+        drag.setMimeData(self._packed_selection())
         try:
             action = self.carry(drag)
         finally:
@@ -691,14 +745,22 @@ class ScriptPage(QTextEdit):
             start, end, _ = self._dragged
             done = self._ask("move_range", start, end, to, *self._now())
         else:
-            text = self._dragged[2] if is_ours else _plain_text(event.mimeData())
-            done = self._insert(to, to, text, "drop")
+            done = self._drop_copy(to, event.mimeData())
         if done or is_ours:
             event.accept()
         else:
             # The other program must not erase words that never arrived.
             event.setDropAction(_Action.IgnoreAction)
             event.ignore()
+
+    def _drop_copy(self, to: Place, source: QMimeData) -> bool:
+        copied = unpack(source)
+        # As when they are moved, the words of one paragraph stay words among others.
+        among_words = 0 < to[1] < self._length(to[0])
+        if copied is not None and (copied.lines or not among_words):
+            return self._ask("insert_paras", to, to, copied.paras, "drop", *self._now())
+        text = self._dragged[2] if self._dragged is not None else plain_text(source)
+        return self._insert(to, to, text, "drop")
 
     # The menu
 
@@ -805,7 +867,7 @@ class ScriptPage(QTextEdit):
             start = self._place_after(core[:same])
             end = self._place_after(core[: len(core) - rest])
             self._session.end_step()
-            text = _clean(page[same : len(page) - rest])
+            text = clean(page[same : len(page) - rest])
             try:
                 self._session.replace(start, end, text, "typing", *self._now())
             except CoreRefusal as refusal:
@@ -922,19 +984,3 @@ def _reach(event: QKeyEvent) -> _Move | None:
     if event.key() == Qt.Key.Key_Backspace and not event.modifiers() & others:
         return _Move.PreviousCharacter  # Qt lists no key for this on most systems.
     return next((reach for keys, reach in _ERASERS if event.matches(keys)), None)
-
-
-_JUNK = re.compile("[\ud800-\udfff\ufdd0\ufdd1\ufeff\ufffc]")
-
-
-def _clean(text: str) -> str:
-    """Takes out what means nothing in plain text: halves of letters, Qt's own marks for tables,
-    byte order marks, and what stands in for a picture. The core sees to line endings and
-    controls."""
-    return text if text.isascii() else _JUNK.sub("", text)
-
-
-def _plain_text(source: QMimeData) -> str:
-    if source.hasFormat("text/plain"):
-        return source.text()
-    return QTextDocumentFragment.fromHtml(source.html()).toPlainText()

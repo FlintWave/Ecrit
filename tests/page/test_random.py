@@ -14,6 +14,7 @@ from PySide6.QtCore import QMimeData, QPoint, Qt
 from PySide6.QtGui import QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication
 
+from ecrit.ui.page.clipboard import FORMAT
 from ecrit.ui.page.look import KINDS
 
 Key = Qt.Key
@@ -152,6 +153,34 @@ class Chance:
         self.writer.place(*self.place())
         self.writer.standard(Standard.Paste)
 
+    def carry_lines(self) -> None:
+        """Copies or cuts whole paragraphs, and pastes them with their kinds, sometimes damaged."""
+        dice, writer = self.dice, self.writer
+        rows = len(writer.page.ids)
+        first = dice.randrange(rows)
+        last = min(rows - 1, first + dice.randint(0, 4))
+        writer.place(first, 0, last, writer.page.document().findBlockByNumber(last).length() - 1)
+        if dice.random() < 0.5:
+            writer.press(Key.Key_Right, Mod.ShiftModifier)
+        how = dice.choice([Standard.Copy, Standard.Cut])
+        self.note(f"{how.name} rows {first} to {last}")
+        writer.standard(how)
+        data = bytearray(QApplication.clipboard().mimeData().data(FORMAT).data())
+        if data and dice.random() < 0.2:
+            self.note("damage the clipboard")
+            mime = QMimeData()
+            mime.setText(self.text(6))
+            data[dice.randrange(len(data))] = dice.randrange(256)
+            mime.setData(FORMAT, bytes(data))
+            QApplication.clipboard().setMimeData(mime)
+        for _ in range(dice.randint(1, 2)):
+            if dice.random() < 0.5:
+                self.click()
+            else:
+                self.select()
+            self.note("paste")
+            writer.standard(Standard.Paste)
+
     def compose(self) -> None:
         """An input method at work. It may finish, give up, or be interrupted."""
         dice = self.dice
@@ -274,6 +303,7 @@ class Chance:
             self.select_everything: 0.15,
             self.paste: 6,
             self.cut_and_paste: 2,
+            self.carry_lines: 5,
             self.compose: 6,
             self.finish: 2,
             self.drag: 4,

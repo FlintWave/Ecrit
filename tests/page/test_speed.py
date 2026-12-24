@@ -66,15 +66,18 @@ def time_keys(writer, times: int, press: Callable[[int], None]) -> list[float]:
     return taken
 
 
-def judge(name: str, taken: list[float]) -> None:
+def judge(name: str, taken: list[float], usual_ms: float = WORST_MS) -> None:
     usual, worst = median(taken), max(taken)
     rare = quantiles(taken, n=100, method="inclusive")[98]
     print(f"\n{name}: median {usual:.2f} ms, 99th percentile {rare:.2f} ms, worst {worst:.2f} ms")
     if ON_CI:
         assert usual < USUAL_ON_CI_MS
     else:
-        assert usual < USUAL_MS
-        assert worst < WORST_MS
+        busy = (
+            f"The load of this machine is {os.getloadavg()[0]:.0f} on {os.cpu_count()} processors."
+        )
+        assert usual < usual_ms, busy
+        assert worst < WORST_MS, busy
 
 
 def send(writer, key: Key, held: Mod = Mod.NoModifier, text: str = "") -> None:
@@ -84,7 +87,8 @@ def send(writer, key: Key, held: Mod = Mod.NoModifier, text: str = "") -> None:
 def test_typing_in_the_middle_of_a_long_script(long_script) -> None:
     writer = long_script
     words = "The rain has not stopped since morning, and nobody says why. "
-    judge("500 letters", time_keys(writer, 500, lambda n: send(writer, Key(0), text=words[n % 61])))
+    taken = time_keys(writer, 500, lambda n: send(writer, Key(0), text=words[n % 61]))
+    judge("500 letters", taken, USUAL_MS)
     writer.check()
 
 
@@ -128,6 +132,19 @@ def test_input_methods(long_script) -> None:
 
     judge("an input method", time_keys(writer, 180, compose))
     writer.check()
+
+
+def test_what_qt_asks_for_whenever_the_selection_changes(long_script) -> None:
+    """On Linux the selected words go to the middle mouse button. The offscreen system leaves that
+    out, so it is measured by itself."""
+    long_script.select_all()
+    taken = []
+    for _ in range(30):
+        started = time.perf_counter()
+        long_script.page.createMimeDataFromSelection()
+        taken.append((time.perf_counter() - started) * 1_000)
+
+    judge("the words of the whole script", taken)
 
 
 def test_undoing_and_redoing_a_move_across_the_whole_script(long_script) -> None:

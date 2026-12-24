@@ -321,12 +321,11 @@ def test_cut_copy_and_paste(open_page) -> None:
     writer.place(0, 1, 1, 2)
     writer.standard(Standard.Copy)
     assert QApplication.clipboard().text() == "ne\ntw"
-    assert QApplication.clipboard().mimeData().formats() == ["text/plain"]
     writer.standard(Standard.Cut)
     assert writer.texts == ["oo", "three"]
     writer.place(1, 5)
     writer.standard(Standard.Paste)
-    assert writer.texts == ["oo", "threene", "tw"]
+    assert writer.texts == ["oo", "three", "ne", "tw"]
     assert writer.session.labels()[0] == "Paste"
     writer.page.undo()
     writer.page.undo()
@@ -469,9 +468,9 @@ def test_dragging_moves_and_keeps_identity(open_page) -> None:
 def test_dragging_with_ctrl_copies_even_line_breaks(open_page) -> None:
     writer = open_page("a\u2028b", "two")
     writer.place(0, 0, 0, 3)
-    writer.drag_to(1, 3, Drop.CopyAction)
+    writer.drag_to(1, 1, Drop.CopyAction)
 
-    assert writer.texts == ["a\u2028b", "twoa\u2028b"]
+    assert writer.texts == ["a\u2028b", "ta\u2028bwo"]
 
 
 def test_text_dragged_in_from_another_program(open_page) -> None:
