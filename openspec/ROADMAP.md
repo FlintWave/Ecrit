@@ -9,8 +9,8 @@ The one living list. Update it whenever work finishes, plans change or problems 
 
 | Step | Change | Ends with | State |
 |---|---|---|---|
-| 0 | `rebuild-foundation` | Core builds in CI, old app tagged, roadmap in place | In progress |
-| 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | Not started |
+| 0 | `rebuild-foundation` | Core builds in CI, old app tagged, roadmap in place | Done 2026-12-24 |
+| 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | In progress |
 | 2 | `fountain-file` | Any sample script opens and saves back unchanged | Not started |
 | 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | Not started |
 | 4 | `linux-packages` | That window runs as a Flatpak and an AppImage | Not started |
