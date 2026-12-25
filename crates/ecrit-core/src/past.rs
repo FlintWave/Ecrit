@@ -166,6 +166,11 @@ impl Past {
         self.waiting.len()
     }
 
+    /// Forgets the records of an edit whose last one will not come.
+    pub fn drop_waiting(&mut self) {
+        self.waiting.clear();
+    }
+
     /// The project at the end of the stretch.
     pub fn project(&self) -> &Project {
         &self.project

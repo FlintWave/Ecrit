@@ -179,6 +179,11 @@ impl Project {
         self.documents.values()
     }
 
+    /// The documents alone, to put another project together from them.
+    pub fn into_documents(self) -> impl Iterator<Item = Document> {
+        self.documents.into_values()
+    }
+
     /// A document to write in, or the reason why there is none.
     pub(crate) fn to_write(&self, part: PartId) -> Result<&Document, Refusal> {
         self.document(part).ok_or(if part == self.part {

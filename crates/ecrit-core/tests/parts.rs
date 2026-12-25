@@ -777,6 +777,14 @@ fn a_piece_of_an_edit_does_nothing() {
     assert_eq!(past.add(bad), Err(Misfit::Refused(Refusal::UnknownField)));
     assert_eq!((past.waiting(), past.project()), (2, read(2).project()));
     past.add(records[3].clone()).unwrap();
+    // The last record will never come. Without the others the project is what it was before this edit.
+    let mut past = read(3);
+    past.drop_waiting();
+    assert_eq!((past.waiting(), past.project()), (0, read(1).project()));
+    for record in &records[1..] {
+        past.add(record.clone()).unwrap();
+    }
+    assert_eq!(past.project(), film.project());
     // Nothing can follow a stretch that ends in the middle of an edit.
     let newer = |n: usize| Past::of_project(read(n).project().clone(), DRAFT, false).unwrap();
     assert_eq!(newer(1).put_before(read(2)), Err(Misfit::Version));
@@ -813,6 +821,12 @@ fn an_edit_can_be_taken_in_without_its_step_and_what_was_selected() {
         assert_eq!(project.version_of(part), Some(project.versions()[&part]));
     }
     assert_eq!(project.version_of(PartId::from_u128(1)), None);
+
+    // The same project can be put together from its documents and from what it says about itself.
+    let (version, fields) = (project.version(), project.fields().clone());
+    let documents: Vec<Document> = project.clone().into_documents().collect();
+    let again = Project::restore(PROJECT, version, fields, documents).unwrap();
+    assert_eq!((&again, again.versions()), (&project, project.versions()));
 
     // The second edit changes two parts. All of it happens or nothing.
     let mut before = start;
