@@ -54,3 +54,16 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 ## 7. After the fourth review
 
 - [x] 7.1 Closing loses nothing when the files were deleted or replaced while they were open, at whatever moment, and says so when they cannot be saved (D5).
+
+## 8. After the fifth review
+
+- [x] 8.1 Files of another history are not mixed with ours, whenever they come into the folder. The files of both stay, and it is told (D14).
+- [x] 8.2 Files that are still to be taken over are held from the start, so that deleting them loses nothing (D5).
+- [x] 8.3 The app can be killed at every step of writing deleted files once more. Every edit is there at the next opening (D5).
+- [x] 8.4 Without room for the old file a new one is begun all the same (D5).
+- [x] 8.5 A second keeper in the same process gets the folder only when the first is completely done with it (D1).
+- [x] 8.6 `flush` and `close` say when a deleted file was given up as unreadable (D5).
+- [x] 8.7 A keeper that nobody holds on to goes on trying when the disk is full (D5).
+- [x] 8.8 That erasing was finished is told once (D11).
+- [x] 8.9 Long lists of lost edits take no noticeable time. Many damaged pages were measured, and need no bound of their own.
+- [x] 8.10 The tests that could pass without the thing they test were made stricter.
