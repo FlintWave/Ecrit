@@ -3,12 +3,12 @@
 //! opens a draft waits for the repair and learns nothing else of it.
 mod common;
 
+use std::cell::Cell;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::desk::{Desk, Does, LONG, opens, quick};
-use common::{Scratch, known, left_behind};
+use common::{Scratch, known, left_behind, left_behind_of, names};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{Chore, Keeping, Pace};
@@ -40,45 +40,27 @@ fn closed(name: &str) -> Desk {
 /// would show a state that never was, and so would a copy without the file that has just gone.
 #[test]
 fn what_is_left_behind_was_there_at_one_moment() {
-    let (folder, other) = (Scratch::new("moment"), Scratch::new("moment-new"));
-    let file = |n: u64| folder.path().join(format!("{n:02}"));
-    // The files are changed one after another, so an earlier one is never behind a later one.
-    let changes = |round: u64| {
-        for n in 0..20 {
-            let new = other.path().join("new");
-            std::fs::write(&new, round.to_string()).unwrap();
-            // On Windows nobody can do that while it is being copied.
-            while std::fs::remove_file(file(n)).is_err() && file(n).exists() {}
-            while std::fs::rename(&new, file(n)).is_err() {}
+    let folder = Scratch::new("moment");
+    let write = |name, what| std::fs::write(folder.path().join(name), what).unwrap();
+    ["a", "b", "c"].iter().for_each(|name| write(name, "old"));
+    // Every file is read before the next one is asked for.
+    let asked = Cell::new(0);
+    let left = left_behind_of(folder.path(), |name| {
+        asked.set(asked.get() + 1);
+        match (asked.get(), name) {
+            (2, "b") => ["a", "b"].iter().for_each(|name| write(name, "new")),
+            (9, "c") => std::fs::remove_file(folder.path().join("c")).unwrap(),
+            _ => {}
         }
-    };
-    changes(0);
-    let is_over = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            for round in 1.. {
-                changes(round);
-                std::thread::sleep(Duration::from_millis(round % 8));
-                if is_over.load(Ordering::Relaxed) {
-                    return;
-                }
-            }
-        });
-        let copies: Vec<_> = (0..40)
-            .map(|_| std::panic::catch_unwind(|| left_behind(folder.path())))
-            .collect();
-        is_over.store(true, Ordering::Relaxed);
-        for copy in copies {
-            let copy = copy.expect("a file has gone meanwhile");
-            let round = |n: u64| std::fs::read_to_string(copy.path().join(format!("{n:02}")));
-            let rounds: Vec<u64> = (0..20)
-                .filter_map(|n| round(n).ok()?.parse().ok())
-                .collect();
-            assert!(rounds.len() >= 19, "{rounds:?}");
-            assert!(rounds.is_sorted_by(|a, b| a >= b), "{rounds:?}");
-            assert!(rounds[0] - rounds[rounds.len() - 1] <= 1, "{rounds:?}");
-        }
+        true
     });
+    assert_eq!(names(left.path()), ["a", "b"]);
+    for name in ["a", "b"] {
+        let copied = std::fs::read_to_string(left.path().join(name)).unwrap();
+        assert_eq!(copied, "new", "{name}");
+    }
+    // After both changes it was begun again.
+    assert_eq!(asked.get(), 6 + 3 + 4);
 }
 
 /// Values that nothing else depends on, or that are only looked at after the file has been opened.
