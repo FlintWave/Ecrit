@@ -6,11 +6,11 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::Fault;
-use super::database::Database;
-use super::folder::{Folder, Listing, Step, wal_of};
+use super::database::{Database, about};
+use super::folder::{Folder, Listing, Step, are_plain, wal_of};
 use super::open::make_folder;
 use super::place::is_at;
 
@@ -22,48 +22,112 @@ const MOST: usize = 50;
 /// So many bytes are copied at a time.
 const PORTION: u64 = 1 << 20;
 
-/// A database and its `-wal` file, open for reading.
+/// A database and its `-wal` file, if it has one, open for reading.
 ///
 /// Closing them lets go of the lock that SQLite has on the same database in this process. So this has to go
 /// before anyone can open that again.
 #[derive(Clone, Debug)]
 pub(super) struct Held {
     number: u32,
-    files: Arc<Mutex<[File; 2]>>,
+    is_second_copy: bool,
+    files: Arc<Mutex<Files>>,
     /// How often they could not be read.
     failures: u32,
 }
 
+#[derive(Debug)]
+struct Files {
+    database: File,
+    wal: Option<File>,
+}
+
+impl Files {
+    /// Whether the `-wal` file at a path says the same as this one. Without one it is as with an empty one.
+    fn has_wal_at(&self, path: &Path) -> bool {
+        let size = |file: io::Result<std::fs::Metadata>| file.map_or(0, |file| file.len());
+        let is_none = |file: &&File| size(file.metadata()) == 0;
+        match self.wal.as_ref().filter(|wal| !is_none(wal)) {
+            Some(wal) => is_at(wal, path),
+            None => size(std::fs::metadata(path)) == 0,
+        }
+    }
+}
+
 impl Held {
-    /// For a database that was just opened. `None` on Windows, where nobody can delete a file that is open.
+    /// For a database that is there. `None` on Windows, where nobody can delete a file that is open, and for
+    /// something that is no file: opening a pipe would wait for ever.
     pub fn of(path: &Path, number: u32) -> Result<Option<Self>, Fault> {
-        if !cfg!(unix) {
+        if !cfg!(unix) || !are_plain(path) {
             return Ok(None);
         }
-        let files = [File::open(path)?, File::open(wal_of(path))?];
+        let wal = match File::open(wal_of(path)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            wal => Some(wal?),
+        };
+        let files = Files {
+            database: File::open(path)?,
+            wal,
+        };
         Ok(Some(Self {
             number,
+            is_second_copy: false,
             files: Arc::new(Mutex::new(files)),
             failures: 0,
         }))
     }
 
+    /// The number of a second copy is only in itself. If that cannot be read, it counts as the oldest.
+    fn of_second_copy(folder: &Folder) -> Result<Option<Self>, Fault> {
+        let path = folder.second_copy();
+        let number = Database::look_at_remains(&path, 0)
+            .and_then(|database| database.number_in(about::NUMBER))
+            .ok()
+            .flatten();
+        let number = number.and_then(|number| u32::try_from(number).ok());
+        let held = Self::of(&path, number.unwrap_or(1).max(1))?;
+        Ok(held.map(|held| Self {
+            is_second_copy: true,
+            ..held
+        }))
+    }
+
+    fn files(&self) -> MutexGuard<'_, Files> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Whether whoever opens the database at a path finds everything that is in these files.
     pub fn is_at(&self, path: &Path) -> bool {
-        let files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
-        let [database, wal] = &*files;
-        let wal_there = wal_of(path);
-        let size = |file: io::Result<std::fs::Metadata>| file.map_or(0, |file| file.len());
         // SQLite would take any `-wal` file for that of the database beside it.
-        let is_none = size(wal.metadata()) == 0 && size(std::fs::metadata(&wal_there)) == 0;
-        is_at(database, path) && (is_none || is_at(wal, &wal_there))
+        let files = self.files();
+        is_at(&files.database, path) && files.has_wal_at(&wal_of(path))
     }
 
     fn is_in(&self, folder: &Folder, listing: &Listing) -> bool {
         let aside = listing.set_aside.iter();
         let mut aside = aside.filter(|aside| aside.number == self.number);
-        (listing.histories.contains(&self.number) && self.is_at(&folder.history(self.number)))
-            || aside.any(|aside| self.is_at(&aside.path))
+        let is_used = || {
+            if self.is_second_copy {
+                listing.has_second_copy && self.is_at(&folder.second_copy())
+            } else {
+                listing.histories.contains(&self.number) && self.is_at(&folder.history(self.number))
+            }
+        };
+        is_used() || aside.any(|aside| self.is_at(&aside.path))
+    }
+
+    /// Whether the history that has this number in the folder is this one. Only its `-wal` file may be gone.
+    fn is_known_at(&self, path: &Path) -> bool {
+        let files = self.files();
+        let has_none = std::fs::metadata(wal_of(path)).map_or(0, |wal| wal.len()) == 0;
+        is_at(&files.database, path) && (has_none || files.has_wal_at(&wal_of(path)))
+    }
+
+    /// Whether the `-wal` file of these is still where they were, without their database.
+    fn has_left_wal(&self, folder: &Folder) -> bool {
+        let path = folder.history(self.number);
+        let files = self.files();
+        let is_own = files.wal.is_some() && files.has_wal_at(&wal_of(&path));
+        is_own && !self.is_second_copy && !is_at(&files.database, &path)
     }
 
     /// Writes all of it into the folder as a history that was set aside, and holds that from now on.
@@ -82,34 +146,42 @@ impl Held {
                 Ok(())
             }
             Err(fault) => {
-                let _ = folder.remove_database(&new);
-                // Alone it would be taken for the rest of another one.
+                // First of all this, because alone it would be taken for the rest of another one.
                 let _ = folder.remove(&wal_of(&path));
+                let _ = folder.remove_database(&new);
                 Err(fault)
             }
         }
     }
 
-    fn copy_to(&mut self, folder: &Folder, new: &Path) -> Result<[File; 2], Fault> {
+    /// There is a `-wal` file in any case. As soon as it is there, the database is whole, and the next opening
+    /// takes both, whatever happens before they have their names.
+    fn copy_to(&mut self, folder: &Folder, new: &Path) -> Result<Files, Fault> {
         let files = Arc::clone(&self.files);
         let files = files.lock().unwrap_or_else(PoisonError::into_inner);
-        let [database, wal] = &*files;
-        Ok([
-            self.copy(folder, database, new)?,
-            self.copy(folder, wal, &wal_of(new))?,
-        ])
+        let database = self.copy(folder, Some(&files.database), new)?;
+        folder.flush_file(new)?;
+        let wal = self.copy(folder, files.wal.as_ref(), &wal_of(new))?;
+        Ok(Files {
+            database,
+            wal: Some(wal),
+        })
     }
 
-    fn copy(&mut self, folder: &Folder, mut from: &File, to: &Path) -> Result<File, Fault> {
-        folder.about_to(|| Step::Commit(to.to_owned()))?;
+    fn copy(&mut self, folder: &Folder, from: Option<&File>, path: &Path) -> Result<File, Fault> {
+        folder.about_to(|| Step::Commit(path.to_owned()))?;
         let mut options = OpenOptions::new();
         let options = options.read(true).write(true).create(true).truncate(true);
-        let mut to = options.open(to)?;
+        let mut to = options.open(path)?;
+        let Some(mut from) = from else {
+            return Ok(to);
+        };
         let mut portion = vec![];
         from.rewind()?;
         loop {
             portion.clear();
-            let read = from.take(PORTION).read_to_end(&mut portion);
+            let read = folder.about_to(|| Step::ReadDeleted(path.to_owned()));
+            let read = read.and_then(|()| from.take(PORTION).read_to_end(&mut portion));
             if read.inspect_err(|_| self.failures += 1)? == 0 {
                 return Ok(to);
             }
@@ -120,76 +192,173 @@ impl Held {
 
 /// All that are held, the oldest first. Each one after the first was begun to take over those before it.
 #[derive(Debug, Default)]
-pub(super) struct AllHeld(Vec<Held>);
+pub(super) struct AllHeld {
+    all: Vec<Held>,
+    /// The number of the history that was given up last. On Windows nothing is held, and this is all that tells
+    /// it from another one that somebody has put there.
+    last: Option<u32>,
+    /// Why some of them could not be read any more, until somebody asks.
+    given_up: Option<Fault>,
+}
 
 impl AllHeld {
-    pub fn add(&mut self, held: Option<Held>) {
+    /// Adds the history with this number, which was used until now.
+    pub fn add(&mut self, number: u32, held: Option<Held>) {
+        self.last = Some(number);
+        self.hold(held);
+    }
+
+    fn hold(&mut self, held: Option<Held>) {
+        let Some(held) = held else {
+            return;
+        };
         // Those before were in the folder when this one was begun.
-        if self.0.len() == MOST {
-            self.0.remove(0);
+        if self.all.len() == MOST {
+            self.all.remove(0);
         }
-        self.0.extend(held);
+        self.all.push(held);
+    }
+
+    /// Holds everything that something is still to come over from into the history with this number. A file that
+    /// cannot even be opened is told when something is to come over from it.
+    pub fn add_older(&mut self, folder: &Folder, below: u32) {
+        self.add_second_copy(folder);
+        let listing = folder.list().unwrap_or_default();
+        let histories = listing.histories.iter().filter(|number| **number < below);
+        let histories = histories.map(|number| (*number, folder.history(*number)));
+        let aside = listing.set_aside.iter();
+        let mut old: Vec<_> = aside.map(|a| (a.number, a.path.clone())).collect();
+        old.extend(histories);
+        old.sort();
+        for (number, path) in old {
+            self.hold(Held::of(&path, number).ok().flatten());
+        }
+    }
+
+    /// Holds the second copy too, unless it is held. What is damaged in the others may still be in it.
+    pub fn add_second_copy(&mut self, folder: &Folder) {
+        let is_known = self.all.iter().any(|held| held.is_second_copy);
+        let is_there = folder.list().is_ok_and(|listing| listing.has_second_copy);
+        if is_there && !is_known {
+            let held = Held::of_second_copy(folder).ok().flatten();
+            self.all.splice(0..0, held);
+        }
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.all.clear();
+    }
+
+    /// Why something was given up since this was asked the last time.
+    pub fn given_up(&mut self) -> Option<Fault> {
+        self.given_up.take()
+    }
+
+    /// The highest number that one of them has. No new file may get it, even when nothing in the folder has it.
+    pub fn highest(&self) -> u32 {
+        let numbers = self.all.iter().map(|held| held.number);
+        numbers.chain(self.last).max().unwrap_or(0)
+    }
+
+    /// The history that was given up last. A second copy has the number of one too.
+    fn newest(&self) -> Option<&Held> {
+        self.all.iter().rev().find(|held| !held.is_second_copy)
+    }
+
+    fn has_left_wal(&self, folder: &Folder, number: u32) -> bool {
+        let mut own = self.all.iter().filter(|held| held.number == number);
+        own.any(|held| held.has_left_wal(folder))
     }
 
     /// Whether all of them are in the folder, used or set aside.
     pub fn are_in(&self, folder: &Folder) -> bool {
         let listing = folder.list();
-        let all_in = |listing: Listing| self.0.iter().all(|held| held.is_in(folder, &listing));
-        self.0.is_empty() || listing.is_ok_and(all_in)
+        let all_in = |listing: Listing| self.all.iter().all(|held| held.is_in(folder, &listing));
+        self.all.is_empty() || listing.is_ok_and(all_in)
     }
 
     /// Whether the next opening finds all of them. It opens the history with the highest number, and looks at
     /// the others only if that one takes them over, or if there is none.
     pub fn are_found(&self, folder: &Folder) -> bool {
-        let Some(last) = self.0.last() else {
-            return true;
+        let Some(newest) = self.newest() else {
+            return self.are_in(folder);
         };
         let listing = folder.list();
         listing.is_ok_and(|listing| {
-            let first = listing.histories.first();
-            first.is_none_or(|first| *first == last.number && last.is_at(&folder.history(*first)))
-                && self.0.iter().all(|held| held.is_in(folder, &listing))
+            let is_newest = |first: &u32| {
+                *first == newest.number && newest.is_at(&folder.history(newest.number))
+            };
+            listing.histories.first().is_none_or(is_newest)
+                && self.all.iter().all(|held| held.is_in(folder, &listing))
         })
     }
 
-    /// Sees to it that the next opening finds all of them.
-    pub fn save(&mut self, folder: &Folder) -> Result<(), Fault> {
-        if self.0.is_empty() {
+    /// Writes those once more that are not in the folder. One that cannot be written does not hold up the others,
+    /// and is held until it can be. The fault says why.
+    pub fn write_missing(&mut self, folder: &Folder) -> Result<(), Fault> {
+        if self.all.is_empty() {
             return Ok(());
         }
         make_folder(folder.path())?;
         let listing = folder.list()?;
-        let mut n = 0;
-        while let Some(held) = self.0.get_mut(n) {
-            if !held.is_in(folder, &listing)
-                && let Err(fault) = held.write_again(folder)
-            {
-                if held.failures < READS {
-                    return Err(fault);
-                }
-                self.0.remove(n);
-                continue;
+        let mut done = Ok(());
+        let given_up = &mut self.given_up;
+        self.all.retain_mut(|held| {
+            if held.is_in(folder, &listing) {
+                return true;
             }
-            n += 1;
-        }
-        for number in listing.histories {
+            let Err(fault) = held.write_again(folder) else {
+                return true;
+            };
+            let stays = held.failures < READS;
+            if stays {
+                done = done.clone().and(Err(fault));
+            } else {
+                *given_up = Some(fault);
+            }
+            stays
+        });
+        done
+    }
+
+    /// Takes every history out of the way that would be opened instead of them. If one is of a newer app, or
+    /// another process has it open, it is not ours to touch.
+    pub fn clear_the_way(&self, folder: &Folder) -> Result<(), Fault> {
+        let Some(last) = self.last else {
+            return Ok(());
+        };
+        let listing = folder.list()?;
+        for &number in &listing.histories {
             let path = folder.history(number);
-            let last = self.0.last().filter(|last| last.number == number);
-            if last.is_some_and(|last| last.is_at(&path)) {
+            let own = self.all.iter().filter(|held| !held.is_second_copy);
+            let mut own = own.filter(|held| held.number == number);
+            let is_last = number == last;
+            if is_last && (self.all.is_empty() || own.clone().any(|held| held.is_at(&path))) {
                 continue;
             }
-            // Someone has put this there, and it would be opened instead of them. If it is of a newer app, or
-            // another process has it open, it is not ours to touch.
             let looked = Database::look_at_remains(&path, number);
             if let Err(fault @ (Fault::Newer(_) | Fault::InUse)) = looked {
                 return Err(fault);
             }
             drop(looked);
-            folder.set_aside(number)?;
+            if own.any(|held| held.is_known_at(&path)) || (self.all.is_empty() && number < last) {
+                folder.set_aside(number)?;
+            } else {
+                // SQLite would take our `-wal` file for one of the other database.
+                let is_wal_ours = self.has_left_wal(folder, number);
+                folder.set_other_aside(number, !is_wal_ours)?;
+            }
+        }
+        self.remove_left_wals(folder)
+    }
+
+    /// Removes the `-wal` files that are still where the databases were, once both are in the folder again.
+    pub fn remove_left_wals(&self, folder: &Folder) -> Result<(), Fault> {
+        let listing = folder.list()?;
+        for held in &self.all {
+            if held.has_left_wal(folder) && held.is_in(folder, &listing) {
+                folder.remove(&wal_of(&folder.history(held.number)))?;
+            }
         }
         Ok(())
     }
@@ -200,6 +369,11 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use ecrit_core::{Origin, Paragraph, Place, Session};
+
+    use super::super::findings::OTHERS;
+    use super::super::folder::Reach;
+    use super::super::format::{Row, Stored};
     use super::super::open::{Beginning, History};
     use super::*;
 
@@ -210,6 +384,8 @@ mod tests {
     struct Test {
         folder: Folder,
         held: AllHeld,
+        /// The only edit. It is in the `-wal` file.
+        edit: Row,
     }
 
     impl Test {
@@ -224,14 +400,35 @@ mod tests {
             history.close().unwrap();
             let (mut history, _) = History::open(&folder).unwrap().unwrap();
             history.database_mut().set_meta("project", "new").unwrap();
+            let para = Paragraph::empty();
+            let start = Place {
+                para: para.id,
+                at: 0,
+            };
+            let mut session = Session::new(vec![para]);
+            let typed = session.replace_range(start, start, "Rain.", Origin::Paste, 1);
+            typed.unwrap();
+            let edit = Stored {
+                id: 1,
+                at_ms: 1,
+                record: Arc::clone(&session.records()[0]),
+            };
+            history.database_mut().append(&edit).unwrap();
+            let edit = edit.to_row().unwrap();
             let mut held = AllHeld::default();
-            held.add(history.hold());
+            held.add(1, history.hold());
             history.abandon();
-            Self { folder, held }
+            Self { folder, held, edit }
         }
 
         fn file(&self) -> PathBuf {
             self.folder.history(1)
+        }
+
+        /// As it is done before a new history is begun.
+        fn save(&mut self) -> Result<(), Fault> {
+            self.held.write_missing(&self.folder)?;
+            self.held.clear_the_way(&self.folder)
         }
 
         /// What the next opening reads.
@@ -271,20 +468,19 @@ mod tests {
             assert_eq!(test.held.are_in(&test.folder), is_there, "{what}");
             // The second time what was written is deleted.
             for _ in 0..2 {
-                test.held.save(&test.folder).unwrap();
+                test.save().unwrap();
                 assert!(test.held.are_found(&test.folder), "{what}");
                 assert!(test.held.are_in(&test.folder), "{what}");
                 let listing = test.folder.list().unwrap();
                 assert_eq!(listing.histories.is_empty(), !is_there, "{what}");
-                // Without its database a `-wal` file is nothing, and goes with the next opening.
-                let mut remains = listing.remains.iter();
-                assert!(remains.all(|path| *path == wal_of(&test.file())), "{what}");
+                // The `-wal` file is gone from where the database was, because it is beside the new one.
+                assert_eq!((listing.remains, listing.alone), (vec![], vec![]), "{what}");
                 if !is_there {
                     fs::remove_dir_all(test.folder.path()).unwrap();
                     assert!(!test.held.are_found(&test.folder), "{what}");
                 }
             }
-            test.held.save(&test.folder).unwrap();
+            test.save().unwrap();
             assert_eq!(test.reads(), "new", "{what}");
         }
     }
@@ -304,12 +500,18 @@ mod tests {
         assert!(!held.is_at(&test.file()));
     }
 
-    /// Someone puts another history there. The next opening would only look at that.
+    /// Someone puts another history there. The next opening would only look at that. The edit in it has the same
+    /// number as ours, and that is no reason to take it for ours.
     #[test]
     fn another_history_does_not_stand_in_front() {
         let mut test = Test::new("in-front");
         let other = Test::new("other");
-        drop(History::open(&other.folder).unwrap());
+        History::open(&other.folder)
+            .unwrap()
+            .unwrap()
+            .0
+            .close()
+            .unwrap();
         let front = test.folder.history(7);
         fs::copy(other.file(), &front).unwrap();
         assert!(test.held.are_in(&test.folder));
@@ -317,16 +519,39 @@ mod tests {
 
         // It is left alone as long as another app has it open, or if only a newer one can read it.
         let mut owner = Database::open(&front, 7).unwrap();
-        assert_eq!(test.held.save(&test.folder), Err(Fault::InUse));
+        assert_eq!(test.save(), Err(Fault::InUse));
         owner.set_meta("format", "99").unwrap();
         owner.close().unwrap();
-        assert_eq!(test.held.save(&test.folder), Err(Fault::Newer(99)));
+        assert_eq!(test.save(), Err(Fault::Newer(99)));
         assert!(front.exists() && !test.held.are_found(&test.folder));
 
         fs::copy(other.file(), &front).unwrap();
-        test.held.save(&test.folder).unwrap();
+        test.save().unwrap();
         assert!(test.held.are_found(&test.folder));
         assert_eq!(test.folder.list().unwrap().histories, [1]);
+
+        // Everything of ours comes over, and nothing of the other one. That file stays, and so does ours.
+        let beginning = Beginning {
+            reach: Reach { edit: 1, file: 0 },
+            ..Beginning::default()
+        };
+        let mut history = History::begin_again(&test.folder, &beginning).unwrap();
+        let mut told = vec![];
+        while let Some(found) = history.take_over_some(100).unwrap() {
+            told.extend(found.damaged);
+        }
+        assert_eq!(told, [OTHERS]);
+        assert_eq!(history.database().all_rows().unwrap(), [test.edit.clone()]);
+        history.close().unwrap();
+        let aside = test.folder.list().unwrap().set_aside.into_iter();
+        let edits: Vec<_> = aside
+            .map(|aside| {
+                let database = Database::look_at_remains(&aside.path, aside.number).unwrap();
+                (aside.is_other, database.all_rows().unwrap())
+            })
+            .collect();
+        let (ours, others) = (vec![test.edit.clone()], vec![other.edit.clone()]);
+        assert_eq!(edits, [(false, ours), (true, others)]);
     }
 
     /// Nobody can keep anything any more as long as it is tried.
@@ -338,27 +563,33 @@ mod tests {
             let path = test.folder.path().join("only-written");
             File::create(path).unwrap()
         };
-        test.held.0[0].files = Arc::new(Mutex::new([broken(), broken()]));
+        test.held.all[0].files = Arc::new(Mutex::new(Files {
+            database: broken(),
+            wal: Some(broken()),
+        }));
         for _ in 1..READS {
-            assert!(matches!(test.held.save(&test.folder), Err(Fault::Disk(_))));
+            assert!(matches!(test.save(), Err(Fault::Disk(_))));
             assert!(!test.held.are_found(&test.folder));
+            assert_eq!(test.held.given_up(), None);
         }
-        assert_eq!(test.held.save(&test.folder), Ok(()));
-        assert!(test.held.0.is_empty());
+        assert_eq!(test.save(), Ok(()));
+        assert!(test.held.all.is_empty());
+        assert!(matches!(test.held.given_up(), Some(Fault::Disk(_))));
+        assert_eq!(test.held.given_up(), None);
     }
 
     #[test]
     fn only_so_many_are_held() {
         let mut test = Test::new("many");
-        let one = test.held.0[0].clone();
+        let one = test.held.all[0].clone();
         for number in 2..MOST as u32 + 10 {
             let held = Held {
                 number,
                 ..one.clone()
             };
-            test.held.add(Some(held));
+            test.held.add(number, Some(held));
         }
-        assert_eq!(test.held.0.len(), MOST);
-        assert_eq!(test.held.0[MOST - 1].number, MOST as u32 + 9);
+        assert_eq!(test.held.all.len(), MOST);
+        assert_eq!(test.held.all[MOST - 1].number, MOST as u32 + 9);
     }
 }

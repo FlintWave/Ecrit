@@ -258,7 +258,7 @@ impl Database {
         keep_wal(&self.conn, !writing)
     }
 
-    fn last<T: Kept>(&self, by: &str) -> Result<Option<T>, Fault> {
+    pub(super) fn last<T: Kept>(&self, by: &str) -> Result<Option<T>, Fault> {
         let (table, columns) = (T::TABLE, T::COLUMNS);
         let query = format!("SELECT {columns} FROM {table} ORDER BY {by} DESC LIMIT 1");
         let row = self.conn().query_row(&query, [], T::read).optional()?;

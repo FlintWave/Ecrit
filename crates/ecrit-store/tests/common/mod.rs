@@ -24,7 +24,7 @@ use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::{Copy, FileState, KnownFile, Sitting};
 use ecrit_store::history::stretch::BadEdit;
 
-use self::core::{Random, Writer, small_script};
+use self::core::{Mirror, Random, Writer, small_script};
 
 /// A folder of its own for one test, which is gone afterwards.
 pub struct Scratch(PathBuf);
@@ -89,6 +89,25 @@ impl Story {
             story.goes_on(edits);
         }
         story
+    }
+
+    /// Somebody else goes on with a copy of it.
+    pub fn copied(&self, seed: u64) -> Self {
+        let writers = self.writers.iter().map(|writer| Writer {
+            session: Session::new(small_script()),
+            now: writer.now,
+            selection: writer.selection,
+            mirror: Mirror(writer.mirror.0.clone()),
+        });
+        let mut copied = Self {
+            records: self.records.clone(),
+            drafts: self.drafts.clone(),
+            scripts: self.scripts.clone(),
+            writers: writers.collect(),
+            random: Random(seed),
+        };
+        copied.reopen();
+        copied
     }
 
     /// Someone writes in the drafts, going from one to the other.

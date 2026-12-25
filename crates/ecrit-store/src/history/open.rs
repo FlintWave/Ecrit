@@ -3,7 +3,7 @@
 //! what was found when it was opened.
 
 use std::fs::{self, File, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -12,16 +12,16 @@ use ecrit_core::{DraftId, NEAR_THE_OLDEST, Past};
 
 use super::Fault;
 use super::database::{Database, Made, about};
-use super::findings::SPOILED;
 pub use super::findings::{Erasing, Findings};
-use super::folder::{Folder, Listing, Mark, Reach, Said, Step, is_plain, wal_of};
+use super::findings::{OTHERS, SPOILED};
+use super::folder::{Folder, Listing, Mark, Reach, Said, SetAside, Step, is_plain, wal_of};
 use super::format::Stored;
 use super::held::Held;
 use super::numbers::Numbers;
 use super::place::Place;
 use super::rows::{Copy, Sitting};
 use super::stretch::{BadEdit, Room, Stretch};
-use super::take_over::TakingOver;
+use super::take_over::{SecondCopy, TakingOver, is_of_another};
 
 /// Looking through a file goes on in portions of this many bytes.
 const PORTION: usize = 1 << 20;
@@ -56,6 +56,8 @@ pub struct Beginning<'a> {
     pub sittings: &'a [Sitting],
     /// After trouble: the numbers of the last edit and of the last row about a file that were handed out.
     pub reach: Reach,
+    /// After trouble: the new file gets a higher number than this, also when there is no old file any more that has it.
+    pub above: u32,
     /// After trouble: what the app has not shown yet. The old file is not asked for it, because the app may have
     /// shown it since.
     pub found: Findings,
@@ -82,19 +84,32 @@ impl History {
     /// Nothing is read but the newest rows, so it is quick. If the file is damaged, or trouble was not over
     /// when the app ended, all that can still be read is taken over first. That can take seconds.
     pub fn open(folder: &Folder) -> Result<Option<(Self, Findings)>, Fault> {
-        let listing = match folder.list() {
+        let mut listing = match folder.list() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             listing => listing?,
         };
+        if !listing.remains.is_empty() || !listing.alone.is_empty() {
+            finish_files(folder, &listing)?;
+            listing = folder.list()?;
+        }
         let said = folder.read_mark()?;
+        let others = set_others_in_front_aside(folder, &listing, said)?;
+        if !others.is_empty() {
+            listing = folder.list()?;
+        }
         let Some(&number) = listing.histories.first() else {
             let was_there = matches!(said, Said::Flushed(_, reach) if reach != Reach::default());
-            if !was_there && listing.set_aside.is_empty() && !listing.has_second_copy {
+            if !was_there && !listing.has_anything_aside() {
                 return Ok(None);
             }
             let what = "The file is gone.".to_owned();
             return Self::rebuild(folder, what).map(Some);
         };
+        if listing.is_written_again(number) {
+            // The app was killed before it had taken this one out of the way.
+            let what = "Some of its files were deleted.".to_owned();
+            return Self::rebuild(folder, what).map(Some);
+        }
         let path = folder.history(number);
         let mut opened = Database::open(&path, number);
         // SQLite cannot even read a file in this mode that may not be written.
@@ -102,7 +117,7 @@ impl History {
             opened = Database::open(&path, number);
         }
         match opened {
-            Ok(database) => Self::settle(folder, database, &listing, said).map(Some),
+            Ok(database) => Self::settle(folder, database, &listing, said, others).map(Some),
             Err(Fault::Damaged(what)) => Self::rebuild(folder, what).map(Some),
             Err(fault) => Err(fault),
         }
@@ -114,8 +129,25 @@ impl History {
         database: Database,
         listing: &Listing,
         said: Said,
+        mut others: Vec<PathBuf>,
     ) -> Result<(Self, Findings), Fault> {
         let mut history = Self::with(folder, database)?;
+        // Otherwise it is looked at with all the others, or goes with them.
+        let is_beside = listing.has_second_copy
+            && history.database.takes_over() == Ok(None)
+            && history.database.clears() == Ok(None);
+        if is_beside {
+            match history.look_at_second_copy() {
+                Err(Fault::Damaged(what)) => return history.rebuild_after(what),
+                Ok(SecondCopy::HasMore) => {
+                    return history.rebuild_after("Edits were missing in it.".to_owned());
+                }
+                Ok(SecondCopy::IsOther(number)) => {
+                    others.push(folder.set_other_second_copy_aside(number)?);
+                }
+                looked => drop(looked?),
+            }
+        }
         let asked = history.database.clears();
         let asked = asked.and_then(|clears| Ok((clears.is_some(), history.database.found()?)));
         let (clears, mut findings) = match asked {
@@ -138,17 +170,23 @@ impl History {
             history.finish_taking_over(&mut findings);
             findings.left = history.clear()?;
         } else {
-            // What does not work now is tried again when something is taken over.
-            let _ = folder.finish_setting_aside();
-            let remains = folder.list()?.remains.into_iter();
-            for path in remains.filter(|_| is_written) {
-                if folder.remove(&path).is_err() {
-                    findings.left.push(path);
+            for path in listing.remains.iter().filter(|_| is_written) {
+                if folder.remove(path).is_err() {
+                    findings.left.push(path.clone());
                 }
             }
-            history.set_others_aside();
+            match history.set_others_aside() {
+                Err(Fault::Damaged(what)) => return history.rebuild_later(what, findings),
+                aside => others.extend(aside?),
+            }
         }
         history.finish_taking_over(&mut findings);
+        if findings.unfinished.is_none() {
+            match history.look_at_others(&others, &mut findings) {
+                Err(Fault::Damaged(what)) => return history.rebuild_later(what, findings),
+                looked => looked?,
+            }
+        }
         if let Said::Flushed(_, reach) = said {
             if findings.unfinished.is_some() {
                 history.database.go_on_after(reach);
@@ -265,7 +303,7 @@ impl History {
                 return Err(fault);
             }
         }
-        let mut highest = listing.highest;
+        let mut highest = listing.highest.max(beginning.above);
         if let Said::Flushed(marked, _) = folder.read_mark()? {
             highest = highest.max(marked);
         }
@@ -275,7 +313,7 @@ impl History {
             keeps.add(0, u64::from(number) - 1);
         }
         let history = Self::make(folder, number, Made::Trouble, follows, beginning, &keeps)?;
-        history.set_others_aside();
+        history.set_others_aside()?;
         Ok(history)
     }
 
@@ -317,11 +355,25 @@ impl History {
 
     /// Takes every other history file out of the way. One that cannot be renamed is as good a source under
     /// its old name, and it is tried again at the next opening.
-    fn set_others_aside(&self) {
-        let others = self.folder.list().unwrap_or_default().histories;
-        for number in others.into_iter().filter(|n| *n < self.database.number()) {
-            let _ = self.folder.set_aside(number);
+    ///
+    /// When everything has come over, only those are still there that have to stay, and there is only one with each
+    /// number. All others are of somebody else, or were left behind when they were removed. Their new names are
+    /// returned.
+    fn set_others_aside(&self) -> Result<Vec<PathBuf>, Fault> {
+        let is_done = self.database.takes_over()?.is_none();
+        let keeps = self.database.numbers_in(about::KEEPS)?;
+        let listing = self.folder.list().unwrap_or_default();
+        let aside: Vec<u32> = listing.set_aside.iter().map(|a| a.number).collect();
+        let older = listing.histories.into_iter();
+        let mut others = vec![];
+        for number in older.filter(|number| *number < self.database.number()) {
+            if aside.contains(&number) || is_done && !keeps.holds(u64::from(number)) {
+                others.extend(self.folder.set_other_aside(number, true));
+            } else {
+                let _ = self.folder.set_aside(number);
+            }
         }
+        Ok(others)
     }
 
     /// Gives up a file that has made trouble, without touching it once more.
@@ -352,7 +404,7 @@ impl History {
             Said::Flushed(_, reach) => Some(reach),
             Said::Nothing | Said::Unreadable => None,
         };
-        let remains = TakingOver::find(folder, u32::MAX, u64::MAX)?;
+        let remains = TakingOver::find(folder, u32::MAX, u64::MAX, None)?;
         let mut reach = remains.reach()?;
         let marked_reach = marked.unwrap_or_default();
         reach.edit = reach.edit.max(marked_reach.edit);
@@ -366,8 +418,22 @@ impl History {
         let keeps_old = new.is_mark_lost || new.is_missing_something();
         let mut findings = remains.found()?;
         findings.add(new);
+        if remains.has_others() {
+            // Its number may be among those that stay anyway, and then nobody would tell it later.
+            findings.add(Findings {
+                damaged: Some(OTHERS.to_owned()),
+                ..Findings::default()
+            });
+        }
+        let histories = folder.list()?.histories.into_iter();
+        let others: Vec<u32> = histories
+            .filter(|number| remains.is_other(&folder.history(*number)))
+            .collect();
         // They are opened again under the names that they get now.
         drop(remains);
+        for number in others {
+            folder.set_other_aside(number, true)?;
+        }
         let beginning = Beginning {
             project: &project,
             reach,
@@ -581,6 +647,74 @@ impl History {
         mark.set(number, reach)?;
         Ok(mark.flush()?)
     }
+}
+
+/// Finishes what was interrupted before the files had the names that count. Nothing is touched if the history is
+/// of a newer app, or another process has it open.
+fn finish_files(folder: &Folder, listing: &Listing) -> Result<(), Fault> {
+    let look = |path: &Path, number| match Database::look_at_remains(path, number) {
+        Err(fault @ (Fault::Newer(_) | Fault::InUse)) => Err(fault),
+        looked => Ok(looked.ok()),
+    };
+    if let Some(&number) = listing.histories.first() {
+        look(&folder.history(number), number)?;
+    }
+    // This comes before SQLite makes a `-wal` file again for a database that has lost its own.
+    folder.finish_setting_aside()?;
+    if let Some(number) = folder.unfinished_history(listing) {
+        let path = folder.history(number);
+        let new = folder.unfinished(&path);
+        // It was written at once, so all of it is there or nothing.
+        let takes_over = look(&new, number)?.and_then(|new| new.takes_over().ok()?);
+        if takes_over.is_some() {
+            folder.put_in_place(&new, &path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Somebody may have put another history into the folder, with a higher number than ours. The mark says which one was
+/// used last, and one of ours may have been set aside for it. If the other one was begun to take their place, it
+/// says so itself, or which of them have to stay. All others are set aside, and their new names are returned.
+fn set_others_in_front_aside(
+    folder: &Folder,
+    listing: &Listing,
+    said: Said,
+) -> Result<Vec<PathBuf>, Fault> {
+    let own = || listing.set_aside.iter().filter(|aside| !aside.is_other);
+    let marked = match said {
+        Said::Flushed(marked, _) => Some(marked),
+        Said::Nothing | Said::Unreadable => None,
+    };
+    let is_there = |marked: &u32| {
+        listing.histories.contains(marked) || own().any(|aside| aside.number == *marked)
+    };
+    let marked = marked.filter(is_there);
+    let mut others = vec![];
+    for &number in &listing.histories {
+        let is_behind = marked.is_some_and(|marked| marked < number);
+        if !is_behind && own().all(|aside| aside.number >= number) {
+            break;
+        }
+        // Whatever else is wrong with it is told when it is opened.
+        let is_other =
+            Database::look_at_remains(&folder.history(number), number).and_then(|front| {
+                if front.takes_over()?.is_some() || front.clears()?.is_some() {
+                    return Ok(false);
+                }
+                let keeps = front.numbers_in(about::KEEPS)?;
+                let is_left = |aside: &&SetAside| {
+                    aside.number < number && !keeps.holds(u64::from(aside.number))
+                };
+                let mut left = own().filter(is_left);
+                Ok(is_behind || left.any(|aside| is_of_another(&front, &aside.path) == Ok(true)))
+            });
+        if is_other != Ok(true) {
+            break;
+        }
+        others.push(folder.set_other_aside(number, true)?);
+    }
+    Ok(others)
 }
 
 /// Goes through all of a stretch, unless `goes_on` says no before the end.

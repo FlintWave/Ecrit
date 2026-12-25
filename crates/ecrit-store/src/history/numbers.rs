@@ -67,6 +67,24 @@ impl Numbers {
         Self(missing)
     }
 
+    /// The highest number up to one that is in here and in the other too.
+    pub fn last_in_both(&self, other: &Self, to: u64) -> Option<u64> {
+        let last_run = |numbers: &Self, to| {
+            let behind = numbers.0.partition_point(|run| run.0 <= to);
+            let run = behind.checked_sub(1).map(|at| numbers.0[at]);
+            run.map(|(first, last)| (first, last.min(to)))
+        };
+        let mut to = to;
+        loop {
+            let (first, last) = last_run(self, to)?;
+            let (_, own) = last_run(other, last)?;
+            if own >= first {
+                return Some(own);
+            }
+            to = own;
+        }
+    }
+
     /// Those of them that are higher than a number.
     pub fn after(&self, number: u64) -> Self {
         let runs = self.0.iter().filter(|run| run.1 > number);
@@ -184,6 +202,9 @@ mod tests {
                 let without = numbers.without(&missing);
                 assert_eq!(without, numbers, "nothing that is missing is there");
             }
+            let (other, to) = (Numbers(vec![(3, 5), (9, 9), (20, 31)]), random(40));
+            let both = |n: &u64| plain[*n as usize] && other.holds(*n);
+            assert_eq!(numbers.last_in_both(&other, to), (0..=to).rev().find(both));
             let all = Numbers(vec![(0, 39)]);
             assert_eq!(all.without(&numbers), numbers.missing(0, 39));
             assert_eq!(numbers.to_string().parse(), Ok(numbers));

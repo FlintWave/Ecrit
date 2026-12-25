@@ -277,13 +277,21 @@ fn what_was_interrupted_is_cleared_away() {
         std::fs::write(at(name), "half").unwrap();
     }
     std::fs::write(at("history-9.db-wal"), "of a file that is gone").unwrap();
+    std::fs::write(at("history-8.db-wal"), "").unwrap();
     std::fs::write(at("notes.txt"), "not ours").unwrap();
     std::fs::write(at("my history-7.db"), "not ours").unwrap();
     let (history, findings) = life.opens();
     assert_eq!(findings, Findings::default());
     assert_holds(history.database(), &life.story);
     history.close().unwrap();
-    let left = ["flushed", "history-1.db", "my history-7.db", "notes.txt"];
+    // What is in the `-wal` file may be nowhere else, and may be read again when its database is put back.
+    let left = [
+        "flushed",
+        "history-1.db",
+        "history-9.db-wal",
+        "my history-7.db",
+        "notes.txt",
+    ];
     assert_eq!(names(life.folder.path()), left);
 }
 

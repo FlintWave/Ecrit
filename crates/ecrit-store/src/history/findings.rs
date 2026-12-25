@@ -13,6 +13,9 @@ use super::numbers::Numbers;
 /// Something in the file is damaged, and this is all that is known about it.
 pub(super) const SPOILED: &str = "Something in it is not what was written.";
 
+/// There are different edits under the same number in two files, so one of them is of another history.
+pub(super) const OTHERS: &str = "Another history was in the folder. All files were kept.";
+
 /// What was wrong is told in so many letters at most. The file may come from someone else.
 const LETTERS: usize = 500;
 
@@ -72,9 +75,12 @@ struct Written {
 impl Findings {
     /// Adds what came to light later. The same thing found twice is one.
     pub(super) fn add(&mut self, later: Self) {
+        // It says nothing beside a text that says what is wrong.
+        let is_less =
+            |one: &str, than: &str| one == SPOILED && than != OTHERS || than.contains(one);
         self.damaged = match (self.damaged.take(), later.damaged) {
-            (Some(known), Some(new)) if new == SPOILED || known.contains(&new) => Some(known),
-            (Some(known), Some(new)) if known == SPOILED || new.contains(&known) => Some(new),
+            (Some(known), Some(new)) if is_less(&new, &known) => Some(known),
+            (Some(known), Some(new)) if is_less(&known, &new) => Some(new),
             (Some(known), Some(new)) => Some(format!("{known} {new}")),
             (known, new) => known.or(new),
         };

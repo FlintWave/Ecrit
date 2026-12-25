@@ -399,7 +399,9 @@ impl History {
                 left.push(path);
             }
         }
-        for path in listing.remains {
+        let alone = listing.alone.into_iter().filter(|(n, _)| is_old(n));
+        let alone = alone.map(|(_, path)| path);
+        for path in listing.remains.into_iter().chain(alone) {
             if self.folder.remove(&path).is_err() {
                 left.push(path);
             }
