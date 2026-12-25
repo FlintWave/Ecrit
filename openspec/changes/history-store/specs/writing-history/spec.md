@@ -46,6 +46,10 @@ copy as soon as possible.
 - **WHEN** a single byte in the history has changed on the disk
 - **THEN** opening it finds that, keeps everything else, and says so
 
+#### Scenario: A file that ends too early
+- **WHEN** the end of the history file is missing
+- **THEN** what can still be read before that end comes back, and every other edit is told as lost
+
 #### Scenario: Deleted while open
 - **WHEN** the database file is deleted while the app is open
 - **THEN** the app is told within a few seconds, and a new history holds the whole script and every edit that was in memory

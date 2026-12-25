@@ -91,7 +91,8 @@ In the order of the research note: settings, tables, newest number, newest copy,
 of closed sessions, and `quick_check` when nothing else is to do. Beside the database a small file holds the highest numbers of
 edits and of rows about files that were flushed. If the database ends before them, the caller is told how many are missing. If that file
 is missing or damaged, the caller is told that nobody knows. Where the history begins is known as well: with the first edit, or with
-the one that erasing wrote down in the file. A damaged database is set aside,
+the one that erasing wrote down in the file. A file that ends too early is read up to there, though SQLite refuses it otherwise, and
+packed edits are read up to the first page that cannot be. A damaged database is set aside,
 what can be read from it and from the second copy goes into a new one, and the caller is told, at every opening until the app says that
 it has shown it (D13).
 

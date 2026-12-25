@@ -11,7 +11,7 @@ use std::time::Duration;
 use ecrit_core::fountain::Frame;
 use ecrit_core::{Document, DraftId, SessionId};
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, ffi, params};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension, ToSql, ffi, params};
 
 use super::Fault;
 use super::folder::{Reach, are_plain, wal_of};
@@ -101,10 +101,8 @@ impl Patience {
 
     /// Says how large the file is now.
     fn measures(&self, path: &Path) {
-        let size = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
-        let size = size(path) + size(&wal_of(path));
         self.most
-            .store(ASKS + size / BYTES_AN_ASK, Ordering::Relaxed);
+            .store(ASKS + size_of(path) / BYTES_AN_ASK, Ordering::Relaxed);
     }
 
     fn is_over(&self) -> bool {
@@ -149,7 +147,7 @@ impl Database {
         made: Made,
         follows: Option<u32>,
     ) -> Result<Self, Fault> {
-        let (conn, patience) = connect(path, true)?;
+        let (conn, patience) = connect(path, To::Create)?;
         settle_in(&conn)?;
         let mut database = Self::with(conn, patience, path, number);
         database.at_once(|database| {
@@ -214,7 +212,7 @@ impl Database {
         if !are_plain(path) {
             return Err(damaged("It is no plain file."));
         }
-        let (conn, patience) = connect(path, false)?;
+        let (conn, patience) = connect(path, To::LookAt)?;
         version_of(&conn, path)?;
         let mut database = Self::with(conn, patience, path, number);
         for (table, columns, key) in [
@@ -884,12 +882,41 @@ impl Database {
                     error,
                     rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::QueryReturnedNoRows
                 );
-                if !nothing {
-                    forgive_damage(Err(error.into()))?;
+                if nothing {
+                    return Ok(vec![]);
                 }
-                Ok(vec![])
+                forgive_damage(Err(error.into()))?;
+                Ok(unpack_rest(&self.start_of_pack(first)?))
             }
         }
+    }
+
+    /// What a pack holds, up to the first page of it that cannot be read. A query gives back all of it or
+    /// nothing.
+    fn start_of_pack(&self, first: u64) -> Result<Vec<u8>, Fault> {
+        let mut data = vec![];
+        let blob = self
+            .conn()
+            .blob_open(MAIN_DB, Pack::TABLE, "data", number_out(first)?, true);
+        let blob = match blob {
+            Ok(blob) => blob,
+            Err(error) => return forgive_damage(Err(error.into())).map(|()| data),
+        };
+        // Its pages can lead to each other in a circle.
+        let most = usize::try_from(size_of(&self.path)).unwrap_or(usize::MAX);
+        let mut part = [0; 1_024];
+        let mut step = part.len();
+        while step > 0 && data.len() < most {
+            match blob.read_at(&mut part[..step], data.len()) {
+                Ok(0) => break,
+                Ok(count) => data.extend_from_slice(&part[..count]),
+                Err(error) => {
+                    forgive_damage(Err(error.into()))?;
+                    step /= 2;
+                }
+            }
+        }
+        Ok(data)
     }
 
     /// The number of the last edit that is packed.
@@ -1275,7 +1302,7 @@ pub(super) fn pack_up(rows: &[Row]) -> Result<Option<Pack>, Fault> {
 
 /// Opens a file of this version of Écrit, without changing anything about it yet.
 fn look_into(path: &Path) -> Result<(Connection, Arc<Patience>), Fault> {
-    let (conn, patience) = connect(path, false)?;
+    let (conn, patience) = connect(path, To::Use)?;
     let version = version_of(&conn, path)?;
     let app: i64 = conn.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     if version != i64::from(FORMAT) || app != i64::from(APPLICATION) {
@@ -1361,12 +1388,26 @@ fn version_of(conn: &Connection, path: &Path) -> Result<i64, Fault> {
     }
 }
 
-fn connect(path: &Path, create: bool) -> Result<(Connection, Arc<Patience>), Fault> {
+/// What a file is opened for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum To {
+    Create,
+    Use,
+    /// Nothing is written then.
+    LookAt,
+}
+
+fn connect(path: &Path, to: To) -> Result<(Connection, Arc<Patience>), Fault> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if create {
+    if to == To::Create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let mut conn = Connection::open_with_flags(path, flags)?;
+    if to == To::LookAt {
+        // Made for repairing. With it SQLite does not refuse a file that ends too early, and reads it up to
+        // there.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_WRITABLE_SCHEMA, true)?;
+    }
     // Another app that is just closing gets a moment. Nobody waits for one that stays.
     conn.busy_timeout(Duration::from_millis(100))?;
     conn.set_prepared_statement_cache_capacity(48);
@@ -1381,6 +1422,12 @@ fn connect(path: &Path, create: bool) -> Result<(Connection, Arc<Patience>), Fau
         "PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-2000;",
     )?;
     Ok((conn, patience))
+}
+
+/// How many bytes a file has with its `-wal` file.
+fn size_of(path: &Path) -> u64 {
+    let size = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
+    size(path) + size(&wal_of(path))
 }
 
 /// Ends whatever goes round in a circle.
@@ -1440,6 +1487,7 @@ impl From<rusqlite::Error> for Fault {
             "no such table",
             "no such column",
             "no such index",
+            "no such rowid",
             "has no column",
             "unsupported file format",
         ];

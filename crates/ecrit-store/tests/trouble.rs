@@ -581,6 +581,56 @@ fn a_lost_page_costs_what_was_on_it() {
     assert!(with_copy < 3 * count, "{with_copy}");
 }
 
+/// A thousand edits that are packed lie on many pages. When one of those is lost, what is on the pages before
+/// it comes back.
+#[test]
+fn a_lost_page_of_a_pack_costs_what_comes_after_it() {
+    let mut life = Life::new("pack-pages", Story::new(21, 1));
+    let mut history = life.begin();
+    life.story.goes_on(1_000);
+    life.writes_all(&mut history);
+    let newest = life.story.len();
+    while history.database_mut().pack_some(&[], 2_000).unwrap() {}
+    flush(&history);
+    history.close().unwrap();
+    let whole = std::fs::read(life.folder.history(1)).unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    let packed = "SELECT data FROM packs WHERE last_id - first_id > 900";
+    let data: Vec<u8> = conn.query_row(packed, [], |row| row.get(0)).unwrap();
+    drop(conn);
+    // Where in the pack the page begins, after the number of the next page.
+    let place = |page: usize| {
+        let start = &whole[page * 4_096 + 4..][..64];
+        data.windows(64).position(|bytes| bytes == start)
+    };
+    let mut pages: Vec<(usize, usize)> = (0..whole.len() / 4_096)
+        .filter_map(|page| Some((place(page)?, page)))
+        .collect();
+    pages.sort_unstable();
+    assert!(pages.len() > 5, "{pages:?}");
+    for (before, page) in pages {
+        for byte in [0, 0x5a] {
+            let scratch = left_behind(life.folder.path());
+            let folder = Folder::new(scratch.path());
+            spoil(&folder.history(1), |bytes| {
+                bytes[page * 4_096..][..4_096].fill(byte);
+            });
+            let what = format!(
+                "page {page} of {byte}, {before} of {} before it",
+                data.len()
+            );
+            let lost = assert_repaired(&folder, &life.story, false, &what);
+            let [(first, last)] = lost.runs() else {
+                panic!("{what}: {lost}");
+            };
+            assert_eq!(*last, newest, "{what}");
+            // They are packed by the hundred, and not every hundred is as long as the others.
+            let kept = newest * before as u64 / data.len() as u64;
+            assert!(first + 250 > kept, "{what}: {lost}");
+        }
+    }
+}
+
 /// Single bytes change anywhere in the file. SQLite itself finds only few of them.
 #[test]
 fn a_changed_byte_anywhere_is_noticed_or_means_nothing() {
@@ -1232,24 +1282,46 @@ fn a_history_knows_where_it_begins() {
     }
 }
 
-/// The end of the file is cut off, as by a disk that was full or a copy that was interrupted.
+/// The end of the file is cut off, as by a disk that was full or a copy that was interrupted. SQLite refuses
+/// all of such a file, though everything before the end is as it was.
 #[test]
 fn a_file_that_is_cut_short_costs_what_was_cut_off() {
     let (life, history) = long_life("cut", 14);
     history.close().unwrap();
-    let size = std::fs::metadata(life.folder.history(1)).unwrap().len();
-    for part in 0..24 {
-        let scratch = left_behind(life.folder.path());
-        let folder = Folder::new(scratch.path());
-        let has_second_copy = part % 2 == 0;
-        if !has_second_copy {
-            std::fs::remove_file(folder.second_copy()).unwrap();
-        }
-        let to = size * part / 24;
-        spoil(&folder.history(1), |bytes| bytes.truncate(to as usize));
-        let what = format!("cut to {to}, second copy {has_second_copy}");
-        assert_repaired(&folder, &life.story, has_second_copy, &what);
-    }
+    let whole = std::fs::read(life.folder.history(1)).unwrap();
+    let size = whole.len();
+    let mut ends: Vec<usize> = (0..24).map(|part| size * part / 24).collect();
+    ends.extend([size - 4_096, size - 1]);
+    let costs = side_by_side(2 * ends.len(), |n| {
+        let (end, has_second_copy) = (ends[n / 2], n % 2 == 0);
+        let [cut, zeros] = [end, size].map(|long| {
+            let scratch = left_behind(life.folder.path());
+            let folder = Folder::new(scratch.path());
+            if !has_second_copy {
+                std::fs::remove_file(folder.second_copy()).unwrap();
+            }
+            let mut bytes = whole[..end].to_vec();
+            bytes.resize(long, 0);
+            std::fs::write(folder.history(1), &bytes).unwrap();
+            let what = format!("{end} of {long} left, second copy {has_second_copy}");
+            let lost = assert_repaired(&folder, &life.story, has_second_copy, &what);
+            let aside = folder.list().unwrap().set_aside;
+            let mut aside = aside
+                .iter()
+                .map(|aside| std::fs::read(&aside.path).unwrap());
+            let is_kept = lost.is_empty() || aside.any(|kept| kept == bytes);
+            assert!(is_kept, "{what}: the file is not as it was");
+            lost
+        });
+        assert_eq!(cut, zeros, "{end} left, second copy {has_second_copy}");
+        (n, cut.count())
+    });
+    let mut costs: Vec<_> = costs.into_iter().filter(|(n, _)| n % 2 == 1).collect();
+    costs.sort_unstable();
+    let costs: Vec<u64> = costs.into_iter().map(|(_, lost)| lost).collect();
+    assert_eq!(costs[0], life.story.len());
+    assert!(costs.is_sorted_by(|less, more| less >= more), "{costs:?}");
+    assert!(costs[24] < life.story.len() / 4, "{costs:?}");
 }
 
 /// The app is killed while a damaged file is repaired.
