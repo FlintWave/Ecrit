@@ -501,6 +501,9 @@ impl Shared {
         let mut state = self.lock();
         let number = state.add(session, at_ms, record)?;
         self.hurry.store(true, Ordering::Relaxed);
+        if state.edits.len() == self.pace.most + 1 {
+            self.watch.notify_one();
+        }
         self.wake_writer(state);
         Ok(number)
     }

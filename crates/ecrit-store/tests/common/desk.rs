@@ -40,8 +40,11 @@ struct Now {
     asked: usize,
 }
 
+/// Is done by the thread that writes, just before it asks for something. So it writes nothing meanwhile.
+type Between = Box<dyn FnOnce() + Send>;
+
 /// A disk between the history and the real one.
-pub struct Disk(Mutex<Now>, Condvar);
+pub struct Disk(Mutex<Now>, Condvar, Mutex<Option<Between>>);
 
 impl Disk {
     pub fn new() -> Arc<Self> {
@@ -51,7 +54,12 @@ impl Disk {
             stuck: 0,
             asked: 0,
         };
-        Arc::new(Self(Mutex::new(now), Condvar::new()))
+        Arc::new(Self(Mutex::new(now), Condvar::new(), Mutex::default()))
+    }
+
+    /// Does something once, between two writes. Then all files are as a crash at that moment leaves them.
+    pub fn between_writes(&self, work: impl FnOnce() + Send + 'static) {
+        *self.2.lock().unwrap() = Some(Box::new(work));
     }
 
     pub fn folder(self: &Arc<Self>, path: &std::path::Path) -> Folder {
@@ -61,6 +69,10 @@ impl Disk {
 
     fn asked(&self, step: &Step) -> io::Result<()> {
         let is_flush = matches!(step, Step::Flush(_) | Step::FlushNames);
+        let work = (!is_flush).then(|| self.2.lock().unwrap().take());
+        if let Some(work) = work.flatten() {
+            work();
+        }
         let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
         now.asked += 1;
         loop {
