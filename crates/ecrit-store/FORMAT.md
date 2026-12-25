@@ -74,7 +74,8 @@ CREATE INDEX files_by_hash ON files(sha256);
 Rows of a later format can stand in a file of format 1. In `records` and in the lines of a pack `format` tells, and in packed JSON the
 field `format`. All columns but `edit` keep their meaning. An app that does not know the format reads everything that does
 not need those rows, and refuses the rest. When a later version of Écrit writes something that an older one must not overlook, it raises
-`user_version`. An older one then refuses the whole file and changes nothing about it.
+`user_version` and the `format` in `meta`. An older one then refuses the whole file and changes nothing about it. If only
+`user_version` is higher, it is damaged, and the file is repaired. If `meta` cannot be read at all, `user_version` alone decides.
 
 ### Checksums
 

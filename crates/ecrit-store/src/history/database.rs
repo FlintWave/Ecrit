@@ -159,9 +159,7 @@ impl Database {
     /// changes. Its newest numbers are not known.
     pub(super) fn look_at_remains(path: &Path, number: u32) -> Result<Self, Fault> {
         let conn = connect(path, false)?;
-        if version_of(&conn, path)? > i64::from(FORMAT) {
-            return Err(Fault::Newer(version_of(&conn, path)?));
-        }
+        version_of(&conn, path)?;
         let mut database = Self::with(conn, path, number);
         for (table, columns) in [
             (Meta::TABLE, Meta::COLUMNS),
@@ -1012,9 +1010,6 @@ pub(super) fn pack_up(rows: &[Row]) -> Result<Option<Pack>, Fault> {
 fn look_into(path: &Path) -> Result<Connection, Fault> {
     let conn = connect(path, false)?;
     let version = version_of(&conn, path)?;
-    if version > i64::from(FORMAT) {
-        return Err(Fault::Newer(version));
-    }
     let app: i64 = conn.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     if version != i64::from(FORMAT) || app != i64::from(APPLICATION) {
         return Err(damaged("This is no history."));
@@ -1022,12 +1017,27 @@ fn look_into(path: &Path) -> Result<Connection, Fault> {
     Ok(conn)
 }
 
-/// Which version of Écrit a file is from. This is what is read first of all, and nothing changes by it.
+/// The version that a file has by its first page. This is what is read first of all, and nothing changes by
+/// it. A file of a later version of Écrit is refused.
+///
+/// That is for good, and the first page has no checksum. So `meta` decides, where what it says is whole.
+/// Only when there is nothing to be read there at all, a later version may have changed even that.
 fn version_of(conn: &Connection, path: &Path) -> Result<i64, Fault> {
     // SQLite makes an empty `-wal` file if there is none, and takes only that away again.
     let has_wal = std::fs::metadata(wal_of(path)).is_ok_and(|wal| wal.len() > 0);
     keep_wal(conn, has_wal)?;
-    Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let query = "SELECT key, value, crc FROM meta WHERE key = ?1";
+    let said = conn.query_row(query, [about::FORMAT], Meta::read);
+    let said = match said.optional().map_err(Fault::from) {
+        Ok(meta) => meta.flatten().and_then(|meta| meta.value.parse().ok()),
+        Err(Fault::Damaged(_)) => Some(version),
+        Err(fault) => return Err(fault),
+    };
+    match said {
+        Some(format) if format > i64::from(FORMAT) => Err(Fault::Newer(format)),
+        _ => Ok(version),
+    }
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection, Fault> {

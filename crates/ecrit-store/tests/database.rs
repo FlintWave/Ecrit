@@ -13,7 +13,7 @@ use common::{
 use ecrit_core::{DraftId, Origin, Past, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
-use ecrit_store::history::format::{pack_copy, pack_frame};
+use ecrit_store::history::format::{checksum, pack_copy, pack_frame};
 use ecrit_store::history::rows::{FileState, KnownFile, Sitting};
 
 #[test]
@@ -200,17 +200,16 @@ fn a_history_of_a_newer_app_is_refused_and_nothing_changes() {
     let folder = Scratch::new("newer");
     let path = folder.path().join("history-1.db");
     filled(&folder, &Story::of(4, 1, 3)).close().unwrap();
-    change_behind(&path, "PRAGMA user_version=2");
+    change_behind(&path, &raised(2, 2));
     let before = contents(folder.path());
     assert_eq!(Database::open(&path, 1).err(), Some(Fault::Newer(2)));
     assert_eq!(contents(folder.path()), before);
 
     // The newer app crashed, and that it is newer is only in the `-wal` file.
     let other = Scratch::new("newer-wal");
-    change_behind(&path, "PRAGMA user_version=1");
+    change_behind(&path, &raised(1, 1));
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("PRAGMA user_version=3; INSERT INTO meta VALUES('new', 'thing', 0)")
-        .unwrap();
+    conn.execute_batch(&raised(3, 3)).unwrap();
     for name in ["history-1.db", "history-1.db-wal"] {
         std::fs::copy(folder.path().join(name), other.path().join(name)).unwrap();
     }
@@ -219,6 +218,40 @@ fn a_history_of_a_newer_app_is_refused_and_nothing_changes() {
     let path = other.path().join("history-1.db");
     assert_eq!(Database::open(&path, 1).err(), Some(Fault::Newer(3)));
     assert_eq!(contents(other.path()), before);
+}
+
+/// What a later version changes about a file to be left alone: `user_version`, and what `meta` says.
+fn raised(version: u32, format: u32) -> String {
+    let format = format.to_string();
+    let crc = checksum(&[b"format", format.as_bytes()]);
+    format!(
+        "PRAGMA user_version={version};
+         UPDATE meta SET value = '{format}', crc = {crc} WHERE key = 'format'"
+    )
+}
+
+/// Refusing a file as newer is for good, so one changed byte must not be enough for that.
+#[test]
+fn a_damaged_version_is_not_taken_for_a_newer_one() {
+    let opens = |changes: &str| {
+        let folder = Scratch::new("version");
+        let path = folder.path().join("history-1.db");
+        filled(&folder, &Story::of(4, 1, 3)).close().unwrap();
+        change_behind(&path, changes);
+        Database::open(&path, 1).err()
+    };
+    let spoiled = "PRAGMA user_version=2; UPDATE meta SET crc = 7 WHERE key = 'format'";
+    let without = "PRAGMA user_version=2; DELETE FROM meta WHERE key = 'format'";
+    for damage in [&raised(2, 1), &raised(0, 1), spoiled, without] {
+        assert!(matches!(opens(damage), Some(Fault::Damaged(_))), "{damage}");
+    }
+    // A later version may even keep that in another way. And what `meta` says has a checksum.
+    let unknown = "PRAGMA user_version=2; ALTER TABLE meta RENAME TO about";
+    let other = "PRAGMA user_version=2; ALTER TABLE meta RENAME COLUMN crc TO sum";
+    for newer in [&raised(2, 2), &raised(1, 2), unknown, other] {
+        assert_eq!(opens(newer), Some(Fault::Newer(2)), "{newer}");
+    }
+    assert_eq!(opens(&raised(1, 1)), None);
 }
 
 /// Plan documents will share the numbers of the edits, in rows that this version does not know.

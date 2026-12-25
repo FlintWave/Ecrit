@@ -13,6 +13,7 @@ use common::{
 use ecrit_core::SessionId;
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Said, Step};
+use ecrit_store::history::format::checksum;
 use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::{FileState, Sitting};
 
@@ -280,7 +281,11 @@ fn a_history_of_a_newer_app_is_left_alone() {
     life.writes_all(&mut history);
     history.close().unwrap();
     let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
-    conn.execute_batch("PRAGMA user_version=2").unwrap();
+    let crc = checksum(&[b"format", b"2"]);
+    conn.execute_batch(&format!(
+        "PRAGMA user_version=2; UPDATE meta SET value = '2', crc = {crc} WHERE key = 'format'"
+    ))
+    .unwrap();
     drop(conn);
     for name in [
         "history-2.db.new",
@@ -307,6 +312,22 @@ fn a_history_of_a_newer_app_is_left_alone() {
     let begun = History::begin_again(&life.folder, &Beginning::default());
     assert_eq!(begun.err(), Some(Fault::Newer(2)));
     assert_eq!(everything(), before);
+}
+
+/// The number of the version is damaged, and nothing else.
+#[test]
+fn a_history_that_only_seems_newer_is_repaired() {
+    let life = Life::new("seems-newer", Story::of(7, 1, 30));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    conn.execute_batch("PRAGMA user_version=769").unwrap();
+    drop(conn);
+    let (history, findings) = life.opens();
+    assert!(findings.damaged.is_some() && findings.lost.is_empty());
+    assert_eq!(findings.unfinished, None);
+    assert_holds(history.database(), &life.story);
 }
 
 #[test]
