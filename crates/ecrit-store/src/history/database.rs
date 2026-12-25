@@ -76,12 +76,17 @@ pub struct Database {
     number: u32,
     /// The number of the last edit, or of the last full copy or lost edit if that is later.
     newest: u64,
-    /// The number that the next script file gets.
+    /// The number of the last row about a script file.
+    last_file: u64,
+    /// The number that the next one gets. After losses it is higher by more than one, because the app may
+    /// still know the numbers of rows that are gone.
     next_file: u64,
     /// The edits that are missing for good.
     lost: Numbers,
     /// The last known frame of each draft, and the row in which it is written.
     frames: HashMap<DraftId, (Frame, u64)>,
+    /// The tables of a damaged file that are not to be found.
+    gone: Vec<&'static str>,
 }
 
 impl Database {
@@ -138,7 +143,8 @@ impl Database {
             database.newest = database.newest.max(before.saturating_sub(1));
         }
         let last = database.last::<FileRow>("id")?;
-        database.next_file = last.map_or(1, |row| row.id + 1);
+        database.last_file = last.map_or(0, |row| row.id);
+        database.next_file = database.last_file + 1;
         database.set_writing(true)?;
         Ok(database)
     }
@@ -150,10 +156,21 @@ impl Database {
         if version_of(&conn, path)? > i64::from(FORMAT) {
             return Err(Fault::Newer(version_of(&conn, path)?));
         }
-        for table in [Row::TABLE, Pack::TABLE, Copy::TABLE] {
-            conn.prepare(&format!("SELECT * FROM {table}"))?;
+        let mut database = Self::with(conn, path, number);
+        for (table, columns) in [
+            (Meta::TABLE, Meta::COLUMNS),
+            (Sitting::TABLE, Sitting::COLUMNS),
+            (FileRow::TABLE, FileRow::COLUMNS),
+            (Copy::TABLE, Copy::COLUMNS),
+            (Row::TABLE, Row::COLUMNS),
+            (Pack::TABLE, Pack::COLUMNS),
+        ] {
+            let query = format!("SELECT {columns} FROM {table}");
+            if database.conn.prepare(&query).is_err() {
+                database.gone.push(table);
+            }
         }
-        Ok(Self::with(conn, path, number))
+        Ok(database)
     }
 
     fn with(conn: Connection, path: &Path, number: u32) -> Self {
@@ -162,9 +179,11 @@ impl Database {
             path: path.to_owned(),
             number,
             newest: 0,
+            last_file: 0,
             next_file: 1,
             lost: Numbers::default(),
             frames: HashMap::new(),
+            gone: vec![],
         }
     }
 
@@ -178,6 +197,11 @@ impl Database {
         let query = format!("SELECT {columns} FROM {table} ORDER BY {by} DESC LIMIT 1");
         let row = self.conn.query_row(&query, [], T::read).optional()?;
         row.map(|row| row.ok_or_else(damaged_row::<T>)).transpose()
+    }
+
+    /// Whether all tables of a file that was opened with [`Database::look_at_remains`] are there.
+    pub(super) fn has_all_tables(&self) -> bool {
+        self.gone.is_empty()
     }
 
     pub fn path(&self) -> &Path {
@@ -195,7 +219,7 @@ impl Database {
 
     /// The number of the last row about a script file.
     pub fn newest_file(&self) -> u64 {
-        self.next_file - 1
+        self.last_file
     }
 
     /// How far everything is written that was handed over so far.
@@ -209,6 +233,7 @@ impl Database {
     /// Goes on with higher numbers than these.
     pub fn go_on_after(&mut self, reach: Reach) {
         self.newest = self.newest.max(reach.edit);
+        self.last_file = self.last_file.max(reach.file);
         self.next_file = self.next_file.max(reach.file + 1);
     }
 
@@ -244,7 +269,8 @@ impl Database {
         work: impl FnOnce(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        let (newest, next_file, lost) = (self.newest, self.next_file, self.lost.clone());
+        let (newest, lost) = (self.newest, self.lost.clone());
+        let files = (self.last_file, self.next_file);
         let done = work(self).and_then(|done| {
             self.conn.execute_batch("COMMIT")?;
             Ok(done)
@@ -252,7 +278,8 @@ impl Database {
         if done.is_err() {
             // After some faults SQLite has rolled back by itself, and then this only says so.
             let _ = self.conn.execute_batch("ROLLBACK");
-            (self.newest, self.next_file, self.lost) = (newest, next_file, lost);
+            (self.newest, self.lost) = (newest, lost);
+            (self.last_file, self.next_file) = files;
             self.frames.clear();
         }
         done
@@ -370,6 +397,9 @@ impl Database {
         to: u64,
         mut each: impl FnMut(u64, Option<T>) -> bool,
     ) -> Result<(), Fault> {
+        if self.gone.contains(&T::TABLE) {
+            return Ok(());
+        }
         let (table, columns, key) = (T::TABLE, T::COLUMNS, T::KEY);
         let mut query = self.conn.prepare_cached(&format!(
             "SELECT {columns}, {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
@@ -410,6 +440,9 @@ impl Database {
     /// The key and one other number of every row, as far as they can be read. The rows are not looked at,
     /// so this is quick, and the numbers may be damaged.
     pub(super) fn keys<T: Kept>(&self, column: &str, to: u64) -> Result<Vec<(u64, u64)>, Fault> {
+        if self.gone.contains(&T::TABLE) {
+            return Ok(vec![]);
+        }
         let (table, key) = (T::TABLE, T::KEY);
         let mut query = self.conn.prepare(&format!(
             "SELECT {key}, {column} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
@@ -431,6 +464,9 @@ impl Database {
 
     /// The lowest key of a table up to a number, as far as it can be read.
     pub(super) fn first_key<T: Kept>(&self, to: u64) -> Result<Option<u64>, Fault> {
+        if self.gone.contains(&T::TABLE) {
+            return Ok(None);
+        }
         let (table, key) = (T::TABLE, T::KEY);
         let mut query = self.conn.prepare(&format!(
             "SELECT {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key} LIMIT 1"
@@ -501,8 +537,8 @@ impl Database {
 
     /// The numbers of the newest rows after others have been put in, and nothing remembered of before.
     pub(super) fn look_again(&mut self) -> Result<(), Fault> {
-        let last = self.last::<FileRow>("id")?.map_or(0, |row| row.id);
-        self.next_file = self.next_file.max(last + 1);
+        self.last_file = self.last::<FileRow>("id")?.map_or(0, |row| row.id);
+        self.next_file = self.next_file.max(self.last_file + 1);
         self.frames.clear();
         Ok(())
     }
@@ -745,6 +781,7 @@ impl Database {
         if row.file.frame.is_some() {
             self.frames.insert(draft, (frame, id));
         }
+        self.last_file = id;
         self.next_file = id + 1;
         Ok(id)
     }

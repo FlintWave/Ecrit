@@ -461,6 +461,10 @@ fn what_is_left_of_a_damaged_pack_is_right() {
         }
     }
     assert!(costs > packed.len() / 7 - 10, "{costs}");
+    // A frame that has no checksum was not written by Écrit, whatever is in it.
+    let bare = zstd::encode_all(&zstd::decode_all(&packed[..]).unwrap()[..], 3).unwrap();
+    assert_eq!(unpack(&bare).unwrap(), rows);
+    assert!(unpack_rest(&bare).is_empty());
     // Cut off in the middle, the frames before that are left.
     assert_eq!(unpack_rest(&packed[..frames[1] + 50]), rows[..100]);
     assert!(unpack(&packed[..frames[1] + 50]).is_err());

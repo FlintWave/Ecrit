@@ -460,10 +460,14 @@ fn what_surrounds_a_script_is_kept_for_every_file() {
     // A damaged row may have held another frame, so what comes after it is not certain any more.
     let path = database.path().to_owned();
     database.close().unwrap();
-    change_behind(
-        &path,
-        "UPDATE files SET size = 0 WHERE id = 30; DELETE FROM files WHERE id = 60",
-    );
+    change_behind(&path, "DELETE FROM files WHERE id = 60");
+    let database = Database::open(&path, 1).unwrap();
+    assert!(database.frame_of(one, 59).unwrap().is_some());
+    for id in [60, 61, 62] {
+        assert!(matches!(database.frame_of(one, id), Err(Fault::Damaged(_))));
+    }
+    database.close().unwrap();
+    change_behind(&path, "UPDATE files SET size = 0 WHERE id = 30");
     let mut database = Database::open(&path, 1).unwrap();
     assert!(database.frame_of(one, 29).unwrap().is_some());
     for id in [30, 31, 59, 60, 61] {
@@ -615,6 +619,18 @@ fn a_changed_value_in_any_column_of_an_edit_is_noticed() {
             "{column}"
         );
     }
+}
+
+/// An empty column counts as nothing in the checksum, so it has to be empty in both.
+#[test]
+fn half_a_step_is_damage() {
+    let folder = Scratch::new("half-step");
+    let mut story = Story::of(7, 1, 30);
+    story.records[19].record.step = None;
+    let database = filled(&folder, &story);
+    assert_eq!(database.all_rows().unwrap()[19].step, None);
+    let database = spoil(database, "UPDATE records SET step = 3 WHERE id = 20");
+    assert!(matches!(database.all_rows(), Err(Fault::Damaged(_))));
 }
 
 /// Looks through all of a file, in small portions.

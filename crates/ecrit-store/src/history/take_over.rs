@@ -15,6 +15,15 @@ use super::numbers::Numbers;
 use super::open::History;
 use super::rows::{Copy, FileRow, Pack, Sitting};
 
+/// What came of taking over one portion.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// Edits that are nowhere to be read.
+    pub lost: Numbers,
+    /// How many rows about script files are nowhere to be read.
+    pub lost_files: u64,
+}
+
 /// The files that there is something to take over from, and how far that is.
 #[derive(Debug)]
 pub(super) struct TakingOver {
@@ -22,13 +31,14 @@ pub(super) struct TakingOver {
     remains: Vec<Remains>,
     /// The files that are not needed any more when everything has come over.
     old: Vec<PathBuf>,
-    /// A file is there that cannot be read at all.
+    /// A file is there of which a whole table cannot be read, or nothing at all.
     has_unusable: bool,
     /// The number of the first edit that has to be somewhere. Earlier ones were erased.
     first: u64,
     /// The edits that were known to be lost before.
     known_lost: Numbers,
-    has_lost_files: bool,
+    /// How many rows about files are missing.
+    lost_files: u64,
     has_begun: bool,
     /// The full copies that are still to be looked at when all edits are here.
     doubtful: Option<Vec<(DraftId, u64)>>,
@@ -61,13 +71,14 @@ impl TakingOver {
             has_unusable: false,
             first: 1,
             known_lost: Numbers::default(),
-            has_lost_files: false,
+            lost_files: 0,
             has_begun: false,
             doubtful: None,
         };
         for (number, path) in &old {
             let remains = Remains::of(path, *number, newest)?;
-            taking.has_unusable |= remains.is_none();
+            let is_whole = |remains: &Remains| remains.database.has_all_tables();
+            taking.has_unusable |= !remains.as_ref().is_some_and(is_whole);
             taking.remains.extend(remains);
         }
         if listing.has_second_copy {
@@ -162,7 +173,7 @@ impl TakingOver {
         }
         let here = here(to)?;
         let last = here.last().unwrap_or(0).max(to.newest_file());
-        self.has_lost_files = !here.missing(1, last).is_empty();
+        self.lost_files = here.missing(1, last).count();
         to.look_again()
     }
 
@@ -300,11 +311,11 @@ fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
 }
 
 impl History {
-    /// Takes over about so many edits from the file that was set aside, and returns those that are lost
-    /// because they are nowhere to be read. `None` when all is done. A thousand take some milliseconds.
+    /// Takes over about so many edits from the file that was set aside, and returns what is lost because it
+    /// is nowhere to be read. `None` when all is done. A thousand take some milliseconds.
     /// Only the first portion takes longer, some tens of milliseconds, because all rows about files come
     /// with it.
-    pub fn take_over_some(&mut self, most: u64) -> Result<Option<Numbers>, Fault> {
+    pub fn take_over_some(&mut self, most: u64) -> Result<Option<Taken>, Fault> {
         let Some(before) = self.database.takes_over()? else {
             return Ok(None);
         };
@@ -328,7 +339,7 @@ impl History {
         taking: &mut TakingOver,
         before: u64,
         most: u64,
-    ) -> Result<Option<Numbers>, Fault> {
+    ) -> Result<Option<Taken>, Fault> {
         if before > taking.first {
             // Without anything to take from, all of it is lost.
             let most = if taking.remains.is_empty() {
@@ -347,15 +358,17 @@ impl History {
                 database.set_meta(about::TAKES_OVER, &next.to_string())?;
                 Ok(lost)
             })?;
-            taking.has_begun = true;
-            return Ok(Some(lost));
+            // They come with the first portion.
+            let is_first = !std::mem::replace(&mut taking.has_begun, true);
+            let lost_files = if is_first { taking.lost_files } else { 0 };
+            return Ok(Some(Taken { lost, lost_files }));
         }
         if taking.doubtful.is_none() {
             taking.doubtful = Some(doubtful_copies(&self.database)?);
         }
         if let Some((draft, after)) = taking.doubtful.as_mut().and_then(Vec::pop) {
             settle_copy(&mut self.database, draft, after)?;
-            return Ok(Some(Numbers::default()));
+            return Ok(Some(Taken::default()));
         }
         self.end_taking_over(taking)?;
         Ok(None)
@@ -363,7 +376,7 @@ impl History {
 
     fn end_taking_over(&mut self, taking: &mut TakingOver) -> Result<(), Fault> {
         let is_whole = self.database.lost().without(&taking.known_lost).is_empty()
-            && !taking.has_lost_files
+            && taking.lost_files == 0
             && !self.has_lost_files
             && !taking.has_unusable;
         // The old files have to be closed before they can go, and what came from them has to be on the

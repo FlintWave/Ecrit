@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The history of a project: every edit ever made, in one SQLite database. `FORMAT.md` in this crate
 //! describes what is stored, for good.
+//!
+//! [`History`](open::History) is the way in. All of it is used by one thread at a time, and
+//! [`Flusher`](open::Flusher) by a second one. Neither may be the thread that the writer types on.
+//!
+//! | Takes | What |
+//! |---|---|
+//! | microseconds | [`append`](database::Database::append), `put`, `add_file`, `finish_file`, `open_session`, `close_session` |
+//! | milliseconds | `History::open` and `begin_again`; one portion of `pack_some`, `fetch`, `check_some`, `take_over_some` and `erase_some`; [`Copy::of`](rows::Copy), which any thread can do |
+//! | tens of milliseconds | `recall`, `start_erasing`, `finish_erasing`, [`Stretch::read`](stretch::Stretch::read), which any thread can do |
+//! | up to a second after years of writing | `second_copy` and `check_structure`, which give way; `last_before`; `repair`, and `open` when the file is damaged |
+//! | as long as the disk takes | [`Flusher::flush`](open::Flusher::flush), `close` |
 
 use std::fmt;
 

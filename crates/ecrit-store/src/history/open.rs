@@ -16,6 +16,7 @@ use super::format::Stored;
 use super::numbers::Numbers;
 use super::rows::{Copy, Sitting};
 use super::stretch::BadEdit;
+pub use super::take_over::Taken;
 use super::take_over::TakingOver;
 
 /// Looking through a file goes on in portions of this many bytes.
@@ -44,7 +45,7 @@ pub struct Findings {
     pub damaged: Option<String>,
     /// Edits that were in the history once and are gone.
     pub lost: Numbers,
-    /// How many rows about script files are gone from the end.
+    /// How many rows about script files are gone.
     pub lost_files: u64,
     /// The note of how far everything was flushed is missing or damaged. So nobody knows whether something
     /// is missing at the end.
@@ -165,10 +166,11 @@ impl History {
     fn look_for_missing(&mut self, reach: Reach, findings: &mut Findings) -> Result<(), Fault> {
         let newest = self.database.newest();
         findings.lost.add(newest + 1, reach.edit);
-        findings.lost_files = reach.file.saturating_sub(self.database.newest_file());
-        if findings.lost.is_empty() && findings.lost_files == 0 {
+        let lost_files = reach.file.saturating_sub(self.database.newest_file());
+        if findings.lost.is_empty() && lost_files == 0 {
             return Ok(());
         }
+        findings.lost_files += lost_files;
         // Edits never get the number of a lost one. Rows about files do: nothing names them, and without
         // a gap it stays certain what surrounds a script.
         self.database.go_on_after(Reach {
@@ -323,10 +325,11 @@ impl History {
     fn finish_taking_over(&mut self, findings: &mut Findings) {
         loop {
             match self.take_over_some(EDITS) {
-                Ok(Some(lost)) => lost
-                    .runs()
-                    .iter()
-                    .for_each(|(first, last)| findings.lost.add(*first, *last)),
+                Ok(Some(taken)) => {
+                    let lost = taken.lost.runs().iter();
+                    lost.for_each(|(first, last)| findings.lost.add(*first, *last));
+                    findings.lost_files += taken.lost_files;
+                }
                 Ok(None) => return,
                 Err(fault) => {
                     findings.unfinished = Some(fault);
@@ -518,15 +521,24 @@ fn make_folder(path: &Path) -> Result<(), Fault> {
     if let Some(above) = above {
         make_folder(above)?;
     }
-    let mut folder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-    match folder.create(path) {
+    match make_private(path) {
         // Something else was faster.
         Err(_) if path.is_dir() => Ok(()),
         Err(error) => Err(error.into()),
         Ok(()) => Ok(Folder::new(above.unwrap_or(Path::new("."))).flush_names()?),
     }
+}
+
+#[cfg(unix)]
+fn make_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// On Windows the folder belongs to the owner of the one above it.
+#[cfg(not(unix))]
+fn make_private(path: &Path) -> std::io::Result<()> {
+    fs::create_dir(path)
 }
 
 /// Puts what was written on the disk, on a thread of its own.

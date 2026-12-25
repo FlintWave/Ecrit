@@ -516,6 +516,40 @@ fn unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
 mod tests {
     use super::*;
 
+    /// The checksum is right, and still the pack may not be what it says. Then something went wrong before.
+    #[test]
+    fn a_pack_holds_just_the_edits_it_says() {
+        let row = |id| Row {
+            id,
+            format: 1,
+            session: String::new(),
+            seq: 0,
+            at_ms: 0,
+            draft: None,
+            base: 0,
+            origin: String::new(),
+            step: None,
+            edit: "{}".to_owned(),
+        };
+        let holds = |first, last, ids: &[u64]| {
+            let rows: Vec<Row> = ids.iter().map(|id| row(*id)).collect();
+            let pack = Pack {
+                first,
+                last,
+                session: String::new(),
+                first_ms: 0,
+                last_ms: 0,
+                data: crate::history::format::pack(&rows).unwrap(),
+            };
+            pack.rows().is_ok()
+        };
+        assert!(holds(3, 5, &[3, 4, 5]));
+        assert!(!holds(3, 5, &[3, 4]));
+        assert!(!holds(3, 5, &[3, 5]));
+        assert!(!holds(3, 5, &[3, 4, 5, 6]));
+        assert!(!holds(3, 5, &[4, 3, 5]));
+    }
+
     #[test]
     fn the_tables_are_as_described() {
         let described = include_str!("../../FORMAT.md").replace("\r\n", "\n");
