@@ -48,8 +48,9 @@ pub(super) struct Writer {
     retry_at: Instant,
     look_at: Instant,
     last_write: Instant,
-    rest_until: Instant,
-    rest: Duration,
+    rest: Rest,
+    /// The second copy is another file, so nothing else has to wait when it cannot be made.
+    second_copy_rest: Rest,
     reading: Option<(Wish, Stretch)>,
     /// The drafts that may need a new full copy.
     stale: Vec<DraftId>,
@@ -57,6 +58,27 @@ pub(super) struct Writer {
     check: Option<Check>,
     checks_structure: bool,
     copies: bool,
+}
+
+/// Until when some work rests, and how often it has failed in a row.
+struct Rest {
+    until: Instant,
+    failures: u32,
+}
+
+impl Rest {
+    fn new(now: Instant) -> Self {
+        Self {
+            until: now,
+            failures: 0,
+        }
+    }
+
+    fn begins(&mut self, retry: Duration) {
+        let times = 1u32.checked_shl(self.failures).unwrap_or(LONGEST_REST);
+        self.until = Instant::now() + retry * times.min(LONGEST_REST);
+        self.failures += 1;
+    }
 }
 
 /// What the thread does next.
@@ -99,8 +121,8 @@ impl Writer {
             retry_at: now,
             look_at: now + shared.pace.look,
             last_write: now,
-            rest_until: now,
-            rest: shared.pace.retry,
+            rest: Rest::new(now),
+            second_copy_rest: Rest::new(now),
             reading: None,
             stale: drafts,
             packs: true,
@@ -193,8 +215,8 @@ impl Writer {
     /// What comes first while there is a file to write to, or until when nothing does.
     fn next_with_file(&mut self, state: &mut State, now: Instant) -> Result<Next, Instant> {
         // Also when much is waiting, so that no stretch between two copies gets long.
-        let due = state.copy_due(&self.shared.pace);
-        if let Some(session) = due.filter(|_| self.rest_until <= now) {
+        // Whatever else may rest, this has to be done: without it the script would take ever longer to open.
+        if let Some(session) = state.copy_due(&self.shared.pace) {
             return Ok(Next::CopyScript(session));
         }
         match state.next_job() {
@@ -223,14 +245,15 @@ impl Writer {
         if self.look_at <= now {
             return Ok(Next::Look);
         }
-        if now < self.rest_until {
-            return Err(self.look_at.min(self.rest_until));
+        if now < self.rest.until {
+            return Err(self.look_at.min(self.rest.until));
         }
         if let Some(chore) = self.next_chore(state) {
             return Ok(chore);
         }
         let calm = self.last_write + self.shared.pace.quiet;
-        if self.check.is_none() && !self.checks_structure && !self.copies {
+        let copies = self.copies && self.second_copy_rest.until <= now;
+        if self.check.is_none() && !self.checks_structure && !copies {
             return Err(self.look_at);
         }
         if now < calm {
@@ -488,6 +511,7 @@ impl Writer {
 
     fn do_chore(&mut self, chore: Next) -> Result<(), Fault> {
         let is_second_copy = matches!(chore, Next::SecondCopy);
+        let retry = self.shared.pace.retry;
         let done = match chore {
             Next::Look => return self.look(),
             Next::TakeOver => self.take_over(),
@@ -506,8 +530,12 @@ impl Writer {
             _ => Ok(()),
         };
         match done {
+            Ok(()) if is_second_copy => {
+                self.second_copy_rest.failures = 0;
+                Ok(())
+            }
             Ok(()) => {
-                self.rest = self.shared.pace.retry;
+                self.rest.failures = 0;
                 Ok(())
             }
             Err(Fault::Interrupted) => {
@@ -516,21 +544,16 @@ impl Writer {
             }
             // That was another file. This one is as good as before.
             Err(Fault::Full | Fault::Disk(_)) if is_second_copy => {
-                self.takes_a_rest();
+                self.second_copy_rest.begins(retry);
                 Ok(())
             }
             // The new file will be good, and somebody may be waiting for what comes over into it.
             Err(fault @ Fault::Damaged(_)) => Err(fault),
             Err(fault) => {
-                self.takes_a_rest();
+                self.rest.begins(retry);
                 Err(fault)
             }
         }
-    }
-
-    fn takes_a_rest(&mut self) {
-        self.rest_until = Instant::now() + self.rest;
-        self.rest = (self.rest * 2).min(self.shared.pace.retry * LONGEST_REST);
     }
 
     fn look(&mut self) -> Result<(), Fault> {

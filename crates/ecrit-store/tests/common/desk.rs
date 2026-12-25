@@ -41,6 +41,8 @@ struct Now {
     flusher: Option<Does>,
     /// What is written into a file that is in use, and not into a new one.
     in_use: Option<Does>,
+    /// When a second copy is to take the place of the old one.
+    second_copy: Option<Does>,
     /// How many threads are waiting for an answer.
     stuck: usize,
     asked: usize,
@@ -59,6 +61,7 @@ impl Disk {
             flushes: Does::Works,
             flusher: None,
             in_use: None,
+            second_copy: None,
             stuck: 0,
             asked: 0,
         };
@@ -86,11 +89,16 @@ impl Disk {
         let is_flusher = std::thread::current().name() == Some("history flusher");
         let is_in_use =
             matches!(step, Step::Commit(path) if path.extension().is_some_and(|end| end == "db"));
+        let is_second_copy =
+            matches!(step, Step::Rename(_, path) if path.ends_with("second-copy.db"));
         loop {
             let now_does = &mut *now;
             let does = match (&mut now_does.flusher, &mut now_does.in_use) {
                 (Some(does), _) if is_flusher => does,
                 (_, Some(does)) if is_in_use => does,
+                _ if is_second_copy && now_does.second_copy.is_some() => {
+                    now_does.second_copy.get_or_insert(Does::Works)
+                }
                 _ if is_flush => &mut now_does.flushes,
                 _ => &mut now_does.writes,
             };
@@ -151,6 +159,17 @@ impl Disk {
     pub fn in_use(&self, does: Does) {
         self.0.lock().unwrap().in_use = Some(does);
         self.1.notify_all();
+    }
+
+    /// Lets making the second copy fail once, and waits until it has.
+    pub fn refuses_second_copy(&self, kind: ErrorKind) {
+        let mut now = self.0.lock().unwrap();
+        now.second_copy = Some(Does::RefusesOnce(kind));
+        while now.second_copy != Some(Does::Works) {
+            let waited = self.1.wait_timeout(now, LONG).unwrap();
+            assert!(!waited.1.timed_out(), "no second copy is made");
+            now = waited.0;
+        }
     }
 
     pub fn does(&self, does: Does) {

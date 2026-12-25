@@ -44,3 +44,4 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 ## 6. After the third review
 
 - [x] 6.1 No bound calls honest work damaged, and full copies come early enough where every edit is much work (D12). A novel in one paragraph is read back completely, in less than two seconds.
+- [x] 6.2 When there is no room for the second copy, only that waits. The full copies in the history go on (D5).

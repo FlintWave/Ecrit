@@ -117,6 +117,8 @@ the row number.
 Made with `VACUUM INTO` under a temporary name when a session closes, looked through, flushed, and then renamed. If the project stays
 open, that waits until nothing was written for some seconds, and an edit interrupts it. Without looking
 through it, a byte that has changed unnoticed would get into both copies.
+When it cannot be made because the disk is full, only the second copy waits, up to five minutes. Everything that belongs to the history
+itself goes on, above all its full copies.
 
 ### D11. Erasing
 As in the research note: a new numbered file without what is erased, flushed, before the old one, its `-wal`, the second copy and all

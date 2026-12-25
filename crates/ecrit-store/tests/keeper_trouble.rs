@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::core::small_script;
+use common::core::{Writer, small_script};
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
 use common::{Life, Scratch, Story, known, left_behind, names, times};
 use ecrit_store::history::Fault;
@@ -702,6 +702,49 @@ fn edits_that_made_room_and_came_back_are_no_reason_to_worry() {
     assert_eq!(flushed, Ok(desk.standing().handed_over));
     assert_eq!(desk.standing().flushed, desk.standing().handed_over);
     assert_eq!(desk.keeper.found().findings, Findings::default());
+    desk.close_and_check();
+}
+
+/// The disk is too full for the second copy, which is then tried again later. The full copies in the history
+/// itself are another matter: without them the script would not open quickly any more.
+#[test]
+fn only_the_second_copy_waits_when_there_is_no_room_for_it() {
+    let pace = Pace {
+        retry: LONG,
+        copy_every: 70,
+        pack: 20,
+        ..quick()
+    };
+    let mut desk = Desk::new("no-second-copy", 41, pace);
+    // One is wanted whenever a draft is closed.
+    let other = Writer::new(small_script());
+    drop(desk.keeper.begin(&other.session).unwrap());
+    desk.disk.refuses_second_copy(FULL);
+    for _ in 0..10 {
+        desk.writes(50);
+        desk.flush().unwrap();
+    }
+    let draft = desk.writer.session.draft();
+    let far = desk.keeper.ask(LONG, move |history| {
+        let stretch = |to| history.database().stretch(draft, to).unwrap().unwrap();
+        (0..=500).map(|to| to - stretch(to).copy_after()).max()
+    });
+    // So many are written at once at most, and then so many again.
+    assert!(far.clone().unwrap().unwrap() <= 140, "{far:?}");
+    assert!(!desk.folder.second_copy().exists());
+    desk.close_and_check();
+}
+
+/// There is room again, and nobody has to do anything for it.
+#[test]
+fn a_second_copy_that_failed_is_made_later() {
+    let desk = Desk::new("second-copy-later", 42, quick());
+    let other = Writer::new(small_script());
+    drop(desk.keeper.begin(&other.session).unwrap());
+    desk.disk.refuses_second_copy(FULL);
+    let copy = desk.folder.second_copy();
+    desk.bell.until("there is a second copy", || copy.exists());
+    assert_eq!(desk.standing().troubles, 0);
     desk.close_and_check();
 }
 
