@@ -19,7 +19,7 @@
 
 use std::borrow::Borrow;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::likeness::{Dictionary, ONE_WORD, Saying, Strictness, Word, common_in_order, likeness};
@@ -108,6 +108,8 @@ pub(super) struct Pairing<'a> {
     given: Vec<bool>,
     /// Headings that turned out to stand over different scenes, however alike they are.
     parted: BTreeSet<(usize, usize)>,
+    /// What the names over speeches say in the old and in the new script.
+    names: [HashSet<u32>; 2],
     split_from: Vec<Option<usize>>,
     joined_to: Vec<Option<usize>>,
     /// In percent, the least that any changed paragraph has to share.
@@ -171,6 +173,7 @@ impl<'a> Pairing<'a> {
             to_old: vec![None; new.len()],
             given: vec![false; new.len()],
             parted: BTreeSet::new(),
+            names: [HashSet::new(), HashSet::new()],
             split_from: vec![None; new.len()],
             joined_to: vec![None; old.len()],
             least_alike: match how {
@@ -196,6 +199,10 @@ impl<'a> Pairing<'a> {
     }
 
     fn apply_rules(&mut self) -> Result<(), Stopped> {
+        self.names = [&self.old, &self.new].map(|script| {
+            let names = script.says.iter().filter(|says| says.is_name());
+            names.map(|name| name.same).collect()
+        });
         self.pair_runs_that_stand_once()?;
         self.pair_gaps()?;
         self.pair_lines_that_moved_and_changed()?;
@@ -703,12 +710,27 @@ impl<'a> Pairing<'a> {
     /// Whether two names are those of two characters. If neither is found in the other script, it may be one
     /// character with a new name.
     fn are_two_people(&self, old: usize, new: usize) -> bool {
-        let (old, new) = (&self.old.says[old], &self.new.says[new]);
-        let has = |script: &Script, same: u32| {
-            let mut names = script.says.iter().filter(|says| says.is_name());
-            names.any(|name| name.same == same)
+        let (old, new) = (self.old.says[old].same, self.new.says[new].same);
+        old != new && (self.names[0].contains(&new) || self.names[1].contains(&old))
+    }
+
+    /// Whether the headings above and below two headings are the same ones.
+    fn is_between_same_headings(&self, depth: usize, old: usize, new: usize) -> bool {
+        let next = |script: &Script, from: usize| {
+            let below = script.says[from + 1..].iter();
+            let next = below.take_while(|says| says.depth.is_none_or(|other| other >= depth));
+            let count = next.enumerate().find(|(_, says)| says.depth == Some(depth));
+            count.map(|(count, _)| from + 1 + count)
         };
-        old.same != new.same && (has(&self.old, new.same) || has(&self.new, old.same))
+        let above = |script: &Script, from: usize| {
+            from.checked_sub(1).and_then(|row| script.under[depth][row])
+        };
+        let are_same = |old: Option<usize>, new: Option<usize>| match (old, new) {
+            (Some(old), Some(new)) => self.to_old[new] == Some(old),
+            (old, new) => old == new,
+        };
+        are_same(above(&self.old, old), above(&self.new, new))
+            && are_same(next(&self.old, old), next(&self.new, new))
     }
 
     /// When headings repeat, what stands under them decides.
@@ -752,10 +774,14 @@ impl<'a> Pairing<'a> {
                 *other_old == old && 2 * words > old_sizes[old]
                     || *other_new == new && 2 * words > *new_size
             });
-            if (both_say_something || is_elsewhere) && !self.given[new] {
+            // Under the same heading and between the same scenes it is the old one, written anew.
+            let is_same_place = self.old.says[old].same == self.new.says[new].same
+                && self.is_between_same_headings(depth, old, new);
+            let is_another = both_say_something && !is_same_place;
+            if (is_another || is_elsewhere) && !self.given[new] {
                 self.unpair(new);
                 self.parted.insert((old, new));
-                if !both_say_something {
+                if !is_another {
                     emptied.push((old, new));
                 }
             }

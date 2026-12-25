@@ -82,10 +82,6 @@ impl Lines {
             }
         }
 
-        if !ids_are_known {
-            lines.find_scenes_that_both_wrote_anew(old, sides, &mut line_of);
-        }
-
         // What is new on both sides may be the same: pasted twice, or taken in before.
 
         let mut pieces = Pieces::default();
@@ -176,47 +172,6 @@ impl Lines {
         self.all[line].at = [Some(first), Some(second)];
         line_of[0][first] = Some(line);
         line_of[1][second] = Some(line);
-    }
-
-    /// A scene of which nothing but the heading is left may be another one, so the heading is not known to
-    /// be the same. But if the other side wrote something new in that scene as well, and it still stands at
-    /// its old place under the same heading, both mean the same scene. Otherwise it would be there twice.
-    fn find_scenes_that_both_wrote_anew(
-        &mut self,
-        old: &[Paragraph],
-        sides: [&[Paragraph]; 2],
-        line_of: &mut [Vec<Option<usize>>; 2],
-    ) {
-        for (heading, para) in old.iter().enumerate() {
-            let at = self.all[heading].at;
-            if depth_of(para).is_none() || at.iter().all(Option::is_some) {
-                continue;
-            }
-            let has_news = |side: usize, row: usize| {
-                let below = sides[side].iter().zip(&line_of[side]).skip(row + 1);
-                let mut below = below.take_while(|(para, _)| depth_of(para).is_none());
-                below.any(|(para, line)| line.is_none_or(|line| old[line].text != para.text))
-            };
-            // Down from the line that stood above it, as far as everything is new.
-            let words = plain(&para.text);
-            let row_on = |side: usize| {
-                let above = (0..heading).rev().find_map(|line| self.all[line].at[side]);
-                let start = above.map_or(0, |above| above + 1);
-                let new =
-                    (start..sides[side].len()).take_while(|row| line_of[side][*row].is_none());
-                let mut new = new.filter(|row| sides[side][*row].kind == para.kind);
-                new.find(|row| plain(&sides[side][*row].text) == words)
-            };
-            let rows = [0, 1].map(|side| match at[side] {
-                Some(row) => Some(row).filter(|row| has_news(side, *row)),
-                None => row_on(side),
-            });
-            if let [Some(first), Some(second)] = rows {
-                self.all[heading].at = rows;
-                line_of[0][first] = Some(heading);
-                line_of[1][second] = Some(heading);
-            }
-        }
     }
 
     /// Where a line is gone, and the one before it ends with its words now, the two were joined, however

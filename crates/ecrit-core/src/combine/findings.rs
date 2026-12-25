@@ -2,7 +2,7 @@
 //! What a person may have to know about two versions that were combined. Nothing is said about what did not
 //! change, about blank lines, and about the numbers of comic pages, which only say where a page stands.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::likeness::is_blank;
 use super::merging::{Merging, Out, Told};
@@ -150,6 +150,8 @@ struct Finder<'a> {
     place: Vec<usize>,
     /// Whether a line was cut from others or joined to them.
     is_part: Vec<bool>,
+    /// What was noted about each line while combining.
+    told: HashMap<usize, Vec<Told>>,
     found: Vec<(usize, Finding)>,
 }
 
@@ -164,7 +166,12 @@ pub(super) fn find(
     for (at, line) in order.row.iter().enumerate() {
         place[*line] = at;
     }
+    let mut told: HashMap<usize, Vec<Told>> = HashMap::new();
+    for (line, what) in &merging.told {
+        told.entry(*line).or_default().push(*what);
+    }
     let mut finder = Finder {
+        told,
         merging,
         order,
         script,
@@ -207,8 +214,7 @@ impl Finder<'_> {
     }
 
     fn was_told(&self, line: usize, told: impl Fn(&Told) -> bool) -> bool {
-        let mut all = self.merging.told.iter();
-        all.any(|(other, what)| *other == line && told(what))
+        self.told.get(&line).is_some_and(|all| all.iter().any(told))
     }
 
     fn find_new_names(&mut self) {
@@ -334,7 +340,7 @@ impl Finder<'_> {
         let mut waiting = vec![];
         let two_versions = self.merging.told.iter();
         let two_versions = two_versions.filter(|(_, told)| *told == Told::TwoVersions);
-        let two_versions: Vec<usize> = two_versions.map(|(line, _)| *line).collect();
+        let two_versions: HashSet<usize> = two_versions.map(|(line, _)| *line).collect();
         for out in self.script {
             match out.line {
                 Some(line) if two_versions.contains(&line) => waiting.push(line),
