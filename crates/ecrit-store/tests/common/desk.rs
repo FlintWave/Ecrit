@@ -374,6 +374,9 @@ impl Desk {
         let draft = self.writer.session.draft();
         match history.recall(draft, 10) {
             Ok(Some(recalled)) => {
+                if recalled.bad.is_some() || recalled.is_damaged {
+                    problems.push(format!("It is damaged: {:?}", recalled.bad));
+                }
                 if recalled.past.document() != self.writer.session.document() {
                     problems.push("The script is another one.".to_owned());
                 }

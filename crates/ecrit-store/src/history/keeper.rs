@@ -153,10 +153,18 @@ impl Keeper {
                 return Ok(None);
             };
             let (is_older, start) = (recalled.bad.is_some(), recalled.start);
+            let is_cut_short = recalled.is_cut_short;
             let session = ecrit_core::Session::resume(recalled.past);
             // If something was erased meanwhile, this session still knows it. So it is read once more, after
             // that.
             if let Some(kept) = self.keep(&session, is_older, start, Some(erasures))? {
+                if is_cut_short {
+                    let much =
+                        "There is more text in the edits before than can be read back at once.";
+                    let fault = Fault::Damaged(much.to_owned());
+                    let own = &mut self.shared().lock().sessions[kept.number];
+                    own.older = Older::Arrived(Box::new(Err(fault)));
+                }
                 return Ok(Some(Resumed {
                     session,
                     kept,
@@ -188,6 +196,8 @@ impl Keeper {
         if is_whole {
             return recalled;
         }
+        // It may be large, and the next one is as large again.
+        drop(recalled);
         self.repair(by)?;
         self.ask_again_until(by, question)?
     }

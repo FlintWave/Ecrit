@@ -165,3 +165,19 @@ pub struct Record {
     pub after: Selection,
     pub commands: Vec<Command>,
 }
+
+impl Record {
+    /// For how many edits it counts where someone asks how much there is: one, and one more for about every
+    /// 800 bytes that it holds. A thousand edits can be a few lines or a thousand novels.
+    pub fn weight(&self) -> usize {
+        let bytes = self.commands.iter().map(|command| match command {
+            Command::InsertText { text, .. } => 100 + text.len(),
+            Command::InsertParas { paras, .. } => {
+                paras.iter().map(|para| 100 + para.text.len()).sum()
+            }
+            Command::DeleteParas { ids, .. } | Command::MoveParas { ids, .. } => 40 * ids.len(),
+            _ => 100,
+        });
+        1 + bytes.sum::<usize>() / 800
+    }
+}

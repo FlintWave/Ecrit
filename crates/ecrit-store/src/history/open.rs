@@ -116,6 +116,8 @@ pub struct Recalled {
     pub bad: Option<BadEdit>,
     /// Something in the file is damaged, and [`History::repair`] may bring it back.
     pub is_damaged: bool,
+    /// Undo or redo would need even older edits, and all of that is more text than is read back at once.
+    pub is_cut_short: bool,
 }
 
 impl History {
@@ -440,11 +442,21 @@ impl History {
             start,
             bad,
             is_damaged,
+            is_cut_short: false,
         };
         recalled.past.set_near(least);
         while !recalled.past.is_settled() {
-            let older = self.older(draft, start, &mut recalled.is_damaged, &mut room);
-            let Some((past, before)) = older? else {
+            let older = self.older(draft, start, &mut recalled.is_damaged, &mut room)?;
+            if room.is_full() {
+                // What is left is read when somebody undoes that far, unless the next undo or redo needs it.
+                recalled.past.set_near(0);
+                if !recalled.past.is_settled() {
+                    recalled.is_cut_short = true;
+                    recalled.past.set_first();
+                }
+                break;
+            }
+            let Some((past, before)) = older else {
                 recalled.past.set_first();
                 break;
             };
@@ -482,7 +494,8 @@ impl History {
         // Whether it leads up to the copy is seen when it is put before the rest.
         let (past, bad) = stretch.read_into(room)?;
         // An edit that is lost was told when that was found. Any other that is not good is damage.
-        *is_damaged |= bad.is_some_and(|bad| !self.database.lost().holds(bad.id));
+        let is_bad = bad.is_some_and(|bad| !self.database.lost().holds(bad.id));
+        *is_damaged |= is_bad && !room.is_full();
         Ok(Some((past, before)))
     }
 

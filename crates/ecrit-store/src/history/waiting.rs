@@ -131,7 +131,8 @@ pub(super) struct Own {
     pub version: u64,
     /// Nothing before its first script leads to that.
     pub starts: bool,
-    /// How many of its edits are written, and how many were when the script was last copied.
+    /// How many of its edits are written, and how many were when the script was last copied. Large ones
+    /// count for several, so that there is never more between two copies than is read back at once.
     pub written: u64,
     pub copied: u64,
     pub older: Older,
@@ -400,7 +401,8 @@ impl State {
             let session = stored.record.session;
             let own = self.sessions.iter_mut().rev();
             let mut own = own.filter(|own| own.sitting.session == session);
-            own.next().iter_mut().for_each(|own| own.written += 1);
+            let weight = stored.record.weight() as u64;
+            own.next().iter_mut().for_each(|own| own.written += weight);
         }
     }
 

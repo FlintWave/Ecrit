@@ -140,7 +140,8 @@ pub(crate) struct Steps {
     start: u64,
     /// Nothing comes before that, or nothing that can still be had.
     is_first: bool,
-    /// When fewer edits than this are left for undo, the ones before them are wanted.
+    /// When fewer edits than this are left for undo, the ones before them are wanted. A large one counts for
+    /// several.
     near: usize,
     before: Before,
 }
@@ -214,7 +215,11 @@ impl Steps {
     pub(crate) fn wants_older(&self) -> bool {
         let mut edits = 0;
         let is_far = self.done.iter().any(|step| {
-            edits += step.records.len();
+            edits += step
+                .records
+                .iter()
+                .map(|record| record.weight())
+                .sum::<usize>();
             edits >= self.near
         });
         // However few are asked for, the rest of a step that has begun before is always wanted.

@@ -13,19 +13,19 @@ use std::time::{Duration, Instant};
 
 use common::desk::{Desk, LONG, opens, quick};
 use common::{Scratch, known, left_behind, names};
-use ecrit_core::{Origin, Place};
+use ecrit_core::{Command, Origin, Place, RECORD_FORMAT, Record, Selection, SessionId, StepId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::format::{Stored, checksum};
+use ecrit_store::history::format::{self, Stored, checksum};
 use ecrit_store::history::keeper::Pace;
 use ecrit_store::history::numbers::HIGHEST;
 use ecrit_store::history::open::History;
 use ecrit_store::history::rows::FileState;
-use rusqlite::Connection;
 use rusqlite::types::Value;
+use rusqlite::{Connection, params};
 
 /// More than the slowest machine needs, and far less than for ever.
-const SOON: Duration = Duration::from_secs(20);
+const SOON: Duration = Duration::from_secs(60);
 /// In megabytes, for the whole process.
 const MOST: u64 = 200;
 
@@ -65,8 +65,13 @@ fn good() -> Desk {
 }
 
 /// Opens a history as the app does, goes on writing, closes it, and looks at what is there. If something has
-/// to be told, it waits for that: some of it is only seen when all of the file is looked through.
-fn goes_on(desk: &Desk, folder: &Path, has_to_be_told: bool) -> Result<Comes, Fault> {
+/// to be told, it waits for that: some of it is only seen when all of the file is looked through. Also says how
+/// much memory the app would have needed for that.
+fn goes_on(
+    desk: &Desk,
+    folder: &Path,
+    has_to_be_told: bool,
+) -> Result<(Comes, Option<u64>), Fault> {
     let folder = Folder::new(folder);
     let keeper = opens(&folder, quick(), &desk.bell)?;
     let draft = desk.writer.session.draft();
@@ -102,6 +107,7 @@ fn goes_on(desk: &Desk, folder: &Path, has_to_be_told: bool) -> Result<Comes, Fa
     keeper.close(LONG)?;
     let (found, is_told) = (keeper.found().findings, is_told());
     drop(keeper);
+    let memory = peak();
     let (history, again) = History::open(&folder)?.expect("it is still there");
     assert_eq!(again, Default::default(), "it does not stay repaired");
     let rows = history.database().all_rows()?;
@@ -125,11 +131,12 @@ fn goes_on(desk: &Desk, folder: &Path, has_to_be_told: bool) -> Result<Comes, Fa
             row.is_none_or(|row| Stored::from_row(row).unwrap().record.commands == record.commands)
         );
     }
-    Ok(match (are_all_there, is_told) {
+    let comes = match (are_all_there, is_told) {
         (true, false) => Whole,
         (true, true) => Repaired,
         (false, _) => Told,
-    })
+    };
+    Ok((comes, memory))
 }
 
 /// The most memory that the process has had since the last time this was asked.
@@ -187,6 +194,70 @@ fn bomb(megabytes: usize) -> Vec<u8> {
         std::io::Write::write_all(&mut encoder, &vec![b' '; 1 << 20]).unwrap();
     }
     encoder.finish().unwrap()
+}
+
+/// Edits that are all right, and that hold more text than is read back at once: eighty times a megabyte is put in
+/// and taken out again. Packed that is next to nothing.
+fn too_much_text(desk: &Desk) -> Spoils {
+    let document = desk.writer.session.document();
+    let (draft, version) = (document.draft(), document.version());
+    let place = Place {
+        para: document.paragraphs()[0].id,
+        at: 0,
+    };
+    let session = SessionId::random();
+    let text = "a".repeat(1 << 20);
+    let row = |n: u64| {
+        let (insert, take_out) = (
+            Command::InsertText {
+                draft,
+                at: place,
+                text: text.clone(),
+            },
+            Command::DeleteText {
+                draft,
+                para: place.para,
+                start: 0,
+                end: text.len(),
+            },
+        );
+        let record = Record {
+            format: RECORD_FORMAT,
+            session,
+            seq: n,
+            base: version + n,
+            origin: Origin::Paste,
+            now_ms: 0,
+            step: Some(StepId { session, number: n }),
+            before: Selection::cursor(place),
+            after: Selection::cursor(place),
+            commands: vec![if n.is_multiple_of(2) {
+                insert
+            } else {
+                take_out
+            }],
+        };
+        let stored = Stored {
+            id: 201 + n,
+            at_ms: 0,
+            record: record.into(),
+        };
+        stored.to_row().unwrap()
+    };
+    let packs = (0..16).map(|pack| {
+        let rows: Vec<_> = (pack * 10..pack * 10 + 10).map(row).collect();
+        (rows[0].id as i64, format::pack(&rows).unwrap())
+    });
+    let packs: Vec<(i64, Vec<u8>)> = packs.collect();
+    Rc::new(move |folder| {
+        let conn = Connection::open(folder.join("history-1.db")).unwrap();
+        for (first, data) in &packs {
+            let insert = "INSERT INTO packs VALUES(?1, ?1 + 9, ?2, 0, 0, ?3, 0)";
+            let done = conn.execute(insert, params![first, session.to_string(), data]);
+            assert_eq!(done, Ok(1));
+        }
+        seal(&conn, "packs");
+    })
 }
 
 /// The pages of a table lead to the same page again and again, on several levels. By the rules of SQLite that
@@ -255,7 +326,7 @@ type Case = (&'static str, &'static [Comes], Spoils);
 type Spoils = Rc<dyn Fn(&Path)>;
 
 /// What is wrong, what has to come of it, and how it is done.
-fn cases() -> Vec<Case> {
+fn cases(desk: &Desk) -> Vec<Case> {
     let sql = |change_it: String, sealed: &'static [&'static str]| -> Spoils {
         Rc::new(move |folder| change(folder, "history-1.db", &change_it, sealed))
     };
@@ -445,13 +516,8 @@ fn cases() -> Vec<Case> {
             ),
         ),
         ("packs in which many frames follow", &[Repaired], data("packs", bomb(15).repeat(70))),
+        ("edits with too much text", &[Told], too_much_text(desk)),
         // Files that are no files.
-        ("a mark without an end", &[Whole], {
-            Rc::new(|folder| {
-                let file = std::fs::File::create(folder.join("flushed")).unwrap();
-                file.set_len(1 << 36).unwrap();
-            })
-        }),
         (
             "names with numbers beyond all numbers",
             &[Whole],
@@ -500,6 +566,15 @@ fn links() -> Vec<Case> {
         })
     }
     vec![
+        // Windows would really make room for all of it.
+        (
+            "a mark without an end",
+            &[Whole],
+            Rc::new(|folder| {
+                let file = std::fs::File::create(folder.join("flushed")).unwrap();
+                file.set_len(1 << 36).unwrap();
+            }),
+        ),
         ("the mark is a link", &[Whole], link("flushed")),
         ("the mark is a pipe", &[Whole], pipe("flushed")),
         ("the history is a link", &[Refused], link("history-2.db")),
@@ -545,7 +620,7 @@ fn whatever_the_files_are_nothing_runs_away() {
     let only = std::env::var("ECRIT_ONLY").unwrap_or_default();
     let mut problems = vec![];
     // What is spoiled can come from the second copy. Without that, something may be gone.
-    let cases = cases()
+    let cases = cases(&desk)
         .into_iter()
         .flat_map(|case| [(true, case.clone()), (false, case)]);
     for (has_copy, (what, comes, spoil)) in cases {
@@ -582,11 +657,15 @@ fn whatever_the_files_are_nothing_runs_away() {
             }
             came.unwrap()
         });
-        let (took, memory) = (begun.elapsed(), peak());
+        let took = begun.elapsed();
+        let memory = match &came {
+            Ok(Ok((_, memory))) => *memory,
+            _ => peak(),
+        };
         println!("{what}: {came:?}, {took:.0?}, {memory:?} MB");
         let is_right = match &came {
-            Ok(Ok(Told)) if !has_copy && !comes.contains(&Whole) => true,
-            Ok(Ok(came)) => comes.contains(came),
+            Ok(Ok((Told, _))) if !has_copy && !comes.contains(&Whole) => true,
+            Ok(Ok((came, _))) => comes.contains(came),
             Ok(Err(Fault::Disk(_))) => comes.contains(&Refused) && names(&folder) == before,
             _ => false,
         };

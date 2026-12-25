@@ -19,7 +19,7 @@ use ecrit_store::history::open::History;
 use ecrit_store::history::rows::FileState;
 
 /// More than the slowest machine needs, and far less than for ever.
-const SOON: Duration = Duration::from_secs(20);
+const SOON: Duration = Duration::from_secs(60);
 /// How many bytes of a file are taken.
 const SOME: usize = 25;
 

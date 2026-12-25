@@ -51,9 +51,14 @@ impl Room {
     /// Some seconds. Ten thousand letters typed at the end of a paragraph that is as long as a novel take less.
     const WORK: u64 = 40_000_000_000;
 
+    /// Whether something was left out because of this.
+    pub(super) fn is_full(&self) -> bool {
+        let most = Self::BYTES.max(self.packed.saturating_mul(Self::TIMES));
+        self.taken > most || self.work > Self::WORK
+    }
+
     fn takes(&mut self, row: &Row, record: &Record, script: &Document) -> bool {
         self.taken += row.size() as u64;
-        let most = Self::BYTES.max(self.packed.saturating_mul(Self::TIMES));
         let most_work = Self::WORK.saturating_sub(self.work);
         let mut way = Way {
             script,
@@ -67,12 +72,13 @@ impl Room {
             way.to(selected.cursor.para);
         }
         let mut commands = record.commands.iter();
-        let is_soon_done = commands.all(|command| {
+        // Whatever is left of a very long edit does not have to be counted.
+        let _ = commands.all(|command| {
             way.through(command);
             way.work <= most_work
         });
         self.work = self.work.saturating_add(way.work);
-        self.taken <= most && is_soon_done
+        !self.is_full()
     }
 }
 

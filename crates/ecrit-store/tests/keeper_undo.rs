@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::core::Writer;
 use common::desk::{Desk, Does, LONG, opens, quick};
 use common::known;
-use ecrit_core::{Refusal, Session};
+use ecrit_core::{Origin, Refusal, Session};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{Keeper, Keeping, Pace, Session as Kept};
@@ -124,6 +124,37 @@ fn opening_without_writing_changes_nothing_about_undo() {
     let paras = desk.writer.session.document().paragraphs().iter();
     assert!(paras.map(|para| &**para).eq(&desk.first));
     desk.keeper.close(LONG).unwrap();
+}
+
+/// Each time the whole text is in the history once more. Packed it takes hardly any room, and that must not be
+/// taken for something that a stranger has made to fill the memory.
+#[test]
+fn a_large_paste_that_is_taken_back_again_and_again_is_all_there() {
+    let line = "The lamp turns. Mara counts the seconds between flashes, lips moving. ";
+    let text = vec![line.repeat(40); 400].join("\n\n");
+    for (is_all_known, writes) in [(true, 1), (false, 0)] {
+        let mut desk = Desk::new("paste", 5, quick());
+        desk.writer.put(&text, Origin::Paste).unwrap();
+        for n in 0..30 {
+            if u32::is_multiple_of(n, 5) {
+                desk.writes(writes);
+            }
+            desk.writer.undo().unwrap();
+            desk.writer.redo().unwrap();
+            desk.hand_over();
+            desk.flush().unwrap();
+        }
+        let script = desk.writer.session.document().clone();
+        reopens(&mut desk, quick());
+        assert_eq!(desk.writer.session.document(), &script);
+        assert_eq!(desk.standing().troubles, 0);
+        let (_, why) = undo_all(&mut desk);
+        let paras = desk.writer.session.document().paragraphs().iter();
+        assert!(paras.map(|para| &**para).eq(&desk.first));
+        // Where nothing else was written, all of it would be needed to know what came before the paste.
+        assert_eq!(why.is_none(), is_all_known, "{why:?}");
+        desk.keeper.close(LONG).unwrap();
+    }
 }
 
 /// The disk hangs while undo needs it. The writer goes on, and undo does too when it answers.
