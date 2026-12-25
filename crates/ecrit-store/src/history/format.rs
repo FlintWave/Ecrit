@@ -297,7 +297,10 @@ pub fn pack(rows: &[Row]) -> Parsed<Vec<u8>> {
         size += lines.len();
         data.append(&mut compress_some(&lines)?);
     }
-    Ok(filled_up(data, size))
+    Ok(filled_up(
+        data,
+        least_for(size).max(size.div_ceil(PACK_TIMES)),
+    ))
 }
 
 /// The edits of a pack, which have to be just those from the first up to and including the last.
@@ -405,7 +408,7 @@ pub fn unpack_frame(data: &[u8]) -> Parsed<Frame> {
 }
 
 fn compress(data: &[u8]) -> Parsed<Vec<u8>> {
-    Ok(filled_up(compress_some(data)?, data.len()))
+    Ok(filled_up(compress_some(data)?, least_for(data.len())))
 }
 
 /// Level 3 packs a session of 3,000 edits in a few milliseconds. The frame has a checksum of its own.
@@ -420,9 +423,9 @@ fn compress_some(data: &[u8]) -> Parsed<Vec<u8>> {
 
 /// Megabytes of the same letter become so small that nobody would believe them. Then there comes an empty
 /// frame behind them that is large enough.
-fn filled_up(mut packed: Vec<u8>, size: usize) -> Vec<u8> {
-    if size as u64 > room_for(packed.len()) {
-        let empty = (size.div_ceil(TIMES as usize) - packed.len()) as u32;
+fn filled_up(mut packed: Vec<u8>, least: usize) -> Vec<u8> {
+    if packed.len() < least {
+        let empty = (least - packed.len()) as u32;
         packed.extend(SKIPPED);
         packed.extend(empty.to_le_bytes());
         packed.resize(packed.len() + empty as usize, 0);
@@ -437,6 +440,19 @@ const SKIPPED: [u8; 4] = [0x50, 0x2a, 0x4d, 0x18];
 /// bytes from a stranger must not fill the memory.
 const ROOM: u64 = 16 << 20;
 const TIMES: u64 = 16;
+
+/// As many packs as there are come together when a script is read back, so what they unpack to has to be
+/// bounded by the size of each. Typing packs to a twentieth or a thirtieth.
+pub(super) const PACK_TIMES: usize = 32;
+
+/// How many bytes data of this size has to be packed into.
+fn least_for(size: usize) -> usize {
+    if size as u64 > ROOM {
+        size.div_ceil(TIMES as usize)
+    } else {
+        0
+    }
+}
 
 /// How large data can be that was packed into so many bytes.
 pub(super) fn room_for(packed: usize) -> u64 {

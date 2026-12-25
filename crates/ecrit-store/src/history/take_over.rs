@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use ecrit_core::DraftId;
 
@@ -17,6 +18,7 @@ use super::format::{Row, Stored, Unreadable, unpack_copy};
 use super::numbers::{HIGHEST, Numbers};
 use super::open::History;
 use super::rows::{Copy, FileRow, Meta, Pack, Sitting};
+use super::stretch::{Reading, Room, Stretch};
 
 /// The files that there is something to take over from, and how far that is.
 #[derive(Debug)]
@@ -43,7 +45,19 @@ pub(super) struct TakingOver {
     empty: u32,
     /// The full copies that are still to be looked at when all edits are here.
     doubtful: Option<Vec<(DraftId, u64)>>,
+    settling: Option<Settling>,
 }
+
+/// A full copy of which it is being found out whether the edits before it lead to it.
+#[derive(Debug)]
+struct Settling {
+    copy: Copy,
+    reading: Reading,
+    room: Room,
+}
+
+/// Edits that are handed over meanwhile do not wait longer than this for it.
+const A_WHILE: Duration = Duration::from_millis(100);
 
 /// What was known before to be lost, and which files stay because of that. It was told when it was found.
 #[derive(Debug, Default)]
@@ -104,6 +118,7 @@ impl TakingOver {
             has_begun: false,
             empty: 0,
             doubtful: None,
+            settling: None,
         };
         for (number, path) in &old {
             if taking
@@ -563,8 +578,9 @@ fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
 impl History {
     /// Takes over about so many edits from the file that was set aside, and returns what came to light: what is
     /// lost because it is nowhere to be read. `None` when all is done. A thousand take some milliseconds.
-    /// The first portion takes longer, because all rows about files come with it, and so do some at the end,
-    /// which look whether the edits between two full copies lead from one to the other.
+    /// The first portion takes longer, because all rows about files come with it, and so do those at the end,
+    /// which look whether the edits between two full copies lead from one to the other. That is interrupted after
+    /// a tenth of a second.
     pub fn take_over_some(&mut self, most: u64) -> Result<Option<Findings>, Fault> {
         let Some(before) = self.database.takes_over()? else {
             return Ok(None);
@@ -620,12 +636,24 @@ impl History {
         if taking.doubtful.is_none() {
             taking.doubtful = Some(doubtful_copies(&self.database)?);
         }
+        if let Some(mut settling) = taking.settling.take() {
+            if settling.go_on(&mut self.database)? {
+                taking.settling = Some(settling);
+            }
+            return Ok(Some(Findings::default()));
+        }
         if let Some((draft, after)) = taking.doubtful.as_mut().and_then(Vec::pop) {
-            settle_copy(&mut self.database, draft, after)?;
+            taking.settling = Settling::begin(&mut self.database, draft, after)?;
             return Ok(Some(Findings::default()));
         }
         self.end_taking_over(taking)?;
         Ok(None)
+    }
+
+    /// All edits are here, and it is only looked at whether they lead from one full copy to the next.
+    pub(super) fn is_settling(&self) -> bool {
+        let taking = self.taking_over.as_ref();
+        taking.is_some_and(|taking| taking.doubtful.is_some())
     }
 
     fn end_taking_over(&mut self, taking: &mut TakingOver) -> Result<(), Fault> {
@@ -672,10 +700,53 @@ fn doubtful_copies(database: &Database) -> Result<Vec<(DraftId, u64)>, Fault> {
     Ok(doubtful)
 }
 
-/// Finds out whether the edits before a full copy lead to it, and writes that down.
-fn settle_copy(database: &mut Database, draft: DraftId, after: u64) -> Result<(), Fault> {
-    let copy = database.copy_at(draft, after)?;
-    let leads_to_it = match leads_to(database, draft, &copy) {
+impl Settling {
+    /// `None` if it is known already.
+    fn begin(database: &mut Database, draft: DraftId, after: u64) -> Result<Option<Self>, Fault> {
+        let copy = database.copy_at(draft, after)?;
+        let mut room = Room::default();
+        let reading = stretch_before(database, draft, &copy).and_then(|stretch| {
+            Ok(stretch
+                .map(|stretch| stretch.start(&mut room))
+                .transpose()?)
+        });
+        match reading {
+            Ok(Some(reading)) => Ok(Some(Self {
+                copy,
+                reading,
+                room,
+            })),
+            Ok(None) => settle_copy(database, copy, Ok(false)).map(|()| None),
+            Err(fault) => settle_copy(database, copy, Err(fault)).map(|()| None),
+        }
+    }
+
+    /// Goes through some more of the edits, and says whether there are any left.
+    fn go_on(&mut self, database: &mut Database) -> Result<bool, Fault> {
+        let until = Instant::now() + A_WHILE;
+        let is_early = || Instant::now() < until;
+        let is_more = self.reading.go_on(&mut self.room, &is_early);
+        if let Ok(true) = is_more {
+            return Ok(true);
+        }
+        // It is the same script and as many commands have led to it. Then nothing is missing, whatever numbers
+        // are.
+        let leads_to_it = is_more.and_then(|_| {
+            let (last, copied) = (self.reading.document(), unpack_copy(&self.copy.data)?);
+            Ok(last == &copied && last.version() == copied.version())
+        });
+        let leads_to_it = leads_to_it.map_err(Fault::from);
+        settle_copy(database, self.copy.clone(), leads_to_it).map(|()| false)
+    }
+}
+
+/// Writes down whether the edits before a full copy lead to it.
+fn settle_copy(
+    database: &mut Database,
+    copy: Copy,
+    leads_to_it: Result<bool, Fault>,
+) -> Result<(), Fault> {
+    let leads_to_it = match leads_to_it {
         // Whatever an app of a later version has written there, it knows better.
         Err(Fault::Newer(_)) => return Ok(()),
         // Nobody could go on from there.
@@ -691,18 +762,18 @@ fn settle_copy(database: &mut Database, draft: DraftId, after: u64) -> Result<()
     Ok(())
 }
 
-fn leads_to(database: &Database, draft: DraftId, copy: &Copy) -> Result<bool, Fault> {
-    let before = copy.after.checked_sub(1);
-    let stretch = before.map(|before| database.stretch(draft, before));
-    let Some(stretch) = stretch.transpose()?.flatten() else {
-        return Ok(false);
+fn stretch_before(
+    database: &Database,
+    draft: DraftId,
+    copy: &Copy,
+) -> Result<Option<Stretch>, Fault> {
+    let Some(before) = copy.after.checked_sub(1) else {
+        return Ok(None);
     };
-    let mut stretch = stretch.up_to(copy.after);
+    let stretch = database.stretch(draft, before)?;
+    let Some(mut stretch) = stretch.map(|stretch| stretch.up_to(copy.after)) else {
+        return Ok(None);
+    };
     while database.fetch(&mut stretch, 5_000)? {}
-    let document = unpack_copy(&copy.data)?;
-    let (past, _) = stretch.read()?;
-    // It is the same script and as many commands have led to it. Then nothing is missing, whatever numbers
-    // are.
-    let last = past.document();
-    Ok(last == &document && last.version() == document.version())
+    Ok(Some(stretch))
 }

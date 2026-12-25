@@ -4,8 +4,22 @@
 use std::sync::Arc;
 
 use crate::command::{Origin, Record};
-use crate::document::Document;
+use crate::document::{Document, ROW};
 use crate::steps::{Misfit, Steps};
+
+/// One edit goes over the script this often at most, counted as [`Document::work`] does. The most that a
+/// session makes is to take back a step of typing: 200 changes, and each moves what comes after it. An edit
+/// from somebody else could keep the computer busy for days.
+const MOST_PASSES: u64 = 2_000;
+/// So much work is never too much, however short the script is. The window would have stood still for some
+/// seconds when the edit was made.
+const MOST_WORK: u64 = 64_000_000_000;
+
+/// How much work it is to go through a script once.
+fn size(document: &Document) -> u64 {
+    let rows = document.paragraphs().iter();
+    rows.map(|para| (ROW + para.text.len()) as u64).sum()
+}
 
 /// The script as a stretch of its history left it, with the undo steps of that stretch.
 ///
@@ -43,6 +57,10 @@ impl Past {
 
     /// Adds the next edit, or refuses it and stays as it was.
     pub fn add(&mut self, record: Record) -> Result<(), Misfit> {
+        self.add_within(record, MOST_WORK)
+    }
+
+    fn add_within(&mut self, record: Record, most_work: u64) -> Result<(), Misfit> {
         if record.base != self.document.version() {
             return Err(Misfit::Version);
         }
@@ -59,8 +77,15 @@ impl Past {
         if !selects(&self.document, record.before) {
             return Err(Misfit::Selection);
         }
-        let applied = self.document.apply_all(&record.commands);
-        let (_, reverse) = applied.map_err(Misfit::Refused)?;
+        let begun = self.document.work();
+        let mut most = most_work;
+        let reverse = self.document.apply_each(&record.commands, |document, _| {
+            let work = document.work() - begun;
+            if work > most {
+                most = most_work.max(MOST_PASSES * size(document));
+            }
+            (work <= most).then_some(()).ok_or(Misfit::TooMuch)
+        })?;
         if !selects(&self.document, record.after) {
             self.document.roll_back(&reverse, record.base);
             return Err(Misfit::Selection);
@@ -114,5 +139,72 @@ impl Past {
 
     pub(crate) fn into_parts(self) -> (Document, Steps) {
         (self.document, self.steps)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Command, DraftId, ParaId, ParaKind, Paragraph, Place, RECORD_FORMAT, Selection, SessionId,
+        StepId,
+    };
+
+    /// An edit that puts a letter in and takes it out again, so many times.
+    fn back_and_forth(document: &Document, times: usize) -> Record {
+        let para = document.paragraphs()[0].id;
+        let (draft, at) = (document.draft(), Place { para, at: 0 });
+        let session = SessionId::from_u128(3);
+        let commands = (0..times).flat_map(|_| {
+            let insert = Command::InsertText {
+                draft,
+                at,
+                text: "a".to_owned(),
+            };
+            let take_out = Command::DeleteText {
+                draft,
+                para,
+                start: 0,
+                end: 1,
+            };
+            [insert, take_out]
+        });
+        Record {
+            format: RECORD_FORMAT,
+            session,
+            seq: 0,
+            base: document.version(),
+            origin: Origin::Menu,
+            now_ms: 0,
+            step: Some(StepId { session, number: 0 }),
+            before: Selection::cursor(at),
+            after: Selection::cursor(at),
+            commands: commands.collect(),
+        }
+    }
+
+    #[test]
+    fn an_edit_that_goes_over_the_script_for_ever_is_refused() {
+        let para = Paragraph {
+            id: ParaId::from_u128(1),
+            kind: ParaKind::Action,
+            text: "Fog. ".repeat(100),
+        };
+        let script = Document::new(DraftId::from_u128(2), vec![para]);
+        // Each time all of the text is moved twice.
+        for (times, most_work, fits) in [
+            (900, 0, true),
+            (1_100, 0, false),
+            (1_100, 1_200_000, true),
+            (1_300, 1_200_000, false),
+        ] {
+            let mut past = Past::new(script.clone(), true);
+            let added = past.add_within(back_and_forth(&script, times), most_work);
+            let expected = if fits { Ok(()) } else { Err(Misfit::TooMuch) };
+            assert_eq!(added, expected, "{times} times");
+            assert_eq!(past.document(), &script);
+            let version = if fits { 2 * times as u64 } else { 0 };
+            assert_eq!(past.document().version(), version);
+        }
     }
 }

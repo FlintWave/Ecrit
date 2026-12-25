@@ -500,14 +500,15 @@ fn a_pack_with_other_edits_is_refused() {
 #[test]
 fn a_few_bytes_do_not_fill_the_memory() {
     let mebi = 1 << 20;
-    let zeros = |size: usize| {
+    let frame = |data: &[u8], times: usize| {
         let mut encoder = zstd::Encoder::new(vec![], 3).unwrap();
         encoder.include_checksum(true).unwrap();
-        for _ in 0..size / mebi {
-            std::io::Write::write_all(&mut encoder, &vec![b'\n'; mebi]).unwrap();
+        for _ in 0..times {
+            std::io::Write::write_all(&mut encoder, data).unwrap();
         }
         encoder.finish().unwrap()
     };
+    let zeros = |size: usize| frame(&vec![b'\n'; mebi], size / mebi);
     // Empty lines are none, so this is just as much as may be, and then more.
     assert_eq!(unpack(&zeros(16 * mebi), 1, 0), Ok(vec![]));
     let bomb = zeros(17 * mebi);
@@ -515,8 +516,8 @@ fn a_few_bytes_do_not_fill_the_memory() {
     assert!(unpack(&bomb, 1, 0).is_err());
     assert!(unpack_copy(&bomb).is_err() && unpack_frame(&bomb).is_err());
     // Many that stand behind each other count together, also when it is tried to save what is left.
-    let line = pack(&[row_with(&"a".repeat(200_000))]).unwrap();
-    let many = line.repeat(400);
+    let line = serde_json::to_string(&row_with(&"a".repeat(200_000))).unwrap() + "\n";
+    let many = frame(line.as_bytes(), 1).repeat(400);
     assert!(many.len() < 200_000);
     assert!(unpack(&many, 1, 400).is_err());
     let rest: usize = unpack_rest(&many).iter().map(|row| row.edit.len()).sum();
@@ -556,6 +557,27 @@ fn megabytes_of_the_same_letter_come_back() {
     });
     let rows: Vec<Row> = rows.collect();
     assert!(unpack(&pack(&rows).unwrap(), 1, 200).unwrap() == rows);
+}
+
+/// All packs of a year are read back into the same room, so each has to be as large as what is in it allows, also
+/// when it holds little.
+#[test]
+fn no_pack_is_smaller_than_what_is_in_it_allows() {
+    for letters in [1, 1_000, 30_000] {
+        let rows = (1..=300).map(|id| Row {
+            id,
+            ..row_with(&"a".repeat(letters))
+        });
+        let rows: Vec<Row> = rows.collect();
+        let lines: usize = rows
+            .iter()
+            .map(|row| serde_json::to_string(row).unwrap().len() + 1)
+            .sum();
+        let packed = pack(&rows).unwrap();
+        assert!(packed.len() * 32 >= lines, "{letters}: {}", packed.len());
+        assert!(unpack(&packed, 1, 300).unwrap() == rows);
+        assert_eq!(unpack_rest(&packed).len(), 300);
+    }
 }
 
 /// Damage can look like the start of a frame, thousands of times. That takes no longer than reading.

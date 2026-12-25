@@ -196,7 +196,7 @@ impl Keeper {
         self.flush_until(by, |state, goal| Ok(state.flushed.reaches(goal)))?;
         let least = self.shared().pace.known;
         let question = move |history: &History| {
-            let recalled = history.recall(draft, least);
+            let recalled = history.recall_while(draft, least, &|| Instant::now() < by);
             // Nobody knows yet what there is.
             let is_known = matches!(recalled, Err(_) | Ok(Some(_)));
             if !is_known && history.database().takes_over()?.is_some() {
@@ -315,6 +315,8 @@ impl Keeper {
             starts,
             written: 0,
             copied: 0,
+            work: 0,
+            copied_work: 0,
             older: Older::Unasked,
             start,
             start_version: session.start(),
@@ -533,6 +535,7 @@ impl Keeper {
             return Err(Fault::Misuse("A draft that is open cannot be left out."));
         }
         state.erase = Some(Erase {
+            by,
             until,
             forget: forget.to_vec(),
             answer,

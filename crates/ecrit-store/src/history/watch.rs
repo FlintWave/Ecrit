@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use super::Fault;
 use super::findings::SPOILED;
 use super::folder::now_ms;
+use super::format::Unreadable;
 use super::rows::Copy;
+use super::stretch::{Reading, Room};
 use super::waiting::{At, Fetched, Life, Older, Shared, State, Wish, wait};
 use super::writer::said;
 
@@ -47,12 +49,18 @@ struct Told {
 /// `look_again` is only ever called from here, without any lock. It may take its time: nothing but this
 /// thread waits for it.
 pub(super) fn run(shared: &Shared, look_again: &(dyn Fn() + Send)) {
-    let mut told = Told::default();
+    let (mut told, mut going) = (Told::default(), None);
+    let mut work = || work(shared, look_again, &mut told, &mut going);
     // Whatever goes wrong in here or in the app, the disk still has to be watched.
-    while catch_unwind(AssertUnwindSafe(|| work(shared, look_again, &mut told))).is_err() {}
+    while catch_unwind(AssertUnwindSafe(&mut work)).is_err() {}
 }
 
-fn work(shared: &Shared, look_again: &(dyn Fn() + Send), told: &mut Told) {
+fn work(
+    shared: &Shared,
+    look_again: &(dyn Fn() + Send),
+    told: &mut Told,
+    going: &mut Option<Going>,
+) {
     let mut ages = Ages::default();
     let mut last = Instant::now();
     let tick = shared.pace.slow / LOOKS;
@@ -85,9 +93,21 @@ fn work(shared: &Shared, look_again: &(dyn Fn() + Send), told: &mut Told) {
             shared.let_go(last);
             continue;
         }
+        if let Some(mut now) = going.take() {
+            // It is of no use for another file.
+            let is_current = now.epoch == state.epoch;
+            drop(state);
+            let until = last + tick;
+            if is_current && now.go_on(&|| Instant::now() < until) {
+                *going = Some(now);
+            } else if is_current {
+                hand_on(shared, now);
+            }
+            continue;
+        }
         if let Some(fetched) = state.stretches.pop_front() {
             drop(state);
-            read(shared, fetched);
+            *going = Some(Going::begin(fetched));
             continue;
         }
         let is_busy = state.writing.is_some() || state.flushing.is_some();
@@ -122,22 +142,73 @@ fn judge(state: &mut State, ages: &mut Ages, passed: Duration, slow: Duration) {
     state.does_not_answer = does_not_answer;
 }
 
-/// Goes through a stretch that was fetched, and hands on what somebody wished for.
-fn read(shared: &Shared, fetched: Fetched) {
-    let Fetched {
-        wish,
-        stretch,
-        epoch,
-    } = fetched;
-    let (after, is_damaged) = (stretch.copy_after(), stretch.is_damaged());
-    let to = stretch.to();
-    // Somebody waits for this, also when it fails.
-    let read = catch_unwind(AssertUnwindSafe(|| stretch.read()));
-    let read = match read {
-        Ok(Ok((past, None))) => Ok(past),
-        Ok(Ok((_, Some(bad)))) => Err(Fault::Damaged(format!("Edit {} is not good.", bad.id))),
-        Ok(Err(unreadable)) => Err(unreadable.into()),
+/// A stretch that was fetched and is gone through, a portion at every look.
+struct Going {
+    wish: Wish,
+    epoch: u64,
+    after: u64,
+    to: u64,
+    is_damaged: bool,
+    room: Room,
+    reading: Result<Reading, Fault>,
+}
+
+impl Going {
+    fn begin(fetched: Fetched) -> Self {
+        let Fetched {
+            wish,
+            stretch,
+            epoch,
+        } = fetched;
+        let mut room = Room::default();
+        Self {
+            wish,
+            epoch,
+            after: stretch.copy_after(),
+            to: stretch.to(),
+            is_damaged: stretch.is_damaged(),
+            reading: caught(|| stretch.start(&mut room)),
+            room,
+        }
+    }
+
+    /// Goes through some of it, and says whether there is more.
+    fn go_on(&mut self, goes_on: &dyn Fn() -> bool) -> bool {
+        let Ok(reading) = &mut self.reading else {
+            return false;
+        };
+        match caught(|| reading.go_on(&mut self.room, goes_on)) {
+            Ok(is_more) => is_more,
+            Err(fault) => {
+                self.reading = Err(fault);
+                false
+            }
+        }
+    }
+}
+
+/// Somebody waits for what comes of it, also when it fails.
+fn caught<T>(work: impl FnOnce() -> Result<T, Unreadable>) -> Result<T, Fault> {
+    match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(done) => Ok(done?),
         Err(panic) => Err(Fault::Panicked(said(&*panic))),
+    }
+}
+
+/// Hands on what somebody wished for.
+fn hand_on(shared: &Shared, going: Going) {
+    let Going {
+        wish,
+        epoch,
+        after,
+        to,
+        is_damaged,
+        ..
+    } = going;
+    let read = match going.reading.map(Reading::end) {
+        Ok((past, None)) => Ok(past),
+        Ok((_, Some(bad))) => Err(Fault::Damaged(format!("Edit {} is not good.", bad.id))),
+        Err(fault) => Err(fault),
     };
     match (wish, read) {
         (Wish::Older(session), Ok(past)) => {
@@ -216,6 +287,12 @@ mod tests {
         }
     }
 
+    fn read(shared: &Shared, fetched: Fetched) {
+        let mut going = Going::begin(fetched);
+        while going.go_on(&|| true) {}
+        hand_on(shared, going);
+    }
+
     /// What was fetched before something was erased is gone through afterwards. It may hold the words.
     #[test]
     fn nothing_is_handed_on_that_is_of_another_file() {
@@ -240,6 +317,8 @@ mod tests {
                     starts: false,
                     written: 0,
                     copied: 0,
+                    work: 0,
+                    copied_work: 0,
                     older: Older::Reading { is_repaired: false },
                     start: 5,
                     start_version: 0,

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A full copy and the edits that follow it, on the way from the file to the core.
 
-use std::collections::HashMap;
+use std::iter::Peekable;
 use std::sync::Arc;
+use std::vec::IntoIter;
 
-use ecrit_core::{Command, Document, Misfit, ParaId, Past, Record};
+use ecrit_core::{Document, Misfit, Past};
 
-use super::format::{FORMAT, Row, Stored, Unreadable, unpack_copy};
+use super::format::{FORMAT, PACK_TIMES, Row, Stored, Unreadable, unpack_copy};
 use super::numbers::{HIGHEST, Numbers};
 use super::rows::{Copy, Kept, Pack};
 
@@ -33,131 +34,34 @@ pub struct Stretch {
     before: u64,
 }
 
-/// How much is read back at once. A few bytes from a stranger can unpack to a great deal, and every edit of a
-/// very long script takes a while. Nothing that Écrit has written comes near this.
+/// How much is read back at once. A few bytes from a stranger can unpack to a great deal.
 #[derive(Debug, Default)]
 pub(super) struct Room {
     /// The bytes that the edits took on the disk, and those that they take now.
     packed: u64,
     taken: u64,
-    /// How much of the script was passed over on the way to the places of all edits.
+    /// See [`Document::work`](ecrit_core::Document::work).
     work: u64,
 }
+
+/// Between a tenth of a second and one and a half on a good computer: text is moved much faster than counted. Full
+/// copies are made so often that it is not much more to go through the edits after one.
+pub(super) const WORK: u64 = 8_000_000_000;
 
 impl Room {
     /// There is always room for so many bytes, and for more if they came from more on the disk.
     const BYTES: u64 = 32 << 20;
-    const TIMES: u64 = 16;
-    /// Some seconds. Ten thousand letters typed at the end of a paragraph that is as long as a novel take less.
-    const WORK: u64 = 40_000_000_000;
 
-    /// Whether something was left out because of this.
+    /// Whether something was left out because of this. That never happens to what Écrit has written, however much
+    /// it is: a pack takes at least a [`PACK_TIMES`]th of the edits in it, and a row as much as the edit.
     pub(super) fn is_full(&self) -> bool {
-        let most = Self::BYTES.max(self.packed.saturating_mul(Self::TIMES));
-        self.taken > most || self.work > Self::WORK
+        let most = self.packed.saturating_mul(PACK_TIMES as u64);
+        self.taken > most.max(Self::BYTES)
     }
 
-    fn takes(&mut self, row: &Row, record: &Record, script: &Document) -> bool {
-        self.taken += row.size() as u64;
-        let most_work = Self::WORK.saturating_sub(self.work);
-        let mut way = Way {
-            script,
-            lengths: HashMap::new(),
-            rows: script.paragraphs().len(),
-            row: 0,
-            work: 0,
-        };
-        for selected in [record.before, record.after] {
-            way.to(selected.anchor.para);
-            way.to(selected.cursor.para);
-        }
-        let mut commands = record.commands.iter();
-        // Whatever is left of a very long edit does not have to be counted.
-        let _ = commands.all(|command| {
-            way.through(command);
-            way.work <= most_work
-        });
-        self.work = self.work.saturating_add(way.work);
-        !self.is_full()
-    }
-}
-
-/// How much of a script the commands of an edit pass over, without applying them, in bytes: the paragraphs
-/// themselves, because places are counted from the start, and the rows from one paragraph to the next.
-struct Way<'a> {
-    script: &'a Document,
-    /// The paragraphs that this edit has changed. None of them is longer than this.
-    lengths: HashMap<ParaId, usize>,
-    rows: usize,
-    /// Where it is now.
-    row: usize,
-    work: u64,
-}
-
-impl Way<'_> {
-    /// Looking at a row takes as long as counting so many bytes.
-    const ROW: usize = 16;
-
-    /// Goes to a paragraph, and says how long it is at most.
-    fn to(&mut self, para: ParaId) -> usize {
-        let row = self.script.row(para).ok();
-        let rows = row.map_or(self.rows, |row| row.abs_diff(self.row));
-        self.row = row.unwrap_or(self.row);
-        let before = row.map_or(0, |row| self.script.paragraphs()[row].text.len());
-        let length = self.lengths.get(&para).copied().unwrap_or(before);
-        self.work += ((1 + rows) * Self::ROW + length) as u64;
-        length
-    }
-
-    fn through(&mut self, command: &Command) {
-        match command {
-            Command::InsertText { at, text, .. } => {
-                let length = self.to(at.para) + text.len();
-                self.lengths.insert(at.para, length);
-            }
-            Command::DeleteText {
-                para, start, end, ..
-            } => {
-                let length = self.to(*para);
-                let gone = end.saturating_sub(*start);
-                self.lengths.insert(*para, length.saturating_sub(gone));
-            }
-            Command::Split { at, new_id, .. } => {
-                let length = self.to(at.para);
-                self.lengths.insert(*new_id, length.saturating_sub(at.at));
-                let kept = length.min(at.at.saturating_mul(4));
-                self.lengths.insert(at.para, kept);
-                self.all_rows(1);
-            }
-            Command::Join { first, second, .. } => {
-                let length = self.to(*first) + self.to(*second);
-                self.lengths.insert(*first, length);
-                self.all_rows(0);
-            }
-            Command::ChangeKind { para, .. } => {
-                self.to(*para);
-            }
-            Command::InsertParas { after, paras, .. } => {
-                after.map(|para| self.to(para));
-                for para in paras {
-                    self.lengths.insert(para.id, para.text.len());
-                    self.work += para.text.len() as u64;
-                }
-                self.all_rows(paras.len());
-            }
-            Command::DeleteParas { ids, .. } | Command::MoveParas { ids, .. } => {
-                ids.iter().for_each(|para| {
-                    self.to(*para);
-                });
-                self.all_rows(0);
-            }
-        }
-    }
-
-    /// Every row is looked at or moved, and so many new ones come.
-    fn all_rows(&mut self, new: usize) {
-        self.rows += new;
-        self.work += (self.rows * Self::ROW) as u64;
+    /// Whether it took so long or so much room by now that only what is needed is worth more of it.
+    pub(super) fn is_enough(&self) -> bool {
+        self.taken > Self::BYTES || self.work > WORK
     }
 }
 
@@ -254,14 +158,14 @@ impl Stretch {
     ///
     /// `Err` means that the full copy itself cannot be read, or that some of it is of a later format.
     pub fn read(self) -> Result<(Past, Option<BadEdit>), Unreadable> {
-        self.read_into(&mut Room::default())
+        let mut room = Room::default();
+        let mut reading = self.start(&mut room)?;
+        while reading.go_on(&mut room, &|| true)? {}
+        Ok(reading.end())
     }
 
-    /// As [`Stretch::read`], for several stretches that are to be in memory together.
-    pub(super) fn read_into(
-        mut self,
-        room: &mut Room,
-    ) -> Result<(Past, Option<BadEdit>), Unreadable> {
+    /// Begins to do what [`Stretch::read`] does. What is read into the same room is to be in memory together.
+    pub(super) fn start(mut self, room: &mut Room) -> Result<Reading, Unreadable> {
         let document = unpack_copy(&self.copy.data)?;
         let packs = self.packs.iter().map(|pack| pack.data.len());
         let rows = self.rows.iter().map(Kept::size);
@@ -269,81 +173,115 @@ impl Stretch {
         if Some(document.draft().to_string()) != self.copy.draft {
             return Err(Unreadable::Damaged("A full copy is of another draft."));
         }
-        // An undo may take back a step from before the copy, even if nothing else is known of it. So it
-        // is called the first only at the end.
-        let mut past = Past::new(document, false);
         // A damaged pack gives all that is left of it, also from beyond the end.
         self.rows.retain(|row| row.id <= self.to);
         self.rows.sort_unstable_by_key(|row| row.id);
-        let mut rows = self.rows.into_iter().peekable();
-        let mut packs = self.packs.into_iter().peekable();
-        let mut reading = Reading {
+        Ok(Reading {
+            // An undo may take back a step from before the copy, even if nothing else is known of it. So it
+            // is called the first only at the end.
+            past: Past::new(document, false),
+            draft: self.copy.draft,
+            starts: self.copy.starts,
+            rows: self.rows.into_iter().peekable(),
+            packs: self.packs.into_iter().peekable(),
+            pack: vec![].into_iter(),
+            there: self.there,
             after: self.copy.after,
-            next: self.copy.after + 1,
             to: self.to,
+            next: self.copy.after + 1,
             missing: None,
-            room,
-        };
-        let mut bad = None;
-        while bad.is_none() {
-            let row_is_next = match (rows.peek(), packs.peek()) {
-                (Some(row), Some(pack)) => row.id < pack.first,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            if row_is_next {
-                let Some(row) = rows.next() else { break };
-                reading.pass(&self.there, row.id, row.id);
-                bad = reading.take(&mut past, &row)?;
-            } else {
-                let Some(pack) = packs.next() else { break };
-                let Ok(edits) = pack.rows() else {
-                    continue;
-                };
-                reading.pass(&self.there, pack.first, pack.last);
-                for row in edits.iter().filter(|row| row.draft == self.copy.draft) {
-                    bad = reading.take(&mut past, row)?;
-                    if bad.is_some() {
-                        break;
-                    }
-                }
-            }
-        }
-        if bad.is_none() {
-            reading.pass(&self.there, self.to + 1, self.to);
-            bad = reading.missing.map(|id| BadEdit { id, misfit: None });
-        }
-        if self.copy.starts {
-            past.set_first();
-        }
-        Ok((past, bad))
+            bad: None,
+        })
     }
 }
 
-/// Where the reading of a stretch stands.
-struct Reading<'a> {
+/// A stretch that somebody is going through. That can be interrupted between any two edits.
+#[derive(Debug)]
+pub(super) struct Reading {
+    past: Past,
+    draft: Option<String>,
+    starts: bool,
+    rows: Peekable<IntoIter<Row>>,
+    packs: Peekable<IntoIter<Pack>>,
+    /// What is left of the pack that was opened last.
+    pack: IntoIter<Row>,
+    /// The edits that lie there one by one, whatever draft they are of.
+    there: Numbers,
     /// The edits after this one and up to that one are looked at. A pack may hold others too.
     after: u64,
     to: u64,
     next: u64,
     /// The first of the missing edits that may have been of this draft.
     missing: Option<u64>,
-    room: &'a mut Room,
+    bad: Option<BadEdit>,
 }
 
-impl Reading<'_> {
+impl Reading {
+    /// Goes through more of it for as long as `goes_on` says so, and says whether there is more.
+    pub(super) fn go_on(
+        &mut self,
+        room: &mut Room,
+        goes_on: &dyn Fn() -> bool,
+    ) -> Result<bool, Unreadable> {
+        while self.bad.is_none() {
+            if !goes_on() {
+                return Ok(true);
+            }
+            if let Some(row) = self.pack.next() {
+                self.bad = self.take(&row, room)?;
+                continue;
+            }
+            let row_is_next = match (self.rows.peek(), self.packs.peek()) {
+                (Some(row), Some(pack)) => row.id < pack.first,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => {
+                    self.pass(self.to + 1, self.to);
+                    self.bad = self.missing.map(|id| BadEdit { id, misfit: None });
+                    break;
+                }
+            };
+            if row_is_next {
+                let Some(row) = self.rows.next() else { break };
+                self.pass(row.id, row.id);
+                self.bad = self.take(&row, room)?;
+            } else {
+                let Some(pack) = self.packs.next() else { break };
+                let Ok(mut edits) = pack.rows() else {
+                    continue;
+                };
+                self.pass(pack.first, pack.last);
+                edits.retain(|row| row.draft == self.draft);
+                self.pack = edits.into_iter();
+            }
+        }
+        Ok(false)
+    }
+
+    /// The script up to where it was read.
+    pub(super) fn document(&self) -> &Document {
+        self.past.document()
+    }
+
+    /// As [`Reading::document`], with the steps that lead there, and the first edit that is bad.
+    pub(super) fn end(mut self) -> (Past, Option<BadEdit>) {
+        if self.starts {
+            self.past.set_first();
+        }
+        (self.past, self.bad)
+    }
+
     /// Goes on to edits that are there, and takes note of what is missing before them.
-    fn pass(&mut self, there: &Numbers, first: u64, last: u64) {
+    fn pass(&mut self, first: u64, last: u64) {
         if first > self.next {
-            let missing = there.missing(self.next, first - 1);
+            let missing = self.there.missing(self.next, first - 1);
             let first_missing = missing.runs().first().map(|run| run.0);
             self.missing = self.missing.or(first_missing);
         }
         self.next = self.next.max(last.saturating_add(1));
     }
 
-    fn take(&mut self, past: &mut Past, row: &Row) -> Result<Option<BadEdit>, Unreadable> {
+    fn take(&mut self, row: &Row, room: &mut Room) -> Result<Option<BadEdit>, Unreadable> {
         if row.id <= self.after || row.id > self.to {
             return Ok(None);
         }
@@ -357,7 +295,7 @@ impl Reading<'_> {
         // Every edit makes a new version. If this one goes on where the last one stopped, what is missing
         // between them was of another draft.
         if let Some(id) = self.missing {
-            if row.base != past.document().version() {
+            if row.base != self.past.document().version() {
                 bad.id = id;
                 return Ok(Some(bad));
             }
@@ -366,18 +304,24 @@ impl Reading<'_> {
         let Ok(stored) = Stored::from_row(row) else {
             return Ok(Some(bad));
         };
-        if !self.room.takes(row, &stored.record, past.document()) {
+        room.taken += row.size() as u64;
+        if room.is_full() {
             return Ok(Some(bad));
         }
-        bad.misfit = past.add(Arc::unwrap_or_clone(stored.record)).err();
+        let before = self.past.document().work();
+        bad.misfit = self.past.add(Arc::unwrap_or_clone(stored.record)).err();
+        room.work += self.past.document().work() - before;
         Ok(bad.misfit.map(|_| bad))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use ecrit_core::{
-        DraftId, Origin, ParaKind, Paragraph, Place, RECORD_FORMAT, Selection, SessionId, StepId,
+        Command, DraftId, Origin, ParaId, ParaKind, Paragraph, Place, RECORD_FORMAT, Record,
+        Selection, SessionId, StepId,
     };
 
     use super::*;
@@ -388,16 +332,12 @@ mod tests {
 
     /// A paragraph of a thousand letters and an empty one.
     fn script() -> Document {
-        script_of(1_000)
-    }
-
-    fn script_of(letters: usize) -> Document {
         let para = |id, text| Paragraph {
             id,
             kind: ParaKind::Action,
             text,
         };
-        let paras = vec![para(LONG, "a".repeat(letters)), para(SHORT, String::new())];
+        let paras = vec![para(LONG, "a".repeat(1_000)), para(SHORT, String::new())];
         Document::new(DRAFT, paras)
     }
 
@@ -445,113 +385,61 @@ mod tests {
     }
 
     #[test]
-    fn edits_that_take_for_ever_are_given_up() {
+    fn it_can_be_interrupted_between_any_two_edits() {
         let mut room = Room::default();
-        let (past, bad) = stretch().read_into(&mut room).unwrap();
-        assert_eq!((past.document().version(), bad), (4, None));
-        // Every command counts the long paragraph once, and hardly anything else.
-        assert!((4_000..5_000).contains(&room.work), "{}", room.work);
-        // Half of that is enough for the first edit.
-        room.work = Room::WORK - room.work * 3 / 4;
-        let (past, bad) = stretch().read_into(&mut room).unwrap();
-        assert_eq!(past.document().version(), 2);
-        assert_eq!(
-            bad,
-            Some(BadEdit {
-                id: 2,
-                misfit: None
-            })
-        );
-    }
-
-    /// The most that is ever read back at once is all that was typed since the last full copy.
-    #[test]
-    fn a_novel_in_one_paragraph_is_read_back_and_much_more_is_not() {
-        let mut letter = stretch().rows.remove(0);
-        for (letters, is_too_much) in [(600_000, false), (2_000_000, true)] {
-            let script = script_of(letters);
-            let place = |at| Place { para: LONG, at };
-            let mut record = Record::clone(&Stored::from_row(&letter).unwrap().record);
-            record.before = Selection::cursor(place(letters));
-            record.after = Selection::cursor(place(letters + 1));
-            record.commands = vec![Command::InsertText {
-                draft: DRAFT,
-                at: place(letters),
-                text: "b".to_owned(),
-            }];
-            letter = Stored {
-                id: 1,
-                at_ms: 0,
-                record: Arc::new(record),
-            }
-            .to_row()
-            .unwrap();
-            let edit = Stored::from_row(&letter).unwrap().record;
-            let mut room = Room::default();
-            for _ in 0..10_000 {
-                room.takes(&letter, &edit, &script);
-            }
-            assert_eq!(room.is_full(), is_too_much, "{letters}: {}", room.work);
+        let whole = stretch().read().unwrap();
+        assert_eq!((whole.0.document().version(), whole.1), (4, None));
+        let mut reading = stretch().start(&mut room).unwrap();
+        for version in [0, 2] {
+            assert_eq!(reading.document().version(), version);
+            assert!(reading.go_on(&mut room, &|| false).unwrap());
+            assert_eq!(reading.document().version(), version);
+            // Every command goes through the long paragraph once, and hardly anything else.
+            let work = 1_000 * version;
+            assert!((work..=work * 5 / 4).contains(&room.work), "{}", room.work);
+            let looked = Cell::new(0);
+            let one = || looked.replace(looked.get() + 1) == 0;
+            assert!(reading.go_on(&mut room, &one).unwrap());
         }
+        assert!(!reading.go_on(&mut room, &|| true).unwrap());
+        let (past, bad) = reading.end();
+        assert_eq!((past.document(), bad), (whole.0.document(), None));
+        assert_eq!(past.document().version(), 4);
+        assert_eq!(past.start(), whole.0.start());
     }
 
-    /// Text that an edit has only just put together is as long as any other.
+    /// What Écrit has written always fits, so there is something wrong with what does not.
     #[test]
-    fn what_an_edit_makes_longer_counts_from_then_on() {
-        let script = script();
-        let mut way = Way {
-            script: &script,
-            lengths: HashMap::new(),
-            rows: 2,
-            row: 0,
-            work: 0,
-        };
-        let at = |para, at| Place { para, at };
-        let new = ParaId::from_u128(9);
-        for (command, para, length) in [
-            (
-                Command::InsertText {
-                    draft: DRAFT,
-                    at: at(SHORT, 0),
-                    text: "b".repeat(500),
-                },
-                SHORT,
-                500,
-            ),
-            (
-                Command::Join {
-                    draft: DRAFT,
-                    first: LONG,
-                    second: SHORT,
-                },
-                LONG,
-                1_500,
-            ),
-            (
-                Command::Split {
-                    draft: DRAFT,
-                    at: at(LONG, 10),
-                    new_id: new,
-                    new_kind: ParaKind::Action,
-                },
-                new,
-                1_490,
-            ),
-            (
-                Command::DeleteText {
-                    draft: DRAFT,
-                    para: new,
-                    start: 90,
-                    end: 190,
-                },
-                new,
-                1_390,
-            ),
+    fn more_than_its_bytes_can_hold_is_not_read_back() {
+        for (packed, taken, is_full) in [
+            (0, Room::BYTES, false),
+            (0, Room::BYTES + 1, true),
+            (2 << 20, 64 << 20, false),
+            (2 << 20, (64 << 20) + 1, true),
         ] {
-            way.through(&command);
-            assert_eq!(way.to(para), length, "{command:?}");
+            let room = Room {
+                packed,
+                taken,
+                work: u64::MAX,
+            };
+            assert_eq!(room.is_full(), is_full, "{room:?}");
         }
-        // Four times what the commands and four times what this test went to.
-        assert!(way.work > 9_000, "{}", way.work);
+        let edit = stretch().rows[0].size() as u64;
+        for (left, last) in [(2 * edit, 4), (2 * edit - 1, 2), (edit - 1, 0)] {
+            let mut room = Room {
+                taken: Room::BYTES - left,
+                ..Room::default()
+            };
+            let mut reading = stretch().start(&mut room).unwrap();
+            room.packed = 0;
+            assert!(!reading.go_on(&mut room, &|| true).unwrap());
+            let (past, bad) = reading.end();
+            assert_eq!(past.document().version(), last);
+            let expected = (last < 4).then_some(BadEdit {
+                id: last / 2 + 1,
+                misfit: None,
+            });
+            assert_eq!(bad, expected);
+        }
     }
 }

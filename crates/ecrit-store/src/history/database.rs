@@ -1434,4 +1434,62 @@ mod tests {
             assert!(matches!(fault(code), Fault::Disk(_)), "{code}");
         }
     }
+
+    /// The more rows there are in so many bytes, the more steps they take. No history has shorter ones than these.
+    #[test]
+    fn looking_at_every_row_takes_far_fewer_steps_than_allowed() {
+        let name = format!("ecrit-steps-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("history-1.db");
+        for what in ["sessions", "edits"] {
+            let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
+            let session = SessionId::from_u128(1);
+            let rows = (1..=20_000).map(|n| Row {
+                id: n,
+                format: FORMAT,
+                session: session.to_string(),
+                seq: n,
+                at_ms: 0,
+                draft: Some(DraftId::from_u128(1).to_string()),
+                base: n,
+                origin: "menu".to_owned(),
+                step: None,
+                edit: "{}".to_owned(),
+            });
+            let written = database.at_once(|database| {
+                if what == "edits" {
+                    return rows
+                        .into_iter()
+                        .try_for_each(|row| database.append_row(&row));
+                }
+                (1..=20_000).try_for_each(|n| {
+                    database.open_session(&Sitting {
+                        session: SessionId::from_u128(n),
+                        app: String::new(),
+                        opened_ms: 0,
+                        closed_ms: None,
+                    })
+                })
+            });
+            written.unwrap();
+            let hurry = Arc::default();
+            for work in ["check", "copy"] {
+                if work == "check" {
+                    database.check_structure(&hurry).unwrap();
+                } else {
+                    database.copy_into(&folder.join("copy"), &hurry).unwrap();
+                }
+                let asked = database.patience.asked.load(Ordering::Relaxed);
+                let by_size = database.patience.most.load(Ordering::Relaxed) - ASKS;
+                println!("{what}, {work}: {asked} of {by_size}");
+                assert!(asked * 5 < by_size, "{what}, {work}: {asked} of {by_size}");
+            }
+            database.close().unwrap();
+            for file in std::fs::read_dir(&folder).unwrap() {
+                std::fs::remove_file(file.unwrap().path()).unwrap();
+            }
+        }
+        std::fs::remove_dir(&folder).unwrap();
+    }
 }

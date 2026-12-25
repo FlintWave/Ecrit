@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use common::desk::{Desk, LONG, opens, quick};
 use common::{Scratch, known, left_behind, names};
-use ecrit_core::{Command, Origin, Place, RECORD_FORMAT, Record, Selection, SessionId, StepId};
+use ecrit_core::{
+    Command, Document, Origin, ParaId, ParaKind, Place, RECORD_FORMAT, Record, Selection,
+    SessionId, StepId,
+};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::format::{self, Stored, checksum};
@@ -76,12 +79,16 @@ fn goes_on(
     let keeper = opens(&folder, quick(), &desk.bell)?;
     let draft = desk.writer.session.draft();
     let mut later = vec![];
+    let mut script = desk.writer.session.document().clone();
     let is_other = match keeper.resume(draft, LONG)? {
         Some(mut resumed) => {
             for _ in 0..10 {
-                let para = resumed.session.document().paragraphs()[0].id;
-                let at = Place { para, at: 0 };
+                let text = "later ".to_owned();
+                let at = start_of(&script);
+                let insert = Command::InsertText { draft, at, text };
+                script.apply(&insert).unwrap();
                 let session = &mut resumed.session;
+                let at = start_of(session.document());
                 session.end_step();
                 let put = session.replace_range(at, at, "later ", Origin::Paste, 0);
                 put.unwrap();
@@ -89,8 +96,7 @@ fn goes_on(
                 later.push(resumed.kept.hand_over(&records[records.len() - 1])?);
             }
             keeper.flush(LONG)?;
-            let version = resumed.session.version();
-            resumed.is_older || version != desk.writer.session.version() + 10
+            resumed.is_older || resumed.session.document() != &script
         }
         None => true,
     };
@@ -197,68 +203,98 @@ fn bomb(megabytes: usize) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-/// Edits that are all right, and that hold more text than is read back at once: eighty times a megabyte is put in
-/// and taken out again. Packed that is next to nothing.
-fn too_much_text(desk: &Desk) -> Spoils {
+/// Edits that follow the others and are all right, ten in a pack. What `pack` puts behind those that hold much
+/// more than their bytes make believe can be left out.
+fn more_edits(desk: &Desk, edits: impl Iterator<Item = Vec<Command>>, is_filled: bool) -> Spoils {
     let document = desk.writer.session.document();
-    let (draft, version) = (document.draft(), document.version());
-    let place = Place {
-        para: document.paragraphs()[0].id,
-        at: 0,
-    };
-    let session = SessionId::random();
-    let text = "a".repeat(1 << 20);
-    let row = |n: u64| {
-        let (insert, take_out) = (
-            Command::InsertText {
-                draft,
-                at: place,
-                text: text.clone(),
-            },
-            Command::DeleteText {
-                draft,
-                para: place.para,
-                start: 0,
-                end: text.len(),
-            },
-        );
+    let cursor = Selection::cursor(start_of(document));
+    let (session, mut base) = (SessionId::random(), document.version());
+    let mut rows = (0..).zip(edits).map(|(n, commands)| {
         let record = Record {
             format: RECORD_FORMAT,
             session,
             seq: n,
-            base: version + n,
+            base,
             origin: Origin::Paste,
             now_ms: 0,
             step: Some(StepId { session, number: n }),
-            before: Selection::cursor(place),
-            after: Selection::cursor(place),
-            commands: vec![if n.is_multiple_of(2) {
-                insert
-            } else {
-                take_out
-            }],
+            before: cursor,
+            after: cursor,
+            commands,
         };
+        base += record.commands.len() as u64;
         let stored = Stored {
             id: 201 + n,
             at_ms: 0,
             record: record.into(),
         };
         stored.to_row().unwrap()
-    };
-    let packs = (0..16).map(|pack| {
-        let rows: Vec<_> = (pack * 10..pack * 10 + 10).map(row).collect();
-        (rows[0].id as i64, format::pack(&rows).unwrap())
     });
-    let packs: Vec<(i64, Vec<u8>)> = packs.collect();
+    let packs = std::iter::from_fn(|| {
+        let rows: Vec<_> = rows.by_ref().take(10).collect();
+        let (first, last) = (rows.first()?.id as i64, rows.last()?.id as i64);
+        let mut data = format::pack(&rows).unwrap();
+        let empty = [0x50, 0x2a, 0x4d, 0x18];
+        let filler = data.windows(4).rposition(|bytes| bytes == empty);
+        if let Some(filler) = filler.filter(|_| !is_filled) {
+            data.truncate(filler);
+        }
+        Some((first, last, data))
+    });
+    let packs: Vec<(i64, i64, Vec<u8>)> = packs.collect();
     Rc::new(move |folder| {
         let conn = Connection::open(folder.join("history-1.db")).unwrap();
-        for (first, data) in &packs {
-            let insert = "INSERT INTO packs VALUES(?1, ?1 + 9, ?2, 0, 0, ?3, 0)";
-            let done = conn.execute(insert, params![first, session.to_string(), data]);
+        for (first, last, data) in &packs {
+            let insert = "INSERT INTO packs VALUES(?1, ?2, ?3, 0, 0, ?4, 0)";
+            let done = conn.execute(insert, params![first, last, session.to_string(), data]);
             assert_eq!(done, Ok(1));
         }
         seal(&conn, "packs");
     })
+}
+
+fn start_of(document: &Document) -> Place {
+    let para = document.paragraphs()[0].id;
+    Place { para, at: 0 }
+}
+
+/// A megabyte is put in and taken out again, so many times. Packed that is next to nothing.
+fn in_and_out(document: &Document, times: usize) -> impl Iterator<Item = Vec<Command>> + use<> {
+    let (draft, at) = (document.draft(), start_of(document));
+    let text = "a".repeat(1 << 20);
+    let take_out = Command::DeleteText {
+        draft,
+        para: at.para,
+        start: 0,
+        end: text.len(),
+    };
+    let insert = Command::InsertText { draft, at, text };
+    (0..times).flat_map(move |_| [vec![insert.clone()], vec![take_out.clone()]])
+}
+
+/// A megabyte is put in, and taken apart and put together again a thousand times in one edit.
+fn apart_and_together(document: &Document) -> impl Iterator<Item = Vec<Command>> {
+    let (draft, first) = (document.draft(), start_of(document).para);
+    let (new_id, new_kind) = (ParaId::random(), ParaKind::Action);
+    let at = Place {
+        para: first,
+        at: 1 << 19,
+    };
+    let split = Command::Split {
+        draft,
+        at,
+        new_id,
+        new_kind,
+    };
+    let join = Command::Join {
+        draft,
+        first,
+        second: new_id,
+    };
+    let edit = vec![[split, join]; 1_000].concat();
+    let mut edits: Vec<Vec<Command>> = in_and_out(document, 1).collect();
+    edits.insert(1, edit);
+    edits.into_iter()
 }
 
 /// The pages of a table lead to the same page again and again, on several levels. By the rules of SQLite that
@@ -333,6 +369,7 @@ fn cases(desk: &Desk) -> Vec<Case> {
     };
     let text = |change_it: &str, sealed| sql(change_it.to_owned(), sealed);
     let big = format!("{HIGHEST}");
+    let script = desk.writer.session.document();
     let data = |table: &'static str, blob: Vec<u8>| -> Spoils {
         Rc::new(move |folder| {
             let conn = Connection::open(folder.join("history-1.db")).unwrap();
@@ -517,7 +554,10 @@ fn cases(desk: &Desk) -> Vec<Case> {
             ),
         ),
         ("packs in which many frames follow", &[Repaired], data("packs", bomb(15).repeat(70))),
-        ("edits with too much text", &[Told], too_much_text(desk)),
+        // Écrit makes a pack larger when so much is in it.
+        ("edits with too much text", &[Told], more_edits(desk, in_and_out(script, 80), false)),
+        ("edits with much text", &[Whole], more_edits(desk, in_and_out(script, 40), true)),
+        ("an edit that is much work", &[Whole], more_edits(desk, apart_and_together(script), true)),
         // Files that are no files.
         (
             "names with numbers beyond all numbers",

@@ -40,3 +40,7 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 - [x] 5.5 Erasing stops before it removes anything when something that stays cannot be read (D11).
 - [x] 5.6 A file that was deleted while it was open is saved whatever fault is met first, and damage that is found on closing is told at the next opening (D5, D13).
 - [x] 5.7 A second copy stays too when something is missing (D13).
+
+## 6. After the third review
+
+- [x] 6.1 No bound calls honest work damaged, and full copies come early enough where every edit is much work (D12). A novel in one paragraph is read back completely, in less than two seconds.

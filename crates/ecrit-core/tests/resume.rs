@@ -591,6 +591,43 @@ fn a_record_that_does_not_fit_is_refused_with_its_number_and_changes_nothing() {
 }
 
 /// An undo that is spelled differently from what its step would need is not the undo of that step.
+/// How often each edit goes over the whole script, as [`Past`] counts it.
+fn passes(kept: &Kept) -> Vec<u64> {
+    let passes = kept.records.iter().zip(&kept.copies).map(|(record, copy)| {
+        let sizes = copy.paragraphs().iter().map(|para| 16 + para.text.len());
+        let size: usize = sizes.sum();
+        let mut document = copy.clone();
+        document.apply_all(&record.commands).unwrap();
+        document.work() / size as u64
+    });
+    passes.collect()
+}
+
+/// An edit that does so two thousand times is refused. Whoever adds one that does more than those here has to
+/// look at that limit first.
+#[test]
+fn no_edit_of_a_session_comes_near_the_limit() {
+    let mut most = 0;
+    for seed in 0..10 * times() {
+        let (kept, _) = kept_at_random(seed, 300);
+        most = most.max(passes(&kept).into_iter().max().unwrap());
+    }
+    // A step holds 200 changes at most, and here each of them moves all of the text.
+    let mut kept = Kept::new(vec![para(1, Action, &"Fog. ".repeat(20_000))]);
+    kept.does(|writer| {
+        writer.moves_to(Selection::cursor(place(1, 0)));
+        writer.types(&"a".repeat(300));
+        writer.undo().unwrap();
+        writer.undo().unwrap();
+        writer.redo().unwrap();
+        writer.redo().unwrap();
+    });
+    let step = passes(&kept).into_iter().max().unwrap();
+    println!("at random {most} times, a long step {step} times");
+    assert!((190..=250).contains(&step), "{step}");
+    assert!(most <= 250, "{most}");
+}
+
 #[test]
 fn an_undo_has_to_match_its_step() {
     let mut kept = Kept::new(three_lines());

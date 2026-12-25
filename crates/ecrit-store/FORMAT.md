@@ -104,13 +104,36 @@ The last line has its line feed too. The text is UTF-8, so `é` counts as two by
 ### Bounds
 
 A history can come from someone else, or be damaged. Whatever goes beyond these bounds was not written by Écrit, and is treated as
-damage. So nothing in a file can decide how much memory or time it takes to read it.
+damage. So nothing in a file can decide how much memory it takes to read it, or keep a computer busy for ever. Each bound is one that
+no writer reaches, however large the script is:
 
 - **Numbers** of edits, versions, rows and sessions' edits are at most 9007199254740991 (2^53 - 1), and numbers of files at most
-  999999999.
+  999999999. *Why nobody gets there:* a thousand edits a second, day and night, take 285,000 years. A new file is begun only after
+  trouble and after erasing. One every second would take 31 years.
 - **Packed data** unpacks to at most 16 MB (16 × 2^20 bytes), or to 16 times its own size if that is more. Data that would unpack to
   more than that gets an empty frame behind it that makes it large enough: `50 2a 4d 18`, the length of the rest in four bytes with the
-  lowest first, and zeros. Every zstd passes over it. No frame needs a window of more than 8 MB (2^23 bytes).
+  lowest first, and zeros. Every zstd passes over it. No frame needs a window of more than 8 MB (2^23 bytes). *Why nobody gets there:*
+  the frame is added whenever it is needed, whatever the text is. Compression at level 3 uses a window of 2 MB.
+- **A pack** is at least a 32nd of what it unpacks to. If it would be smaller, the same empty frame comes behind it. Typing packs to a
+  20th or a 30th, so ordinary packs hardly change.
+- **Edits that are read back together** hold at most 32 MB (32 × 2^20 bytes), or 32 times what they take on the disk if that is more.
+  Each counts for 170 bytes and its text in `edit`. *Why nobody gets there:* its line in a pack is never shorter than that, because
+  the names of the columns, two IDs and the punctuation take that much. A pack is at least a 32nd of its lines, and an edit
+  outside of a pack takes as much on the disk as it counts for. So the sum over any number of edits stays within 32 times their size.
+- **One edit** goes over the whole script at most 2,000 times. That is counted in bytes: text that is moved or passed over to find a
+  place, and 16 for every paragraph that is looked at. Up to 64,000,000,000 bytes are always allowed. *Why nobody gets there:* one step
+  holds at most 200 changes, each of them moves the text behind it once and passes over it at most once to find its place, and undo and
+  redo repeat them once. The most that a test has found is 199 times. 64,000,000,000 bytes would have kept the window busy for several
+  seconds when the edit was made.
+- **One query** may take SQLite 20,000,000 steps, and 2 more for each byte of the file. *Why nobody gets there:* a query looks at every
+  row a few times at most. For the shortest rows there are, looking through the whole structure takes less than a fifth of what the size
+  of the file alone allows.
+
+How much work it is to go through many edits is no bound. In a paragraph as long as a novel every edit may move all of it. A full copy
+is therefore made after 10,000 edits, where one counts once more for every 800 bytes in it, or already after 500 when going through them
+again would move more than 8,000,000,000 bytes. If there are more all the same, reading takes longer. It is done in portions, and ends
+when nobody waits for it any more.
+
 - **The database** consists of exactly the tables and the index above. There are no views, no triggers and no other tables, and the
   text of their SQL is the one above.
 - **The files** in the folder are plain files. A link, a pipe or a folder with the name of one is not followed and not read.

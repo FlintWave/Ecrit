@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::core::Writer;
-use common::desk::{Desk, Does, LONG, opens, quick};
+use common::desk::{Desk, Does, LONG, older, opens, quick};
 use common::known;
-use ecrit_core::{Origin, Refusal, Session};
+use ecrit_core::{Origin, Refusal};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::keeper::{Keeper, Keeping, Pace, Session as Kept};
+use ecrit_store::history::keeper::{Keeper, Keeping, Pace};
 use ecrit_store::history::open::History;
 use ecrit_store::history::rows::FileState;
 
@@ -26,69 +26,13 @@ fn small() -> Pace {
     }
 }
 
-/// What the binding does before and after each undo. Says whether undo ended because of a fault.
-fn older(session: &mut Session, kept: &Kept) -> Option<Fault> {
-    let mut why = None;
-    match kept.take_older() {
-        Some(Ok(past)) => session.add_older(past).unwrap(),
-        Some(Err(fault)) => {
-            session.give_up_older();
-            why = Some(fault);
-        }
-        None => {}
-    }
-    if session.wants_older() {
-        kept.want_older();
-    }
-    why
-}
-
-/// Undoes everything there is, and waits only where the core says that older steps are not there yet.
-/// Returns how often that was, and why undo ended, if there was a fault.
-fn undo_all(desk: &mut Desk) -> (usize, Option<Fault>) {
-    let (mut waited, mut why) = (0, None);
-    loop {
-        let kept = desk.kept.take().unwrap();
-        why = older(&mut desk.writer.session, &kept).or(why);
-        let undone = desk.writer.session.undo(1);
-        if undone == Err(Refusal::NotYet) {
-            waited += 1;
-            let session = &mut desk.writer.session;
-            desk.bell.until("the older steps arrive", || {
-                why = older(session, &kept).or(why.clone());
-                session.undo(1) != Err(Refusal::NotYet)
-            });
-        }
-        desk.kept = Some(kept);
-        desk.hand_over();
-        if undone == Err(Refusal::Nothing) {
-            return (waited, why);
-        }
-    }
-}
-
-/// Closes the history and opens it again, with as many edits to undo as there are in one part.
-fn reopens(desk: &mut Desk, pace: Pace) {
-    desk.keeper.close(LONG).unwrap();
-    desk.kept = None;
-    desk.keeper = opens(&desk.folder, pace, &desk.bell).unwrap();
-    resumes(desk);
-}
-
-fn resumes(desk: &mut Desk) {
-    let draft = desk.writer.session.draft();
-    let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
-    desk.writer.session = resumed.session;
-    desk.kept = Some(resumed.kept);
-}
-
 /// A draft with a long history, of which only the last part is known.
 fn long_ago(name: &str, seed: u64) -> Desk {
     let mut desk = Desk::new(name, seed, small());
     for _ in 0..3 {
         desk.writes(800);
         desk.flush().unwrap();
-        reopens(&mut desk, small());
+        desk.reopens(small());
     }
     desk
 }
@@ -98,7 +42,7 @@ fn undo_goes_back_to_the_first_edit_ever_made() {
     let mut desk = long_ago("undo", 1);
     let start = desk.writer.session.start();
     assert!(start > 0, "all of it is known already");
-    let (_, why) = undo_all(&mut desk);
+    let (_, why) = desk.undoes_all();
     assert_eq!(why, None);
     assert_eq!(desk.writer.session.start(), 0);
     let paras = desk.writer.session.document().paragraphs().iter();
@@ -116,10 +60,10 @@ fn opening_without_writing_changes_nothing_about_undo() {
     let mut desk = Desk::new("reopened", 8, small());
     for edits in [0, 0, 3, 0] {
         desk.writes(edits);
-        reopens(&mut desk, small());
+        desk.reopens(small());
         assert!(!desk.writer.session.wants_older(), "after {edits}");
     }
-    let (waited, why) = undo_all(&mut desk);
+    let (waited, why) = desk.undoes_all();
     assert_eq!((waited, why), (0, None));
     let paras = desk.writer.session.document().paragraphs().iter();
     assert!(paras.map(|para| &**para).eq(&desk.first));
@@ -132,7 +76,8 @@ fn opening_without_writing_changes_nothing_about_undo() {
 fn a_large_paste_that_is_taken_back_again_and_again_is_all_there() {
     let line = "The lamp turns. Mara counts the seconds between flashes, lips moving. ";
     let text = vec![line.repeat(40); 400].join("\n\n");
-    for (is_all_known, writes) in [(true, 1), (false, 0)] {
+    // Where nothing else was written, all of it is needed at once to know what came before the paste.
+    for writes in [1, 0] {
         let mut desk = Desk::new("paste", 5, quick());
         desk.writer.put(&text, Origin::Paste).unwrap();
         for n in 0..30 {
@@ -145,14 +90,14 @@ fn a_large_paste_that_is_taken_back_again_and_again_is_all_there() {
             desk.flush().unwrap();
         }
         let script = desk.writer.session.document().clone();
-        reopens(&mut desk, quick());
+        desk.reopens(quick());
         assert_eq!(desk.writer.session.document(), &script);
         assert_eq!(desk.standing().troubles, 0);
-        let (_, why) = undo_all(&mut desk);
+        let (_, why) = desk.undoes_all();
         let paras = desk.writer.session.document().paragraphs().iter();
         assert!(paras.map(|para| &**para).eq(&desk.first));
-        // Where nothing else was written, all of it would be needed to know what came before the paste.
-        assert_eq!(why.is_none(), is_all_known, "{why:?}");
+        assert_eq!(why, None);
+        assert_eq!(desk.standing().troubles, 0);
         desk.keeper.close(LONG).unwrap();
     }
 }
@@ -184,7 +129,7 @@ fn while_the_disk_hangs_undo_waits_and_nothing_else_does() {
     desk.writer.session.redo(1).unwrap();
     desk.hand_over();
     desk.disk.writes(Does::Works);
-    let (_, why) = undo_all(&mut desk);
+    let (_, why) = desk.undoes_all();
     assert_eq!(why, None);
     let paras = desk.writer.session.document().paragraphs().iter();
     assert!(paras.map(|para| &**para).eq(&desk.first));
@@ -235,8 +180,8 @@ fn damage_that_undo_finds_is_repaired_or_told() {
             ..small()
         };
         desk.keeper = opens(&desk.folder, pace, &desk.bell).unwrap();
-        resumes(&mut desk);
-        let (_, why) = undo_all(&mut desk);
+        desk.resumes();
+        let (_, why) = desk.undoes_all();
         let is_for_good = what.ends_with("for good");
         // Where the loss was found before, undo ends as it does at the start of a history.
         assert!(is_for_good || why.is_none(), "{what}: {why:?}");
@@ -280,7 +225,7 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
         };
         let mut desk = Desk::new("opening", 4, pace);
         desk.writes(300);
-        reopens(&mut desk, pace);
+        desk.reopens(pace);
         desk.writes(100);
         desk.keeper.close(LONG).unwrap();
         if !has_second_copy {
@@ -309,7 +254,7 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
         // history begins anew there, also when it is opened again without an edit.
         desk.writer.session = resumed.session;
         desk.kept = Some(resumed.kept);
-        reopens(&mut desk, quick());
+        desk.reopens(quick());
         let begins = move |history: &History| {
             let newest = history.database().newest();
             let copied = history
@@ -337,7 +282,7 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
         typed.unwrap();
         desk.hand_over();
         let script = desk.writer.session.document().clone();
-        reopens(&mut desk, quick());
+        desk.reopens(quick());
         assert_eq!(desk.standing().troubles, 0);
         assert_eq!(desk.writer.session.document(), &script);
     }
@@ -365,10 +310,10 @@ fn drafts_that_are_not_open_get_a_new_copy_when_the_history_is_opened() {
         keeper.ask(LONG, after).unwrap()
     };
     desk.writes(500);
-    reopens(&mut desk, quick());
+    desk.reopens(quick());
     assert_eq!(copied(&desk.keeper).0, 0);
     desk.writes(700);
-    reopens(&mut desk, quick());
+    desk.reopens(quick());
     let bell = Arc::clone(&desk.bell);
     bell.until("it is copied", || copied(&desk.keeper).0 > 1_000);
     let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
@@ -402,7 +347,7 @@ fn damage_is_found_while_nothing_else_is_to_do() {
             std::thread::sleep(Duration::from_millis(200));
             assert_eq!(desk.standing().troubles, 0);
         }
-        resumes(&mut desk);
+        desk.resumes();
         // That is answered when all of it has come over.
         desk.keeper.ask(LONG, |_| {}).unwrap();
         let found = desk.keeper.found().findings;

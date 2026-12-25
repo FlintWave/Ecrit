@@ -663,6 +663,76 @@ fn a_snapshot_can_be_read_from_another_thread() {
     assert!(reader.join().unwrap());
 }
 
+/// The document remembers where it was last. Whatever happens to the paragraph since, no place may be off by a
+/// letter, or words are torn apart.
+#[test]
+fn places_in_long_paragraphs_stay_right_whatever_happens_to_them() {
+    let mut random = Random(7);
+    for _ in 0..20 {
+        let paras = (1..4).map(|n| {
+            let text: String = (0..1_500).map(|_| *random.pick(&PIECES)).collect();
+            para(n, Action, &text)
+        });
+        let paras: Vec<Paragraph> = paras.collect();
+        let mut document = Document::new(DRAFT, paras.clone());
+        let mut mirror = Mirror(paras);
+        let mut back: Vec<Command> = vec![];
+        for _ in 0..200 {
+            let op = Op::random(&mut random);
+            let command = match back.pop().filter(|_| random.one_in(3)) {
+                Some(command) => command,
+                None => op.command(&document),
+            };
+            if let Ok((notices, reverse)) = document.apply(&command) {
+                mirror.follow(&notices);
+                assert_eq!(mirror.0, plain(document.paragraphs()), "{command:?}");
+                back.extend(reverse);
+            }
+            let _ = document.check(op.place(&document, op.a, op.c));
+        }
+    }
+}
+
+/// The same ID can come back with other words, in edits that somebody else has made.
+#[test]
+fn a_paragraph_that_comes_back_with_other_words_is_a_new_one() {
+    let other = "ééé😀é";
+    let comes_back = || insert_paras(Some(1), vec![para(2, Action, other)]);
+    for goes in [delete_paras(&[2]), join(1, 2)] {
+        let paras = vec![para(1, Action, "aaaa"), para(2, Action, "aaaaaaaa")];
+        let mut document = Document::new(DRAFT, paras);
+        // The place that is remembered is in the paragraph that goes.
+        document.check(place(2, 7)).unwrap();
+        document.apply_all(&[goes.clone(), comes_back()]).unwrap();
+        assert!(document.check(place(2, 6)).is_err(), "{goes:?}");
+        document.apply(&insert_text(2, 4, "x")).unwrap();
+        assert_eq!(document.paragraphs()[1].text, "ééé😀xé");
+    }
+}
+
+/// In a paragraph as long as a novel, every letter would otherwise take as long as all of it.
+#[test]
+fn the_next_letter_costs_as_much_as_the_way_to_it() {
+    let text = "été ".repeat(250_000);
+    let mut document = Document::new(DRAFT, vec![para(1, Action, &text)]);
+    let end = 1_000_000;
+    document.apply(&insert_text(1, end, "a")).unwrap();
+    let begun = document.work();
+    assert!(begun >= 1_500_000, "{begun}");
+    for n in 1..=1_000 {
+        document.check(place(1, end + n)).unwrap();
+        document.apply(&insert_text(1, end + n, "a")).unwrap();
+    }
+    let typed = document.work() - begun;
+    assert!((1_000..50_000).contains(&typed), "{typed}");
+    // What lies on the way counts, and so does what has to be moved.
+    document.apply(&insert_text(1, end - 1_000, "a")).unwrap();
+    let back = document.work() - begun - typed;
+    assert!((3_000..10_000).contains(&back), "{back}");
+    document.apply(&insert_text(1, 0, "a")).unwrap();
+    assert!(document.work() - begun - typed - back >= 1_500_000);
+}
+
 #[test]
 fn a_refusal_explains_itself_in_plain_words() {
     for refusal in [

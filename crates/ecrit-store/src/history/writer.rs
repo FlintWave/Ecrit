@@ -193,9 +193,7 @@ impl Writer {
     /// What comes first while there is a file to write to, or until when nothing does.
     fn next_with_file(&mut self, state: &mut State, now: Instant) -> Result<Next, Instant> {
         // Also when much is waiting, so that no stretch between two copies gets long.
-        let every = self.shared.pace.copy_every;
-        let mut sessions = state.sessions.iter();
-        let due = sessions.position(|own| own.written - own.copied >= every);
+        let due = state.copy_due(&self.shared.pace);
         if let Some(session) = due.filter(|_| self.rest_until <= now) {
             return Ok(Next::CopyScript(session));
         }
@@ -293,7 +291,8 @@ impl Writer {
         match job {
             Job::Nothing => return Ok(()),
             Job::Gap => return Err(Fault::TooMany),
-            Job::Edits(edits) => {
+            Job::Edits(mut edits) => {
+                edits.truncate(few_enough(&edits, self.shared.pace.copy_every));
                 at.edit += edits.len() as u64;
                 self.on_disk(|history| write_edits(history, &edits))?;
                 self.shared.lock().count_written(&edits);
@@ -376,8 +375,7 @@ impl Writer {
                 // Edits that were not written have made room, and the scripts are past this point.
                 return Err(Fault::TooMany);
             }
-            let own = &mut state.sessions[session];
-            own.copied = own.written;
+            state.is_copied(session);
             state.committed.edit
         };
         let script = scripts.0.iter().find(|(n, _)| *n == session);
@@ -406,12 +404,13 @@ impl Writer {
     /// Erases for good. What is handed over meanwhile is written between the portions.
     fn erase(&mut self, erase: Erase) -> Result<(), Fault> {
         let Erase {
+            by,
             until,
             forget,
             answer,
         } = erase;
         let mut written = Ok(());
-        let erased = self.erase_until(until, &forget, &mut written);
+        let erased = self.erase_until(until, &forget, by, &mut written);
         // Then nobody knows which file counts, or something in this one has to be repaired first.
         if let Err(fault @ (Fault::Disk(_) | Fault::Damaged(_))) = &erased {
             written = written.and(Err(fault.clone()));
@@ -430,9 +429,11 @@ impl Writer {
         &mut self,
         until: u64,
         forget: &[DraftId],
+        by: Instant,
         written: &mut Result<(), Fault>,
     ) -> Result<Erased, Fault> {
-        let mut erasure = self.on_disk(|history| history.start_erasing(until, forget))?;
+        let mut erasure =
+            self.on_disk(|history| history.start_erasing_by(until, forget, Some(by)))?;
         // What comes later than now is brought over at the end. Someone who writes fast does not hold it up.
         let mut left = self.shared.lock().committed.edit.saturating_sub(until) / PORTION;
         let brought = loop {
@@ -835,9 +836,7 @@ impl Writer {
                 state.notes.drain(..done);
                 state.flushed.notes = at.notes;
             }
-            for own in &mut state.sessions {
-                own.copied = own.written;
-            }
+            (0..state.sessions.len()).for_each(|session| state.is_copied(session));
         })?;
         self.shared.let_go(at.edit);
         Ok(())
@@ -933,6 +932,18 @@ fn file_in(note: &super::waiting::Note) -> Option<(u64, Arc<KnownFile>)> {
         What::File(number, file) => Some((*number, Arc::clone(file))),
         _ => None,
     }
+}
+
+/// How many of the edits are written at once. Some of them can be as large as a novel, and then a full copy is due
+/// after a few.
+fn few_enough(edits: &[Stored], copy_every: u64) -> usize {
+    let mut weight = 0;
+    let fit = edits.iter().take_while(|stored| {
+        let is_early = weight < copy_every;
+        weight += stored.record.weight() as u64;
+        is_early
+    });
+    fit.count()
 }
 
 fn write_edits(history: &mut History, edits: &[Stored]) -> Result<(), Fault> {

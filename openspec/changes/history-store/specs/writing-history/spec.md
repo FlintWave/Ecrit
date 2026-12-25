@@ -34,6 +34,10 @@ Undo and redo SHALL work after closing and reopening exactly as if the app had s
 - **WHEN** the writer opens a script that was written over many sessions and undoes again and again
 - **THEN** every step comes back with its name and its selection, up to the first edit ever made
 
+#### Scenario: A novel in one paragraph
+- **WHEN** the writer pastes five million letters without a blank line and types 3,000 more anywhere in them
+- **THEN** all of them are there when the script is opened again, within about two seconds, and nothing is called damaged
+
 ### Requirement: Trouble is told, never hidden
 A history that is damaged, incomplete, deleted or cannot be written SHALL be reported, and keeping SHALL start again from a full
 copy as soon as possible.

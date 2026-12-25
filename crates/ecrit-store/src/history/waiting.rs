@@ -21,13 +21,16 @@ use super::format::Stored;
 use super::numbers::Numbers;
 use super::open::{Findings, Flusher, History};
 use super::rows::{Copy, KnownFile, Sitting};
-use super::stretch::Stretch;
+use super::stretch::{Stretch, WORK};
 
 /// Nothing is taken any more.
 pub(super) const CLOSED: Fault = Fault::Misuse("The history is closed.");
 
 /// So many edits are looked at while the lock is held. It takes a few microseconds.
 const HANDFUL: usize = 200;
+/// However much work the edits are, there are always so many times fewer than usual between two full copies of a
+/// script that is open. Otherwise the copies of a very large one would fill the disk.
+const EARLIEST: u64 = 20;
 
 /// How long things take and how much there may be of them. Tests use other values than the app.
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +47,8 @@ pub struct Pace {
     pub quiet: Duration,
     /// A full copy of a draft is made after so many of its edits.
     pub copy_every: u64,
+    /// Or earlier, when going through them again would take so much [`Document::work`].
+    pub copy_work: u64,
     /// So many edits go into one pack.
     pub pack: u64,
     /// So many edits may wait in memory.
@@ -61,6 +66,7 @@ impl Default for Pace {
             look: Duration::from_secs(3),
             quiet: Duration::from_secs(3),
             copy_every: 10_000,
+            copy_work: WORK,
             pack: 1_000,
             most: 200_000,
             known: 10_000,
@@ -135,9 +141,12 @@ pub(super) struct Own {
     /// Nothing before its first script leads to that.
     pub starts: bool,
     /// How many of its edits are written, and how many were when the script was last copied. Large ones
-    /// count for several, so that there is never more between two copies than is read back at once.
+    /// count for several.
     pub written: u64,
     pub copied: u64,
+    /// What it took to go through those that are flushed, and how much of that was before the last copy.
+    pub work: u64,
+    pub copied_work: u64,
     pub older: Older,
     /// The last edit before the known part of the history, and the version of the script after it.
     pub start: u64,
@@ -167,6 +176,8 @@ pub(super) type Request = Box<dyn FnOnce(&mut History) + Send>;
 /// Somebody wants everything up to an edit erased, and some drafts altogether.
 #[derive(Debug)]
 pub(super) struct Erase {
+    /// Nobody waits any more after that.
+    pub by: Instant,
     pub until: u64,
     pub forget: Vec<DraftId>,
     pub answer: SyncSender<Result<Erased, Fault>>,
@@ -451,6 +462,22 @@ impl State {
         }
     }
 
+    /// A session whose script needs a new full copy, so that it is read back quickly.
+    pub fn copy_due(&self, pace: &Pace) -> Option<usize> {
+        self.sessions.iter().position(|own| {
+            let written = own.written - own.copied;
+            let is_much_work = own.work - own.copied_work >= pace.copy_work;
+            written >= pace.copy_every
+                || (is_much_work && written >= (pace.copy_every / EARLIEST).max(1))
+        })
+    }
+
+    /// The script of a session is copied as it is after its last written edit.
+    pub fn is_copied(&mut self, session: usize) {
+        let own = &mut self.sessions[session];
+        (own.copied, own.copied_work) = (own.written, own.work);
+    }
+
     /// Another file is used from now on, or none. The thread that flushes may still have the old one in its
     /// hands. What is being read for undo from the old one does not count any more, and is wanted again.
     pub fn take_flusher(&mut self) -> Option<Flusher> {
@@ -652,6 +679,12 @@ impl Shared {
             let edits: Vec<Stored> = state.edits.drain(..count).collect();
             state.before += count as u64;
             if count == 0 {
+                for (n, script) in &scripts.0 {
+                    state.sessions[*n].work = script.work();
+                }
+                if state.copy_due(&self.pace).is_some() {
+                    self.work.notify_one();
+                }
                 // The script of a session that has ended is needed until its last edit is safe.
                 let is_over = |n: &usize| state.sessions[*n].sitting.closed_ms.is_some();
                 let is_done = state.edits.is_empty();
@@ -703,11 +736,35 @@ mod tests {
             starts: true,
             written: 0,
             copied: 0,
+            work: 0,
+            copied_work: 0,
             older,
             start: 0,
             start_version: 0,
         });
         (shared, session)
+    }
+
+    /// Full copies of a large script are large, and what many edits of a small one cost is not much.
+    #[test]
+    fn a_full_copy_is_due_after_many_edits_or_much_work() {
+        let (shared, _session) = with_one_session(Older::Unasked);
+        let mut state = shared.lock();
+        let pace = Pace::default();
+        (state.sessions[0].written, state.sessions[0].work) = (100_000, 90 * WORK);
+        state.is_copied(0);
+        for (written, work, is_due) in [
+            (0, 0, false),
+            (9_999, WORK - 1, false),
+            (10_000, 0, true),
+            (499, 50 * WORK, false),
+            (500, WORK, true),
+        ] {
+            let own = &mut state.sessions[0];
+            (own.written, own.work) = (own.copied + written, own.copied_work + work);
+            let due = state.copy_due(&pace);
+            assert_eq!(due.is_some(), is_due, "{written} edits, {work}");
+        }
     }
 
     /// Nothing comes any more from the file that was read. Undo would wait for it for ever.

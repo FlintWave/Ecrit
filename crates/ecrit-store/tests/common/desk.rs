@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Paragraph, Record};
+use ecrit_core::{Paragraph, Record, Refusal};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Step};
 use ecrit_store::history::format::Stored;
@@ -240,6 +240,23 @@ pub fn opens(folder: &Folder, pace: Pace, bell: &Arc<Bell>) -> Result<Keeper, Fa
     Keeper::open(folder, "cafe", "0.1.0", pace, move || bell.ring())
 }
 
+/// What the binding does before and after each undo. Says whether undo ended because of a fault.
+pub fn older(session: &mut ecrit_core::Session, kept: &Session) -> Option<Fault> {
+    let mut why = None;
+    match kept.take_older() {
+        Some(Ok(past)) => session.add_older(past).unwrap(),
+        Some(Err(fault)) => {
+            session.give_up_older();
+            why = Some(fault);
+        }
+        None => {}
+    }
+    if session.wants_older() {
+        kept.want_older();
+    }
+    why
+}
+
 impl Desk {
     pub fn new(name: &str, seed: u64, pace: Pace) -> Self {
         Self::with(name, seed, pace, small_script())
@@ -292,6 +309,48 @@ impl Desk {
             };
             self.hand_over();
         }
+    }
+
+    /// Undoes everything there is, and waits only where the core says that older steps are not there yet.
+    /// Returns how often that was, and why undo ended, if there was a fault.
+    pub fn undoes_all(&mut self) -> (usize, Option<Fault>) {
+        let (mut waited, mut why) = (0, None);
+        loop {
+            let kept = self.kept.take().unwrap();
+            why = older(&mut self.writer.session, &kept).or(why);
+            let undone = self.writer.session.undo(1);
+            if undone == Err(Refusal::NotYet) {
+                waited += 1;
+                let session = &mut self.writer.session;
+                self.bell.until("the older steps arrive", || {
+                    why = older(session, &kept).or(why.clone());
+                    session.undo(1) != Err(Refusal::NotYet)
+                });
+            }
+            self.kept = Some(kept);
+            self.hand_over();
+            if undone == Err(Refusal::Nothing) {
+                return (waited, why);
+            }
+        }
+    }
+
+    /// Closes the history and opens it again, with as many edits to undo as there are in one part. Returns how
+    /// long it took until the script was there.
+    pub fn reopens(&mut self, pace: Pace) -> Duration {
+        self.kept = None;
+        self.keeper.close(LONG).unwrap();
+        self.keeper = opens(&self.folder, pace, &self.bell).unwrap();
+        let begun = Instant::now();
+        self.resumes();
+        begun.elapsed()
+    }
+
+    pub fn resumes(&mut self) {
+        let draft = self.writer.session.draft();
+        let resumed = self.keeper.resume(draft, LONG).unwrap().unwrap();
+        self.writer.session = resumed.session;
+        self.kept = Some(resumed.kept);
     }
 
     pub fn standing(&self) -> Standing {

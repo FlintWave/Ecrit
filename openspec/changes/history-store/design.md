@@ -135,8 +135,25 @@ can be read goes into a new one. Besides:
 - The schema has to be the one that Écrit makes, word for word, so no trigger, view or column can run anything. Rows are only read in
   ascending order, each query may take a number of steps that follows from the size of the file, and an index is never believed: a full
   copy it leads to has to be the one that was asked for, and one it does not know is looked for in the table.
-- At most 32 MB of edits, or 16 times what they take on the disk, are read back at once, and no more edits than some seconds are enough for. If redo needs
-  more than that, undo ends there and the session says why. Everything stays in the history.
+- Edits that would unpack to far more than the bytes they take on the disk are not read back. Écrit makes a pack larger when so much is
+  in it, so this never happens to a writer.
+
+**Honest work is never called damage.** Every bound in `FORMAT.md` comes with a calculation that says why no writer reaches it, and the
+closest ones with a test that writes up to them. Two things look like bounds and are none:
+- **How much work the edits are.** Someone pastes a novel without blank lines, which is one paragraph of 5 MB, and types in it. Every
+  letter used to be looked for from the start of the paragraph, and 3,000 letters took 23 seconds to read back. A limit of some seconds
+  then called the rest damaged. Now a script remembers the last place in a paragraph, so the next letter there costs next to nothing,
+  and it counts the bytes that were moved and passed over. When going through the edits since the last full copy would move more than
+  8 GB, a new copy is due, at the earliest after 500 edits. That takes 0.1 to 1.4 seconds on a good computer, because text is counted at
+  5 GB a second and moved much faster.
+- **How much is needed for undo and redo.** When more than 32 MB or 8 GB of work have been read on opening, no older edits are read than
+  undo and redo need next. The rest comes when somebody gets there, like all older edits.
+
+What a stranger makes can still be a great deal of work. So reading back goes on in portions: the thread that watches the disk looks at
+it between them, what is taken over after trouble lets waiting edits pass after a tenth of a second, and opening a draft and erasing end
+when nobody waits any more. Only one edit cannot be interrupted, and that one has a bound of its own: 2,000 times the whole script. An
+edit that would change one long paragraph in thousands of places, as replacing a word everywhere might, has to do so with one
+replacement of the paragraph.
 - Links and pipes in the folder are neither read nor written. A history that is one is refused, and nothing is changed.
 
 ### D13. What was found stays in the file

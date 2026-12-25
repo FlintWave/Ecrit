@@ -84,6 +84,14 @@ pub enum Misfit {
     Selection,
     /// It takes back or repeats a step that is not next in line, or does so in another way.
     Step,
+    /// It goes over the script more often than any edit that a session makes.
+    TooMuch,
+}
+
+impl From<Refusal> for Misfit {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
 }
 
 impl std::fmt::Display for Misfit {
@@ -94,6 +102,7 @@ impl std::fmt::Display for Misfit {
             Self::Empty => f.write_str("It changes nothing."),
             Self::Selection => f.write_str("It selects something that is not in the script."),
             Self::Step => f.write_str("It does not follow from the steps before it."),
+            Self::TooMuch => f.write_str("It does more than one edit can do."),
         }
     }
 }

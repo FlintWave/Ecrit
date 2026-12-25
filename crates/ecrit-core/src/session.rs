@@ -13,7 +13,7 @@ use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
 use crate::past::Past;
 use crate::snapshot::Snapshot;
 use crate::steps::{Misfit, Step, Steps};
-use crate::text::{byte_at, clean_lines, length};
+use crate::text::{clean_lines, length};
 use crate::undo::{Change, Labels, Replay, UndoLog, UndoProvider, ends_sentence};
 
 /// What an edit did.
@@ -417,11 +417,10 @@ impl Session {
         let Some(Command::InsertText { at, text, .. }) = commands.last() else {
             return false;
         };
-        let Ok(row) = self.document.row(at.para) else {
-            return false;
+        let end = Place {
+            at: at.at + length(text),
+            ..*at
         };
-        let para = &self.document.paragraphs()[row].text;
-        let end = byte_at(para, at.at + length(text));
-        text.ends_with(' ') && end.is_some_and(|end| ends_sentence(&para[..end]))
+        text.ends_with(' ') && self.document.text_before(end).is_ok_and(ends_sentence)
     }
 }

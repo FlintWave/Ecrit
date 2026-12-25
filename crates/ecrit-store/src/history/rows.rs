@@ -118,8 +118,9 @@ impl Kept for Row {
         Ok(())
     }
 
+    /// Never more than its line in a pack.
     fn size(&self) -> usize {
-        200 + self.edit.len()
+        170 + self.edit.len()
     }
 }
 
@@ -556,6 +557,25 @@ mod tests {
         assert!(!holds(3, 5, &[3, 5]));
         assert!(!holds(3, 5, &[3, 4, 5, 6]));
         assert!(!holds(3, 5, &[4, 3, 5]));
+    }
+
+    /// What an edit counts for when a script is read back is compared with the size of its pack.
+    #[test]
+    fn no_edit_counts_for_more_than_its_line() {
+        let shortest = Row {
+            id: 1,
+            format: 1,
+            session: "0".repeat(32),
+            seq: 0,
+            at_ms: 0,
+            draft: Some("0".repeat(32)),
+            base: 0,
+            origin: "menu".to_owned(),
+            step: None,
+            edit: "{}".to_owned(),
+        };
+        let line = serde_json::to_string(&shortest).unwrap().len() + 1;
+        assert!((line - 10..=line).contains(&shortest.size()), "{line}");
     }
 
     #[test]

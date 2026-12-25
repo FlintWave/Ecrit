@@ -2,15 +2,15 @@
 //! The live script: an ordered list of paragraphs that only commands can change.
 
 use std::collections::HashSet;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::command::{Command, Refusal};
 use crate::ids::{DraftId, ParaId};
 use crate::notice::Notice;
 use crate::paragraph::{ParaKind, Paragraph, Place, admit};
 use crate::snapshot::Snapshot;
-use crate::text::{byte_at, is_clean, length, wide};
+use crate::text::{Before, is_clean};
 
 /// One draft of the script. It always has at least one paragraph, no two share an ID, and the text
 /// holds no character that the page would show as something else.
@@ -23,9 +23,29 @@ pub struct Document {
     /// The row where the last search ended, tried first by the next one. It is only a guess: every
     /// search checks the ID found there, so a wrong guess costs time and nothing else.
     guess: AtomicUsize,
+    /// The place that was found last, and the paragraph it is in. The next one is mostly close to it, and a
+    /// paragraph can be as long as a novel. This is no guess: whatever changes a paragraph moves it along or
+    /// drops it.
+    mark: Mutex<Option<(ParaId, Before)>>,
+    /// See [`Document::work`].
+    work: AtomicU64,
 }
 
+/// Looking at a row takes about as long as counting so many bytes.
+pub(crate) const ROW: usize = 16;
+
 impl Document {
+    fn of(draft: DraftId, version: u64, paras: Vec<Arc<Paragraph>>) -> Self {
+        Self {
+            draft,
+            version,
+            paras,
+            guess: AtomicUsize::new(0),
+            mark: Mutex::default(),
+            work: AtomicU64::new(0),
+        }
+    }
+
     /// An empty list becomes one empty Action paragraph. If two paragraphs share an ID, the later one
     /// keeps its text and gets a new ID. Text is cleaned as pasted text is, except that `\n` is a line
     /// break inside the paragraph. A paragraph cut in two keeps its ID on the first part.
@@ -34,12 +54,7 @@ impl Document {
         if paras.is_empty() {
             paras.push(Paragraph::empty());
         }
-        Self {
-            draft,
-            version: 0,
-            paras: paras.into_iter().map(Arc::new).collect(),
-            guess: AtomicUsize::new(0),
-        }
+        Self::of(draft, 0, paras.into_iter().map(Arc::new).collect())
     }
 
     /// A document exactly as it was stored. `None` if it is none: without a paragraph, with an ID that
@@ -51,21 +66,12 @@ impl Document {
             && paras
                 .iter()
                 .all(|para| seen.insert(para.id) && is_clean(&para.text));
-        is_sound.then(|| Self {
-            draft,
-            version,
-            paras: paras.into_iter().map(Arc::new).collect(),
-            guess: AtomicUsize::new(0),
-        })
+        is_sound.then(|| Self::of(draft, version, paras.into_iter().map(Arc::new).collect()))
     }
 
     pub fn from_snapshot(snapshot: &Snapshot) -> Self {
-        Self {
-            draft: snapshot.draft(),
-            version: snapshot.version(),
-            paras: snapshot.paragraphs().to_vec(),
-            guess: AtomicUsize::new(0),
-        }
+        let paras = snapshot.paragraphs().to_vec();
+        Self::of(snapshot.draft(), snapshot.version(), paras)
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -93,6 +99,7 @@ impl Document {
         // looks at every paragraph only a few times. Rows that do not exist are never the right one.
         let near = |away| [guess.wrapping_add(away), guess.wrapping_sub(away)];
         let row = (0..=self.paras.len()).flat_map(near).find(is_here);
+        self.passed(ROW * row.map_or(self.paras.len(), |row| row.abs_diff(guess)));
         let row = row.ok_or(Refusal::UnknownParagraph)?;
         self.guess.store(row, Ordering::Relaxed);
         Ok(row)
@@ -101,8 +108,26 @@ impl Document {
     /// Checks that a place exists and gives its row.
     pub fn check(&self, place: Place) -> Result<usize, Refusal> {
         let row = self.row(place.para)?;
-        self.byte(row, place.at)?;
+        self.find(row, place.at)?;
         Ok(row)
+    }
+
+    /// How much was gone through in this document so far, in bytes: text that was passed over on the way to a
+    /// place, text that was moved to make room, and [`ROW`] for every row that was looked at. Going through the
+    /// same edits again takes about as long as it did here.
+    pub fn work(&self) -> u64 {
+        self.work.load(Ordering::Relaxed)
+    }
+
+    fn passed(&self, bytes: usize) {
+        self.work.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    /// The text of a paragraph up to a place in it.
+    pub(crate) fn text_before(&self, place: Place) -> Result<&str, Refusal> {
+        let row = self.row(place.para)?;
+        let before = self.find(row, place.at)?;
+        Ok(&self.paras[row].text[..before.bytes])
     }
 
     /// Applies one command, or refuses it and changes nothing. Returns what changed, and the commands
@@ -141,24 +166,37 @@ impl Document {
         &mut self,
         commands: &[Command],
     ) -> Result<(Vec<Notice>, Vec<Command>), Refusal> {
-        let version = self.version;
         let mut notices = Vec::with_capacity(commands.len());
+        let reverse = self.apply_each(commands, |_, told| {
+            notices.extend(told);
+            Ok::<_, Refusal>(())
+        })?;
+        Ok((notices, reverse))
+    }
+
+    /// Applies every command in order and says after each what has changed. When that is answered with an
+    /// error, or a command is refused, none of them stays applied.
+    pub(crate) fn apply_each<E: From<Refusal>>(
+        &mut self,
+        commands: &[Command],
+        mut tell: impl FnMut(&Self, Vec<Notice>) -> Result<(), E>,
+    ) -> Result<Vec<Command>, E> {
+        let version = self.version;
         let mut reverse = Vec::with_capacity(commands.len());
         for command in commands {
-            match self.apply(command) {
-                Ok((told, back)) => {
-                    notices.extend(told);
-                    reverse.extend(back.into_iter().rev());
-                }
-                Err(refusal) => {
-                    reverse.reverse();
-                    self.roll_back(&reverse, version);
-                    return Err(refusal);
-                }
+            let applied = self.apply(command).map_err(E::from);
+            let told = applied.and_then(|(notices, back)| {
+                reverse.extend(back.into_iter().rev());
+                tell(self, notices)
+            });
+            if let Err(error) = told {
+                reverse.reverse();
+                self.roll_back(&reverse, version);
+                return Err(error);
             }
         }
         reverse.reverse();
-        Ok((notices, reverse))
+        Ok(reverse)
     }
 
     /// Takes back commands that were just applied, as if they had never been.
@@ -170,19 +208,30 @@ impl Document {
         self.version = version;
     }
 
-    fn byte(&self, row: usize, at: usize) -> Result<usize, Refusal> {
-        byte_at(&self.paras[row].text, at).ok_or(Refusal::OutOfRange)
+    /// What comes before a place in the paragraph of a row.
+    fn find(&self, row: usize, at: usize) -> Result<Before, Refusal> {
+        let para = &self.paras[row];
+        let mut mark = self.mark.lock().unwrap_or_else(PoisonError::into_inner);
+        let near = mark.filter(|(id, _)| *id == para.id);
+        let near = near.map_or(Before::default(), |(_, before)| before);
+        let found = near.go_to(&para.text, at);
+        let to = found.map_or(para.text.len(), |found| found.bytes);
+        self.passed(to.min(to.abs_diff(near.bytes)));
+        let found = found.ok_or(Refusal::OutOfRange)?;
+        *mark = Some((para.id, found));
+        Ok(found)
     }
 
     /// The paragraph in a row, ready to change. If a snapshot still holds it, the snapshot keeps the
     /// old one.
     fn edit(&mut self, row: usize) -> &mut Paragraph {
+        self.mark = Mutex::default();
         Arc::make_mut(&mut self.paras[row])
     }
 
     fn insert_text(&mut self, at: Place, text: &str) -> Result<(Notice, Command), Refusal> {
         let row = self.row(at.para)?;
-        let byte = self.byte(row, at.at)?;
+        let before = self.find(row, at.at)?;
         if text.is_empty() {
             return Err(Refusal::Nothing);
         }
@@ -190,20 +239,23 @@ impl Document {
             return Err(Refusal::BadText);
         }
         let para = self.edit(row);
-        let wide_before = wide(&para.text[..byte]);
-        para.text.insert_str(byte, text);
+        para.text.insert_str(before.bytes, text);
+        let moved = para.text.len() - before.bytes;
+        self.passed(moved);
+        let after = before.and(Before::all_of(text));
+        self.mark = Mutex::new(Some((at.para, after)));
         Ok((
             Notice::TextInserted {
                 para: at.para,
                 at: at.at,
-                wide_before,
+                wide_before: before.wide,
                 text: text.to_owned(),
             },
             Command::DeleteText {
                 draft: self.draft,
                 para: at.para,
                 start: at.at,
-                end: at.at + length(text),
+                end: after.letters,
             },
         ))
     }
@@ -215,7 +267,7 @@ impl Document {
         end: usize,
     ) -> Result<(Notice, Command), Refusal> {
         let row = self.row(para)?;
-        let bytes = self.byte(row, start)?..self.byte(row, end)?;
+        let (before, until) = (self.find(row, start)?, self.find(row, end)?);
         if start > end {
             return Err(Refusal::OutOfRange);
         }
@@ -223,15 +275,17 @@ impl Document {
             return Err(Refusal::Nothing);
         }
         let edited = self.edit(row);
-        let wide_before = wide(&edited.text[..bytes.start]);
-        let text: String = edited.text.drain(bytes).collect();
+        let moved = edited.text.len() - before.bytes;
+        let text: String = edited.text.drain(before.bytes..until.bytes).collect();
+        self.passed(moved);
+        self.mark = Mutex::new(Some((para, before)));
         Ok((
             Notice::TextDeleted {
                 para,
                 start,
                 end,
-                wide_before,
-                wide_inside: wide(&text),
+                wide_before: before.wide,
+                wide_inside: until.wide - before.wide,
             },
             Command::InsertText {
                 draft: self.draft,
@@ -248,21 +302,22 @@ impl Document {
         new_kind: ParaKind,
     ) -> Result<(Notice, Command), Refusal> {
         let row = self.row(at.para)?;
-        let byte = self.byte(row, at.at)?;
+        let before = self.find(row, at.at)?;
         if self.row(new_id).is_ok() {
             return Err(Refusal::DuplicateId);
         }
         let new = Paragraph {
             id: new_id,
             kind: new_kind,
-            text: self.edit(row).text.split_off(byte),
+            text: self.edit(row).text.split_off(before.bytes),
         };
+        self.passed(new.text.len());
         self.paras.insert(row + 1, Arc::new(new.clone()));
         Ok((
             Notice::Split {
                 para: at.para,
                 at: at.at,
-                wide_before: wide(&self.paras[row].text),
+                wide_before: before.wide,
                 new,
             },
             Command::Join {
@@ -280,19 +335,23 @@ impl Document {
         }
         let gone = self.paras.remove(row + 1);
         let kept = self.edit(row);
-        let at = length(&kept.text);
-        let wide_before = wide(&kept.text);
+        let before = Before::all_of(&kept.text);
         kept.text.push_str(&gone.text);
+        let length = kept.text.len();
+        self.passed(length);
         Ok((
             Notice::Joined {
                 first,
-                at,
-                wide_before,
+                at: before.letters,
+                wide_before: before.wide,
                 second,
             },
             Command::Split {
                 draft: self.draft,
-                at: Place { para: first, at },
+                at: Place {
+                    para: first,
+                    at: before.letters,
+                },
                 new_id: second,
                 new_kind: gone.kind,
             },
@@ -338,6 +397,8 @@ impl Document {
         }
         let new = paras.iter().cloned().map(Arc::new);
         self.paras.splice(row..row, new);
+        let text = paras.iter().map(|para| para.text.len());
+        self.passed(self.paras.len() * ROW + text.sum::<usize>());
         Ok((
             Notice::ParasInserted {
                 after,
@@ -356,6 +417,8 @@ impl Document {
             return Err(Refusal::WouldEmpty);
         }
         let after = self.id_above(row);
+        // One of them may come back later with other text.
+        self.mark = Mutex::default();
         let gone = self.paras.drain(row..row + ids.len());
         let paras = gone.map(Arc::unwrap_or_clone).collect();
         Ok((
@@ -402,6 +465,7 @@ impl Document {
     fn first_row(&self, ids: &[ParaId]) -> Result<usize, Refusal> {
         let first = ids.first().ok_or(Refusal::Nothing)?;
         let start = self.row(*first)?;
+        self.passed(ids.len() * ROW);
         for (n, id) in ids.iter().enumerate() {
             if self.paras.get(start + n).is_none_or(|para| para.id != *id) {
                 self.row(*id)?;

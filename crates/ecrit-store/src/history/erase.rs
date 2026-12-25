@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use ecrit_core::{DraftId, SessionId};
 
@@ -14,8 +15,9 @@ use super::Fault;
 use super::database::{Database, Made, about, damaged, damaged_row, pack_up};
 use super::folder::{Folder, Step};
 use super::format::{Row, pack_frame};
-use super::open::History;
+use super::open::{History, read};
 use super::rows::{Copy, FileRow, Pack};
+use super::stretch::Room;
 
 /// Erasing that is under way. Nothing has changed until [`History::finish_erasing`], and to give it up it
 /// is enough to call [`History::stop_erasing`].
@@ -25,6 +27,8 @@ pub struct Erasure {
     to: Database,
     /// The last edit to erase.
     until: u64,
+    /// Nobody waits any more after that.
+    by: Option<Instant>,
     /// The next edit to bring over.
     next: u64,
     /// The sessions of which something is left.
@@ -89,6 +93,16 @@ impl History {
     /// The drafts are read back for this, which takes some tens of milliseconds each. If the script of one
     /// cannot be had because of damage, a new full copy of it has to be put in first.
     pub fn start_erasing(&mut self, until: u64, forget: &[DraftId]) -> Result<Erasure, Fault> {
+        self.start_erasing_by(until, forget, None)
+    }
+
+    /// As [`History::start_erasing`]. When the scripts have not been read back by some time, nothing is erased.
+    pub(super) fn start_erasing_by(
+        &mut self,
+        until: u64,
+        forget: &[DraftId],
+        by: Option<Instant>,
+    ) -> Result<Erasure, Fault> {
         if self.database.takes_over()?.is_some() {
             return Err(Fault::Misuse("Not everything has been taken over yet."));
         }
@@ -106,6 +120,7 @@ impl History {
         })?;
         let mut erasure = Erasure {
             to,
+            by,
             until,
             next: until + 1,
             sessions: HashSet::new(),
@@ -123,7 +138,7 @@ impl History {
         let mut copies = vec![];
         for draft in self.database.drafts()? {
             if !erasure.forget.contains(&draft) {
-                copies.extend(self.copy_after(draft, erasure.until)?);
+                copies.extend(self.copy_at_end(draft, erasure)?);
             }
         }
         erasure.to.at_once(|to| {
@@ -132,14 +147,16 @@ impl History {
         })
     }
 
-    /// A draft as it was after an edit. `None` if it began later.
-    fn copy_after(&self, draft: DraftId, after: u64) -> Result<Option<Copy>, Fault> {
+    /// A draft as it was after the last edit that is erased. `None` if it began later.
+    fn copy_at_end(&self, draft: DraftId, erasure: &Erasure) -> Result<Option<Copy>, Fault> {
+        let after = erasure.until;
         let Some(mut stretch) = self.database.stretch(draft, after)? else {
             return Ok(None);
         };
         while self.database.fetch(&mut stretch, 5_000)? {}
         let at_ms = stretch.copied_ms();
-        let (past, bad) = stretch.read()?;
+        let goes_on = || erasure.by.is_none_or(|by| Instant::now() < by);
+        let (past, bad) = read(stretch, &mut Room::default(), &goes_on)?;
         // Of an edit that is lost for good nobody knows more than that it is missing. What the draft was
         // before it is the best there is. Damage can be repaired first.
         if bad.is_some_and(|bad| !self.database.lost().holds(bad.id)) {
@@ -201,7 +218,7 @@ impl History {
         let is_written = |draft: &DraftId| written.contains(&draft.to_string());
         let kept: Vec<DraftId> = erasure.forget.iter().copied().filter(is_written).collect();
         for draft in kept {
-            if let Some(copy) = self.copy_after(draft, erasure.until)? {
+            if let Some(copy) = self.copy_at_end(draft, erasure)? {
                 erasure.to.put(&copy)?;
             }
             erasure.forget.retain(|forgotten| *forgotten != draft);

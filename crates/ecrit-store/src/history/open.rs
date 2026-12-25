@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use ecrit_core::{DraftId, NEAR_THE_OLDEST, Past};
 
@@ -17,13 +18,15 @@ use super::folder::{Folder, Listing, Mark, Reach, Said, Step, is_plain, wal_of};
 use super::format::Stored;
 use super::numbers::Numbers;
 use super::rows::{Copy, Sitting};
-use super::stretch::{BadEdit, Room};
+use super::stretch::{BadEdit, Room, Stretch};
 use super::take_over::TakingOver;
 
 /// Looking through a file goes on in portions of this many bytes.
 const PORTION: usize = 1 << 20;
 /// So many edits are taken over in one portion when nobody is waiting.
 const EDITS: u64 = 5_000;
+/// So long it is looked on opening whether the edits that came over lead from one full copy to the next.
+const SETTLING: Duration = Duration::from_secs(10);
 
 /// The history of a project, open for writing. After [`Fault::Disk`], [`Fault::Full`] and
 /// [`Fault::Damaged`] from anything that writes, its file is not to be used any more: see
@@ -367,8 +370,18 @@ impl History {
     }
 
     fn finish_taking_over(&mut self, findings: &mut Findings) {
+        let mut settles_until = None;
         loop {
-            match self.take_over_some(EDITS) {
+            // All that can be read is here by then. What somebody has made to do harm can take days to go through,
+            // so the rest is done while the app is used.
+            let is_late = self.is_settling()
+                && *settles_until.get_or_insert(Instant::now() + SETTLING) < Instant::now();
+            let taken = if is_late {
+                Err(Fault::Interrupted)
+            } else {
+                self.take_over_some(EDITS)
+            };
+            match taken {
                 Ok(Some(found)) => findings.add(found),
                 Ok(None) => return,
                 Err(fault) => {
@@ -434,8 +447,20 @@ impl History {
     /// Reads a script as it is after the last edit, with at least so many edits to undo and all that redo
     /// needs. `None` if the draft is not known, or if nothing leads to it any more.
     ///
-    /// Ten thousand edits take some tens of milliseconds.
+    /// Ten thousand edits take some tens of milliseconds. In a paragraph as long as a novel it can be a second, and
+    /// then no older ones are read than undo and redo need next.
     pub fn recall(&self, draft: DraftId, least: usize) -> Result<Option<Recalled>, Fault> {
+        self.recall_while(draft, least, &|| true)
+    }
+
+    /// As [`History::recall`]. When `goes_on` says no, this ends with [`Fault::Interrupted`]: a file that somebody
+    /// has made to do harm can keep a computer busy for days.
+    pub(super) fn recall_while(
+        &self,
+        draft: DraftId,
+        least: usize,
+        goes_on: &dyn Fn() -> bool,
+    ) -> Result<Option<Recalled>, Fault> {
         let newest = self.database.newest();
         let Some(mut stretch) = self.database.stretch(draft, newest)? else {
             return Ok(None);
@@ -443,7 +468,7 @@ impl History {
         while self.database.fetch(&mut stretch, EDITS)? {}
         let (mut start, is_damaged) = (stretch.copy_after(), stretch.is_damaged());
         let mut room = Room::default();
-        let (past, bad) = stretch.read_into(&mut room)?;
+        let (past, bad) = read(stretch, &mut room, goes_on)?;
         let mut recalled = Recalled {
             past,
             start,
@@ -453,14 +478,18 @@ impl History {
         };
         recalled.past.set_near(least);
         while !recalled.past.is_settled() {
-            let older = self.older(draft, start, &mut recalled.is_damaged, &mut room)?;
-            if room.is_full() {
+            if room.is_enough() {
                 // What is left is read when somebody undoes that far, unless the next undo or redo needs it.
                 recalled.past.set_near(0);
-                if !recalled.past.is_settled() {
-                    recalled.is_cut_short = true;
-                    recalled.past.set_first();
+                if recalled.past.is_settled() {
+                    break;
                 }
+            }
+            let is_damaged = &mut recalled.is_damaged;
+            let older = self.older(draft, start, is_damaged, &mut room, goes_on)?;
+            if room.is_full() {
+                recalled.is_cut_short = true;
+                recalled.past.set_first();
                 break;
             }
             let Some((past, before)) = older else {
@@ -485,6 +514,7 @@ impl History {
         start: u64,
         is_damaged: &mut bool,
         room: &mut Room,
+        goes_on: &dyn Fn() -> bool,
     ) -> Result<Option<(Past, u64)>, Fault> {
         let mut stretch = match self.database.older(draft, start) {
             Ok(Some(stretch)) => stretch,
@@ -499,7 +529,7 @@ impl History {
         *is_damaged |= stretch.is_damaged();
         let before = stretch.copy_after();
         // Whether it leads up to the copy is seen when it is put before the rest.
-        let (past, bad) = stretch.read_into(room)?;
+        let (past, bad) = read(stretch, room, goes_on)?;
         // An edit that is lost was told when that was found. Any other that is not good is damage.
         let is_bad = bad.is_some_and(|bad| !self.database.lost().holds(bad.id));
         *is_damaged |= is_bad && !room.is_full();
@@ -542,6 +572,19 @@ impl History {
         mark.set(number, reach)?;
         Ok(mark.flush()?)
     }
+}
+
+/// Goes through all of a stretch, unless `goes_on` says no before the end.
+pub(super) fn read(
+    stretch: Stretch,
+    room: &mut Room,
+    goes_on: &dyn Fn() -> bool,
+) -> Result<(Past, Option<BadEdit>), Fault> {
+    let mut reading = stretch.start(room)?;
+    if reading.go_on(room, goes_on)? {
+        return Err(Fault::Interrupted);
+    }
+    Ok(reading.end())
 }
 
 /// Reads a whole file again, a portion at a time.
