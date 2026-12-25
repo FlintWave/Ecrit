@@ -721,13 +721,25 @@ impl Database {
     pub fn stretch(&self, draft: DraftId, to: u64) -> Result<Option<Stretch>, Fault> {
         let (copy, damaged_copies) = self.copy_until(draft, to)?;
         let Some(copy) = copy else {
-            return if damaged_copies > 0 {
+            return if damaged_copies > 0 || self.is_hidden(draft, to)? {
                 Err(damaged_row::<Copy>())
             } else {
                 Ok(None)
             };
         };
         Ok(Some(Stretch::new(copy, to, damaged_copies)))
+    }
+
+    /// Whether there is a full copy that the index does not know.
+    fn is_hidden(&self, draft: DraftId, to: u64) -> Result<bool, Fault> {
+        let mut query = self.conn().prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM copies NOT INDEXED WHERE after_id <= ?1 AND draft = ?2)",
+        )?;
+        Ok(
+            query.query_row(params![number_out(to)?, draft.to_string()], |row| {
+                row.get(0)
+            })?,
+        )
     }
 
     /// What comes before a full copy: the stretch that leads to it. `None` if the history begins there.

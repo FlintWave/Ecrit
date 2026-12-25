@@ -114,6 +114,31 @@ fn damage_that_is_found_on_closing_is_told() {
     assert!(matches!(standing.last_trouble, Some(Fault::Damaged(_))));
 }
 
+/// The index is what a full copy is looked up in. When its page says that it has no entries, the draft is
+/// still there, and nobody may be told that there never was one.
+#[test]
+fn an_index_that_lost_its_entries_does_not_hide_a_draft() {
+    let desk = closed("empty-index");
+    let left = left_behind(desk.folder.path());
+    let folder = Folder::new(left.path());
+    let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
+    let query = "SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_copies_1'";
+    let page: u32 = conn.query_row(query, [], |row| row.get(0)).unwrap();
+    drop(conn);
+    let mut bytes = std::fs::read(folder.history(1)).unwrap();
+    let count = (page as usize - 1) * 4096 + 3;
+    assert!(bytes[count + 1] > 0);
+    bytes[count..count + 2].fill(0);
+    std::fs::write(folder.history(1), bytes).unwrap();
+    let keeper = opens(&folder, quick(), &desk.bell).unwrap();
+    let resumed = keeper.resume(desk.writer.session.draft(), LONG).unwrap();
+    let resumed = resumed.expect("the draft is there");
+    assert_eq!(resumed.session.document(), desk.writer.session.document());
+    assert!(keeper.standing().troubles > 0);
+    drop(resumed);
+    keeper.close(LONG).unwrap();
+}
+
 /// The history was repaired a moment ago, so the next time it waits before it tries again. Someone who opens
 /// a draft meanwhile is no reason to say that there is none.
 #[test]
