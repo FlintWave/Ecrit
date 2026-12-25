@@ -172,7 +172,7 @@ impl Database {
             })?;
             let Some(point) = point else { continue };
             for listed in point.overview()?.documents {
-                if !self.has_listed(&listed, point.after)? {
+                if !self.has_listed(&listed, &point)? {
                     let mut here = Numbers::default();
                     here.add(point.after, point.after);
                     self.add_numbers(about::LOST_COPIES, &here)?;
@@ -206,7 +206,7 @@ impl Database {
         let mut known = Versions::new();
         for listed in overview.documents {
             let copied = self.last_copied(listed.part, row.after)?;
-            if copied.is_some_and(|(version, _)| version == listed.version) {
+            if copied.is_some_and(|last| is_listed(&listed, &row, last)) {
                 known.insert(listed.part, listed.version);
             }
         }
@@ -261,14 +261,20 @@ impl Database {
     pub fn stretch(&self, to: u64, known: Option<&Project>) -> Result<Option<Stretch>, Fault> {
         let (mut next, mut is_damaged) = (Some(to), false);
         let mut looks = LOOKS;
-        for _ in 0..POINTS {
+        for passed in 0..POINTS {
             let Some(until) = next else { break };
             let Some((after, row)) = self.point_until(until)? else {
                 break;
             };
             match row.map(|row| self.whole(row, known, &mut looks)) {
                 Some(whole) => match whole? {
-                    Ok(stretch) => return Ok(Some(stretch.leading_to(to, is_damaged))),
+                    Ok(stretch) => {
+                        let stretch = stretch.leading_to(to, is_damaged);
+                        return Ok(Some(match passed {
+                            0 => stretch,
+                            _ => stretch.passing_a_point(),
+                        }));
+                    }
                     Err(is_news) => is_damaged |= is_news,
                 },
                 None => is_damaged = true,
@@ -314,7 +320,7 @@ impl Database {
             if *looks == 0 {
                 return Ok(Err(true));
             }
-            match self.copy_of(listed, row.after)? {
+            match self.copy_of(listed, &row)? {
                 Has::Copy(copy) => copies.push(copy),
                 Has::Nothing { is_news } => return Ok(Err(is_news)),
             }
@@ -324,7 +330,8 @@ impl Database {
 
     /// The copy of a document that a point lists. The document has not changed after its last copy up to there, so
     /// it is that one or none.
-    fn copy_of(&self, listed: &Listed, after: u64) -> Result<Has, Fault> {
+    fn copy_of(&self, listed: &Listed, point: &PointRow) -> Result<Has, Fault> {
+        let after = point.after;
         let query = format!(
             "SELECT {} FROM copies WHERE part = ?1 AND after_id <= ?2 ORDER BY after_id DESC LIMIT 1",
             Copy::COLUMNS
@@ -343,7 +350,9 @@ impl Database {
             Ok(None) => None,
             // The index may be damaged and lead to another one.
             Ok(Some(copy)) => match copy.filter(|copy| copy.part == listed.part) {
-                Some(copy) if copy.version == listed.version => return Ok(Has::Copy(copy)),
+                Some(copy) if is_listed(listed, point, (copy.version, copy.after)) => {
+                    return Ok(Has::Copy(copy));
+                }
                 Some(copy) => Some(copy.after),
                 None => return Ok(Has::Nothing { is_news: true }),
             },
@@ -361,12 +370,12 @@ impl Database {
 
     /// Whether there is a copy of a document at the version that a point lists, by what the copies say of themselves,
     /// or was told to be lost.
-    pub(super) fn has_listed(&self, listed: &Listed, after: u64) -> Result<bool, Fault> {
-        let last = self.last_copied(listed.part, after)?;
-        if last.is_some_and(|(version, _)| version == listed.version) {
+    pub(super) fn has_listed(&self, listed: &Listed, point: &PointRow) -> Result<bool, Fault> {
+        let last = self.last_copied(listed.part, point.after)?;
+        if last.is_some_and(|last| is_listed(listed, point, last)) {
             return Ok(true);
         }
-        self.is_copy_lost(last.map(|(_, copied)| copied), after)
+        self.is_copy_lost(last.map(|(_, copied)| copied), point.after)
     }
 
     /// What comes before a point: the stretch that leads to it. `None` if the history begins there. `known` is the
@@ -386,4 +395,10 @@ impl Database {
         let stretch = self.stretch(before, Some(known))?;
         Ok(stretch.map(|stretch| stretch.leading_to(start, false)))
     }
+}
+
+/// Whether the last copy of a document, with this version and made after this edit, is what a point lists. Where the
+/// history begins anew an older one may have the same version and say something else.
+fn is_listed(listed: &Listed, point: &PointRow, (version, copied): (u64, u64)) -> bool {
+    version == listed.version && (!point.starts || copied == point.after)
 }

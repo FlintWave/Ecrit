@@ -783,6 +783,45 @@ fn nothing_is_older_than_a_new_beginning() {
     assert!(Session::resume(past).wants_older());
 }
 
+/// Where the history begins anew there may have been a point before, of a project with more in it.
+#[test]
+fn a_new_beginning_leaves_no_copy_of_what_was_there_before() {
+    let folder = Scratch::new("anew");
+    let story = Story::new(9, 2).with(1, 30);
+    let mut database = filled(&folder, &story);
+    let after = story.whole(20);
+    put_points(&mut database, &story, &[after]);
+    let alone = Story::of(9, 1, 0);
+    let (project, open) = (alone.project(0), alone.open(0));
+    let point = Point::of(project, open, after, 0, None).unwrap();
+    database.put(&point).unwrap();
+    let path = database.path().to_owned();
+    database.close().unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let query = "SELECT part FROM copies WHERE after_id = ?1";
+    let mut query = conn.prepare(query).unwrap();
+    let parts = query.query_map([after as i64], |row| row.get::<_, String>(0));
+    let parts: Vec<_> = parts.unwrap().map(Result::unwrap).collect();
+    assert_eq!(parts, [open.to_string()]);
+}
+
+/// A record says that others of its edit are before it, and what is there is something else.
+#[test]
+fn an_edit_that_lacks_its_beginning_is_bad() {
+    let folder = Scratch::new("beginning-gone");
+    let story = Story::of(9, 1, 4);
+    let mut database = filled(&folder, &story);
+    let mut story = story;
+    story.goes_on(1);
+    let mut last = story.records[4].clone();
+    last.parts = vec![PartId::from_u128(1), last.record.part().unwrap()];
+    assert_eq!(last.edit(), (4, 5));
+    database.append(&last).unwrap();
+    let (past, bad) = read(&database, 5);
+    assert_eq!(bad.map(|bad| bad.id), Some(5));
+    assert_is(past.project(), story.project(4), "before it");
+}
+
 #[test]
 fn a_damaged_point_or_copy_is_passed_over() {
     for change in [

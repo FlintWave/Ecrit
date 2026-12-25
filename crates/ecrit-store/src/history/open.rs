@@ -206,17 +206,11 @@ impl History {
                 looked => looked?,
             }
         }
-        if let Said::Flushed(_, reach) = said {
-            if findings.unfinished.is_some() {
-                history.database.go_on_after(reach);
-            } else {
-                match history.look_for_missing(reach, &mut findings) {
-                    Err(Fault::Damaged(what)) => return history.rebuild_later(what, findings),
-                    looked => looked?,
-                }
-            }
+        let looked = history.look_for_the_end(said, &mut findings);
+        match looked {
+            Err(Fault::Damaged(what)) => history.rebuild_later(what, findings),
+            looked => looked.map(|()| (history, findings)),
         }
-        Ok((history, findings))
     }
 
     /// Writes down what was found, until the app has shown it, and which erasing that is about. Says whether there
@@ -234,7 +228,23 @@ impl History {
         }
     }
 
-    /// Everything up to the mark was on the disk once.
+    /// Finds out how far the history went once, from the mark, or from the last full copy if there is none.
+    fn look_for_the_end(&mut self, said: Said, findings: &mut Findings) -> Result<(), Fault> {
+        let reach = match said {
+            Said::Flushed(_, reach) => reach,
+            _ => Reach {
+                edit: self.database.last_with_a_copy()?,
+                file: 0,
+            },
+        };
+        if findings.unfinished.is_some() {
+            self.database.go_on_after(reach);
+            return Ok(());
+        }
+        self.look_for_missing(reach, findings)
+    }
+
+    /// Everything up to there was on the disk once.
     fn look_for_missing(&mut self, reach: Reach, findings: &mut Findings) -> Result<(), Fault> {
         let mut new = Findings::default();
         new.lost.add(self.database.newest() + 1, reach.edit);
@@ -609,17 +619,18 @@ impl History {
         let read = match database.stretch(to, None) {
             Ok(Some(stretch)) => {
                 let (start, is_damaged) = (stretch.start(), stretch.is_damaged());
+                let has_passed = stretch.has_passed_a_point();
                 let read = self.read(stretch, room, goes_on);
-                read.map(|reading| Some((start, is_damaged, reading)))
+                read.map(|reading| Some((start, is_damaged, has_passed, reading)))
             }
             Ok(None) => Ok(None),
             Err(fault) => Err(fault),
         };
-        let from = match read {
-            Ok(Some((start, is_damaged, reading))) => {
+        let (from, is_damaged) = match read {
+            Ok(Some((start, is_damaged, has_passed, reading))) => {
                 let (first, open) = (reading.first().clone(), reading.open());
                 match reading.end() {
-                    (past, None) => {
+                    (past, None) if !has_passed => {
                         let recalled = Recalled {
                             past,
                             start,
@@ -631,13 +642,14 @@ impl History {
                         };
                         return Ok(Some((recalled, open)));
                     }
-                    (past, Some(_)) => {
+                    // What the later points list is compared on the way.
+                    (past, bad) => {
                         let open = past.document().part();
-                        Some((start, first, open))
+                        (Some((start, first, open)), is_damaged || bad.is_some())
                     }
                 }
             }
-            Ok(None) | Err(Fault::Damaged(_)) => None,
+            Ok(None) | Err(Fault::Damaged(_)) => (None, true),
             Err(fault) => return Err(fault),
         };
         *room = Room::default();
@@ -655,7 +667,7 @@ impl History {
             bad: salvaged.bad,
             older: salvaged.older,
             missing: salvaged.missing,
-            is_damaged: true,
+            is_damaged,
         };
         let open = open.unwrap_or_else(|| recalled.past.document().part());
         Ok(Some((recalled, open)))

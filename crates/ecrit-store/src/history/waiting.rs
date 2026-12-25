@@ -879,7 +879,7 @@ pub(super) fn wait<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecrit_core::{Origin, Selection, Session};
+    use ecrit_core::{Command, Origin, Selection, Session};
 
     /// What the threads share when one session is open.
     fn with_one_session(older: Older) -> (Shared, Session) {
@@ -929,6 +929,43 @@ mod tests {
             (own.written, own.work) = (own.copied + written, own.copied_work + work);
             assert_eq!(state.is_point_due(&pace), is_due, "{written} edits, {work}");
         }
+    }
+
+    /// So many are written at once, and one more when the edit goes on there.
+    #[test]
+    fn no_edit_is_torn_apart_between_two_jobs() {
+        let (shared, mut session) = with_one_session(Older::Unasked);
+        let (draft, project) = (session.draft(), session.project().part());
+        let at = ecrit_core::Place {
+            para: session.document().paragraphs()[0].id,
+            at: 0,
+        };
+        let spot = Selection::cursor(at).within(draft);
+        let types = Command::InsertText {
+            part: draft,
+            at,
+            text: "a".to_owned(),
+        };
+        let names = Command::SetField {
+            part: project,
+            name: "Genre".to_owned(),
+            change: ecrit_core::FieldChange::Add {
+                text: "Drama".to_owned(),
+                after: None,
+            },
+        };
+        for n in 1..=HANDFUL {
+            let mut edit = vec![types.clone()];
+            edit.extend((n == HANDFUL).then(|| names.clone()));
+            session.run(edit, Origin::Menu, 0, spot, spot).unwrap();
+        }
+        for record in session.records() {
+            shared.hand_over(0, record).unwrap();
+        }
+        let Job::Edits(edits) = shared.lock().next_job() else {
+            panic!("there is something to write");
+        };
+        assert_eq!(edits.len(), HANDFUL + 1);
     }
 
     /// Nothing comes any more from the file that was read. Undo would wait for it for ever.

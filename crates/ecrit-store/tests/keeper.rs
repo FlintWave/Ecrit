@@ -409,6 +409,10 @@ fn an_edit_of_several_parts_is_kept_with_its_last_record() {
     assert_eq!(kept.hand_over(&records[0]), Ok(1));
     assert_eq!(kept.hand_over(&records[2]), wrong);
     assert_eq!(kept.hand_over(&records[0]), wrong);
+    // It says that it is the last one, and one more has to come.
+    let mut early = Record::clone(&records[1]);
+    early.rest = 0;
+    assert_eq!(kept.hand_over(&Arc::new(early)), wrong);
     assert_eq!(kept.hand_over(&records[1]), Ok(2));
     assert_eq!(keeper.standing().handed_over, 0);
     let newest = |keeper: &Keeper| keeper.ask(LONG, |history| history.database().newest());

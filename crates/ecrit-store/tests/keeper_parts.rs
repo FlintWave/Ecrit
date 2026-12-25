@@ -230,6 +230,82 @@ fn an_edit_that_lost_its_end_is_told_and_nothing_of_it_is_there() {
     keeper.close(LONG).unwrap();
 }
 
+/// Nothing of a draft was written since its last copy but what can be read, and one edit before that is gone.
+#[test]
+fn a_draft_that_is_older_than_it_was_is_named() {
+    let mut desk = Desk::of_film("older", 27, quick());
+    let drafts = drafts_of(&desk.first);
+    for (draft, text) in [(1, "One"), (1, "Two"), (0, "Three")] {
+        desk.writer.session.open_draft(drafts[draft]).unwrap();
+        desk.writer = Writer::of(desk.writer.session);
+        desk.writer.put(text, Origin::Paste).unwrap();
+        desk.hand_over();
+    }
+    desk.flush().unwrap();
+    let left = left_behind(desk.folder.path());
+    let folder = Folder::new(left.path());
+    let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
+    assert_eq!(conn.execute("DELETE FROM records WHERE id = 1", []), Ok(1));
+    drop(conn);
+    let keeper = opens(&folder, quick(), &desk.bell).unwrap();
+    let resumed = keeper.resume(None, LONG).unwrap().unwrap();
+    assert!(resumed.is_older);
+    let (read, whole) = (resumed.session.project(), desk.writer.session.project());
+    assert_eq!(read.document(drafts[1]), desk.first.document(drafts[1]));
+    assert_eq!(read.document(drafts[0]), whole.document(drafts[0]));
+    let found = keeper.found().findings;
+    assert_eq!(found.older, [drafts[1]].into());
+    assert_eq!(found.missing, [].into());
+    keeper.close(LONG).unwrap();
+}
+
+/// The copy that a point lists is gone, and the edits lead to the same words from an older one. So nothing is lost, and
+/// there is a new copy at once: every opening would have to go that way otherwise.
+#[test]
+fn a_copy_that_is_gone_is_made_again() {
+    let mut desk = Desk::of_film("again", 29, quick());
+    let draft = drafts_of(&desk.first)[1];
+    desk.writer.session.open_draft(draft).unwrap();
+    desk.writer = Writer::of(desk.writer.session);
+    desk.writer.put("One", Origin::Paste).unwrap();
+    desk.hand_over();
+    desk.reopens(quick());
+    desk.kept = None;
+    desk.keeper.close(LONG).unwrap();
+    std::fs::remove_file(desk.folder.second_copy()).unwrap();
+    let change = "DELETE FROM copies WHERE part = ?1 AND after_id > 0";
+    assert_eq!(changes(&desk.folder.history(1), change, draft), 1);
+
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    let resumed = desk.keeper.resume(None, LONG).unwrap().unwrap();
+    assert!(!resumed.is_older);
+    assert_eq!(resumed.session.project(), desk.writer.session.project());
+    desk.flush().unwrap();
+    let start = |history: &ecrit_store::history::open::History| {
+        let stretch = history.database().stretch(1, None).unwrap().unwrap();
+        (stretch.start(), stretch.is_damaged())
+    };
+    assert_eq!(desk.keeper.ask(LONG, start), Ok((1, false)));
+    drop(resumed);
+    desk.keeper.close(LONG).unwrap();
+}
+
+/// A session has the whole project, so there is only one, whichever draft is asked for.
+#[test]
+fn a_project_is_open_only_once() {
+    let mut desk = Desk::of_film("once", 33, quick());
+    desk.writes(20);
+    let open = Fault::Misuse("The project is open already.");
+    for draft in drafts_of(&desk.first).into_iter().map(Some).chain([None]) {
+        assert_eq!(desk.keeper.resume(draft, LONG).err(), Some(open.clone()));
+    }
+    let other = ecrit_core::Session::new(vec![]);
+    assert_eq!(desk.keeper.begin(&other).err(), Some(open));
+    // The one that is open is as good as before.
+    desk.writes(20);
+    desk.close_and_check();
+}
+
 /// What is written in a draft next would follow from nothing if it were left out while the project is open.
 #[test]
 fn a_draft_is_only_left_out_while_the_project_is_closed() {

@@ -104,7 +104,7 @@ impl Database {
         let documents = point.overview()?.documents;
         if self.takes_over()?.is_none() {
             for listed in &documents {
-                if !self.has_listed(listed, point.after)? {
+                if !self.has_listed(listed, point)? {
                     let what = format!("A full copy is missing at edit {}.", point.after);
                     return Err(damaged(&what));
                 }

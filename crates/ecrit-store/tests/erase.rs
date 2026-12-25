@@ -13,7 +13,7 @@ use common::core::{add_part, para};
 use common::search::found;
 use common::{
     Life, Scratch, Story, acknowledge, assert_is, assert_script, calm, check, flush, known,
-    left_behind, names, number_of_copy, read, times, undo_all, undo_known,
+    left_behind, names, number_of_copy, put_points, read, times, undo_all, undo_known,
 };
 use ecrit_core::{Document, ParaKind, Paragraph, PartId, Project, Session, SessionId};
 use ecrit_store::history::Fault;
@@ -691,6 +691,43 @@ fn erasing_a_damaged_history_leaves_nothing_out() {
 #[test]
 fn erasing_a_damaged_history_with_other_drafts_leaves_nothing_out() {
     erases_a_damaged_history(3);
+}
+
+/// A later point lists a draft as it was before, and its copy was lost in the part that is erased. That was told, and it
+/// is no new damage in the new file.
+#[test]
+fn a_copy_that_was_lost_is_not_found_missing_again_after_erasing() {
+    let mut story = Story::new(53, 2);
+    for (draft, text) in [
+        (1, "One"),
+        (1, "Two"),
+        (0, "Three"),
+        (0, "Four"),
+        (0, "Five"),
+    ] {
+        story.pastes(draft, text, false);
+    }
+    assert_eq!(story.len(), 5);
+    let life = Life::new("lost-before", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    put_points(history.database_mut(), &life.story, &[2, 4]);
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    for change in [
+        "DELETE FROM records WHERE id = 1",
+        "DELETE FROM copies WHERE after_id = 2",
+    ] {
+        assert_eq!(conn.execute(change, []), Ok(1), "{change}");
+    }
+    drop(conn);
+    let (mut history, _) = life.opens().0.repair().unwrap();
+    let older = |history: &History| history.recall(None, 10).unwrap().unwrap().older;
+    let draft = life.story.drafts[1];
+    assert_eq!(older(&history), [draft]);
+    erase(&mut history, 3, 1_000).unwrap();
+    assert_eq!(check(&mut history), Ok(()));
+    assert_eq!(older(&history), [draft]);
 }
 
 /// The writer goes on writing while it is erased, and goes on with the session afterwards.

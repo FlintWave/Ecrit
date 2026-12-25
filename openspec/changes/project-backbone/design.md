@@ -164,7 +164,8 @@ of which anything can be read. `resume` goes on with the draft that was open las
 **Reading back:**
 
 1. The last point of which everything can be read: the row, and the copy of every document in the list. Then every edit after it, in order, into one `Past`.
-   When all of them fit, that is the project, and this is what always happens unless something is damaged.
+   When all of them fit, that is the project, and this is what always happens unless something is damaged. If a later point had to be passed over because a copy is
+   missing, nobody has compared what that one lists, also when the copy is known to be lost. So the other way is taken then, which does.
 2. Older steps come from the point before, up to the one that is known. A document that has the same version at both is taken from what is known, so only those are
    unpacked that changed in between. If something there cannot be read, the point before that is taken, with a longer way to go.
 3. At opening it goes back as far as undo needs, but not further than 32 MB or 8 GB of work. The open draft may have been written in long ago. What is left comes in
@@ -179,6 +180,8 @@ everything can be read, or from nothing, and goes over all that can be read afte
   written here that such an edit ends the good parts too. That would have thrown away words that can be read.)
 - A point that can be read says exactly what the project was. A document that is not at the version it lists comes back from its copy. If there is none that can be
   read, the document stays as it is, and is named.
+- At a point that `starts` only the copies count that were made there. A document from before it can have the same version and other words. So a document whose copy
+  is missing there is named as older, even though it may be the same.
 - A copy whose point cannot be read counts for its own document.
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.
   Both are told to whoever resumes, and stay in `found` until the app has shown them.
@@ -188,6 +191,7 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - After a gap in the edits undo ends behind it in all drafts, because nobody knows which of them the missing edits changed. If there is no point that can be read,
   the project itself is named as older, because its fields are not known.
 - The next session begins with a point that `starts`.
+- How far the history went is in the file `flushed`. Without that the last full copy says it: there were edits up to there once.
 - Lost edits are told by number. Their parts are named when a later edit or a point shows that something is missing in them.
 
 **Taking over** old files brings points and copies like edits, the newest first. Afterwards it is looked for every point behind a gap whether the edits lead to it.

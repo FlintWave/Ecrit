@@ -28,6 +28,7 @@ pub struct Stretch {
     /// The edits that lie there one by one.
     rows: Vec<Row>,
     is_damaged: bool,
+    has_passed: bool,
     /// So many portions one after another had nothing in them. Each one is twice as wide as the one before,
     /// so that numbers without edits take no time.
     empty: u32,
@@ -91,6 +92,7 @@ impl Stretch {
             packs: vec![],
             rows: vec![],
             is_damaged: false,
+            has_passed: false,
             empty: 0,
             before: 0,
         }
@@ -104,6 +106,19 @@ impl Stretch {
             is_damaged: self.is_damaged || is_damaged,
             ..self
         }
+    }
+
+    /// There is a later point on the way, of which not everything can be read.
+    pub(super) fn passing_a_point(self) -> Self {
+        Self {
+            has_passed: true,
+            ..self
+        }
+    }
+
+    /// Whether the edits may lead to something else than what a later point lists. Nobody has compared that.
+    pub(super) fn has_passed_a_point(&self) -> bool {
+        self.has_passed
     }
 
     pub(super) fn to(&self) -> u64 {

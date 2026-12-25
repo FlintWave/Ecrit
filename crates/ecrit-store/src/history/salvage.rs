@@ -474,10 +474,11 @@ impl Salvage<'_> {
             let is_it =
                 |own: &Document| (own.kind(), own.version()) == (listed.kind, listed.version);
             let known = own.document(listed.part);
-            // Where something is missing the version may fit by accident.
-            let is_known = known.is_some_and(is_it) && !self.behind.contains(&listed.part);
+            // Where something is missing the version may fit by accident, and where the history begins anew too.
+            let is_known =
+                known.is_some_and(is_it) && !self.behind.contains(&listed.part) && !point.starts;
             let copy = copies.remove(&listed.part);
-            let copy = copy.filter(|_| !is_known || point.starts);
+            let copy = copy.filter(|_| !is_known);
             let copy = copy.and_then(|copy| copy.document().ok()).filter(is_it);
             if copy.is_none() && !is_known {
                 behind.insert(listed.part);

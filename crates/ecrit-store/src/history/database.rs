@@ -334,6 +334,18 @@ impl Database {
         }
     }
 
+    /// The number of the edit after which the last full copy was made, or 0. There were edits up to there once.
+    pub(super) fn last_with_a_copy(&self) -> Result<u64, Fault> {
+        let query = "SELECT rowid FROM copies ORDER BY after_id DESC LIMIT 1";
+        let mut query = self.prepare(query)?;
+        let key = query.query_row([], |row| row.get::<_, i64>(0)).optional()?;
+        let Some(key) = key.and_then(|key| u64::try_from(key).ok()) else {
+            return Ok(0);
+        };
+        let copies = self.all::<Copy>(key, key)?;
+        Ok(copies.first().map_or(0, |copy| copy.after))
+    }
+
     /// Goes on with higher numbers than these.
     pub fn go_on_after(&mut self, reach: Reach) {
         self.newest = self.newest.max(reach.edit);
@@ -1460,6 +1472,7 @@ impl From<Unreadable> for Fault {
 mod tests {
     use std::cell::Cell;
 
+    use super::super::point::Point;
     use super::*;
 
     /// A sector that the disk cannot read must not keep the rest from being taken over.
@@ -1504,6 +1517,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// The row of a point takes the place of another one altogether or not at all, whoever asks for it.
+    #[test]
+    fn a_point_is_never_gone_while_its_row_is_changed() {
+        let folder = Folder::new("ecrit-row");
+        let script = ecrit_core::Session::new(vec![]);
+        let point = Point::of(script.project(), script.draft(), 0, 0, None).unwrap();
+        let path = folder.0.join("history-1.db");
+        let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
+        database.put(&point).unwrap();
+        let refuses = "CREATE TEMP TRIGGER refuses BEFORE INSERT ON points
+                       BEGIN SELECT RAISE(FAIL, 'no'); END";
+        database.run(refuses, []).unwrap();
+        assert!(database.put_row(&point.row).is_err());
+        assert_eq!(database.has_point(0), Ok(true));
     }
 
     fn shortest_row(id: u64) -> Row {

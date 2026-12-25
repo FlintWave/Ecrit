@@ -6,12 +6,16 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-use common::core::{Random, add_part, para};
+use common::core::{Random, add_part, cursor, para, place};
 use common::{
     Life, Story, acknowledge, check, drafts_of, put_points, times, undo_known, without_own,
 };
-use ecrit_core::{Command, Document, Fields, ParaKind, PartId, Place, Project, Session};
+use ecrit_core::{
+    Command, Document, DocumentKind, Fields, Origin, ParaKind, PartId, Place, Project, Session,
+};
+use ecrit_store::history::format::Stored;
 use ecrit_store::history::open::{History, Recalled};
+use ecrit_store::history::point::Point;
 
 /// What somebody or something has done to a row. Nobody sees of a row that is gone that it was ever there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +37,8 @@ struct Ruin {
     /// The first of them is 0.
     points: Vec<u64>,
     harms: Vec<(What, Harm)>,
+    /// Nothing says how far it was flushed.
+    is_end_unknown: bool,
 }
 
 impl Ruin {
@@ -50,6 +56,7 @@ impl Ruin {
             life: Life::new("ruin", story),
             points,
             harms: vec![],
+            is_end_unknown: false,
         }
     }
 
@@ -77,7 +84,11 @@ impl Ruin {
         put_points(history.database_mut(), self.story(), &self.points);
         let path = history.database().path().to_owned();
         history.close().unwrap();
+        if self.is_end_unknown {
+            std::fs::remove_file(self.life.folder.path().join("flushed")).unwrap();
+        }
         let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch("BEGIN").unwrap();
         for (what, harm) in &self.harms {
             let (table, row) = match what {
                 What::Record(id) => ("records", format!("id = {id}")),
@@ -93,6 +104,7 @@ impl Ruin {
             };
             assert_eq!(conn.execute(&change, []).unwrap(), 1, "{what:?}");
         }
+        conn.execute_batch("COMMIT").unwrap();
         drop(conn);
         self.life.opens().0
     }
@@ -281,6 +293,12 @@ fn assert_left(ruin: &Ruin, recalled: &Recalled) -> bool {
 #[track_caller]
 fn assert_steps(ruin: &Ruin, recalled: Recalled) {
     let (first, missing) = (recalled.first, recalled.missing);
+    // Nobody waits for older steps that do not lead to where these begin.
+    let then = ruin.story().project(recalled.start);
+    let is_right = first == *then && first.versions() == then.versions();
+    let mut session = Session::resume(recalled.past.clone());
+    while session.undo(0).is_ok() {}
+    assert!(is_right || !session.wants_older(), "{:?}", ruin.harms);
     let mut session = Session::resume(recalled.past);
     undo_known(&mut session);
     let mut undone = without_own(session.project());
@@ -350,6 +368,196 @@ fn every_part_comes_back_as_far_as_it_can_be_had() {
     assert!(unknown < 20 * times(), "{unknown}");
 }
 
+/// Hardly anything can be read any more. What there is comes back, also when no draft is among it or nothing says what
+/// the project was.
+#[test]
+fn the_little_that_is_left_comes_back() {
+    let (mut without_draft, mut unknown, mut nameless) = (0, 0, 0);
+    for seed in 0..80 * times() {
+        let mut random = Random(5_000 + seed);
+        let drafts = 2 + random.below(2);
+        let mut ruin = Ruin::new(seed, drafts, 40, 10 + random.below(20));
+        // Sometimes not even the last edit is there, and nothing says that there was one.
+        ruin.is_end_unknown = random.one_in(2);
+        let last = ruin.story().len() - u64::from(!ruin.is_end_unknown);
+        let mut all: Vec<What> = (1..=last).map(What::Record).collect();
+        for after in &ruin.points {
+            all.push(What::Point(*after));
+            let copied = ruin.copied(*after).into_iter();
+            all.extend(copied.map(|part| What::Copy(part, *after)));
+        }
+        for _ in 0..1 + random.below(3) {
+            all.remove(random.below(all.len()));
+        }
+        let harm = *random.pick(&[Harm::Spoils, Harm::Removes]);
+        ruin.harms = all.into_iter().map(|what| (what, harm)).collect();
+        let recalled = ruin.opens().recall(None, 10).unwrap().unwrap();
+        assert!(assert_left(&ruin, &recalled));
+        let left = Left::of(&ruin);
+        unknown += u64::from(left.unknown.is_some());
+        let is_there = |part| left.versions.contains_key(part);
+        let drafts = &ruin.story().drafts;
+        without_draft += u64::from(!drafts.iter().any(is_there));
+        // Nothing says which drafts there were, but there was one.
+        let is_named = |part| drafts.contains(part);
+        nameless +=
+            u64::from(!recalled.missing.iter().any(is_named) && !drafts.iter().any(is_there));
+        assert_steps(&ruin, recalled);
+    }
+    let enough = 20 * times();
+    assert!(
+        without_draft > enough && unknown > enough && nameless > 0,
+        "{without_draft} {unknown} {nameless}"
+    );
+}
+
+/// The last record is gone, and nothing says that there was one more. The ones before it do.
+#[test]
+fn an_edit_without_its_end_is_missed_also_if_nothing_says_where_the_end_was() {
+    let mut story = Story::new(31, 3).with(1, 40);
+    while story.records[story.records.len() - 1].parts.is_empty() {
+        story.goes_on(1);
+    }
+    let last = story.len();
+    let first = story.records[last as usize - 1].edit().0;
+    let mut ruin = Ruin::of(story, 1_000);
+    ruin.is_end_unknown = true;
+    ruin.harms.push((What::Record(last), Harm::Removes));
+    let recalled = ruin.opens().recall(None, 10).unwrap().unwrap();
+    assert!(assert_left(&ruin, &recalled));
+    assert_eq!(recalled.bad.map(|bad| bad.id), Some(first));
+}
+
+/// A draft that has come to the same version twice, with other words: it was older than it had been when the app went on
+/// with it.
+struct Fork {
+    life: Life,
+    draft: PartId,
+    plan: PartId,
+    /// Five edits, then two that go on from the project after the third, and one of the draft and the plan.
+    records: Vec<Stored>,
+    /// The project before the first edit, and after each of them.
+    old: Vec<Project>,
+    /// The same where the second time counts, from its beginning on.
+    new: Vec<Project>,
+}
+
+fn forked() -> Fork {
+    let life = Life::new("fork", Story::new(41, 2));
+    let film = life.story.project(0).clone();
+    let draft = life.story.drafts[0];
+    let is_plan = |own: &&Document| own.kind() == DocumentKind::Plan;
+    let plan = film.documents().find(is_plan).unwrap().part();
+    let types = |part, text: &str| Command::InsertText {
+        part,
+        at: place(1, 0),
+        text: text.to_owned(),
+    };
+    let at = cursor(1, 0).within(draft);
+    let mut records = vec![];
+    let mut goes_on = |from: Project, edits: Vec<Vec<Command>>| {
+        let mut projects = vec![from.clone()];
+        let mut session = Session::of_project(from, draft).unwrap();
+        for edit in edits {
+            let before = session.records().len();
+            session.run(edit, Origin::Menu, 0, at, at).unwrap();
+            let first = records.len() as u64 + 1;
+            records.extend(Stored::of_edit(first, 0, &session.records()[before..]));
+            projects.push(session.project().clone());
+        }
+        projects
+    };
+    let old = goes_on(film, vec![vec![types(draft, "old ")]; 5]);
+    let both = vec![types(draft, "both "), types(plan, "both ")];
+    let new = vec![types(draft, "new ")];
+    let new = goes_on(old[3].clone(), vec![new.clone(), new, both]);
+    assert_eq!(new[2].version_of(draft), old[5].version_of(draft));
+    assert_ne!(new[2], old[5]);
+    Fork {
+        life,
+        draft,
+        plan,
+        records,
+        old,
+        new,
+    }
+}
+
+/// Of the second time only the edits after it can be read. They do not go on from the first one.
+#[test]
+fn what_fits_only_by_accident_is_left_out() {
+    let fork = forked();
+    let Fork {
+        life, draft, plan, ..
+    } = &fork;
+    let mut history = life.begin();
+    let database = history.database_mut();
+    let known = fork.new[0].versions();
+    let anew = Point::of(&fork.new[0], *draft, 5, 0, None).unwrap();
+    let later = Point::of(&fork.new[2], *draft, 7, 0, Some(&known)).unwrap();
+    assert_eq!(later.copies.len(), 1);
+    for stored in &fork.records {
+        for point in [&anew, &later] {
+            if stored.id == point.row.after + 1 {
+                database.put(point).unwrap();
+            }
+        }
+        database.append(stored).unwrap();
+    }
+    let path = database.path().to_owned();
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    for (change, rows) in [
+        ("UPDATE points SET at_ms = 9 WHERE after_id = 5", 1),
+        ("UPDATE copies SET at_ms = 9 WHERE after_id >= 5", 4),
+    ] {
+        assert_eq!(conn.execute(change, []), Ok(rows));
+    }
+    drop(conn);
+    let recalled = life.opens().0.recall(None, 10).unwrap().unwrap();
+    let project = recalled.past.project();
+    assert_eq!(project.document(*draft), fork.old[5].document(*draft));
+    assert_eq!(project.document(*plan), fork.new[3].document(*plan));
+    assert_eq!((recalled.older, recalled.missing), (vec![*draft], vec![]));
+}
+
+/// Where the history begins anew nothing from before is what it was, whatever its version. Without the copy that was
+/// made there it is told, also when that is known already.
+#[test]
+fn a_draft_at_a_new_beginning_is_never_taken_from_before_it() {
+    // It is older there than any copy, or is at the version of the one before, or at that to which the edits lead.
+    for n in 0..3 {
+        let fork = forked();
+        let Fork { life, draft, .. } = &fork;
+        let mut history = life.begin();
+        let database = history.database_mut();
+        for stored in &fork.records[..5] {
+            database.append(stored).unwrap();
+        }
+        let known = fork.old[0].versions();
+        for point in [
+            Point::of(&fork.old[4], *draft, 4, 0, Some(&known)),
+            Point::of(&fork.new[n], *draft, 5, 0, None),
+        ] {
+            database.put(&point.unwrap()).unwrap();
+        }
+        let path = database.path().to_owned();
+        history.close().unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let change = "DELETE FROM copies WHERE after_id = 5 AND part = ?1";
+        assert_eq!(conn.execute(change, [draft.to_string()]), Ok(1));
+        drop(conn);
+        let mut history = life.opens().0;
+        for _ in 0..2 {
+            let recalled = history.recall(None, 10).unwrap().unwrap();
+            let named = (recalled.older, recalled.missing);
+            assert_eq!(named, (vec![*draft], vec![]), "{n}");
+            history = history.repair().unwrap().0;
+            assert_eq!(check(&mut history), Ok(()));
+        }
+    }
+}
+
 /// Where something was put right the steps begin anew, and in a very large project that can only be done so often. The
 /// steps since the last point can be undone all the same.
 #[test]
@@ -373,8 +581,8 @@ fn the_last_steps_can_be_undone_however_much_is_wrong_before_them() {
     }
     let mut ruin = Ruin::of(story, 1);
     ruin.points.retain(|point| *point <= 190);
-    // No point is whole, and every one of them has something that no edit leads to.
-    let lost = (1..=190).map(|id| (What::Record(id), Harm::Removes));
+    // No point is whole, and most of them have something that no edit leads to. The last ones have not.
+    let lost = (1..=180).map(|id| (What::Record(id), Harm::Removes));
     ruin.harms.extend(lost);
     ruin.harms.push((What::Copy(gone.part(), 0), Harm::Spoils));
     let recalled = ruin.opens().recall(None, 10).unwrap().unwrap();

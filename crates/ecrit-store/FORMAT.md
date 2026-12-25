@@ -13,8 +13,9 @@ are ignored.
 2. Open it with any SQLite. In `points`, find the row with the highest `after_id` that is not above the edit you want. Its `data`,
    unpacked with `zstd -d`, has the fields of the project itself and a list of all documents with their versions at that point.
 3. For each of them, find the row in `copies` with its `part` and the highest `after_id` that is not above that of the point. Its
-   `version` has to be the one in the list. Its `data`, unpacked in the same way, is the document at that point. If a copy is missing or
-   damaged, take an earlier point.
+   `version` has to be the one in the list, and if the point has 1 in `starts`, its `after_id` has to be that of the point. Its `data`,
+   unpacked in the same way, is the document at that point. If a copy is missing or damaged, take an earlier point, and compare what
+   comes of it with the list of the later one: a document that is at another version there is not what it was.
 4. Apply the edits with higher numbers in the order of their numbers, each to the part that it names. They are in `records`, and older
    ones in `packs`. The `base` of each has to be the version that this part has reached so far. If it is not, an edit of this part is
    missing before it. The other parts are not touched by that. An edit that changes several parts consists of several records. If one
