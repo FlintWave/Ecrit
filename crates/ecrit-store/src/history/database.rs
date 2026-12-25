@@ -836,18 +836,37 @@ impl Database {
         Ok(Some(Stretch::new(copy, file.after, 0)))
     }
 
+    /// As [`Database::add_file`], with a number that the row was given before. If it is there already,
+    /// only its state changes.
+    pub fn put_file(&mut self, id: u64, file: &KnownFile) -> Result<(), Fault> {
+        if id >= self.next_file {
+            self.next_file = id;
+            return self.add_file(file).map(|_| ());
+        }
+        match self.all::<FileRow>(id, id)?.pop() {
+            Some(row) => self.set_state(row, file.state),
+            None => self.insert(&FileRow {
+                id,
+                file: file.clone(),
+            }),
+        }
+    }
+
     /// Turns a save that was started into one that is finished. Says whether there was such a save.
     pub fn finish_file(&mut self, id: u64) -> Result<bool, Fault> {
         let row = self.all::<FileRow>(id, id)?.pop();
-        let Some(mut row) = row.filter(|row| row.file.state == FileState::Started) else {
-            return Ok(false);
-        };
-        row.file.state = FileState::Finished;
+        let started = row.filter(|row| row.file.state == FileState::Started);
+        let done = started.map(|row| self.set_state(row, FileState::Finished));
+        Ok(done.transpose()?.is_some())
+    }
+
+    fn set_state(&self, mut row: FileRow, state: FileState) -> Result<(), Fault> {
+        row.file.state = state;
         self.conn.execute(
             "UPDATE files SET state = ?2, crc = ?3 WHERE id = ?1",
-            params![number_out(id)?, row.file.state.name(), row.checksum()],
+            params![number_out(row.id)?, state.name(), row.checksum()],
         )?;
-        Ok(true)
+        Ok(())
     }
 
     pub fn file(&self, id: u64) -> Result<Option<KnownFile>, Fault> {
@@ -903,6 +922,17 @@ impl Database {
             params![session.to_string(), at_ms, sitting.checksum()],
         )?;
         Ok(true)
+    }
+
+    /// Whether the app ended in a crash the last time it was used: the last session was not closed, or not
+    /// the one of the last edit.
+    pub fn ended_in_crash(&self) -> Result<bool, Fault> {
+        let sessions = self.sessions()?;
+        let is_open = |sitting: &Sitting| sitting.closed_ms.is_none();
+        let last_edit = self.last::<Row>("id")?.map(|row| row.session);
+        let is_last = |s: &&Sitting| Some(s.session.to_string()) == last_edit;
+        Ok(sessions.last().is_some_and(is_open)
+            || sessions.iter().find(is_last).is_some_and(is_open))
     }
 
     /// Every session, in the order in which they began.

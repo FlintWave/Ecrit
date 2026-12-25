@@ -39,7 +39,7 @@ pub struct History {
 }
 
 /// What was found on opening that the writer or the app may have to know.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Findings {
     /// The file was damaged. It was set aside, and all that could be read was taken over.
     pub damaged: Option<String>,
@@ -372,14 +372,31 @@ impl History {
             wal,
             number: self.database.number(),
             mark: self.folder.open_mark()?,
+            path: self.database.path().to_owned(),
+            opened: self.opened,
         })
     }
 
     /// Whether the files are still where they were opened. If someone has deleted or replaced them,
     /// everything seems to go on, and nothing of it would be there afterwards.
     pub fn is_in_place(&self) -> bool {
-        let path = self.database.path();
-        [identity(path), identity(&wal_of(path))] == self.opened
+        is_in_place(self.database.path(), self.opened)
+    }
+
+    /// Writes all of a file once more that was deleted or replaced while it was open, as one that was set
+    /// aside. It can still be read here, and nowhere else.
+    pub fn rescue(&mut self) -> Result<(), Fault> {
+        make_folder(self.folder.path())?;
+        let path = self.folder.name_aside(self.database.number());
+        let new = self.folder.unfinished(&path);
+        let written = self
+            .database
+            .copy_into(&new, &Arc::default())
+            .and_then(|()| Ok(self.folder.put_in_place(&new, &path)?));
+        if written.is_err() {
+            let _ = self.folder.remove_database(&new);
+        }
+        written
     }
 
     /// Reads a script as it is after the last edit, with at least so many edits to undo and all that redo
@@ -579,9 +596,16 @@ pub struct Flusher {
     wal: File,
     number: u32,
     mark: Mark,
+    path: PathBuf,
+    opened: [Option<Identity>; 2],
 }
 
 impl Flusher {
+    /// As [`History::is_in_place`]. What was flushed into a file that is deleted is gone all the same.
+    pub fn is_in_place(&self) -> bool {
+        is_in_place(&self.path, self.opened)
+    }
+
     /// Puts everything on the disk that was written before this was called. It takes as long as the disk
     /// takes, from less than a millisecond to seconds. After a fault nobody knows what is on the disk, and
     /// the file is not to be used any more.
@@ -602,6 +626,10 @@ impl Flusher {
         self.remember(reach)?;
         Ok(self.mark.flush()?)
     }
+}
+
+fn is_in_place(path: &Path, opened: [Option<Identity>; 2]) -> bool {
+    [identity(path), identity(&wal_of(path))] == opened
 }
 
 /// What tells one file from another, whatever it is called.

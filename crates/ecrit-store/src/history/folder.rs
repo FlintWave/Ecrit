@@ -27,7 +27,7 @@ pub struct Folder {
 /// Something that is about to be done to the files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Several writes into a database become one.
+    /// Something is written into a database.
     Commit(PathBuf),
     Flush(PathBuf),
     /// The names in the folder are made to last.
@@ -177,15 +177,7 @@ impl Folder {
     /// Gives a history that is not used any more a name that says so. The newest edits may be only in its
     /// `-wal` file, so that goes along, and first: a database without it would look whole.
     pub fn set_aside(&self, number: u32) -> io::Result<PathBuf> {
-        let from = self.history(number);
-        let time = compact_time(now_ms());
-        let name = |again: &str| format!("{SET_ASIDE}{time}{again}-history-{number}.db");
-        let mut to = self.path.join(name(""));
-        let mut again = 1;
-        while to.exists() || wal_of(&to).exists() {
-            again += 1;
-            to = self.path.join(name(&format!("-{again}")));
-        }
+        let (from, to) = (self.history(number), self.name_aside(number));
         self.rename_if_there(&wal_of(&from), &wal_of(&to))?;
         if let Err(error) = self.rename_if_there(&from, &to) {
             // They belong together, also when something else holds on to one of them.
@@ -194,6 +186,19 @@ impl Folder {
         }
         self.flush_names()?;
         Ok(to)
+    }
+
+    /// A free name for a history that is set aside now.
+    pub(super) fn name_aside(&self, number: u32) -> PathBuf {
+        let time = compact_time(now_ms());
+        let name = |again: &str| format!("{SET_ASIDE}{time}{again}-history-{number}.db");
+        let mut path = self.path.join(name(""));
+        let mut again = 1;
+        while path.exists() || wal_of(&path).exists() {
+            again += 1;
+            path = self.path.join(name(&format!("-{again}")));
+        }
+        path
     }
 
     /// Finishes setting aside that was interrupted between the two files. The `-wal` file has its new name

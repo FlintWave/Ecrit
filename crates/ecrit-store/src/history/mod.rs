@@ -51,6 +51,14 @@ pub enum Fault {
     Disk(String),
     /// Something more urgent came up. It can be tried again later.
     Interrupted,
+    /// The disk has been asked for something and is not done after more than a second.
+    NoAnswer,
+    /// Someone has deleted, moved or replaced the file while it was open.
+    Gone,
+    /// So many edits were waiting for the disk that the oldest had to make room.
+    TooMany,
+    /// A mistake in Écrit itself has stopped a thread.
+    Panicked(String),
     /// The app asked for something that cannot be. Nothing is wrong with the history.
     Misuse(&'static str),
 }
@@ -64,6 +72,10 @@ impl fmt::Display for Fault {
             Self::Full => f.write_str("The disk is full."),
             Self::Disk(what) => write!(f, "The disk refused something. {what}"),
             Self::Interrupted => f.write_str("Something more urgent came up."),
+            Self::NoAnswer => f.write_str("The disk does not answer."),
+            Self::Gone => f.write_str("The file of the history was deleted or moved."),
+            Self::TooMany => f.write_str("Too many edits were waiting for the disk."),
+            Self::Panicked(said) => write!(f, "Écrit made a mistake. {said}"),
             Self::Misuse(what) => write!(f, "The history was used in a wrong way. {what}"),
         }
     }

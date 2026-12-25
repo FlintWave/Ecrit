@@ -13,6 +13,7 @@ use common::{
 use ecrit_core::{DraftId, Origin, Past, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
+use ecrit_store::history::folder::Reach;
 use ecrit_store::history::format::{checksum, pack_copy, pack_frame};
 use ecrit_store::history::rows::{FileState, KnownFile, Sitting};
 
@@ -1024,4 +1025,40 @@ fn everything_can_go_to_another_thread() {
     goes::<ecrit_store::history::stretch::Stretch>();
     goes::<ecrit_store::history::rows::Copy>();
     goes::<Past>();
+}
+
+/// The threads give a row its number before it is written, and after trouble some are written again.
+#[test]
+fn a_file_can_be_put_where_its_number_says() {
+    let folder = Scratch::new("put-file");
+    let story = Story::of(8, 1, 3);
+    let mut database = filled(&folder, &story);
+    let draft = story.drafts[0];
+    let started = known(draft, 1, FileState::Started, 3, "A");
+    database.put_file(1, &started).unwrap();
+    database
+        .put_file(2, &known(draft, 2, FileState::Read, 3, "A"))
+        .unwrap();
+    assert_eq!(database.newest_file(), 2);
+    let finished = known(draft, 1, FileState::Finished, 3, "A");
+    for _ in 0..2 {
+        database.put_file(1, &finished).unwrap();
+        assert_eq!(
+            database.file(1).unwrap().unwrap().state,
+            FileState::Finished
+        );
+    }
+    // After trouble the numbers go on, and the row from before is not there yet.
+    let other = Scratch::new("put-file-again");
+    let mut database = filled(&other, &story);
+    database.go_on_after(Reach { edit: 0, file: 6 });
+    database.put_file(7, &started).unwrap();
+    database.put_file(5, &finished).unwrap();
+    assert_eq!(database.file(5).unwrap(), Some(finished));
+    assert_eq!(
+        (database.newest_file(), database.add_file(&started)),
+        (7, Ok(8))
+    );
+    let mut check = database.start_check();
+    while database.check_some(&mut check, 1_000).unwrap() {}
 }

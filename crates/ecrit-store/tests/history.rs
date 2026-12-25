@@ -13,7 +13,7 @@ use common::{
 use ecrit_core::SessionId;
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Said, Step};
-use ecrit_store::history::format::checksum;
+use ecrit_store::history::format::{Stored, checksum};
 use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::{FileState, Sitting};
 
@@ -344,6 +344,55 @@ fn a_second_process_is_refused_and_changes_nothing() {
     assert_holds(history.database(), &life.story);
 }
 
+/// Whoever deletes the files takes nothing away as long as they are open.
+#[test]
+fn what_was_deleted_while_open_is_written_once_more() {
+    if cfg!(windows) {
+        return;
+    }
+    let life = Life::new("rescued", Story::of(13, 2, 60));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    std::fs::remove_dir_all(life.folder.path()).unwrap();
+    history.rescue().unwrap();
+    history.abandon();
+    let mut history = life.begins_again(life.story.len()).unwrap();
+    while let Some(taken) = history.take_over_some(50).unwrap() {
+        assert!(taken.lost.is_empty());
+    }
+    assert_holds(history.database(), &life.story);
+    history.close().unwrap();
+    assert_eq!(names(life.folder.path()), ["flushed", "history-2.db"]);
+}
+
+/// Someone writes in two drafts, closes one of them, and then the app is killed.
+#[test]
+fn it_shows_whether_the_last_session_crashed() {
+    let mut life = Life::new("crashed", Story::new(12, 2));
+    let mut history = life.begin();
+    let crashed = |history: &History| history.database().ended_in_crash().unwrap();
+    assert!(!crashed(&history));
+    for draft in 0..2 {
+        history
+            .database()
+            .open_session(&life.sitting(draft))
+            .unwrap();
+        assert!(crashed(&history));
+    }
+    life.story.goes_on(30);
+    let first = life.sitting(0).session;
+    let of_first = |stored: &Stored| stored.record.session == first;
+    while !life.story.records.last().is_some_and(of_first) {
+        life.story.goes_on(1);
+    }
+    life.writes_all(&mut history);
+    let database = history.database();
+    assert!(database.close_session(life.sitting(1).session, 7).unwrap());
+    assert!(crashed(&history), "the one that was written in is open");
+    assert!(database.close_session(first, 8).unwrap());
+    assert!(!crashed(&history));
+}
+
 #[test]
 fn it_shows_when_the_files_are_moved_or_deleted() {
     if cfg!(windows) {
@@ -354,12 +403,13 @@ fn it_shows_when_the_files_are_moved_or_deleted() {
         let life = Life::new("moved", Story::of(9, 1, 30));
         let mut history = life.begin();
         life.writes_all(&mut history);
-        assert!(history.is_in_place());
+        assert!(history.is_in_place() && history.flusher().unwrap().is_in_place());
         (life, history)
     };
     let (life, history) = begin();
+    let flusher = history.flusher().unwrap();
     std::fs::remove_file(life.folder.history(1)).unwrap();
-    assert!(!history.is_in_place());
+    assert!(!history.is_in_place() && !flusher.is_in_place());
     let (life, history) = begin();
     std::fs::remove_file(life.folder.path().join("history-1.db-wal")).unwrap();
     assert!(!history.is_in_place());
