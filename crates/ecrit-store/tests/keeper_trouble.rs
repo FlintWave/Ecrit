@@ -7,11 +7,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::core::{Writer, small_script};
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
-use common::{Life, Scratch, Story, known, left_behind, names, times};
+use common::{Life, Scratch, Story, known, left_behind, left_behind_of, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said};
 use ecrit_store::history::keeper::{Chore, Keeping, Pace};
@@ -28,9 +28,14 @@ const CLOSED: Fault = Fault::Misuse("The history is closed.");
 
 /// The number of the file that was flushed last.
 fn number(desk: &Desk) -> u32 {
-    match desk.folder.read_mark().unwrap() {
-        Said::Flushed(number, _) => number,
-        said => panic!("{said:?}"),
+    let start = Instant::now();
+    loop {
+        match desk.folder.read_mark().unwrap() {
+            Said::Flushed(number, _) => return number,
+            // The keeper is just writing it.
+            Said::Unreadable if start.elapsed() < LONG => {}
+            said => panic!("{said:?}"),
+        }
     }
 }
 
@@ -286,7 +291,7 @@ fn trouble_that_comes_back_waits_before_the_next_file() {
     let mut desk = Desk::new("comes-back", 27, Pace { retry, ..quick() });
     desk.writes(20);
     desk.flush().unwrap();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     desk.disk.in_use(Does::Refuses(BROKEN));
     while start.elapsed() < retry * 4 {
         desk.writes(1);
@@ -369,12 +374,9 @@ fn a_flush_does_not_count_for_files_that_the_new_history_does_not_have_yet() {
         // Whatever that said, the next one waits for the new file.
         desk.flush().unwrap();
         // The new file as a crash leaves it now. The old one may just be going away.
-        let left = Scratch::new("left");
         let new = desk.folder.history(round as u32 + 1);
         let name = new.file_name().unwrap().to_str().unwrap();
-        for name in [format!("{name}-wal"), name.to_owned()] {
-            std::fs::copy(new.with_file_name(&name), left.path().join(&name)).unwrap();
-        }
+        let left = left_behind_of(desk.folder.path(), |file| file.starts_with(name));
         let conn = rusqlite::Connection::open(left.path().join(name)).unwrap();
         // What was flushed before may still have to come over from the old one.
         let count = "SELECT count(*) FROM files WHERE id > ?1";
@@ -516,7 +518,7 @@ fn a_panic_in_a_thread_loses_nothing() {
     }
     // The app itself makes a mistake when it is called.
     let mut desk = Desk::new("panic-app", 23, quick());
-    let other = common::Scratch::new("panic-app-other");
+    let other = Scratch::new("panic-app-other");
     let disk = Disk::new();
     let folder = disk.folder(other.path());
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));

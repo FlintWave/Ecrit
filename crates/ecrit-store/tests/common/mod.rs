@@ -7,9 +7,12 @@ pub mod core;
 pub mod desk;
 pub mod search;
 
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
 
 use ecrit_core::fountain::Frame;
 use ecrit_core::{Document, DraftId, Origin, Past, Session, SessionId};
@@ -243,12 +246,37 @@ pub fn known(draft: DraftId, hash: u8, state: FileState, after: u64, title: &str
 
 /// A copy of a folder as it lies there, which is what an app leaves that is killed at this moment.
 pub fn left_behind(folder: &Path) -> Scratch {
-    let copy = Scratch::new("left-behind");
-    for entry in std::fs::read_dir(folder).unwrap() {
-        let path = entry.unwrap().path();
-        std::fs::copy(&path, copy.path().join(path.file_name().unwrap())).unwrap();
+    left_behind_of(folder, |_| true)
+}
+
+/// Only of the files with some names. A keeper may be at work in the folder, and files that were copied before
+/// and after it has changed something would show a state that never was. So everything is read once more, and
+/// if anything is different by then, or gone, it is begun again.
+pub fn left_behind_of(folder: &Path, is_one: impl Fn(&str) -> bool) -> Scratch {
+    let start = Instant::now();
+    loop {
+        let files = contents_of(folder, &is_one);
+        if files.is_ok() && files == contents_of(folder, &is_one) {
+            let copy = Scratch::new("left-behind");
+            for (name, bytes) in files.into_iter().flatten() {
+                std::fs::write(copy.path().join(name), bytes).unwrap();
+            }
+            return copy;
+        }
+        let fault = files.err();
+        assert!(start.elapsed() < desk::LONG, "it never rests: {fault:?}");
     }
-    copy
+}
+
+/// The fault is that of a file that has gone since its name was read, or that nobody may read just now.
+fn contents_of(
+    folder: &Path,
+    is_one: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, Vec<u8>>, ErrorKind> {
+    let names = names(folder).into_iter().filter(|name| is_one(name));
+    let read = |name: String| Ok((name.clone(), std::fs::read(folder.join(name))?));
+    let files: std::io::Result<_> = names.map(read).collect();
+    files.map_err(|error| error.kind())
 }
 
 pub fn names(folder: &Path) -> Vec<String> {
