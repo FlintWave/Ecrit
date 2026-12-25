@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication
 
 from ecrit._core import is_debug_build
 from ecrit.app.typing_test import sample_script
+from ecrit.ui.page import script_page
 
 Key = Qt.Key
 Mod = Qt.KeyboardModifier
@@ -91,6 +92,40 @@ def test_typing_in_the_middle_of_a_long_script(long_script) -> None:
     words = "The rain has not stopped since morning, and nobody says why. "
     taken = time_keys(writer, 500, lambda n: send(writer, Key(0), text=words[n % 61]))
     judge("500 letters", taken, USUAL_MS)
+    writer.check()
+
+
+@pytest.fixture(params=["works", "is slow", "hangs"])
+def kept_script(open_page, core_for_tests, tmp_path, monkeypatch, request):
+    """The same script with a history, on a disk that takes 50 ms for everything, or for good."""
+    core = core_for_tests
+    # The page has to know the refusals of the module that the session is from.
+    monkeypatch.setattr(script_page, "CoreRefusal", core.CoreRefusal)
+    history = core.History(tmp_path)
+    writer = open_page(session=core.Session(sample_script(PAGES), history))
+    assert len(writer.page.ids) == 4_200
+    writer.place(2_100, 5)
+    writer.history = history
+    history.flush()
+    core.disk_for_test(request.param)
+    QApplication.processEvents()
+    yield writer
+    core.disk_for_test("works")
+    history.close()
+
+
+def test_typing_while_the_history_is_kept(kept_script, request) -> None:
+    writer = kept_script
+    words = "The rain has not stopped since morning, and nobody says why. "
+    taken = time_keys(writer, 500, lambda n: send(writer, Key(0), text=words[n % 61]))
+    disk = request.node.callspec.id
+    judge(f"500 letters with a history, on a disk that {disk}", taken, USUAL_MS)
+    undo, redo = (Key.Key_Z, Mod.ControlModifier), (Key.Key_Y, Mod.ControlModifier)
+    taken = time_keys(writer, 60, alternate(writer, undo, redo))
+    judge(f"undo and redo with a history, on a disk that {disk}", taken)
+    standing = writer.history.standing()
+    assert standing.handed_over == 560
+    assert standing.flushed == 0 or disk != "hangs"
     writer.check()
 
 
