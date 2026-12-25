@@ -18,7 +18,7 @@ use std::fmt;
 
 pub(crate) use paste::as_script;
 
-pub use source::Source;
+pub use source::{Frame, Source};
 
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};

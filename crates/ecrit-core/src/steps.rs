@@ -9,7 +9,8 @@ use crate::command::{Command, Origin, Record, Refusal, StepId};
 use crate::paragraph::Selection;
 use crate::undo::label;
 
-/// When fewer edits than this are left for undo, the ones before them are wanted.
+/// When fewer edits than this are left for undo, the ones before them are wanted, unless something else
+/// is asked for.
 pub const NEAR_THE_OLDEST: usize = 1_000;
 
 /// What one press of Undo takes back.
@@ -139,6 +140,8 @@ pub(crate) struct Steps {
     start: u64,
     /// Nothing comes before that, or nothing that can still be had.
     is_first: bool,
+    /// When fewer edits than this are left for undo, the ones before them are wanted.
+    near: usize,
     before: Before,
 }
 
@@ -151,8 +154,13 @@ impl Steps {
             last: None,
             start,
             is_first,
+            near: NEAR_THE_OLDEST,
             before: Before::default(),
         }
+    }
+
+    pub(crate) fn set_near(&mut self, edits: usize) {
+        self.near = edits;
     }
 
     pub(crate) fn start(&self) -> u64 {
@@ -207,7 +215,7 @@ impl Steps {
         let mut edits = 0;
         let is_far = self.done.iter().any(|step| {
             edits += step.records.len();
-            edits >= NEAR_THE_OLDEST
+            edits >= self.near
         });
         !self.is_first && !is_far
     }

@@ -19,6 +19,17 @@ pub struct Source {
     pub(super) opened: Arc<File>,
 }
 
+/// What surrounds the script in a file. The history keeps it, because no paragraph holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// Everything before the first paragraph: a byte order mark, the title page and blank lines.
+    pub top: String,
+    /// Everything after the last paragraph: line endings and the hidden blocks of other programs.
+    pub end: String,
+    /// The line ending used most: `"\n"`, `"\r\n"` or `"\r"`.
+    pub line_ending: &'static str,
+}
+
 /// What stands in a file.
 #[derive(Debug)]
 pub(super) struct File {
@@ -143,6 +154,15 @@ impl Source {
     pub(super) fn opened(file: File) -> Self {
         Self {
             opened: Arc::new(file),
+        }
+    }
+
+    /// What stood around the script in the opened file.
+    pub fn frame(&self) -> Frame {
+        Frame {
+            top: self.opened.top.clone(),
+            end: self.opened.end.clone(),
+            line_ending: self.opened.line_ending,
         }
     }
 

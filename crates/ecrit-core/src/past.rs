@@ -85,6 +85,12 @@ impl Past {
         self.steps.start()
     }
 
+    /// Asks for older steps when fewer edits than this are left for undo, in place of
+    /// [`NEAR_THE_OLDEST`](crate::NEAR_THE_OLDEST).
+    pub fn set_near(&mut self, edits: usize) {
+        self.steps.set_near(edits);
+    }
+
     /// Whether a session can go on from here as if it had never been closed. Otherwise the stretch before
     /// this one is needed too.
     pub fn is_settled(&self) -> bool {

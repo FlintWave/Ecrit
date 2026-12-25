@@ -429,6 +429,29 @@ fn older_steps_are_wanted_in_time_and_added_to_a_live_session() {
 }
 
 #[test]
+fn how_early_older_steps_are_wanted_can_be_chosen() {
+    let mut kept = Kept::new(vec![para(1, Action, "")]);
+    for _ in 0..30 {
+        kept.does(|writer| {
+            writer.put("a", Origin::Paste).unwrap();
+        });
+    }
+    let mut past = kept.stretch(20, 30);
+    assert!(!past.is_settled());
+    past.set_near(5);
+    assert!(past.is_settled());
+    // The choice stays when an older stretch comes before it.
+    past.put_before(kept.stretch(10, 20)).unwrap();
+    let mut session = Session::resume(past);
+    for _ in 0..15 {
+        session.undo(0).unwrap();
+    }
+    assert!(!session.wants_older());
+    session.undo(0).unwrap();
+    assert!(session.wants_older());
+}
+
+#[test]
 fn half_a_step_is_not_undone() {
     let mut kept = Kept::new(vec![para(1, Action, "")]);
     kept.does(|writer| writer.types("ab"));

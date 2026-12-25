@@ -922,3 +922,17 @@ fn a_file_too_large_to_be_a_script_is_refused() {
     assert_eq!(read(&file).unwrap_err(), Unreadable::TooLarge);
     assert_eq!(read(&file[1..]).unwrap().paras.len(), 1);
 }
+
+#[test]
+fn what_surrounds_the_script_can_be_had() {
+    let frame = |file: &str| read(file.as_bytes()).unwrap().source.frame();
+    let top = "\u{feff}Title: Salt\r\n\r\n";
+    let end = "\r\n\r\n/* If you're seeing this, you can remove the following stuff - BEAT:\r\n{}\r\nEND_BEAT */\r\n";
+    let around = frame(&format!("{top}INT. BOAT - DAY{end}"));
+    assert_eq!((&around.top[..], &around.end[..]), (top, end));
+    assert_eq!(around.line_ending, "\r\n");
+    let bare = frame("");
+    assert_eq!((&bare.top[..], &bare.end[..]), ("", ""));
+    assert_eq!(bare.line_ending, "\n");
+    assert_eq!(bare, ecrit_core::fountain::Source::default().frame());
+}
