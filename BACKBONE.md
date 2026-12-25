@@ -2,7 +2,7 @@
 
 Features wait until every part below is connected in the running program. CI reads this file (`tools/backbone_gate.py`): while the
 gate is closed it refuses every branch that is not on the list, and every later step that claims to be done. A part is
-connected only with a test that proves it. How this was found out: `openspec/research/2026-12-24-backbone-gaps.md`.
+connected only with a test that proves it. How this was found out: `openspec/research/2026-12-24-backbone-gaps.md`. How they are connected: `openspec/changes/project-backbone/design.md`.
 
 GATE: closed
 
@@ -13,7 +13,8 @@ GATE: closed
 | Slow work runs in the background and is dropped when the script has moved on | missing | |
 | One command table feeds menus, shortcuts and screen reader names | missing | |
 | The whole project is one live document: title page, plan, scene colors, drafts, one undo | missing | |
-| The running program keeps the history and saves the script | missing | |
+| The program starts, remembers its settings, tells of every failure and closes in one known order | missing | |
+| The running program keeps the history and saves every part of the project | missing | |
 | One test starts the program, types, saves, closes, opens again, and finds the words | missing | |
 
 ## Branches that may be merged while the gate is closed
