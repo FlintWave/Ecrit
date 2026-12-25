@@ -1,0 +1,15 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["action", "A."],
+    ["action", "B."],
+    ["action", "C."],
+    ["action", "D."],
+    ["action", "E."],
+    ["character", "NELL"],
+    ["dialogue", "F."],
+    ["action", "G."],
+    ["character", "NELL"],
+    ["dialogue", "H.\u2028\u2028I."]
+  ]
+}

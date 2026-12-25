@@ -416,3 +416,105 @@ def test_strange_characters_and_repeated_ids_in_the_data(open_page) -> None:
     assert writer.texts == ["abc", "x", "y", "l\u2028m"]
     assert writer.ids[0] == same["id"]
     assert len(set(writer.ids)) == 4
+
+
+# Text from other programs
+
+
+SCENE = "INT. HUT - DAY\n\nRain 😀.\n\nJUN\n(low)\nHi there."
+SCENE_READ = [
+    ("scene_heading", "INT. HUT - DAY"),
+    ("action", "Rain 😀."),
+    ("character", "JUN"),
+    ("parenthetical", "(low)"),
+    ("dialogue", "Hi there."),
+]
+
+
+def test_a_pasted_scene_arrives_with_its_kinds(open_page) -> None:
+    writer = open_page("Before.")
+    writer.place(0, 7)
+    writer.paste(SCENE)
+    writer.check_look()
+
+    assert writer.paras == [("action", "Before."), *SCENE_READ]
+    assert writer.selection == (5, 9, 5, 9)
+    assert writer.session.labels()[0] == "Paste"
+    writer.standard(Standard.Undo)
+    assert writer.paras == [("action", "Before.")]
+    assert writer.session.labels()[0] is None
+
+
+def test_a_scene_pasted_into_a_word_leaves_the_words_around_it(open_page) -> None:
+    writer = open_page(("dialogue", "Nobody."))
+    writer.place(0, 2)
+    writer.paste(SCENE)
+
+    assert writer.paras == [("dialogue", "No"), *SCENE_READ, ("dialogue", "body.")]
+
+
+def test_a_scene_pasted_over_a_selection_takes_its_place(open_page) -> None:
+    writer = open_page("one two", "three")
+    writer.place(1, 2, 0, 4)
+    writer.paste(SCENE)
+
+    assert writer.paras == [("action", "one "), *SCENE_READ, ("action", "ree")]
+    writer.standard(Standard.Undo)
+    assert writer.texts == ["one two", "three"]
+
+
+def test_pasted_lines_without_a_shape_are_words_as_before(open_page) -> None:
+    writer = open_page(("character", ""))
+    writer.paste("MILK\nEGGS\nBREAD")
+
+    assert writer.paras == [("character", "MILK"), ("dialogue", "EGGS"), ("dialogue", "BREAD")]
+
+
+def test_a_scene_dropped_from_another_program_keeps_its_shape(open_page) -> None:
+    writer = open_page("Before.")
+
+    assert writer.drop(0, 7, SCENE, Drop.MoveAction) == Drop.MoveAction
+    assert writer.paras == [("action", "Before."), *SCENE_READ]
+    assert writer.session.labels()[0] == "Drop"
+    writer.check_look()
+
+
+def test_a_scene_pasted_with_the_middle_button_keeps_its_shape(open_page) -> None:
+    """In the order of Qt's calls, as the offscreen system has no middle button clipboard."""
+    writer = open_page("one", "")
+    cursor = writer.page.textCursor()
+    cursor.setPosition(4)
+    writer.page.setTextCursor(cursor)
+    mime = QMimeData()
+    mime.setText(SCENE)
+    writer.page.insertFromMimeData(mime)
+    writer.check()
+
+    assert writer.paras == [("action", "one"), *SCENE_READ]
+
+
+def test_a_scene_that_is_only_html_keeps_its_shape(open_page) -> None:
+    writer = open_page("")
+    writer.paste(html="<p>INT. HUT - DAY</p><p>Rain.</p>")
+
+    assert writer.paras == [("scene_heading", "INT. HUT - DAY"), ("action", "Rain.")]
+
+
+def test_paragraphs_of_ecrit_go_before_their_words(open_page) -> None:
+    """The plain words of these lines have the shape of a script, and their kinds say otherwise."""
+    writer = open_page(("action", "INT. HUT"), ("note", "Rain."), "")
+    copy(writer, 0, 0, 2, 0)
+    assert QApplication.clipboard().text() == "INT. HUT\nRain.\n"
+    paste(writer, 2, 0)
+
+    assert writer.paras[2:4] == [("action", "INT. HUT"), ("note", "Rain.")]
+
+
+def test_half_a_letter_does_not_hide_the_shape(open_page) -> None:
+    writer = open_page("")
+    mime = QMimeData()
+    mime.setText("INT. A\ud83d\nRain.")
+    writer.page.insertFromMimeData(mime)
+    writer.check()
+
+    assert writer.paras == [("scene_heading", "INT. A"), ("action", "Rain.")]

@@ -1,0 +1,8 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["action", "A [[ not a note ]] here."],
+    ["action", "[[Nor this.]]"],
+    ["action", "/* Kept. */"]
+  ]
+}

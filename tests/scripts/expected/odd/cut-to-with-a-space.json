@@ -1,0 +1,12 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["action", "One."],
+    ["action", "CUT TO: "],
+    ["action", "Two."],
+    ["transition", "CUT TO:"],
+    ["action", "Three."],
+    ["action", "CUT TO: [[x]]"],
+    ["action", "Four."]
+  ]
+}

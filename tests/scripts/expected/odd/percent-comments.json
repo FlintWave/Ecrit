@@ -1,0 +1,10 @@
+{
+  "title_page": [],
+  "paragraphs": [
+    ["action", "%%draft%%"],
+    ["character", "NELL"],
+    ["dialogue", "Hello %%x%%."],
+    ["transition", "CUT TO:"],
+    ["scene_heading", "EXT. X - DAY"]
+  ]
+}

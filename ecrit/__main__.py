@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
+import re
 import sys
+from pathlib import Path
 
 from ecrit import __version__
 from ecrit.selfcheck import check, core_version
 
 
-def _pages(text: str) -> int:
-    if not text.isdecimal() or not 1 <= int(text) <= 2_000:
+def _pages_or_file(text: str) -> int | Path:
+    """A number is how many pages of the sample to show, and anything else is a script to open."""
+    if not re.fullmatch("-?[0-9]+", text):
+        return Path(text)
+    if not 1 <= int(text) <= 2_000:
         raise argparse.ArgumentTypeError("the number of pages has to be from 1 to 2000")
     return int(text)
 
@@ -19,9 +24,16 @@ def main(argv: list[str] | None = None) -> int:
         "--typing-test",
         nargs="?",
         const=120,
-        type=_pages,
-        metavar="PAGES",
-        help="open a plain window with a long sample script to type in. Nothing is saved",
+        type=_pages_or_file,
+        metavar="PAGES or FILE",
+        help="open a plain window to type in, with a long sample script or a Fountain file of "
+        "yours. Nothing is saved",
+    )
+    parser.add_argument(
+        "--check-script",
+        nargs="+",
+        metavar="FILE",
+        help="say whether Fountain files, or all in a folder, come back unchanged. Writes nothing",
     )
     args = parser.parse_args(argv)
 
@@ -32,6 +44,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.self_check:
         print(f"Écrit {__version__}, core {core_version()}")
+    elif args.check_script:
+        from ecrit import check_script
+
+        return check_script.run(args.check_script)
     elif args.typing_test:
         from ecrit.app import typing_test
 

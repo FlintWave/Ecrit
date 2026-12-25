@@ -1,0 +1,12 @@
+{
+  "title_page": [
+    ["Title", ["Old Mac"]],
+    ["Author", ["A"]]
+  ],
+  "paragraphs": [
+    ["scene_heading", "INT. ATTIC - DAY"],
+    ["action", "Dust."],
+    ["character", "NELL"],
+    ["dialogue", "Still here."]
+  ]
+}
