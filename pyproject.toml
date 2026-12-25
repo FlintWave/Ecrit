@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [build-system]
-requires = ["setuptools>=84", "setuptools-rust>=1.14"]
+requires = ["setuptools>=84.1", "setuptools-rust>=1.14"]
 build-backend = "setuptools.build_meta"
 
 [project]

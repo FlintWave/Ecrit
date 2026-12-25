@@ -9,7 +9,8 @@ is done and what is next.
 
 ## Setting up
 
-You need Python 3.12 or newer and Rust 1.90 or newer.
+You need Python 3.12 or newer and [rustup](https://rustup.rs). It fetches the Rust version in `rust-toolchain.toml` by itself.
+That version is raised on purpose, in a commit of its own, because a newer one can bring new lints.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -45,6 +46,10 @@ CI runs the same checks with the network switched off. A skipped test counts as 
 - `ecrit-core` never depends on Python, Qt, the network or the disk.
 - No Python file imports a network module.
 - The app and its core carry the same version.
+- Nothing only pretends to work. What cannot be built yet is left out, with an open task in `openspec/`.
+
+Every night and for every pull request, CI also looks for known holes in the libraries, licenses that do not fit, secrets in
+the history and mistakes in the workflow.
 
 ## Writing in the interface
 

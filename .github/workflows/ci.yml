@@ -25,22 +25,24 @@ jobs:
     timeout-minutes: 20
     if: github.event_name != 'schedule'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
 
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+        run: rustup toolchain install # the one in rust-toolchain.toml
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             target
-          key: linux-${{ hashFiles('Cargo.lock') }}
+          key: linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Qt system libraries
         run: |
@@ -52,6 +54,7 @@ jobs:
       - name: Fetch, with the network on
         run: |
           cargo fetch --locked
+          python -m pip install "pip>=26.2"
           pip install -e ".[dev]"
 
       - name: Format and lint
@@ -94,14 +97,62 @@ jobs:
     timeout-minutes: 5
     if: github.event_name != 'schedule'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       - name: Validate OpenSpec
         run: npx --yes @fission-ai/openspec@2.3.0 validate --all --strict .
+
+  # Holes are found in old code too, so this also runs every night. The tools are fixed versions, checked
+  # before they run. None of them needs an account.
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the tools
+        run: |
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          fetch() {
+            curl -sSfL --retry 3 -o archive "https://github.com/$1"
+            echo "$2  archive" | sha256sum --check --quiet
+            tar -xzf archive
+          }
+          fetch EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+          fetch gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          fetch zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+          mv cargo-deny-*/cargo-deny .
+          ./cargo-deny --version && ./gitleaks version && ./zizmor --version
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Known holes and licenses in the Rust libraries
+        run: |
+          rustup toolchain install
+          cargo-deny check
+
+      - name: Secrets, in all of the history
+        run: gitleaks git --no-banner --redact .
+
+      - name: The workflow itself
+        run: zizmor --offline --no-progress .github
+
+      - name: Known holes in the Python packages
+        run: |
+          python -m pip install "pip>=26.2" "pip-audit==2.10.1"
+          pip-audit --progress-spinner off --desc off .
 
   recent:
     runs-on: ubuntu-24.04
@@ -110,9 +161,10 @@ jobs:
     outputs:
       changed: ${{ steps.log.outputs.changed }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 50
+          persist-credentials: false
 
       - name: Look for commits in the last 24 hours
         id: log
@@ -137,14 +189,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Rust toolchain
-        run: rustup default stable
+        run: rustup toolchain install # the one in rust-toolchain.toml
 
       # cargo test downloads only what this system needs, but the boundary test
       # reads the full dependency list offline.
@@ -156,6 +210,7 @@ jobs:
 
       - name: Build and test the package
         run: |
+          python -m pip install "pip>=26.2"
           pip install -e ".[dev]"
           python -m pytest -q --import-mode=importlib
           python -m ecrit --self-check

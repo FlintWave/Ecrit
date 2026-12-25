@@ -1,0 +1,9 @@
+# The rules that come with gitleaks, and nothing let through but two made-up values in a test of the September prototype.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up tokens in tests/test_new_features.py of 2026-09-09"
+condition = "AND"
+commits = ["3968ff78098ac6d7780c30fa09637b12f206e664"]
+paths = ['''^tests/test_new_features\.py$''']
