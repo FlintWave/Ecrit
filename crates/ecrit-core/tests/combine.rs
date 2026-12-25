@@ -985,6 +985,13 @@ fn title_pages_that_come_and_go() {
     assert_eq!(gone(Some(page), changed, "Title: The Lamp"), changed);
     let emptied = "Title: The Lamp\nAuthor:";
     assert_eq!(gone(Some(page), emptied, changed), changed);
+    // If the other side removed it, nobody wants it any more.
+    assert_eq!(
+        gone(Some(page), emptied, "Title: The Lamp"),
+        "Title: The Lamp"
+    );
+    let long = "Title: The Lamp that nobody lit";
+    assert_eq!(gone(Some(page), emptied, long), long);
     // Other quotes, capitals and spaces are taken from the side that changed them.
     for (old, new) in [
         ("Title: Ines' Lamp", "Title: Ines’ Lamp"),
@@ -1035,6 +1042,22 @@ fn fields_that_changed_places_stay_there() {
     let (page, _, _) = titles(Some(page), moved, &new);
     let wanted = "Title: The Lamp\nContact: Lisbon\nCredit: by\nSource: a dream\nAuthor: Ines";
     assert_eq!(page, wanted);
+}
+
+/// The order does not depend on how much either side says, because the result says more than both.
+#[test]
+fn if_both_changed_the_order_of_the_fields_it_stays_the_same_one() {
+    let old = "Title: The Lamp\nCredit: by\nAuthor: Ines\nContact: Lisbon";
+    let short = "Title: The Lamp\nContact: Lisbon\nCredit: by\nAuthor: Ines";
+    let long = "Title: The Lamp\nAuthor: Ines Varga of Lisbon\nCredit: by\nContact: Lisbon";
+    let (page, above, _) = titles(Some(old), short, long);
+    let wanted = "Title: The Lamp\nAuthor: Ines Varga of Lisbon\nCredit: by\nContact: Lisbon";
+    assert_eq!((page.as_str(), above.as_str()), (wanted, ""));
+    let short = "Title: The Lamp\nAuthor: Ines\nCredit: by\nContact: Lisbon";
+    let long = "Title: The Lamp\nContact: Porto, near the river\nCredit: by\nAuthor: Ines";
+    let (page, above, _) = titles(Some(old), short, long);
+    let wanted = "Title: The Lamp\nAuthor: Ines\nCredit: by\nContact: Porto, near the river";
+    assert_eq!((page.as_str(), above.as_str()), (wanted, ""));
 }
 
 #[test]

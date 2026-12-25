@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs a check many times with different seeds. `ECRIT_ROUNDS` multiplies the work, `ECRIT_FROM` is the
-//! first seed, and `ECRIT_ONE` the number of seeds when only a few are looked at.
+//! first seed, and `ECRIT_ONE` the number of seeds when only a few are looked at. `ECRIT_SEEDS` is how many
+//! failing seeds are printed for each check.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -42,10 +43,19 @@ pub fn for_many(count: u64, check: impl Fn(u64) -> Vec<&'static str> + Sync) -> 
         println!(
             "{name}: {} of {count}, {:?}",
             seeds.len(),
-            &seeds[..seeds.len().min(12)]
+            &seeds[..seeds.len().min(number("ECRIT_SEEDS", 12) as usize)]
         );
     }
     failures
+}
+
+/// How often of 1,000 something may happen that nobody can decide. The few that CI runs have none.
+pub fn rarely() -> f64 {
+    if number("ECRIT_ROUNDS", 1) > 9 {
+        0.3
+    } else {
+        0.0
+    }
 }
 
 /// What may never happen, and what may happen in this many of a thousand scripts.

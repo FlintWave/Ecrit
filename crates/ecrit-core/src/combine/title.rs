@@ -64,10 +64,11 @@ impl<'a> Page<'a> {
             .sum::<usize>()
     }
 
-    /// Whether the fields that are on both pages have another order here.
-    fn is_reordered(&self, old: &Self) -> bool {
-        let rows = self.fields.iter().filter_map(|own| old.row(&name_of(own)));
-        !rows.is_sorted()
+    /// Whether the fields that are on all three pages have another order here.
+    fn is_reordered(&self, old: &Self, other: &Self) -> bool {
+        let names = self.fields.iter().map(|field| name_of(field));
+        let names = names.filter(|name| other.row(name).is_some());
+        !names.filter_map(|name| old.row(&name)).is_sorted()
     }
 }
 
@@ -136,7 +137,7 @@ pub(super) fn combine(
 
     let mut fields = vec![];
     let mut changes = vec![];
-    for name in names_in_order(old.as_ref(), &sides) {
+    for name in names_in_order(old.as_ref(), &sides, first_stands) {
         let was = old.as_ref().and_then(|old| old.get(&name));
         let now = [0, 1].map(|side| sides[side].get(&name));
         let says = |field: Option<&Field>| field.map(|field| plain(&field.text));
@@ -147,7 +148,7 @@ pub(super) fn combine(
             _ if says(now[0]) == says(now[1]) => (0, Some(By::Both), None),
             (_, [true, false]) => (0, Some(by(0)), None),
             (_, [false, true]) => (1, Some(by(1)), None),
-            // Removed or emptied on one side and changed on the other. It stays.
+            // Both wrote something else.
             ([Some(first), Some(second)], _) if !is_empty(first) && !is_empty(second) => {
                 // If one side has the version of the other in a note, its own was chosen before.
                 let is_noted = |side: usize, field: &Field| {
@@ -157,8 +158,13 @@ pub(super) fn combine(
                 let other = if side == 0 { second } else { first };
                 (side, Some(By::Both), Some(note_of(other)))
             }
-            ([first, _], _) => {
-                let side = usize::from(first.is_none_or(is_empty));
+            // Removed or emptied on one side and changed on the other. It stays, unless nothing is left of it on
+            // either.
+            _ => {
+                let has_words = |field: &Option<&Field>| !field.is_none_or(is_empty);
+                let stays = now.iter().position(has_words);
+                let side = stays.or_else(|| now.iter().position(Option::is_none));
+                let side = side.unwrap_or(0);
                 (side, Some(by(side)), None)
             }
         };
@@ -189,10 +195,24 @@ fn is_empty(field: &Field) -> bool {
 }
 
 /// The names of the first side, and those of the second behind the ones that they follow there. If only the
-/// second has put them in another order, it is the other way round.
-fn names_in_order(old: Option<&Page<'_>>, sides: &[Page<'_>; 2]) -> Vec<String> {
-    let is_reordered = [0, 1].map(|side| old.is_some_and(|old| sides[side].is_reordered(old)));
-    let first = usize::from(is_reordered == [false, true]);
+/// second has put them in another order, it is the other way round. If both have, their names decide, so that
+/// it is the same order when the result is combined with one of them again.
+fn names_in_order(
+    old: Option<&Page<'_>>,
+    sides: &[Page<'_>; 2],
+    first_stands: bool,
+) -> Vec<String> {
+    let is_reordered =
+        [0, 1].map(|side| old.is_some_and(|old| sides[side].is_reordered(old, &sides[1 - side])));
+    let names_on_both = |side: usize| {
+        let names = sides[side].fields.iter().map(|field| name_of(field));
+        names.filter(move |name| sides[1 - side].row(name).is_some())
+    };
+    let is_second = match is_reordered {
+        [true, true] => !first_stands && names_on_both(1).lt(names_on_both(0)),
+        [_, is_second] => is_second,
+    };
+    let first = usize::from(is_second);
     let (first, second) = (&sides[first], &sides[1 - first]);
     // What is new behind each name of the first side, and in front of all.
     let mut new = vec![vec![]; first.fields.len() + 1];

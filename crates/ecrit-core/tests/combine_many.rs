@@ -13,9 +13,9 @@ use ecrit_core::combine::{Finding, Version, combine, commands};
 use ecrit_core::fountain::{read, write};
 use ecrit_core::{Origin, ParaKind, Paragraph, Place, Selection, Session};
 use edits::check::*;
-use edits::many::{for_many, judge};
+use edits::many::{for_many, judge, rarely};
 use edits::triples::{Library, Triple, combined, run, version};
-use edits::{Editor, Kinship, Script, is_new_name, number};
+use edits::{Editor, Kinship, Script, is_new_name};
 
 /// What a computer knows of a version: how many saves of each computer it contains.
 type Counts = [u32; 3];
@@ -246,15 +246,6 @@ fn what_is_typed_meanwhile_stands() {
     }
 }
 
-/// How often of 1,000 something may happen that nobody can decide. The few that CI runs have none.
-fn rarely() -> f64 {
-    if number("ECRIT_ROUNDS", 1) > 9 {
-        0.3
-    } else {
-        0.0
-    }
-}
-
 /// Two versions, and nobody knows what they share.
 fn nothing_shared(library: &Library, seed: u64) -> Vec<&'static str> {
     let triple = Triple::with_edits(library, seed, 1, 6);
@@ -405,6 +396,7 @@ fn through_files() {
         // The live script has everything that a file cannot say. The other one comes from the disk.
         let mut session = Session::new(one.clone());
         let live = Version::of_script(&session.snapshot(), &Default::default());
+        let before = live.paras.clone();
         let other_file = Version::of_file(&as_file(other));
         let result = combine(Some(&shared), &live, &other_file, &AtomicBool::new(false)).unwrap();
         let mut failed = vec![];
@@ -436,14 +428,18 @@ fn through_files() {
         let now = plain(session.document().paragraphs());
         let written = as_file(&now);
         // A panel of two lines is action in a file. If they are one line now, the file can say that it is a
-        // panel, and does.
-        let is_panel = |text: &String| {
-            let mut panels = now.iter().filter(|para| para.kind == ParaKind::ComicPanel);
-            panels.any(|para| words(&para.text).join(" ") == *text)
-        };
+        // panel, and does. So it is with every kind that the file could not say before, and that is still there.
+        let kept = now.iter().filter(|para| {
+            let was = one.iter().find(|was| was.id == para.id);
+            let mut read = before.iter().filter(|read| read.id == para.id);
+            was.is_some_and(|was| was.kind == para.kind) && read.any(|read| read.kind != para.kind)
+        });
+        let kept: Vec<String> = kept.map(|para| words(&para.text).join(" ")).collect();
         let shape = |paras: &[Paragraph]| {
             let mut shape = rough_shape(paras);
-            shape.retain(|(_, text)| !is_panel(text));
+            for (kind, _) in shape.iter_mut().filter(|(_, text)| kept.contains(text)) {
+                *kind = ParaKind::Action;
+            }
             shape
         };
         if shape(&written.paras) != shape(&as_file(&result.paras).paras) {
