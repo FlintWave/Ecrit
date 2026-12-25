@@ -206,6 +206,13 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install # the one in rust-toolchain.toml
 
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
       # cargo test downloads only what this system needs, but the boundary test
       # reads the full dependency list offline.
       - name: Fetch every crate
