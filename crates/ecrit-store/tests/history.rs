@@ -357,25 +357,32 @@ fn a_second_process_is_refused_and_changes_nothing() {
     assert_holds(history.database(), &life.story);
 }
 
-/// Whoever deletes the files takes nothing away as long as they are open.
+/// The mark says how far a history was flushed, and must not say that of another one or of none.
 #[test]
-fn what_was_deleted_while_open_is_written_once_more() {
+fn closing_says_when_the_file_is_gone() {
     if cfg!(windows) {
         return;
     }
-    let life = Life::new("rescued", Story::of(13, 2, 60));
-    let mut history = life.begin();
-    life.writes_all(&mut history);
-    std::fs::remove_dir_all(life.folder.path()).unwrap();
-    history.rescue().unwrap();
-    history.abandon();
-    let mut history = life.begins_again(life.story.len()).unwrap();
-    while let Some(taken) = history.take_over_some(50).unwrap() {
-        assert!(taken.lost.is_empty());
+    let ways: [fn(&std::path::Path); 3] = [
+        |file| std::fs::remove_file(file).unwrap(),
+        |file| std::fs::write(file.with_extension("new"), "another").unwrap(),
+        |file| std::fs::remove_dir_all(file.parent().unwrap()).unwrap(),
+    ];
+    for (n, way) in ways.into_iter().enumerate() {
+        let life = Life::new("closed-gone", Story::of(13, 2, 60));
+        let mut history = life.begin();
+        life.writes_all(&mut history);
+        let file = history.database().path().to_owned();
+        let before = life.folder.read_mark().unwrap();
+        way(&file);
+        let new = file.with_extension("new");
+        if new.exists() {
+            std::fs::rename(new, &file).unwrap();
+        }
+        assert_eq!(history.close(), Err(Fault::Gone), "{n}");
+        let expected = if n == 2 { Said::Nothing } else { before };
+        assert_eq!(life.folder.read_mark().unwrap(), expected, "{n}");
     }
-    assert_holds(history.database(), &life.story);
-    history.close().unwrap();
-    assert_eq!(names(life.folder.path()), ["flushed", "history-2.db"]);
 }
 
 /// Someone writes in two drafts, closes one of them, and then the app is killed.

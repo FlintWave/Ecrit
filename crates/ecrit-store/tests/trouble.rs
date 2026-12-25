@@ -219,7 +219,9 @@ fn a_refused_step_is_tried_again() {
         }
         assert_holds(history.database(), &story.story);
         assert_eq!(check(&mut history), Ok(()));
-        history.close().unwrap();
+        // If that is refused, the file stays as it is.
+        let closed = history.close();
+        assert!(matches!(closed, Ok(()) | Err(Fault::Full)), "{closed:?}");
         let (history, findings) = History::open(&Folder::new(&path)).unwrap().unwrap();
         assert_eq!(findings, Findings::default());
         assert_holds(history.database(), &story.story);

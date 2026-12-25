@@ -78,8 +78,14 @@ first, and what is damaged there comes from the second copy. The old file goes w
 are committed: after a failed flush nobody knows what became of the last ones. At most 200,000 wait there, then the oldest make room
 for a full copy.
 The keeper looks every few seconds whether the path still leads to the file it has open. A file that was deleted or replaced can still
-be read through the open one, so all of it is written once more before a new one is begun. After any other fault the keeper looks for
-that too, before it closes the file.
+be read through the open one, so all of it is written once more before a new one is begun, byte for byte, as a file that was set aside.
+Every file that was given up stays open for that until all of it has come over, whatever its fault was. If another file stands where the
+next opening would look first, that is set aside too.
+Closing looks as well, before anything that takes long and once more when the file is closed. What is gone is saved first, however
+short the time is, and `close` is only `Ok` when the next opening finds every edit. Otherwise it says why, and the keeper goes on trying,
+also when nobody holds on to it any more, for as long as the program runs. After the last look the files are only held for some
+microseconds longer, so a deletion that nobody notices is one that could as well have come right after closing.
+The mark is only written on closing when the file it speaks of is still there.
 What reads the history while that goes on (opening a draft, older steps, a question) waits for the new file, and what was read from the
 old one is not mixed with it.
 Trouble that comes back within a few seconds waits as long before the next attempt, so that a disk that fails again and again is not

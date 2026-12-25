@@ -54,6 +54,10 @@ copy as soon as possible.
 - **WHEN** the database file is deleted while the app is open
 - **THEN** the app is told within a few seconds, and a new history holds the whole script and every edit that was in memory
 
+#### Scenario: Deleted before closing
+- **WHEN** files of the history are deleted or replaced at any moment before the app has closed it, noticed or not
+- **THEN** the next opening finds every edit, or closing says that they could not be saved and why
+
 #### Scenario: Killed during a repair
 - **WHEN** the app is killed between any two steps of a repair
 - **THEN** the next opening finishes the repair, every edit is there or named as lost, and what was found before is still told

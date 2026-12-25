@@ -443,7 +443,9 @@ class History:
 
         If the edits cannot be put on the disk in time, or if some are gone as `flush()` says, that
         is a `HistoryFault`, and nothing is closed: the history goes on, and closing can be tried
-        again. When they are safe, it returns what there was no time for: `end_sessions`, `pack`,
+        again. That is so too when someone has deleted the files and they cannot be written again. If
+        that happens only while it is being closed, no more edits are taken, but closing can still be
+        tried again. When all are safe, it returns what there was no time for: `end_sessions`, `pack`,
         `second_copy` or `close_file`. The next opening makes up for it. A history that is not
         closed looks like a crash the next time.
         """

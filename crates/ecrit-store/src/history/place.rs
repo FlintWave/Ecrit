@@ -65,24 +65,38 @@ impl Place {
     /// Whether the `-wal` file that is there now holds everything that was written into the one that is open.
     fn arrives(&self) -> bool {
         let path = wal_of(&self.path);
-        let Some(own) = self.wal.as_ref().filter(|_| is_plain(&path)) else {
+        let Some(own) = self.wal.as_ref() else {
             return false;
         };
         let own = own.lock().unwrap_or_else(PoisonError::into_inner);
-        let has_arrived = || -> io::Result<bool> {
-            // It may still be on its way to another computer.
-            own.sync_data()?;
-            hold_the_same(&own, &File::open(&path)?)
-        };
-        for _ in 0..LOOKS {
-            match has_arrived() {
-                Ok(true) => return true,
-                Ok(false) => std::thread::sleep(Duration::from_millis(1)),
-                Err(_) => return false,
-            }
-        }
-        false
+        has_arrived(&own, &path)
     }
+}
+
+/// Whether an open file is the one at a path, or everything in it is there too.
+pub(super) fn is_at(own: &File, path: &Path) -> bool {
+    let number = |file: io::Result<fs::Metadata>| file.ok().map(|file| number_of(&file));
+    let there = number(fs::symlink_metadata(path));
+    (there.is_some() && there == number(own.metadata())) || has_arrived(own, path)
+}
+
+fn has_arrived(own: &File, path: &Path) -> bool {
+    if !is_plain(path) {
+        return false;
+    }
+    let is_there = || -> io::Result<bool> {
+        // It may still be on its way to another computer.
+        own.sync_data()?;
+        hold_the_same(own, &File::open(path)?)
+    };
+    for _ in 0..LOOKS {
+        match is_there() {
+            Ok(true) => return true,
+            Ok(false) => std::thread::sleep(Duration::from_millis(1)),
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 impl Identity {

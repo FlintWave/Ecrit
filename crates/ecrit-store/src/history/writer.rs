@@ -14,6 +14,7 @@ use super::check::Check;
 use super::erase::Erased;
 use super::folder::{Folder, Reach, Step, now_ms};
 use super::format::Stored;
+use super::held::AllHeld;
 use super::open::{Beginning, Findings, History};
 use super::rows::{Copy, KnownFile};
 use super::stretch::Stretch;
@@ -29,11 +30,13 @@ const BYTES: usize = 1 << 20;
 /// A draft that is not open gets a new full copy when so many edits were written since its last one. It
 /// takes some milliseconds to pass over fewer.
 const FAR: u64 = 1_000;
-/// So often it is tried to save what is in a deleted file, before that is given up.
-const RESCUES: u32 = 3;
 /// When the work that nobody waits for causes trouble, it rests, twice as long each time, up to so many
 /// times the usual wait. Otherwise it might cause the next.
 const LONGEST_REST: u32 = 100;
+
+/// When somebody deletes the files again right after they were written, they are written once more at once, but
+/// only so often in a row.
+const AT_ONCE: u32 = 3;
 
 pub(super) struct Writer {
     shared: Arc<Shared>,
@@ -41,11 +44,15 @@ pub(super) struct Writer {
     project: String,
     /// Nothing while there is trouble.
     history: Option<History>,
-    /// A file that was deleted while it was open, and how often it was tried to save what is in it.
-    gone: Option<(History, u32)>,
+    /// The files that were given up, until everything in them has come over. Somebody may delete them.
+    held: AllHeld,
     /// When the file in use was begun because of trouble.
     begun: Option<Instant>,
+    /// How often in a row the files were gone soon after that.
+    gone_again: u32,
     retry_at: Instant,
+    /// How long it is waited when nobody is there any more who could ask for another attempt.
+    rest_at_end: Rest,
     look_at: Instant,
     last_write: Instant,
     rest: Rest,
@@ -85,6 +92,8 @@ impl Rest {
 enum Next {
     Write(Job),
     Trouble(Fault),
+    /// Somebody wants to know whether the files are there that were given up.
+    LookAtHeld,
     Begin,
     Answer(Request),
     Erase(Erase),
@@ -116,9 +125,11 @@ impl Writer {
         let writer = Self {
             folder: history.folder().clone(),
             project: project.to_owned(),
-            gone: None,
+            held: AllHeld::default(),
             begun: None,
+            gone_again: 0,
             retry_at: now,
+            rest_at_end: Rest::new(now),
             look_at: now + shared.pace.look,
             last_write: now,
             rest: Rest::new(now),
@@ -146,9 +157,19 @@ impl Writer {
         loop {
             let next = self.next();
             let done = match next {
-                Next::End => return self.end(),
-                Next::Close(by) => return self.close(by),
+                Next::End => match self.end() {
+                    Ok(()) => return,
+                    gone => gone,
+                },
+                Next::Close(by) => match self.close(by) {
+                    Ok(()) => return,
+                    gone => gone,
+                },
                 Next::Trouble(fault) => Err(fault),
+                Next::LookAtHeld => {
+                    self.look_at_held();
+                    Ok(())
+                }
                 Next::Begin => {
                     self.begin_again();
                     Ok(())
@@ -183,12 +204,14 @@ impl Writer {
                     Ok(next) => return next,
                     Err(until) => until,
                 }
-            } else if matches!(state.life, Life::Closing(_)) {
+            } else if !state.is_gone && !state.is_seen() {
+                return Next::LookAtHeld;
+            } else if matches!(state.life, Life::Closing(_)) && !state.is_gone {
                 return Next::End;
             } else if state.is_urgent || self.retry_at <= now {
                 state.is_urgent = false;
                 return Next::Begin;
-            } else if state.life == Life::Dropped {
+            } else if state.life == Life::Dropped && !state.is_gone {
                 return Next::End;
             } else {
                 // Whoever asks for something from the file learns that there is none.
@@ -435,7 +458,7 @@ impl Writer {
         let mut written = Ok(());
         let erased = self.erase_until(until, &forget, by, &mut written);
         // Then nobody knows which file counts, or something in this one has to be repaired first.
-        if let Err(fault @ (Fault::Disk(_) | Fault::Damaged(_))) = &erased {
+        if let Err(fault @ (Fault::Disk(_) | Fault::Damaged(_) | Fault::Gone)) = &erased {
             written = written.and(Err(fault.clone()));
         }
         let mut state = self.shared.lock();
@@ -543,7 +566,7 @@ impl Writer {
                 Ok(())
             }
             // That was another file. This one is as good as before.
-            Err(Fault::Full | Fault::Disk(_)) if is_second_copy => {
+            Err(Fault::Full | Fault::Disk(_) | Fault::Gone) if is_second_copy => {
                 self.second_copy_rest.begins(retry);
                 Ok(())
             }
@@ -563,7 +586,12 @@ impl Writer {
     }
 
     fn take_over(&mut self) -> Result<(), Fault> {
-        let taken = self.on_disk(|history| history.take_over_some(PORTION));
+        let taken = self
+            .open_old_files()
+            .and_then(|()| self.on_disk(|history| history.take_over_some(PORTION)));
+        if matches!(taken, Ok(None)) {
+            self.held.clear();
+        }
         let mut state = self.shared.lock();
         state.takes_over_later = taken.is_err();
         state.takes_over = !matches!(taken, Ok(None));
@@ -578,6 +606,17 @@ impl Writer {
         drop(state);
         self.shared.wake_all();
         taken.map(|_| ())
+    }
+
+    fn open_old_files(&mut self) -> Result<(), Fault> {
+        let history = self.history.as_ref();
+        if history.is_some_and(|history| history.taking_over.is_some()) {
+            return Ok(());
+        }
+        self.on_disk(History::open_old_files)?;
+        // One that somebody has deleted before that would count as lost.
+        let are_open = self.held.are_in(&self.folder);
+        are_open.then_some(()).ok_or(Fault::Gone)
     }
 
     fn renew_copy(&mut self, session: usize) -> Result<(), Fault> {
@@ -707,15 +746,34 @@ impl Writer {
         let now = Instant::now();
         let retry = self.shared.pace.retry;
         let is_soon = self.begun.is_some_and(|begun| now < begun + retry);
+        if !is_soon {
+            self.gone_again = 0;
+        }
+        // A mistake that is made while a file is begun would be made again and again.
+        let is_mistake = self.history.is_none() && matches!(fault, Fault::Panicked(_));
+        let is_soon = is_mistake || (is_soon && !self.is_tried_at_once(&fault));
         self.retry_at = if is_soon { now + retry } else { now };
         self.reading = None;
         self.check = None;
         self.checks_structure = false;
-        let history = self.history.take();
+        self.shared.asks_the_disk();
+        if let Some(history) = self.history.take() {
+            // Whatever has gone wrong with it, somebody may have deleted it, or do that before its edits have
+            // come over.
+            self.held.add(history.hold());
+            // After a panic it may not even let itself be closed.
+            let _ = catch_unwind(AssertUnwindSafe(|| history.abandon()));
+        }
+        let is_gone = !self.held.are_found(&self.folder);
         let mut state = self.shared.lock();
         let flusher = state.take_flusher();
         state.writing = None;
         state.is_erasing = false;
+        state.is_gone = is_gone;
+        if is_gone && state.is_closed() {
+            // What was done already was done in that file.
+            state.undone = Chore::ALL.to_vec();
+        }
         if state.trouble.is_none() && !is_soon {
             state.troubles += 1;
         }
@@ -727,59 +785,62 @@ impl Writer {
         drop(state);
         self.shared.wake_all();
         drop(flusher);
-        let Some(history) = history else {
-            return;
-        };
+    }
+
+    fn look_at_held(&mut self) {
+        let begun = Instant::now();
         self.shared.asks_the_disk();
-        // A deleted file is gone for good as soon as it is closed, whatever has gone wrong with it first.
-        if fault == Fault::Gone || !history.is_in_place() {
-            self.gone = Some((history, 0));
-        } else {
-            // After a panic it may not even let itself be closed.
-            let _ = catch_unwind(AssertUnwindSafe(|| history.abandon()));
+        let are_found = self.held.are_found(&self.folder);
+        let mut state = self.shared.lock();
+        state.writing = None;
+        state.is_gone = !are_found;
+        if are_found {
+            state.seen = Some(begun);
         }
-        self.shared.lock().writing = None;
+        drop(state);
+        self.shared.wake_all();
+    }
+
+    /// That somebody has deleted the files does not mean that the disk refuses anything.
+    fn is_tried_at_once(&mut self, fault: &Fault) -> bool {
+        self.gone_again += u32::from(*fault == Fault::Gone);
+        *fault == Fault::Gone && self.gone_again <= AT_ONCE
     }
 
     fn begin_again(&mut self) {
         self.shared.asks_the_disk();
-        let begun = self.rescue().and_then(|()| self.begin_from_memory());
+        // First of all what somebody has deleted, so that the next opening finds it if this gets no further.
+        let saved = self.held.save(&self.folder);
+        let is_saved = saved.is_ok();
+        let begun = saved.and_then(|()| self.begin_from_memory());
         self.shared.lock().writing = None;
         let begun = begun.and_then(|(history, at, before, files)| {
             self.history = Some(history);
             self.go_on(at, before, &files)
         });
         if let Err(fault) = begun {
-            if let Some(history) = self.history.take() {
-                history.abandon();
+            if self.history.is_some() {
+                // The new file is there and has taken the place of the others.
+                return self.trouble(fault);
             }
-            self.retry_at = Instant::now() + self.shared.pace.retry;
+            let is_gone = !self.held.are_found(&self.folder);
+            // It was all there a moment ago.
+            let is_gone_again = is_saved && is_gone;
+            let fault = if is_gone_again { Fault::Gone } else { fault };
+            let is_at_once = self.is_tried_at_once(&fault);
+            let retry = self.shared.pace.retry;
+            self.retry_at = Instant::now() + if is_at_once { Duration::ZERO } else { retry };
             let mut state = self.shared.lock();
-            state.failures += 1;
+            if state.life != Life::Going && !is_at_once {
+                self.rest_at_end.begins(retry);
+                self.retry_at = self.rest_at_end.until;
+            }
+            state.is_gone = is_gone;
+            state.failures += u64::from(!is_at_once);
             state.last_trouble = Some(fault.clone());
             state.trouble = Some(fault);
         }
         self.shared.wake_all();
-    }
-
-    /// Saves what is in a file that was deleted while it was open.
-    fn rescue(&mut self) -> Result<(), Fault> {
-        // If this panics, it is not tried again for ever.
-        let Some((mut history, tried)) = self.gone.take() else {
-            return Ok(());
-        };
-        let rescued = history.rescue();
-        let tried = match &rescued {
-            // Without room nothing else can be begun either.
-            Err(Fault::Full) => tried,
-            Err(Fault::Disk(_)) if tried + 1 < RESCUES => tried + 1,
-            _ => {
-                history.abandon();
-                return Ok(());
-            }
-        };
-        self.gone = Some((history, tried));
-        rescued
     }
 
     /// Begins a new file from the scripts and from all edits that are in memory. Also says how far that goes,
@@ -847,6 +908,7 @@ impl Writer {
         self.use_file(|state| {
             state.committed = at;
             state.trouble = None;
+            state.is_gone = false;
             if state.flushed.edit < before {
                 // They may be in the old file. What becomes of them is known when it has come over.
                 let flushed = state.flushed.edit;
@@ -866,16 +928,40 @@ impl Writer {
     }
 
     /// Nobody can hand over anything any more, and everything is written.
-    fn end(&mut self) {
-        self.take_back_file();
-        if let Some(history) = self.history.take() {
-            let _ = history.close();
-        }
+    fn end(&mut self) -> Result<(), Fault> {
+        self.close_file(true)?;
         self.is_over();
+        Ok(())
+    }
+
+    /// Closes the file, or gives it up if it is not good, and says whether everything is in one file now.
+    ///
+    /// [`Fault::Gone`] says that the next opening would not find everything. Then nothing is over yet.
+    fn close_file(&mut self, is_good: bool) -> Result<bool, Fault> {
+        self.take_back_file();
+        let history = self.history.as_ref();
+        // Closing removes the `-wal` file by its name, whoever has put that there.
+        if history.is_some_and(|history| !history.is_in_place()) {
+            return Err(Fault::Gone);
+        }
+        let mut is_closed = false;
+        if let Some(history) = self.history.take() {
+            // Somebody may delete it while it is being closed.
+            self.held.add(history.hold());
+            if is_good {
+                is_closed = history.close().is_ok();
+            } else {
+                history.abandon();
+            }
+        }
+        let are_found = self.held.are_found(&self.folder);
+        are_found.then_some(is_closed).ok_or(Fault::Gone)
     }
 
     /// The edits are safe. What is good for the next time is done as far as there is time for it.
-    fn close(&mut self, by: Instant) {
+    fn close(&mut self, by: Instant) -> Result<(), Fault> {
+        // Saving what somebody has deleted comes before everything that takes long.
+        self.look()?;
         let is_done = |chore, writer: &Self| {
             writer
                 .shared
@@ -918,16 +1004,12 @@ impl Writer {
             // has to find it by itself.
             let _ = self.on_disk(|history| history.database_mut().set_found(&found));
         }
-        self.take_back_file();
-        if let Some(history) = self.history.take() {
-            // After a fault the file is left as it is. All edits are on the disk already.
-            if packed.is_err() {
-                history.abandon();
-            } else if history.close().is_ok() {
-                is_done(Chore::CloseFile, self);
-            }
+        // After a fault the file is left as it is. All edits are on the disk already.
+        if self.close_file(packed.is_ok())? {
+            is_done(Chore::CloseFile, self);
         }
         self.is_over();
+        Ok(())
     }
 
     /// Whether long work can still begin. It ends when whoever waits runs out of time.
@@ -937,7 +1019,9 @@ impl Writer {
         Instant::now() < by
     }
 
-    fn is_over(&self) {
+    fn is_over(&mut self) {
+        // From here on the same history can be opened again.
+        self.held.clear();
         let mut state = self.shared.lock();
         state.life = Life::Over;
         let requests = std::mem::take(&mut state.requests);

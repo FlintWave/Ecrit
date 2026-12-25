@@ -29,6 +29,8 @@ pub enum Does {
     /// Only the next time.
     RefusesOnce(ErrorKind),
     PanicsOnce,
+    /// Every time.
+    Panics,
     /// It answers once and then never again.
     WorksOnce,
 }
@@ -73,6 +75,15 @@ impl Disk {
         *self.2.lock().unwrap() = Some(Box::new(work));
     }
 
+    /// The same, before the write with this number. The next one has the number 0.
+    pub fn before_write(self: &Arc<Self>, number: usize, work: impl FnOnce() + Send + 'static) {
+        let disk = Arc::clone(self);
+        self.between_writes(move || match number.checked_sub(1) {
+            Some(number) => disk.before_write(number, work),
+            None => work(),
+        });
+    }
+
     pub fn folder(self: &Arc<Self>, path: &std::path::Path) -> Folder {
         let disk = Arc::clone(self);
         Folder::watched(path, Arc::new(move |step| disk.asked(step)))
@@ -113,6 +124,7 @@ impl Disk {
                     *does = Does::Hangs;
                     Ok(())
                 }
+                Does::Panics => panic!("a test asked for this"),
                 Does::PanicsOnce => {
                     *does = Does::Works;
                     panic!("a test asked for this");
@@ -159,6 +171,17 @@ impl Disk {
     pub fn in_use(&self, does: Does) {
         self.0.lock().unwrap().in_use = Some(does);
         self.1.notify_all();
+    }
+
+    /// What happens when a second copy is to take the place of the old one.
+    pub fn second_copy(&self, does: Does) {
+        self.0.lock().unwrap().second_copy = Some(does);
+        self.1.notify_all();
+    }
+
+    /// How often it was asked for something.
+    pub fn asked_so_far(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).asked
     }
 
     /// Lets making the second copy fail once, and waits until it has.

@@ -16,6 +16,7 @@ use super::findings::SPOILED;
 pub use super::findings::{Erasing, Findings};
 use super::folder::{Folder, Listing, Mark, Reach, Said, Step, is_plain, wal_of};
 use super::format::Stored;
+use super::held::Held;
 use super::numbers::Numbers;
 use super::place::Place;
 use super::rows::{Copy, Sitting};
@@ -37,6 +38,8 @@ pub struct History {
     pub(super) folder: Folder,
     pub(super) database: Database,
     place: Place,
+    /// Nothing on Windows. It is closed after the database.
+    held: Option<Held>,
     pub(super) taking_over: Option<TakingOver>,
 }
 
@@ -112,7 +115,7 @@ impl History {
         listing: &Listing,
         said: Said,
     ) -> Result<(Self, Findings), Fault> {
-        let mut history = Self::with(folder, database);
+        let mut history = Self::with(folder, database)?;
         let asked = history.database.clears();
         let asked = asked.and_then(|clears| Ok((clears.is_some(), history.database.found()?)));
         let (clears, mut findings) = match asked {
@@ -199,14 +202,17 @@ impl History {
         }
     }
 
-    pub(super) fn with(folder: &Folder, database: Database) -> Self {
+    /// For a database that was just opened. If its files are gone already, nobody could save them later.
+    pub(super) fn with(folder: &Folder, database: Database) -> Result<Self, Fault> {
         let place = Place::of(database.path());
-        Self {
+        let held = Held::of(database.path(), database.number())?;
+        Ok(Self {
             folder: folder.clone(),
             database,
             place,
+            held,
             taking_over: None,
-        }
+        })
     }
 
     /// Begins the history of a project that has none yet.
@@ -249,8 +255,10 @@ impl History {
     ) -> Result<Self, Fault> {
         make_folder(folder.path())?;
         let listing = folder.list()?;
-        let follows = listing.histories.first().copied();
-        if let Some(old) = follows {
+        let aside = listing.set_aside.first().map(|aside| aside.number);
+        let newest = listing.histories.first().copied();
+        let follows = newest.or(aside);
+        if let Some(old) = newest {
             // Trouble is no reason to touch a file of a newer app, or one that another process has open.
             let looked = Database::look_at_remains(&folder.history(old), old);
             if let Err(fault @ (Fault::Newer(_) | Fault::InUse)) = looked {
@@ -297,9 +305,12 @@ impl History {
             let _ = folder.remove_database(&new);
             return Err(fault);
         }
-        let mut database = Database::open(&path, number)?;
+        let mut database = match Database::open(&path, number) {
+            Err(_) if !path.exists() => return Err(Fault::Gone),
+            opened => opened?,
+        };
         database.go_on_after(beginning.reach);
-        let history = Self::with(folder, database);
+        let history = Self::with(folder, database)?;
         history.flusher()?.finish(history.database.reach())?;
         Ok(history)
     }
@@ -426,20 +437,9 @@ impl History {
         self.place.is_the_same()
     }
 
-    /// Writes all of a file once more that was deleted or replaced while it was open, as one that was set
-    /// aside. It can still be read here, and nowhere else.
-    pub fn rescue(&mut self) -> Result<(), Fault> {
-        make_folder(self.folder.path())?;
-        let path = self.folder.name_aside(self.database.number());
-        let new = self.folder.unfinished(&path);
-        let written = self
-            .database
-            .copy_into(&new, &Arc::default())
-            .and_then(|()| Ok(self.folder.put_in_place(&new, &path)?));
-        if written.is_err() {
-            let _ = self.folder.remove_database(&new);
-        }
-        written
+    /// What can still be read of the files when they are deleted, also after the history is closed.
+    pub(super) fn hold(&self) -> Option<Held> {
+        self.held.clone()
     }
 
     /// Reads a script as it is after the last edit, with at least so many edits to undo and all that redo
@@ -563,9 +563,20 @@ impl History {
     }
 
     /// Puts everything on the disk and closes the history. Flushers have to be dropped before.
+    ///
+    /// [`Fault::Gone`] says that the file is closed, and that the next opening would not find it.
     pub fn close(self) -> Result<(), Fault> {
         let (number, reach) = (self.database.number(), self.database.reach());
+        let path = self.database.path().to_owned();
+        if let Err(error) = self.folder.about_to(|| Step::Commit(path.clone())) {
+            self.abandon();
+            return Err(error.into());
+        }
         self.database.close()?;
+        // The mark must not say of another file what was so in this one.
+        if self.held.is_some_and(|held| !held.is_at(&path)) {
+            return Err(Fault::Gone);
+        }
         let mut mark = self.folder.open_mark()?;
         mark.set(number, reach)?;
         Ok(mark.flush()?)
@@ -626,7 +637,7 @@ fn write_beginning(
 }
 
 /// Makes a folder if there is none, for good. It holds every deleted line, so nobody else may look into it.
-fn make_folder(path: &Path) -> Result<(), Fault> {
+pub(super) fn make_folder(path: &Path) -> Result<(), Fault> {
     if path.is_dir() {
         return Ok(());
     }

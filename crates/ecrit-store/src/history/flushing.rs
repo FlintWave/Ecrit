@@ -36,6 +36,9 @@ fn work(shared: &Shared) {
 struct Task {
     flusher: Flusher,
     epoch: u64,
+    begun: Instant,
+    /// Otherwise it is only looked whether the files are there.
+    flushes: bool,
     /// Everything up to here was written before, and is on the disk afterwards.
     at: At,
     reach: Reach,
@@ -46,7 +49,7 @@ struct Task {
 /// Waits until something is to be flushed. `None` when the history is closed.
 fn next(shared: &Shared, last: Option<Instant>) -> Option<Task> {
     let mut state = shared.lock();
-    loop {
+    let flushes = loop {
         if state.life == Life::Over {
             return None;
         }
@@ -57,17 +60,20 @@ fn next(shared: &Shared, last: Option<Instant>) -> Option<Task> {
         let left = left.filter(|left| !left.is_zero() && !is_old && !is_wanted(&state));
         let is_new = is_old || !state.flushed.reaches(state.committed);
         let is_new = is_new && state.flusher.is_some();
-        if is_new && left.is_none() {
-            break;
+        let flushes = is_new && left.is_none();
+        if flushes || (!state.is_seen() && state.flusher.is_some()) {
+            break flushes;
         }
         state = wait(&shared.flush, state, left.filter(|_| is_new));
-    }
+    };
     let flusher = state.flusher.take()?;
     state.is_flusher_out = true;
     state.flushing = state.ask();
     let task = Task {
         flusher,
         epoch: state.epoch,
+        begun: Instant::now(),
+        flushes,
         at: state.committed,
         reach: state.reach,
         is_whole: !state.takes_over,
@@ -82,13 +88,17 @@ fn is_wanted(state: &State) -> bool {
 }
 
 fn flush(task: &mut Task) -> Result<(), Fault> {
-    task.flusher.flush()?;
+    if task.flushes {
+        task.flusher.flush()?;
+    }
     // What is flushed into a deleted file is gone after a power cut all the same.
     if !task.flusher.is_in_place() {
         return Err(Fault::Gone);
     }
-    // Without this only a later loss is noticed less surely.
-    let _ = task.flusher.remember(task.reach);
+    if task.flushes {
+        // Without this only a later loss is noticed less surely.
+        let _ = task.flusher.remember(task.reach);
+    }
     Ok(())
 }
 
@@ -102,9 +112,14 @@ fn finish(shared: &Shared, task: Task, done: Result<(), Fault>) {
     match done {
         // Another file has taken the place of this one meanwhile.
         _ if !is_current => old = Some(task.flusher),
+        Ok(()) if !task.flushes => {
+            state.flusher = Some(task.flusher);
+            state.seen = Some(task.begun);
+        }
         Ok(()) => {
             is_done = true;
             state.flusher = Some(task.flusher);
+            state.seen = Some(task.begun);
             let notes = (task.at.notes - state.flushed.notes) as usize;
             state.notes.drain(..notes);
             state.flushed = task.at;

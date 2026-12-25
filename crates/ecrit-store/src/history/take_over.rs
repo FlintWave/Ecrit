@@ -610,15 +610,12 @@ impl History {
     /// which look whether the edits between two full copies lead from one to the other. That is interrupted after
     /// a tenth of a second.
     pub fn take_over_some(&mut self, most: u64) -> Result<Option<Findings>, Fault> {
+        self.open_old_files()?;
         let Some(before) = self.database.takes_over()? else {
             return Ok(None);
         };
-        let mut taking = match self.taking_over.take() {
-            Some(taking) => taking,
-            None => {
-                let newest = before.saturating_sub(1);
-                TakingOver::find(&self.folder, self.database.number(), newest)?
-            }
+        let Some(mut taking) = self.taking_over.take() else {
+            return Ok(None);
         };
         let done = self.take_portion(&mut taking, before, most);
         // After a fault the files are looked at again from the start. What came over is not taken twice.
@@ -626,6 +623,18 @@ impl History {
             self.taking_over = Some(taking);
         }
         done
+    }
+
+    /// Opens the files that something is still to come over from, unless they are open. From then on it does
+    /// not matter if somebody deletes them.
+    pub(super) fn open_old_files(&mut self) -> Result<(), Fault> {
+        if self.taking_over.is_none()
+            && let Some(before) = self.database.takes_over()?
+        {
+            let (number, newest) = (self.database.number(), before.saturating_sub(1));
+            self.taking_over = Some(TakingOver::find(&self.folder, number, newest)?);
+        }
+        Ok(())
     }
 
     fn take_portion(

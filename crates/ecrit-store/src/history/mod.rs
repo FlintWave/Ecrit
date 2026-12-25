@@ -33,6 +33,7 @@ mod findings;
 mod flushing;
 pub mod folder;
 pub mod format;
+mod held;
 pub mod keeper;
 pub mod numbers;
 pub mod open;
@@ -95,6 +96,8 @@ impl From<std::io::Error> for Fault {
     fn from(error: std::io::Error) -> Self {
         match error.kind() {
             std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Self::Full,
+            // Whatever may be missing is asked for in another way.
+            std::io::ErrorKind::NotFound => Self::Gone,
             _ => Self::Disk(error.to_string()),
         }
     }

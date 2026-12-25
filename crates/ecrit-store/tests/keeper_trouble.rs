@@ -4,8 +4,9 @@
 mod common;
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::core::{Writer, small_script};
@@ -13,7 +14,7 @@ use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
 use common::{Life, Scratch, Story, known, left_behind, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said};
-use ecrit_store::history::keeper::{Keeping, Pace};
+use ecrit_store::history::keeper::{Chore, Keeping, Pace};
 use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::{Copy, FileState};
 
@@ -22,6 +23,8 @@ const BROKEN: ErrorKind = ErrorKind::Other;
 
 /// Something that is done to the files of a history behind its back.
 type Way = fn(&Path);
+
+const CLOSED: Fault = Fault::Misuse("The history is closed.");
 
 /// The number of the file that was flushed last.
 fn number(desk: &Desk) -> u32 {
@@ -383,32 +386,58 @@ fn a_flush_does_not_count_for_files_that_the_new_history_does_not_have_yet() {
     desk.close_and_check();
 }
 
+/// The files in a folder whose names begin and end like this.
+fn files(path: &Path, begin: &str, end: &str) -> Vec<PathBuf> {
+    let names = std::fs::read_dir(path).into_iter().flatten();
+    let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let own = names.filter(|name| name.starts_with(begin) && name.ends_with(end));
+    own.map(|name| path.join(name)).collect()
+}
+
+fn removes(path: &Path, begin: &str, end: &str) {
+    for file in files(path, begin, end) {
+        // The history may just be giving it another name.
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// How the files of a history can go while they are open. On Windows nobody can do that.
+const WAYS: [(&str, Way); 4] = [
+    ("the file", |path| removes(path, "history-", ".db")),
+    ("the wal", |path| removes(path, "history-", ".db-wal")),
+    ("all", |path| drop(std::fs::remove_dir_all(path))),
+    // Nothing of what was written since is in the database itself.
+    ("an older one", |path| {
+        for own in files(path, "history-", ".db") {
+            let other = path.join("other");
+            let copied = std::fs::copy(&own, &other);
+            let _ = copied.and_then(|_| std::fs::rename(other, own));
+        }
+        removes(path, "history-", ".db-wal");
+    }),
+];
+
+/// All of it is still there, in a file that is not the one that is open.
+const REPLACED: (&str, Way) = ("replaced", |path| {
+    for own in files(path, "history-", ".db") {
+        let other = path.join("other");
+        std::fs::copy(&own, &other).unwrap();
+        std::fs::rename(other, own).unwrap();
+    }
+});
+
 /// Someone deletes or replaces the files while they are open.
 #[test]
 fn a_file_that_is_deleted_or_replaced_is_noticed_and_written_again() {
     if cfg!(windows) {
-        // There nobody can do that to a file that is open.
         return;
     }
-    let ways: [(&str, Way); 5] = [
-        // The control: other files are nobody's business.
-        ("nothing", |path| {
-            std::fs::write(path.join("notes.txt"), "x").unwrap()
-        }),
-        ("the file", |path| {
-            std::fs::remove_file(path.join("history-1.db")).unwrap()
-        }),
-        ("the wal", |path| {
-            std::fs::remove_file(path.join("history-1.db-wal")).unwrap()
-        }),
-        ("all", |path| std::fs::remove_dir_all(path).unwrap()),
-        ("replaced", |path| {
-            let (own, other) = (path.join("history-1.db"), path.join("other"));
-            std::fs::copy(&own, &other).unwrap();
-            std::fs::rename(other, own).unwrap();
-        }),
-    ];
-    for (n, (what, way)) in ways.into_iter().enumerate() {
+    // The control: other files are nobody's business.
+    let nothing: (&str, Way) = ("nothing", |path| {
+        std::fs::write(path.join("notes.txt"), "x").unwrap()
+    });
+    let ways = [nothing, REPLACED].into_iter().chain(WAYS);
+    for (n, (what, way)) in ways.enumerate() {
         for is_writing in [false, true] {
             let mut desk = Desk::new("deleted", 10 + n as u64, quick());
             desk.writes(120);
@@ -601,6 +630,423 @@ fn a_deleted_file_is_saved_whatever_goes_wrong_first() {
     desk.close_and_check();
 }
 
+/// Nobody looks by himself whether the files are still there, and nothing is tried again by itself.
+fn patient() -> Pace {
+    Pace {
+        look: LONG,
+        retry: LONG,
+        ..quick()
+    }
+}
+
+/// Closing is the last moment at which deleted files can still be read.
+#[test]
+fn closing_saves_files_that_are_gone() {
+    if cfg!(windows) {
+        return;
+    }
+    for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        for moment in ["nobody knows", "nothing is begun yet", "a new one is begun"] {
+            let look = match moment {
+                "nobody knows" => LONG,
+                _ => quick().look,
+            };
+            let pace = Pace { look, ..patient() };
+            let mut desk = Desk::new("closing-gone", 50 + n as u64, pace);
+            desk.writes(120);
+            desk.flush().unwrap();
+            let path = desk.folder.path().to_owned();
+            let keeper = desk.keeper.clone();
+            let closed = match moment {
+                "nobody knows" => {
+                    way(&path);
+                    keeper.close(LONG)
+                }
+                "nothing is begun yet" => {
+                    desk.disk.does(Does::Refuses(BROKEN));
+                    way(&path);
+                    desk.until("it is refused", |now| {
+                        matches!(now.keeping, Keeping::NotKept(Fault::Disk(_)))
+                    });
+                    desk.disk.does(Does::Works);
+                    keeper.close(LONG)
+                }
+                _ => {
+                    desk.disk.does(Does::Hangs);
+                    way(&path);
+                    desk.disk.is_stuck();
+                    let closes = std::thread::spawn(move || keeper.close(LONG));
+                    // That everybody waits now cannot be seen from here. It has to work either way.
+                    std::thread::sleep(Duration::from_millis(5));
+                    desk.disk.does(Does::Works);
+                    closes.join().unwrap()
+                }
+            };
+            assert_eq!(closed, Ok(vec![]), "{what}, {moment}");
+            assert_eq!(
+                desk.problems(path),
+                Vec::<String>::new(),
+                "{what}, {moment}"
+            );
+        }
+    }
+}
+
+/// What is not left to do any more has to be there.
+#[track_caller]
+fn assert_done(desk: &Desk, left: &[Chore], what: &str) {
+    let copied = desk.folder.second_copy().exists();
+    assert!(left.contains(&Chore::SecondCopy) || copied, "{what}");
+    // One whose database was deleted is nothing, and goes with the next opening.
+    let databases = files(desk.folder.path(), "history-", ".db").into_iter();
+    let mut wals = databases.map(|path| path.with_extension("db-wal"));
+    let is_one_file = !wals.any(|wal| wal.exists());
+    assert!(left.contains(&Chore::CloseFile) || is_one_file, "{what}");
+}
+
+/// Making the second copy takes longer than anybody waits. What somebody has deleted is saved before that.
+#[test]
+fn what_is_gone_is_saved_before_anything_that_takes_long() {
+    if cfg!(windows) {
+        return;
+    }
+    for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        let pace = Pace {
+            quiet: LONG,
+            ..patient()
+        };
+        let mut desk = Desk::new("closing-first", 120 + n as u64, pace);
+        desk.writes(120);
+        desk.flush().unwrap();
+        let path = desk.folder.path().to_owned();
+        // That the session has ended is written first.
+        desk.disk.before_write(0, move || way(&path));
+        desk.disk.second_copy(Does::Hangs);
+        let keeper = desk.keeper.clone();
+        let closes = std::thread::spawn(move || keeper.close(LONG));
+        desk.disk.is_stuck();
+        let left = left_behind(desk.folder.path());
+        assert_eq!(
+            desk.problems(left.path().to_owned()),
+            Vec::<String>::new(),
+            "{what}"
+        );
+        desk.disk.second_copy(Does::Works);
+        assert_eq!(closes.join().unwrap(), Ok(vec![]), "{what}");
+        desk.close_and_check();
+    }
+}
+
+/// The files go before any write that is made on closing or after a fault, and what was set aside goes too.
+/// `first` says what has happened before.
+fn files_go_before_any_write(first: &str) {
+    if cfg!(windows) {
+        return;
+    }
+    let aside: (&str, Way) = ("what was set aside", |path| removes(path, "set-aside", ""));
+    let ways = WAYS.into_iter().chain([REPLACED, aside]);
+    for (n, (what, way)) in ways.enumerate() {
+        for number in 0.. {
+            let pace = Pace {
+                copy_every: 37,
+                pack: 20,
+                ..patient()
+            };
+            let mut desk = Desk::new("any-write", 60 + n as u64, pace);
+            desk.writes(90);
+            desk.flush().unwrap();
+            let path = desk.folder.path().to_owned();
+            let is_done = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&is_done);
+            let goes = move || {
+                way(&path);
+                done.store(true, Ordering::Relaxed);
+            };
+            match first {
+                "a fault" => {
+                    desk.disk.in_use(Does::RefusesOnce(BROKEN));
+                    // The write that is refused comes before.
+                    desk.disk.before_write(number + 1, goes);
+                    desk.writes(1);
+                }
+                "gone" => {
+                    WAYS[2].1(desk.folder.path());
+                    desk.disk.before_write(number, goes);
+                }
+                _ => desk.disk.before_write(number, goes),
+            }
+            // What is left to do then is no loss.
+            let closed = desk.keeper.close(LONG);
+            let told = format!("{what}, {first}, {number}: {closed:?}");
+            assert_done(&desk, &closed.expect(&told), &told);
+            let problems = desk.problems(desk.folder.path().to_owned());
+            assert_eq!(problems, Vec::<String>::new(), "{what}, {first}, {number}");
+            if !is_done.load(Ordering::Relaxed) {
+                assert!(number > 3, "{what}, {first}: only {number} writes");
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn files_go_at_any_moment_of_closing() {
+    files_go_before_any_write("nothing");
+}
+
+#[test]
+fn files_go_at_any_moment_after_a_fault() {
+    files_go_before_any_write("a fault");
+}
+
+#[test]
+fn files_go_again_at_any_moment() {
+    files_go_before_any_write("gone");
+}
+
+/// What cannot be saved is not called safe, and nothing is closed. Whoever writes can go on.
+#[test]
+fn closing_says_when_files_that_are_gone_cannot_be_saved() {
+    if cfg!(windows) {
+        return;
+    }
+    for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        for kind in [FULL, BROKEN] {
+            let mut desk = Desk::new("closing-refused", 70 + n as u64, patient());
+            desk.writes(120);
+            desk.flush().unwrap();
+            desk.disk.does(Does::Refuses(kind));
+            way(desk.folder.path());
+            // However often it is tried.
+            for _ in 0..5 {
+                let refused = desk.keeper.close(LONG).err();
+                assert!(is(&refused, kind), "{what}: {refused:?}");
+            }
+            desk.writes(20);
+            assert!(is(&desk.flush().err(), kind), "{what}");
+            desk.disk.does(Does::Works);
+            assert_eq!(desk.keeper.close(LONG), Ok(vec![]), "{what}");
+            desk.close_and_check();
+        }
+    }
+}
+
+/// Nothing has to be saved when all of it is there, so closing needs no disk that keeps anything new. It only
+/// has to answer.
+#[test]
+fn closing_needs_no_new_file_when_everything_is_there() {
+    if cfg!(windows) {
+        return;
+    }
+    for does in [Does::Refuses(FULL), Does::Refuses(BROKEN), Does::Hangs] {
+        let pace = Pace {
+            look: quick().look,
+            ..patient()
+        };
+        let mut desk = Desk::new("closing-replaced", 85, pace);
+        desk.writes(120);
+        desk.flush().unwrap();
+        desk.disk.does(does);
+        REPLACED.1(desk.folder.path());
+        desk.until("trouble is told", |now| now.last_trouble.is_some());
+        if does == Does::Hangs {
+            desk.disk.is_stuck();
+            let late = desk.keeper.close(Duration::from_millis(20));
+            assert!(late.is_err(), "{late:?}");
+        } else {
+            let closed = desk.keeper.close(LONG);
+            assert_eq!(closed.map(|left| left.len()), Ok(4), "{does:?}");
+        }
+        desk.disk.does(Does::Works);
+        desk.keeper.close(LONG).unwrap();
+        let problems = desk.problems(desk.folder.path().to_owned());
+        assert_eq!(problems, Vec::<String>::new(), "{does:?}");
+    }
+}
+
+/// The same when there is no time for it. It is tried all the same.
+#[test]
+fn closing_says_when_there_is_no_time_to_save_files_that_are_gone() {
+    if cfg!(windows) {
+        return;
+    }
+    let soon = Duration::from_millis(20);
+    for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        for limit in [Duration::ZERO, soon] {
+            let mut desk = Desk::new("closing-late", 80 + n as u64, patient());
+            desk.writes(120);
+            desk.flush().unwrap();
+            desk.disk.does(Does::Hangs);
+            way(desk.folder.path());
+            for _ in 0..2 {
+                let late = desk.keeper.close(limit);
+                assert!(late.is_err(), "{what}: {late:?}");
+            }
+            desk.writes(20);
+            desk.disk.does(Does::Works);
+            // Nobody has to ask for it once more.
+            desk.until_kept();
+            desk.close_and_check();
+        }
+    }
+}
+
+/// A mistake in Écrit itself comes back every time. It is tried again now and then, and not all the time.
+#[test]
+fn a_panic_while_files_that_are_gone_are_saved_does_not_come_back_at_once() {
+    if cfg!(windows) {
+        return;
+    }
+    let mut desk = Desk::new("panic-gone", 86, quick());
+    desk.writes(120);
+    desk.flush().unwrap();
+    desk.disk.does(Does::Panics);
+    WAYS[2].1(desk.folder.path());
+    desk.until("it has panicked", |now| {
+        matches!(now.last_trouble, Some(Fault::Panicked(_)))
+    });
+    let before = desk.disk.asked_so_far();
+    std::thread::sleep(Duration::from_millis(50));
+    let asked = desk.disk.asked_so_far() - before;
+    let closed = desk.keeper.close(LONG);
+    assert!(matches!(closed, Err(Fault::Panicked(_))), "{closed:?}");
+    desk.disk.does(Does::Works);
+    desk.until_kept();
+    desk.close_and_check();
+    assert!(asked < 100, "{asked}");
+}
+
+/// Nobody closes the history. The threads still save what they have, before they end.
+#[test]
+fn files_that_are_gone_are_saved_when_the_keeper_is_dropped() {
+    if cfg!(windows) {
+        return;
+    }
+    for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        for refused in [0, 1, 2] {
+            let pace = Pace {
+                retry: quick().retry,
+                ..patient()
+            };
+            let mut desk = Desk::new("dropped-gone", 90 + n as u64, pace);
+            desk.writes(120);
+            desk.flush().unwrap();
+            if refused > 0 {
+                desk.disk.does(Does::Refuses([FULL, BROKEN][refused - 1]));
+            }
+            way(desk.folder.path());
+            desk.kept = None;
+            let other = Scratch::new("other");
+            let other = opens(&Folder::new(other.path()), quick(), &Arc::default()).unwrap();
+            drop(std::mem::replace(&mut desk.keeper, other));
+            if refused > 0 {
+                let before = desk.disk.asked_so_far();
+                std::thread::sleep(Duration::from_millis(50));
+                // It rests longer and longer, or it would keep the computer busy for nothing.
+                let asked = desk.disk.asked_so_far() - before;
+                assert!(asked < 100, "{what}, {refused}: {asked}");
+                desk.disk.does(Does::Works);
+            }
+            // The threads have it too.
+            let bell = Arc::clone(&desk.bell);
+            bell.until("the threads have ended", || Arc::strong_count(&bell) == 2);
+            let problems = desk.problems(desk.folder.path().to_owned());
+            assert_eq!(problems, Vec::<String>::new(), "{what}, {refused}");
+        }
+    }
+}
+
+/// Erasing brings everything that stays into another file, and the old one may be gone by then.
+#[test]
+fn erasing_loses_nothing_else_when_the_files_are_gone() {
+    if cfg!(windows) {
+        return;
+    }
+    for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        for number in 0.. {
+            let mut desk = Desk::new("erasing-gone", 100 + n as u64, patient());
+            desk.writes(120);
+            desk.flush().unwrap();
+            let path = desk.folder.path().to_owned();
+            let is_done = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&is_done);
+            desk.disk.before_write(number, move || {
+                way(&path);
+                done.store(true, Ordering::Relaxed);
+            });
+            // If something is gone, it may have to be begun again first.
+            desk.bell
+                .until("it is erased", || desk.keeper.erase(50, &[], LONG).is_ok());
+            desk.keeper.close(LONG).unwrap();
+            let (history, findings) = History::open(&desk.folder).unwrap().unwrap();
+            assert_eq!(findings, Findings::default(), "{what}, {number}");
+            let rows = history.database().all_rows().unwrap();
+            let rows: Vec<u64> = rows.iter().map(|row| row.id).collect();
+            assert_eq!(rows, (51..=120).collect::<Vec<_>>(), "{what}, {number}");
+            let draft = desk.writer.session.draft();
+            let recalled = history.recall(draft, 10).unwrap().unwrap();
+            let script = desk.writer.session.document();
+            assert_eq!(recalled.past.document(), script, "{what}, {number}");
+            if !is_done.load(Ordering::Relaxed) {
+                assert!(number > 3, "{what}: only {number} writes");
+                break;
+            }
+        }
+    }
+}
+
+/// The files go while the history is being closed already, and cannot be saved. Then it is not closed.
+#[test]
+fn files_that_go_while_closing_are_saved_later() {
+    if cfg!(windows) {
+        return;
+    }
+    for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        for does in [Does::Refuses(FULL), Does::Refuses(BROKEN), Does::Hangs] {
+            for number in 0.. {
+                // Nothing is written before it is closed.
+                let pace = Pace {
+                    quiet: LONG,
+                    ..patient()
+                };
+                let mut desk = Desk::new("closing-later", 110 + n as u64, pace);
+                desk.writes(60);
+                desk.flush().unwrap();
+                let (path, disk) = (desk.folder.path().to_owned(), Arc::clone(&desk.disk));
+                let is_done = Arc::new(AtomicBool::new(false));
+                let done = Arc::clone(&is_done);
+                desk.disk.before_write(number, move || {
+                    way(&path);
+                    disk.does(does);
+                    done.store(true, Ordering::Relaxed);
+                });
+                let limit = match does {
+                    Does::Hangs => Duration::from_millis(60),
+                    _ => LONG,
+                };
+                // What was not noticed in time may have been deleted right after closing.
+                let closed = desk.keeper.close(limit);
+                let is_refused = is_done.load(Ordering::Relaxed) && does != Does::Hangs;
+                assert!(
+                    closed.is_err() || !is_refused,
+                    "{what}, {number}: {closed:?}"
+                );
+                assert_eq!(desk.flush(), Err(CLOSED));
+                desk.disk.does(Does::Works);
+                let closed = desk.keeper.close(LONG);
+                let told = format!("{what}, {number}, {does:?}: {closed:?}");
+                assert_done(&desk, &closed.expect(&told), &told);
+                let problems = desk.problems(desk.folder.path().to_owned());
+                assert_eq!(problems, Vec::<String>::new(), "{what}, {number}, {does:?}");
+                if !is_done.load(Ordering::Relaxed) {
+                    assert!(number > 2, "{what}: only {number} writes");
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// A desk whose disk has refused for so long that some of its edits are nowhere any more.
 fn with_dropped_edits(name: &str) -> Desk {
     let pace = Pace {
@@ -746,6 +1192,69 @@ fn a_second_copy_that_failed_is_made_later() {
     desk.bell.until("there is a second copy", || copy.exists());
     assert_eq!(desk.standing().troubles, 0);
     desk.close_and_check();
+}
+
+/// The disk does whatever it likes, and somebody deletes the files again and again. Whenever closing says that
+/// it is done, everything is there.
+#[test]
+fn whatever_somebody_deletes_closing_loses_nothing() {
+    if cfg!(windows) {
+        return;
+    }
+    let aside: (&str, Way) = ("what was set aside", |path| removes(path, "set-aside", ""));
+    for round in 0..40 * times() {
+        let pace = Pace {
+            copy_every: 37,
+            pack: 10,
+            look: [LONG, quick().look][round as usize % 2],
+            ..impatient()
+        };
+        let mut desk = Desk::new("random-gone", 300 + round, pace);
+        for step in 0..12 {
+            let does = match desk.random.below(8) {
+                0 => Does::Hangs,
+                1 => Does::Refuses(FULL),
+                2 => Does::Refuses(BROKEN),
+                3 => Does::RefusesOnce(FULL),
+                4 => Does::RefusesOnce(BROKEN),
+                _ => Does::Works,
+            };
+            desk.disk.does(does);
+            // If closing is not over yet, nothing can be written any more, but files can still go.
+            if desk.keeper.flush(Duration::ZERO) != Err(CLOSED) {
+                let edits = desk.random.below(30);
+                desk.writes(edits);
+            }
+            let ways = [WAYS[0], WAYS[1], WAYS[2], WAYS[3], aside];
+            if desk.random.one_in(2) {
+                let (way, number) = (ways[desk.random.below(5)].1, desk.random.below(6));
+                let path = desk.folder.path().to_owned();
+                match number {
+                    // While the threads do whatever they are at.
+                    0 | 1 => way(&path),
+                    _ => desk.disk.before_write(number - 2, move || way(&path)),
+                }
+            }
+            if step > 5 || desk.random.one_in(6) {
+                let limit = Duration::from_millis([0, 1, 5, 20][desk.random.below(4)]);
+                if desk.keeper.close(limit).is_ok() {
+                    break;
+                }
+            }
+        }
+        // Nobody deletes anything after that.
+        desk.disk.between_writes(|| {});
+        desk.disk.does(Does::Works);
+        desk.bell
+            .until("it is closed", || desk.keeper.close(LONG).is_ok());
+        let mut problems = desk.problems(desk.folder.path().to_owned());
+        // If there was no time to begin a new file, that is told, and nothing is lost.
+        let is_told = |found: &String| {
+            found.contains("The file is gone.") && found.contains("lost: Numbers([])")
+        };
+        problems.retain(|problem| !is_told(problem));
+        assert_eq!(problems, Vec::<String>::new(), "round {round}");
+    }
 }
 
 /// The disk does whatever it likes, and in the end everything is there.

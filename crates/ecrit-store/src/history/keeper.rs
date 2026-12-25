@@ -28,6 +28,9 @@ pub use super::waiting::{Chore, Found, Pace};
 use super::writer::Writer;
 use super::{flushing, watch};
 
+/// So long it is waited for a look whether the files are there, however short the limit is.
+const A_LOOK: Duration = Duration::from_millis(50);
+
 /// Whether the history is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Keeping {
@@ -545,37 +548,60 @@ impl Keeper {
         self.wait_for(&answered, by)?
     }
 
-    /// Closes the history. Every edit is put on the disk first. If that does not work in time, the fault says
-    /// why, nothing is closed, and the keeper goes on. That is so too when edits are gone that nobody has told
-    /// the writer about, as [`Keeper::flush`] says.
+    /// Closes the history. Every edit is put on the disk first, and it is looked whether the files are still
+    /// there. If someone has deleted them, they are written again. If any of that does not work in time, the
+    /// fault says why, nothing is closed, and the keeper goes on. That is so too when edits are gone that
+    /// nobody has told the writer about, as [`Keeper::flush`] says.
     ///
     /// Then the sessions are ended, edits are packed and the second copy is made, as far as there is time.
     /// What is left of that comes back. None of it is needed: the next opening makes up for it.
+    ///
+    /// If the files are deleted only then and cannot be written again, there is a fault too. Nothing can be
+    /// handed over any more in that case, but the keeper goes on trying, and this can be called again.
     pub fn close(&self, limit: Duration) -> Result<Vec<Chore>, Fault> {
         let by = Instant::now() + limit;
         let shared = self.shared();
         shared.check_process()?;
+        let is_ready = |state: &State, goal| Ok(state.is_safe(goal)? && state.is_seen());
         let mut state = shared.lock();
+        state.sought = Some(Instant::now());
         // Someone may go on writing meanwhile.
-        while state.life == Life::Going && !state.is_safe(state.handed)? {
+        while state.life == Life::Going && !is_ready(&state, state.handed)? {
+            let is_safe = state.is_safe(state.handed)?;
             drop(state);
-            self.flush_until(by, State::is_safe)?;
+            // A look takes no time, so there is always enough for that.
+            let by = if is_safe {
+                by.max(Instant::now() + A_LOOK)
+            } else {
+                by
+            };
+            let flushed = self.flush_until(by, is_ready);
             state = shared.lock();
+            // That nothing new can be kept is no fault any more when all of it is safe. It only has to be
+            // looked whether it is there.
+            let is_safe = state.is_safe(state.handed)?;
+            if !(is_safe && (state.is_seen() || Instant::now() < by)) {
+                flushed?;
+            }
         }
         if state.life == Life::Going {
             (0..state.sessions.len()).for_each(|n| state.end_session(n));
-            state.undone = vec![
-                Chore::EndSessions,
-                Chore::Pack,
-                Chore::SecondCopy,
-                Chore::CloseFile,
-            ];
+            state.undone = Chore::ALL.to_vec();
             state.life = Life::Closing(by);
             shared.hurry.store(true, Ordering::Relaxed);
             shared.work.notify_one();
+        } else if state.is_gone && state.life != Life::Over {
+            state.life = Life::Closing(by);
+            state.is_urgent = true;
+            shared.work.notify_one();
         }
+        let failures = state.failures;
         while state.life != Life::Over {
-            let Some(left) = by.checked_duration_since(Instant::now()) else {
+            let left = by.checked_duration_since(Instant::now());
+            if state.is_gone && (left.is_none() || state.failures > failures) {
+                return Err(state.why_not().unwrap_or(Fault::Gone));
+            }
+            let Some(left) = left else {
                 // What takes long ends now, and the rest is done without anybody waiting for it.
                 shared.hurry.store(true, Ordering::Relaxed);
                 break;

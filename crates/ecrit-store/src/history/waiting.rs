@@ -194,6 +194,15 @@ pub enum Chore {
     CloseFile,
 }
 
+impl Chore {
+    pub(super) const ALL: [Self; 4] = [
+        Self::EndSessions,
+        Self::Pack,
+        Self::SecondCopy,
+        Self::CloseFile,
+    ];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Life {
     Going,
@@ -252,6 +261,14 @@ pub(super) struct State {
     pub writing: Option<u64>,
     pub flushing: Option<u64>,
     pub asked: u64,
+
+    /// The next opening would not find everything that was flushed, because someone has deleted or replaced
+    /// the files. The thread that writes still has it.
+    pub is_gone: bool,
+    /// When somebody has last asked whether the files are there, and when the last look at them was begun that
+    /// has found them.
+    pub sought: Option<Instant>,
+    pub seen: Option<Instant>,
 
     /// Why nothing is kept at the moment.
     pub trouble: Option<Fault>,
@@ -312,6 +329,9 @@ impl State {
             writing: None,
             flushing: None,
             asked: 0,
+            is_gone: false,
+            sought: None,
+            seen: None,
             trouble: None,
             last_trouble: None,
             troubles: 0,
@@ -341,7 +361,7 @@ impl State {
     /// Whether everything up to a point is on the disk, with all that was in the file before. The fault says
     /// that some of it is gone, or that nobody can tell now.
     pub fn is_safe(&self, goal: At) -> Result<bool, Fault> {
-        if !self.flushed.reaches(goal) {
+        if self.is_gone || !self.flushed.reaches(goal) {
             return Ok(false);
         }
         let is_all_flushed = self.was_flushed.is_none();
@@ -349,6 +369,11 @@ impl State {
             return Err(Fault::TooMany);
         }
         Ok(is_all_flushed)
+    }
+
+    /// Whether the files were there after somebody has last asked for that.
+    pub fn is_seen(&self) -> bool {
+        self.seen >= self.sought
     }
 
     /// Whether an edit up to a point had to make room, and is not known to be on the disk.

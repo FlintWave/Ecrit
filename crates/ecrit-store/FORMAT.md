@@ -21,7 +21,7 @@ are ignored.
 | `history-3.db` | The history, an SQLite database. The one with the highest number counts. The number goes up when a new file takes the place of the old one: after erasing, or after trouble with the disk |
 | `history-3.db-wal` | Belongs to it. The newest edits may be only in here. Never move or copy one without the other |
 | `second-copy.db` | A copy from when the project was last closed |
-| `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault, with the time in UTC when that was found. It may have a `-wal` file too. It is removed when all that is in it has been taken over. If anything in it could not be read, it stays until the history is erased. When something is missing, the second copy of that time stays under such a name too |
+| `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault, or was deleted while it was open and written once more, with the time in UTC when that was found. It may have a `-wal` file too. It is removed when all that is in it has been taken over. If anything in it could not be read, it stays until the history is erased. When something is missing, the second copy of that time stays under such a name too |
 | `flushed` | How far the history was flushed to the disk |
 | `*.new`, `*.new-wal`, `*.new-journal` | The rest of something that was interrupted, such as `history-4.db.erasing.new`. It can be deleted |
 

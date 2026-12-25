@@ -497,6 +497,22 @@ fn closing_does_not_wait_longer_than_it_may() {
     desk.close_and_check();
 }
 
+/// Everything is safe already. Only a look whether it is there is needed, and there is always time for that.
+#[test]
+fn closing_without_any_time_works_when_everything_is_safe() {
+    let refused = (0..40).filter(|round| {
+        let mut desk = Desk::new("close-at-once", 19 + round, quick());
+        desk.writes(10);
+        desk.until_kept();
+        let is_refused = desk.keeper.close(Duration::ZERO).is_err();
+        desk.close_and_check();
+        is_refused
+    });
+    // A computer that is very busy may not get to that in time.
+    let refused = refused.count();
+    assert!(refused < 4, "{refused} times of 40");
+}
+
 /// The file is not closed under the hands of the thread that flushes it.
 #[test]
 fn closing_waits_for_a_flush_that_is_going_on() {

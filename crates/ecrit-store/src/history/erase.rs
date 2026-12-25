@@ -284,7 +284,7 @@ impl History {
     }
 
     fn change_to(&mut self, path: &std::path::Path, number: u32) -> Result<(), Fault> {
-        let new = Self::with(&self.folder, Database::open(path, number)?);
+        let new = Self::with(&self.folder, Database::open(path, number)?)?;
         let old = std::mem::replace(self, new);
         old.abandon();
         Ok(())
