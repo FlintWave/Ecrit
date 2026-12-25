@@ -8,7 +8,8 @@
 //! 4. Where one side only cut or joined paragraphs, the same is done with the words of the other. If that
 //!    does not fit it is left out, because it holds no words.
 //! 5. What one side removed and the other changed stays, with its speech if the name was removed, and with
-//!    its scene if all of that was. A move, a new name, a cut or a join is no change.
+//!    its scene if all of that was. A move, a new name, a cut or a join is no change. But by words alone, a
+//!    single line that stands somewhere else may have been written there anew, so it stays, too.
 //! 6. No line stands under a name that it had on neither side.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -90,6 +91,8 @@ pub(super) struct Merging<'a> {
     is_laid_out_anew: [bool; 2],
     in_old: Vec<Shelter>,
     on: [Vec<Shelter>; 2],
+    /// The lines of the shared version that a side may have taken out and written anew somewhere else.
+    may_be_anew: [Vec<bool>; 2],
     /// The other versions that a side has in new notes.
     is_noted: [HashSet<String>; 2],
     /// What each line says in the combined script. `None` if it is gone.
@@ -127,6 +130,7 @@ impl<'a> Merging<'a> {
             is_laid_out_anew,
             in_old: shelters(old, &in_old),
             on: [0, 1].map(|side| shelters(sides[side], &lines.of[side])),
+            may_be_anew: [vec![], vec![]],
             is_noted: [0, 1].map(|side| {
                 // One that the shared version had says nothing about this time.
                 let paras = sides[side].iter().zip(&lines.of[side]);
@@ -243,6 +247,13 @@ impl<'a> Merging<'a> {
 
     /// `order` tells what was moved.
     pub fn decide(&mut self, order: &Order, stop: Stop<'_>) -> Result<(), Stopped> {
+        self.may_be_anew = [0, 1].map(|side| {
+            let are_parted = self.are_parted_from_neighbors(side);
+            let moved = order.moved[side].iter().zip(are_parted);
+            moved
+                .map(|(moved, parted)| *moved && parted && !self.how.ids_are_known)
+                .collect()
+        });
         for group in self.lines.groups() {
             stop.check()?;
             self.decide_group(&group);
@@ -428,8 +439,10 @@ impl<'a> Merging<'a> {
             })
         };
         for (side, other) in [(0, 1), (1, 0)] {
+            let may_be_anew = |line: &usize| self.may_be_anew[side].get(*line) == Some(&true);
             let is_changed = changes[side] == Change::Words && !self.is_automatic(group, side)
-                || changes[other] == Change::Gone && has_new_kind(side);
+                || changes[other] == Change::Gone
+                    && (has_new_kind(side) || group.parts[side].iter().any(may_be_anew));
             if is_changed && matches!(changes[other], Change::Gone | Change::Less) {
                 self.stand_as_on(group, side);
                 self.told.push((group.parts[side][0], Told::Kept(other)));
@@ -452,6 +465,29 @@ impl<'a> Merging<'a> {
             [_, Change::Less] => self.stand_as_on(group, 1),
             _ => self.join_changes(group, changes),
         }
+    }
+
+    /// Which lines of the shared version have other ones above and below them on a side than there. Names and
+    /// blank lines do not count.
+    fn are_parted_from_neighbors(&self, side: usize) -> Vec<bool> {
+        let counts = |line: &usize| {
+            let para = self.old.get(*line);
+            para.is_some_and(|para| !is_blank(para) && para.kind != ParaKind::Character)
+        };
+        let now: Vec<usize> = self.lines.of[side].iter().copied().filter(counts).collect();
+        let mut was = now.clone();
+        was.sort_unstable();
+        let neighbors = |row: &[usize]| {
+            let mut neighbors = vec![[None; 2]; self.old.len()];
+            for pair in row.windows(2) {
+                neighbors[pair[0]][1] = Some(pair[1]);
+                neighbors[pair[1]][0] = Some(pair[0]);
+            }
+            neighbors
+        };
+        let both = neighbors(&was).into_iter().zip(neighbors(&now));
+        both.map(|(was, now)| was[0] != now[0] && was[1] != now[1])
+            .collect()
     }
 
     /// Whether all that a side changed is what programs do by themselves. A program that numbers every scene

@@ -39,6 +39,8 @@ impl Source { with_title_page(&TitlePage) }
   equal paragraphs are paired in them, which took about 20 lines. Two scripts of 21,000 paragraphs with nothing in common take 0.2 seconds.
 - The order is not worked out from anchors, as in the prototype. The second version is woven into the first in a single row, so nothing
   can end up twice or in a circle.
+- By words alone nobody can tell a line that was moved from one that was taken out and written again elsewhere. If the other side
+  removed it, a single line in other surroundings stays (D1). A scene or several lines that moved together go, as with known IDs.
 - If one side has all that is new on the other, and putting the words together gives exactly that side, it is the result as it is.
   So combining again changes nothing in nearly all cases, also when the app has forgotten that it did so before.
 

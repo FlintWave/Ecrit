@@ -699,6 +699,45 @@ fn a_line_that_stays_keeps_its_name_and_its_speech() {
 }
 
 #[test]
+fn a_line_that_may_have_been_written_anew_elsewhere_stays() {
+    let shared = "INT. HALL\nThe clock above the door ticks loudly tonight.\nBen waits.\nINT. BAR\nA phone rings.\nNobody answers.";
+    let here = "INT. HALL\nBen waits.\nINT. BAR\nA phone rings.\nThe clock above the door ticks loudly tonight.\nNobody answers.";
+    let disk = "INT. HALL\nBen waits.\nINT. BAR\nA phone rings.\nNobody answers.";
+    // Nobody can tell whether the writer moved the line, or took it out and wrote it again.
+    check(
+        Some(shared),
+        here,
+        disk,
+        here,
+        &[
+            "Other removed, but kept: The clock above the",
+            "One moved The clock above the",
+        ],
+    );
+    // The IDs would tell that it was moved. A scene that was moved as a whole is known by all its lines.
+    let old = [
+        (1, "INT. HALL"),
+        (2, "The clock ticks."),
+        (3, "Rain."),
+        (4, "Ben waits."),
+    ];
+    let moved = known(&[old[0], old[2], old[3], old[1]]);
+    let removed = known(&[old[0], old[2], old[3]]);
+    let combined = go(Some(&known(&old)), &moved, &removed);
+    assert_eq!(short(&combined.paras), short(&removed.paras));
+    let kitchen = "INT. KITCHEN\nThe kettle boils over.\nINT. HALL\nBen waits for the bus.";
+    let moved = "INT. HALL\nBen waits for the bus.\nINT. KITCHEN\nThe kettle boils over.";
+    let removed = "INT. HALL\nBen waits for the bus.";
+    check(
+        Some(kitchen),
+        moved,
+        removed,
+        removed,
+        &["Other removed INT. KITCHEN | The kettle boils over."],
+    );
+}
+
+#[test]
 fn new_lines_stay_in_their_scene_when_the_other_side_adds_a_scene() {
     check(
         Some("INT. HALL\nThe clock ticks.\nINT. CELLAR\nSomething drips."),
