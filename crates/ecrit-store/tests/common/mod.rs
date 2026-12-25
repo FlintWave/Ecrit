@@ -228,6 +228,10 @@ impl Story {
             1 => Session::new(small_script()).project().clone(),
             _ => film(seed, drafts),
         };
+        Self::of_project(seed, project)
+    }
+
+    pub fn of_project(seed: u64, project: Project) -> Self {
         let drafts = drafts_of(&project);
         let session = Session::of_project(project.clone(), drafts[0]).unwrap();
         let first = State {

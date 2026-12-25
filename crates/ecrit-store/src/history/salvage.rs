@@ -22,8 +22,9 @@ use super::stretch::{BadEdit, Room, WORK, work_in, work_of_noting};
 /// far more room than the project.
 const STEPS: u64 = 10_000;
 
-/// So much work at most is to note where they begin. Only in a file that someone has made to do harm are there so many
-/// places where something has to be put right. Then the project is brought to its end without steps.
+/// So much work at most is to note where they begin, once up to the last point and once behind it. Only in a file that
+/// someone has made to do harm, or in a very large and old project, are there so many places where something has to be
+/// put right. Then the project is brought to the last point, or to its end, without steps.
 const NOTING: u64 = WORK / 4;
 
 /// The project as far as it can be read back.
@@ -70,6 +71,7 @@ struct Salvage<'a> {
     is_first_right: bool,
     /// How much work it was to note what the project was where its steps begin.
     noted: u64,
+    last_point: Option<u64>,
     /// The parts that something is missing of. Later edits of them are of no use, also when the version fits again by
     /// accident.
     behind: BTreeSet<PartId>,
@@ -126,6 +128,7 @@ pub(super) fn salvage(
         first: project,
         is_first_right: false,
         noted: 0,
+        last_point: None,
         behind: BTreeSet::new(),
         lost_drafts: BTreeMap::new(),
         bad: None,
@@ -143,6 +146,8 @@ pub(super) fn salvage(
     open.into_iter().for_each(|open| salvage.opens(open));
     salvage.begin_steps(start.unwrap_or(0), start.is_some());
     let items = items_between(database, start.map_or(0, |start| start + 1), to)?;
+    let last_point = items.iter().rfind(|(_, item)| *item == Item::Point);
+    salvage.last_point = last_point.map(|(number, _)| *number);
     let mut items = items.into_iter().peekable();
     while let Some((number, item)) = items.next() {
         salvage.take(number, item)?;
@@ -296,6 +301,9 @@ impl Salvage<'_> {
             }
             Item::Point => {
                 self.catch_up(number)?;
+                if self.last_point == Some(number) {
+                    self.noted = 0;
+                }
                 if let Some(point) = self.database.readable::<PointRow>(number)? {
                     self.take_point(&point)?;
                 }
@@ -497,7 +505,9 @@ impl Salvage<'_> {
             self.bad = None;
         }
         // Older steps are read again when they are needed, if they lead here.
-        if is_changed || (is_right && !is_first_right) || point.after - self.start > STEPS {
+        let is_bare = matches!(self.now, Now::Bare(_));
+        let is_far = point.after - self.start > STEPS;
+        if is_changed || is_bare || (is_right && !is_first_right) || is_far {
             self.begin_steps(point.after, is_right);
         }
         Ok(())

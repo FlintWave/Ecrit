@@ -6,11 +6,11 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-use common::core::Random;
+use common::core::{Random, add_part, para};
 use common::{
     Life, Story, acknowledge, check, drafts_of, put_points, times, undo_known, without_own,
 };
-use ecrit_core::{Fields, PartId, Project, Session};
+use ecrit_core::{Command, Document, Fields, ParaKind, PartId, Place, Project, Session};
 use ecrit_store::history::open::{History, Recalled};
 
 /// What somebody or something has done to a row. Nobody sees of a row that is gone that it was ever there.
@@ -348,4 +348,39 @@ fn every_part_comes_back_as_far_as_it_can_be_had() {
     }
     assert!(told > 40 && whole > 10, "{told} {whole}");
     assert!(unknown < 20 * times(), "{unknown}");
+}
+
+/// Where something was put right the steps begin anew, and in a very large project that can only be done so often. The
+/// steps since the last point can be undone all the same.
+#[test]
+fn the_last_steps_can_be_undone_however_much_is_wrong_before_them() {
+    let mut project = Session::new(vec![]).project().clone();
+    let long = (1..=130_000).map(|n| para(n, ParaKind::Action, ""));
+    let long = Document::new_plan(PartId::from_u128(0xf1), long.collect());
+    let gone = Document::new_plan(PartId::from_u128(0xf2), vec![]);
+    for plan in [&long, &gone] {
+        project.apply(&add_part(plan, None)).unwrap();
+    }
+    let mut story = Story::of_project(1, project);
+    let draft = story.drafts[0];
+    for n in 0..200 {
+        let para = story.script(0, n).paragraphs()[0].id;
+        story.runs(vec![Command::InsertText {
+            part: draft,
+            at: Place { para, at: 0 },
+            text: format!("{n} "),
+        }]);
+    }
+    let mut ruin = Ruin::of(story, 1);
+    ruin.points.retain(|point| *point <= 190);
+    // No point is whole, and every one of them has something that no edit leads to.
+    let lost = (1..=190).map(|id| (What::Record(id), Harm::Removes));
+    ruin.harms.extend(lost);
+    ruin.harms.push((What::Copy(gone.part(), 0), Harm::Spoils));
+    let recalled = ruin.opens().recall(None, 10).unwrap().unwrap();
+    assert!(assert_left(&ruin, &recalled));
+    let mut session = Session::resume(recalled.past);
+    assert_eq!(session.document(), ruin.story().script(0, 200));
+    undo_known(&mut session);
+    assert_eq!(session.document(), ruin.story().script(0, 190));
 }

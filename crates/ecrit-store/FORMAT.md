@@ -148,10 +148,10 @@ no writer reaches, however large the script is:
 - **Very many points** are no bound either, but they are only gone through when the file is damaged. Then each document that a point lists is
   looked up once each time. That takes at least two bytes in the packed list and half a microsecond on a good computer, so it grows with
   the size of the file and not faster. To note the whole project at every point would grow faster, so that is done until it was as much work as
-  moving 2,000,000,000 bytes, where each paragraph and each document counts for 100. After that everything is read all the same, but the steps
-  before the end cannot be undone. *Why nobody gets there:* it is done where something had to be put right, and once in 10,000 edits. A project with 30 drafts
-  of 120 pages can have 150 such places, and one with a single draft 4,000. For the same reason, points behind a gap get a copy of everything
-  only until that was as much work as 8,000,000,000 bytes, where each paragraph counts for 5,000. Undo ends at the others.
+  moving 2,000,000,000 bytes, where each paragraph and each document counts for 100, and as often once more behind the last point. After that everything
+  is read all the same, but undo ends at the last point. *Why nobody gets there:* it is done where something had to be put right, and once in 10,000 edits.
+  A project with 30 drafts of 4,500 paragraphs (120 pages) can have 150 such places, and one with a single draft 4,000. For the same reason, points
+  behind a gap get a copy of everything only until that was as much work as 8,000,000,000 bytes, where each paragraph counts for 5,000. Undo ends at the others.
 - **One query** may take SQLite 20,000,000 steps, and 2 more for each byte of the file. *Why nobody gets there:* a query looks at every
   row a few times at most. For the shortest rows there are, looking through the whole structure takes less than a fifth of what the size
   of the file alone allows.
