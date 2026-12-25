@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use common::{Random, plain};
 use ecrit_core::combine::{Version, combine, commands};
 use ecrit_core::fountain::{read, write};
-use ecrit_core::{ParaKind, Paragraph, Session};
+use ecrit_core::{Origin, ParaKind, Paragraph, Place, Selection, Session};
 use edits::check::*;
 use edits::many::{for_many, judge};
 use edits::triples::{Library, Triple, combined, run, version};
@@ -186,14 +186,33 @@ fn typing_goes_on(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'st
     let mut session = Session::new(live.clone());
     let changes = commands(&session.snapshot(), &combined).unwrap();
     let is_changed = !changes.commands.is_empty();
-    if is_changed && !run(&mut session, changes.commands) {
-        return vec!["refused"];
+    // The cursor is right behind what was typed last, and has to be there afterwards.
+    let cursor = Place {
+        para: typed.id,
+        at: typed.text.chars().count(),
+    };
+    let cursor_after = changes.place_after(&session.snapshot(), cursor);
+    if is_changed {
+        let (before, after) = (Selection::cursor(cursor), Selection::cursor(cursor_after));
+        let origin = Origin::OutsideFile;
+        if session
+            .run(changes.commands, origin, 0, before, after)
+            .is_err()
+        {
+            return vec!["refused"];
+        }
     }
     let now = plain(session.document().paragraphs());
     let mut failed = vec![];
     // Somebody may have cut the line elsewhere, joined it to another, or given the character a new name.
     if !now.iter().any(|para| para.text.contains(TYPED)) {
         failed.push("typed words");
+    }
+    let line = now.iter().find(|para| para.id == cursor_after.para);
+    let before_cursor =
+        line.map(|para| para.text.chars().take(cursor_after.at).collect::<String>());
+    if !before_cursor.is_some_and(|text| text.ends_with(TYPED)) {
+        failed.push("cursor");
     }
     // The combined script as it would have been, with the IDs of this one.
     let mut without_typing = Session::new(one.clone());
@@ -220,17 +239,18 @@ fn typing_goes_on(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'st
 #[test]
 fn what_is_typed_meanwhile_stands() {
     let library = Library::new();
-    let failures = for_many(500, |seed| typing_goes_on(&library, seed, true));
-    judge(&failures, 500, &[]);
-    // Without IDs the test cannot tell that a word which the writer has just replaced stood in what is a new
-    // piece of the paragraph on the disk.
-    let failures = for_many(500, |seed| typing_goes_on(&library, seed, false));
-    let lost = if number("ECRIT_ROUNDS", 1) > 1 {
+    // Hardly ever a line is joined to another and changed there, and the cursor is only near its words.
+    let seldom = if number("ECRIT_ROUNDS", 1) > 1 {
         1.0
     } else {
         0.0
     };
-    judge(&failures, 500, &[("lost", lost)]);
+    let failures = for_many(500, |seed| typing_goes_on(&library, seed, true));
+    judge(&failures, 500, &[("cursor", seldom)]);
+    // Without IDs the test cannot tell that a word which the writer has just replaced stood in what is a new
+    // piece of the paragraph on the disk.
+    let failures = for_many(500, |seed| typing_goes_on(&library, seed, false));
+    judge(&failures, 500, &[("cursor", seldom), ("lost", seldom)]);
 }
 
 /// Two versions, and nobody knows what they share.

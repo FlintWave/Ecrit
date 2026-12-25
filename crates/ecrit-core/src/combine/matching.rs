@@ -122,6 +122,16 @@ pub(super) fn find_pieces(
     given: &[(usize, usize)],
     stop: Stop<'_>,
 ) -> Matches {
+    if given.len() == old.len() && given.len() == new.len() {
+        // Nothing came or went, so nothing was cut or joined.
+        let mut pairs = vec![None; new.len()];
+        given.iter().for_each(|(old, new)| pairs[*new] = Some(*old));
+        return Matches {
+            pairs,
+            recognized: 100,
+            ..Matches::default()
+        };
+    }
     let mut pairing = Pairing::new(old, new, Strictness::OnlyEqual, stop);
     pairing.start_with(given);
     pairing.find_pieces();
@@ -828,13 +838,15 @@ impl<'a> Pairing<'a> {
         let scene = |script: &Script, at: usize| script.under.each_ref().map(|under| under[at]);
         let pairs = self.to_old.iter().enumerate();
         let pairs = pairs.filter_map(|(new, old)| old.map(|old| (new, old)));
-        let same_scenes: BTreeSet<_> = pairs
+        let mut same_scenes: BTreeSet<_> = pairs
             .filter(|(new, _)| {
                 let says = &self.new.says[*new];
                 says.size >= SHORT_LINE || says.depth.is_some()
             })
             .map(|(new, old)| (scene(&self.new, new), scene(&self.old, old)))
             .collect();
+        // What stands above the first heading stands at the same place in both.
+        same_scenes.insert(([None; DEPTHS], [None; DEPTHS]));
         let is_out_of_place = |new: &usize| {
             let says = &self.new.says[*new];
             let Some(old) = self.to_old[*new] else {

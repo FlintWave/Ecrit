@@ -758,3 +758,214 @@ fn nobody_says_the_words_of_another() {
         ],
     );
 }
+
+// ---- The title page
+
+fn with_title(title: &str, script: &str) -> Version {
+    let script = file(script);
+    let text = if title.is_empty() {
+        script
+    } else {
+        format!("{title}\n\n{script}")
+    };
+    Version::of_file(&read(text.as_bytes()).unwrap())
+}
+
+/// Combines three title pages over one script. Gives the page, what is above the first scene, and what is told.
+fn titles(shared: Option<&str>, one: &str, other: &str) -> (String, String, Vec<String>) {
+    let script = "INT. HALL\nThe clock ticks.";
+    let shared = shared.map(|title| with_title(title, script));
+    let [one, other] = [one, other].map(|title| with_title(title, script));
+    let combined = go(shared.as_ref(), &one, &other);
+    let swapped = go(shared.as_ref(), &other, &one);
+    assert_eq!(swapped.title_page, combined.title_page);
+    assert_eq!(swapped.paras, combined.paras);
+    let above = short(&combined.paras).replace("INT. HALL\nThe clock ticks.", "");
+    // The page can be read again, and combining it again changes nothing.
+    let page = &combined.title_page;
+    if !page.text.is_empty() {
+        let read_again = with_title(&page.text, script).title_page;
+        assert_eq!(&read_again, page);
+    }
+    let result = Version {
+        paras: combined.paras.clone(),
+        title_page: page.clone(),
+        ids_are_known: false,
+    };
+    for side in [&one, &other] {
+        let again = go(shared.as_ref(), &result, side);
+        assert_eq!(&again.title_page, page);
+        assert_eq!(short(&again.paras), short(&combined.paras));
+    }
+    (page.text.clone(), above, told(&combined, &[&one]))
+}
+
+#[test]
+fn a_title_page_is_combined_key_by_key() {
+    let (page, above, findings) = titles(
+        Some("Title: The Lamp\nAuthor: Ines Varga\nDraft date: 1 May"),
+        "Title: The Lamp\nAuthor: Ines Varga\nDraft date: 2 June",
+        "Title: The Last Lamp\nAuthor: Ines Varga\nDraft date: 1 May\nContact:\n\tines@example.org",
+    );
+    let wanted = "Title: The Last Lamp\nAuthor: Ines Varga\nDraft date: 2 June\nContact:\n\tines@example.org";
+    assert_eq!((page.as_str(), above.as_str()), (wanted, ""));
+    let mut findings = findings;
+    findings.sort_unstable();
+    let wanted = [
+        "One title Draft date false",
+        "Other title Contact false",
+        "Other title Title false",
+    ];
+    assert_eq!(findings, wanted);
+}
+
+#[test]
+fn two_versions_of_a_title_leave_a_note_at_the_top() {
+    let (page, above, findings) = titles(
+        Some("Title: The Lamp\nAuthor: Ines Varga"),
+        "Title: The Broken Lamp\nAuthor: Ines Varga",
+        "Title: The Last Lamp\nAuthor: Ines Varga",
+    );
+    assert_eq!(page, "Title: The Broken Lamp\nAuthor: Ines Varga");
+    assert_eq!(above, "[[Other version: Title: The Last Lamp]]\n");
+    assert_eq!(findings, ["Both title Title true"]);
+}
+
+#[test]
+fn title_pages_that_come_and_go() {
+    let page = "Title: The Lamp\nAuthor: Ines Varga";
+    let gone = |shared: Option<&str>, one: &str, other: &str| {
+        let (page, above, _) = titles(shared, one, other);
+        assert_eq!(above, "");
+        page
+    };
+    assert_eq!(gone(Some(""), page, ""), page);
+    assert_eq!(gone(Some(page), page, ""), "");
+    // Nobody knows whether it was taken out or put in, so it stays.
+    assert_eq!(gone(None, page, ""), page);
+    // What one side removed and the other changed stays.
+    let changed = "Title: The Lamp\nAuthor: Tom Varga";
+    assert_eq!(gone(Some(page), changed, "Title: The Lamp"), changed);
+    // Other quotes and line endings are no change.
+    let curly = "Title: Ines’ Lamp";
+    assert_eq!(
+        gone(Some("Title: Ines' Lamp"), curly, "Title: Ines' Lamp"),
+        curly
+    );
+    // Without a key that is known at its top it would not be a title page.
+    let odd = "Title: The Lamp\nMood: dark";
+    let (left, above, _) = titles(Some(odd), "Title: The Lamp\nMood: darker", "Mood: dark");
+    assert!((left.clone() + &above).contains("darker"), "{left} {above}");
+}
+
+#[test]
+fn a_file_gets_the_combined_title_page_and_nothing_else_changes() {
+    for (ending, mark) in [("\n", ""), ("\r\n", "\u{feff}")] {
+        let sample = "Title: The Lamp\nAuthor: Ines Varga\n\n\nINT. HALL\n\n  The clock   ticks.\n";
+        let sample = mark.to_owned() + &sample.replace('\n', ending);
+        let opened = read(sample.as_bytes()).unwrap();
+        let session = Session::new(opened.paras.clone());
+        let written = |source: &ecrit_core::fountain::Source| {
+            String::from_utf8(write(&session.snapshot(), source).file).unwrap()
+        };
+        assert_eq!(written(&opened.source), sample);
+        let other = with_title("Title: The Last Lamp\nAuthor: Ines Varga", "INT. HALL").title_page;
+        let source = opened.source.with_title_page(&other);
+        assert_eq!(
+            written(&source),
+            sample.replace("The Lamp", "The Last Lamp")
+        );
+        assert_eq!(written(&source.with_title_page(&opened.title_page)), sample);
+        let without = source.with_title_page(&Default::default());
+        let script = &sample[sample.find("INT.").unwrap()..];
+        assert_eq!(written(&without), mark.to_owned() + script);
+        let again = written(&without.with_title_page(&other));
+        assert_eq!(
+            read(again.as_bytes()).unwrap().title_page.entries,
+            other.entries
+        );
+        assert!(again.ends_with(script));
+    }
+}
+
+// ---- IDs, and the script as it is saved
+
+#[test]
+fn two_computers_give_new_paragraphs_the_same_ids() {
+    let shared = file_version("INT. HALL\nThe clock ticks.");
+    let shared = Version {
+        ids_are_known: true,
+        ..shared
+    };
+    let one = file("INT. HALL\nThe clock ticks.\nA door opens slowly.");
+    let other = file("INT. HALL\nThe clock ticks loudly.\nINT. CELLAR\nSomething drips.");
+    // On each computer one of the two is the live script, with IDs that only this computer knows.
+    let known = |text: &str| Version {
+        ids_are_known: true,
+        ..Version::of_file(&read(text.as_bytes()).unwrap())
+    };
+    let unknown = |text: &str| Version::of_file(&read(text.as_bytes()).unwrap());
+    let here = go(Some(&shared), &known(&one), &unknown(&other));
+    let there = go(Some(&shared), &known(&other), &unknown(&one));
+    assert_eq!(here.paras, there.paras);
+    assert_eq!(here.paras.len(), 5);
+    // Worked out by a few lines of Python from the rule in `new_ids.rs`. They may never change.
+    let ids: Vec<String> = here.paras.iter().map(|para| para.id.to_string()).collect();
+    let worked_out = [
+        "b63bbef7efb8d01768b55bfa5e774612",
+        "17ab2e06f508cf74e5f691a362772515",
+        "d431ff9a5d08cf6fa4b53e229ef33134",
+    ];
+    assert_eq!(ids[2..], worked_out);
+}
+
+#[test]
+fn ids_from_outside_that_come_twice_do_no_harm() {
+    let mut damaged = file_version("INT. HALL\nThe clock ticks.\nBEN: Yes, I heard it.");
+    damaged.ids_are_known = true;
+    let id = damaged.paras[0].id;
+    damaged.paras.iter_mut().for_each(|para| para.id = id);
+    let combined = go(Some(&damaged), &damaged, &damaged);
+    let mut ids: Vec<ParaId> = combined.paras.iter().map(|para| para.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 4);
+}
+
+#[test]
+fn a_script_is_compared_as_its_file_will_be_read() {
+    let para = |number: u128, kind: ParaKind, text: &str| Paragraph {
+        id: ParaId::from_u128(number),
+        kind,
+        text: text.to_owned(),
+    };
+    // A file cannot say that these are what they are.
+    let script = vec![
+        para(1, ParaKind::ComicPage, "PAGE 1"),
+        para(2, ParaKind::Dialogue, "Nobody says this."),
+        para(3, ParaKind::Character, "MARA"),
+        para(4, ParaKind::Dialogue, "Nine."),
+        para(5, ParaKind::Dialogue, "Always nine."),
+        para(6, ParaKind::Transition, "CUT TO:\nFADE IN:"),
+    ];
+    let session = Session::new(script);
+    let source = Default::default();
+    let live = Version::of_script(&session.snapshot(), &source);
+    let file = write(&session.snapshot(), &source).file;
+    let on_disk = Version::of_file(&read(&file).unwrap());
+    let shape = |paras: &[Paragraph]| {
+        let shape = paras.iter().map(|para| (para.kind, para.text.clone()));
+        shape.collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&live.paras), shape(&on_disk.paras));
+    let numbers: Vec<u128> = live.paras.iter().map(|para| para.id.as_u128()).collect();
+    assert_eq!(numbers[..5], [1, 2, 3, 4, 6]);
+    assert_eq!(
+        Version::of_script(&session.snapshot(), &source).paras,
+        live.paras
+    );
+    // So a file that nobody has touched changes nothing in the script.
+    let combined = go(Some(&live), &live, &on_disk);
+    let changes = commands(&session.snapshot(), &combined).unwrap();
+    assert_eq!((changes.commands, changes.findings), (vec![], vec![]));
+}

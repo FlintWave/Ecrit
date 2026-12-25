@@ -83,6 +83,92 @@ pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal
     })
 }
 
+impl Changes {
+    /// Where a place in the live script is after the commands, such as the cursor. It stays with its words. If
+    /// its paragraph is gone, it is at the end of the nearest one above that is left, or else at the start.
+    pub fn place_after(&self, live: &Snapshot, at: Place) -> Place {
+        let paras = live.paragraphs();
+        let mut lengths: HashMap<ParaId, usize> = paras
+            .iter()
+            .map(|para| (para.id, length(&para.text)))
+            .collect();
+        let mut gone: HashSet<ParaId> = HashSet::new();
+        let mut now = at;
+        for command in &self.commands {
+            match command {
+                Command::InsertText { at, text, .. } => {
+                    let count = length(text);
+                    if now.para == at.para && at.at < now.at {
+                        now.at += count;
+                    }
+                    *lengths.entry(at.para).or_default() += count;
+                }
+                Command::DeleteText {
+                    para, start, end, ..
+                } => {
+                    if now.para == *para {
+                        now.at -= now.at.min(*end) - now.at.min(*start);
+                    }
+                    *lengths.entry(*para).or_default() -= end - start;
+                }
+                Command::Split { at, new_id, .. } => {
+                    if now.para == at.para && now.at > at.at {
+                        now = Place {
+                            para: *new_id,
+                            at: now.at - at.at,
+                        };
+                    }
+                    let whole = lengths.insert(at.para, at.at).unwrap_or(at.at);
+                    lengths.insert(*new_id, whole - at.at);
+                }
+                Command::Join { first, second, .. } => {
+                    let added = lengths.remove(second).unwrap_or(0);
+                    let before = lengths.entry(*first).or_default();
+                    if now.para == *second {
+                        now = Place {
+                            para: *first,
+                            at: *before + now.at,
+                        };
+                    }
+                    *before += added;
+                    gone.insert(*second);
+                }
+                Command::DeleteParas { ids, .. } => gone.extend(ids),
+                Command::InsertParas { paras, .. } => {
+                    lengths.extend(paras.iter().map(|para| (para.id, length(&para.text))));
+                }
+                Command::ChangeKind { .. } | Command::MoveParas { .. } => {}
+            }
+        }
+        if !gone.contains(&now.para) {
+            return now;
+        }
+        let row = paras.iter().position(|para| para.id == now.para);
+        let above = paras[..row.unwrap_or(0)].iter().rev();
+        let left = above.map(|para| para.id).find(|id| !gone.contains(id));
+        if let Some(para) = left {
+            return Place {
+                para,
+                at: lengths.get(&para).copied().unwrap_or(0),
+            };
+        }
+        let new = self.commands.iter().find_map(|command| match command {
+            Command::InsertParas {
+                after: None, paras, ..
+            } => Some(paras[0].id),
+            _ => None,
+        });
+        let first = paras
+            .iter()
+            .map(|para| para.id)
+            .find(|id| !gone.contains(id));
+        Place {
+            para: new.or(first).unwrap_or(now.para),
+            at: 0,
+        }
+    }
+}
+
 /// The combined paragraphs with the IDs that they have in the version that was given first, and which ID
 /// became which.
 fn with_ids_of_one(

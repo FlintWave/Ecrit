@@ -215,7 +215,7 @@ fn combine_paras(
     if is_swapped {
         sides.swap(0, 1);
     }
-    let mut lines = Lines::find(old, [&sides[0], &sides[1]], how.ids_are_known, stop)?;
+    let mut lines = Lines::find(old, [&sides[0], &sides[1]], how, stop)?;
     let mut one_name = OneName::find(old, sides, &lines, how.has_shared);
     if !how.first_stands && one_name.was_chosen_by_second(&sides[1]) {
         sides.swap(0, 1);

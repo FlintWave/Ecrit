@@ -8,7 +8,7 @@ use super::likeness::{ONE_WORD, Strictness, depth_of, is_blank, size_of, without
 use super::matching::{self, Matches};
 use super::script::{SPOKEN, level_of, shelters};
 use super::texts::{plain, squeezed};
-use super::{Stop, Stopped};
+use super::{How, Stop, Stopped};
 use crate::paragraph::{ParaKind, Paragraph};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,14 +31,15 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    /// With `ids_are_known` equal IDs tell which paragraph is which, and words only where there is no such
-    /// ID on the other side. Without it only words tell.
+    /// If the IDs are known, equal ones tell which paragraph is which, and words only where there is no such
+    /// ID on the other side. Otherwise only words tell.
     pub fn find(
         old: &[Paragraph],
         sides: [&[Paragraph]; 2],
-        ids_are_known: bool,
+        how: How,
         stop: Stop<'_>,
     ) -> Result<Self, Stopped> {
+        let ids_are_known = how.ids_are_known;
         let given = |one: &[Paragraph], other: &[Paragraph]| {
             if ids_are_known {
                 pairs_by_id(one, other)
@@ -88,7 +89,8 @@ impl Lines {
         // What is new on both sides may be the same: pasted twice, or taken in before.
 
         let mut pieces = Pieces::default();
-        if !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
+        // What was typed a moment ago is nowhere else.
+        if !how.first_stands && !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
             let mut known = given(sides[0], sides[1]);
             let through_old = lines
                 .all

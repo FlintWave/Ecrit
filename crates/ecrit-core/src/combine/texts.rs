@@ -161,11 +161,20 @@ pub(super) fn cut_alike(old: &str, new: &str, pieces: &[&str]) -> Option<Vec<Str
         if goes_on(new.get(place..)?) && !goes_on(&old[at..]) {
             return None;
         }
-        cut.push(new.get(start..place)?.trim().to_owned());
+        cut.push(new.get(start..place)?);
         start = place;
     }
-    cut.push(new[start..].trim().to_owned());
-    cut.iter().all(|piece| !piece.is_empty()).then_some(cut)
+    cut.push(&new[start..]);
+    // Only the spaces where it was cut are gone. The indent of the first piece is the writer's.
+    let last = cut.len() - 1;
+    let cut = cut.into_iter().enumerate().map(|(n, piece)| {
+        let piece = if n > 0 { piece.trim_start() } else { piece };
+        let piece = if n < last { piece.trim_end() } else { piece };
+        piece.to_owned()
+    });
+    let cut: Vec<String> = cut.collect();
+    let has_words = |piece: &String| !piece.trim().is_empty();
+    cut.iter().all(has_words).then_some(cut)
 }
 
 /// Cuts a text into words and what stands between them, letter for letter.
@@ -281,6 +290,11 @@ mod tests {
             None
         );
         assert_eq!(cut_alike(old, new, &[old]).unwrap(), [new]);
+        assert_eq!(
+            cut_alike("  a b", "  a c", &["  a", "b"]).unwrap(),
+            ["  a", "c"]
+        );
+        assert_eq!(cut_alike("  a", "  a b ", &["  a"]).unwrap(), ["  a b "]);
         assert_eq!(cut_alike("é ü", "é", &["é", "ü"]), None);
         assert_eq!(cut_alike("a", "b", &["", "a"]), None);
     }
