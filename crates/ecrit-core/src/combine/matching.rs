@@ -119,29 +119,6 @@ pub(super) struct Pairing<'a> {
     stop: Stop<'a>,
 }
 
-/// Finds only what was cut or joined, where IDs have told everything else.
-pub(super) fn find_pieces(
-    old: &[impl Borrow<Paragraph>],
-    new: &[impl Borrow<Paragraph>],
-    given: &[(usize, usize)],
-    stop: Stop<'_>,
-) -> Matches {
-    if given.len() == old.len() && given.len() == new.len() {
-        // Nothing came or went, so nothing was cut or joined.
-        let mut pairs = vec![None; new.len()];
-        given.iter().for_each(|(old, new)| pairs[*new] = Some(*old));
-        return Matches {
-            pairs,
-            recognized: 100,
-            ..Matches::default()
-        };
-    }
-    let mut pairing = Pairing::new(old, new, Strictness::OnlyEqual, stop);
-    pairing.start_with(given);
-    pairing.find_pieces();
-    pairing.finish()
-}
-
 /// Finds the pairs. `given` are those that are known, as places in the old and in the new script.
 pub(super) fn find(
     old: &[impl Borrow<Paragraph>],
@@ -150,6 +127,16 @@ pub(super) fn find(
     how: Strictness,
     stop: Stop<'_>,
 ) -> Result<Matches, Stopped> {
+    if given.len() == old.len() && given.len() == new.len() {
+        // Nothing came or went, so nothing was cut or joined.
+        let mut pairs = vec![None; new.len()];
+        given.iter().for_each(|(old, new)| pairs[*new] = Some(*old));
+        return Ok(Matches {
+            pairs,
+            recognized: 100,
+            ..Matches::default()
+        });
+    }
     let mut pairing = Pairing::new(old, new, how, stop);
     pairing.start_with(given);
     pairing.apply_rules()?;
@@ -610,7 +597,7 @@ impl<'a> Pairing<'a> {
                 continue;
             };
             let (whole, piece) = (&self.old.says[old], &self.new.says[new]);
-            if whole.same == piece.same || !can_be_cut(piece.kind) {
+            if whole.same == piece.same || piece.is_empty() {
                 continue;
             }
             if whole.words.len() > piece.words.len() {
@@ -998,19 +985,6 @@ fn words_that_place(says: &Saying) -> u32 {
     }
 }
 
-/// Whether a paragraph of this kind is one that somebody may cut in two.
-fn can_be_cut(kind: ParaKind) -> bool {
-    matches!(
-        kind,
-        ParaKind::Action
-            | ParaKind::Dialogue
-            | ParaKind::Centered
-            | ParaKind::Lyric
-            | ParaKind::Note
-            | ParaKind::CutText
-    )
-}
-
 /// The places around one, first those above and then those below, the nearest first.
 fn nearby(at: usize, count: usize) -> impl Iterator<Item = usize> {
     let above = at.saturating_sub(MOST_BETWEEN_PIECES)..at;
@@ -1021,10 +995,13 @@ fn nearby(at: usize, count: usize) -> impl Iterator<Item = usize> {
 /// Whether two paragraphs of one kind, one after the other, have the words of the whole, near enough.
 fn are_pieces(whole: &Saying, says: &[Saying], one: usize, other: usize) -> bool {
     let (first, second) = (&says[one.min(other)], &says[one.max(other)]);
-    if first.kind != second.kind || first.words.is_empty() || second.words.is_empty() {
+    if first.words.is_empty() || second.words.is_empty() {
         return false;
     }
     let both: Vec<Word> = [&first.words[..], &second.words[..]].concat();
+    if both == whole.words {
+        return true;
+    }
     let all = both.len() + whole.words.len();
     if whole.words.len() < 3 || both.len().abs_diff(whole.words.len()) * 9 > all {
         return false;

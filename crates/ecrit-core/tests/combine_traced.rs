@@ -438,40 +438,61 @@ fn check_by_ids(case: &Case) -> Vec<&'static str> {
                 .push(name_of(script, row));
         }
     }
+    // The same by the words of the names, for those that somebody cut out and put in again.
+    let mut called_by_word: HashMap<char, Vec<String>> = HashMap::new();
+    for script in [shared, one, other] {
+        for row in (0..script.len()).filter(|row| script[*row].kind == ParaKind::Character) {
+            for number in script[row].text.chars().filter(|c| is_number(*c)) {
+                let names = called_by_word.entry(number).or_default();
+                names.push(name_of(script, row));
+            }
+        }
+    }
     let said = |script: &[Paragraph]| -> HashMap<ParaId, Vec<String>> {
         let names = speakers(script).into_iter().enumerate();
         let names = names.filter_map(|(row, name)| Some((row, name?)));
         let names = names.map(|(row, name)| {
             let then = [name_of(script, name)].into_iter();
+            let numbers = script[name].text.chars();
+            let same = numbers.filter_map(|number| called_by_word.get(&number));
+            let then = then.chain(called[&script[name].id].clone());
             (
                 script[row].id,
-                then.chain(called[&script[name].id].clone()).collect(),
+                then.chain(same.flatten().cloned()).collect(),
             )
         });
         names.collect()
     };
     let (by_one, by_other, now) = (said(one), said(other), said(&result));
-    // Somebody may have cut the line out and put it in again.
-    let mut by_text: HashMap<String, Vec<String>> = HashMap::new();
+    // Somebody may have cut the line out and put it in again. Its words tell, also those that it had once.
+    let mut by_word: HashMap<char, Vec<&String>> = HashMap::new();
     for (script, said) in [(one, &by_one), (other, &by_other)] {
-        for para in script.iter().filter(|para| said.contains_key(&para.id)) {
-            let text = words_of(&para.text);
-            if text.len() < 4 {
-                continue;
+        for (para, names) in script
+            .iter()
+            .filter_map(|para| Some((para, said.get(&para.id)?)))
+        {
+            for number in para.text.chars().filter(|c| is_number(*c)) {
+                by_word.entry(number).or_default().extend(names);
             }
-            let text = text.join(" ");
-            by_text
-                .entry(text)
-                .or_default()
-                .extend(said[&para.id].clone());
         }
     }
+    // And a speech may have been joined to its name.
+    for (number, names) in &called_by_word {
+        by_word.entry(*number).or_default().extend(names);
+    }
     let wrong = now.iter().filter(|(line, name)| {
-        let text = result.iter().find(|para| para.id == **line);
-        let same = text.and_then(|para| by_text.get(&words_of(&para.text).join(" ")));
-        let before = [by_one.get(line), by_other.get(line), same];
-        let mut before = before.into_iter().flatten().flatten().peekable();
-        before.peek().is_some() && !before.any(|before| *before == name[0])
+        let texts = [&result, shared].into_iter();
+        let texts = texts.filter_map(|script| script.iter().find(|para| para.id == **line));
+        let same = texts.flat_map(|para| para.text.chars());
+        let same = same.filter_map(|number| by_word.get(&number)).flatten();
+        let before = [by_one.get(line), by_other.get(line)];
+        let before = before.into_iter().flatten().flatten();
+        let mut before = before.chain(same.copied()).peekable();
+        let is_it = |before: &String| {
+            let rest = before.strip_prefix(name[0].as_str());
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        };
+        before.peek().is_some() && !before.any(is_it)
     });
     let mut wrong: Vec<_> = wrong.collect();
     wrong.sort_unstable();
@@ -830,7 +851,7 @@ fn every_word_is_there() {
     // took a line apart in different ways; one of two equal lines went, and nobody knows which; several lines
     // were moved, or taken out and written again. For all of them hundreds were looked at.
     let seldom = [
-        ("doubled, moved", 50.0),
+        ("doubled, moved", 5.0),
         ("back", 1.0),
         ("speaker", 4.0),
         ("written again", 20.0),

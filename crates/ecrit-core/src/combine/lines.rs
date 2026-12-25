@@ -9,6 +9,7 @@ use super::likeness::{
     without_continued,
 };
 use super::matching::{self, Matches};
+use super::moved::{self, Moved};
 use super::script::{BLOCK, SPOKEN, Shelter, level_of, shelters};
 use super::texts::{plain, squeezed};
 use super::{How, Stop, Stopped};
@@ -34,6 +35,8 @@ pub(super) struct Lines {
     /// For each side, a line that is gone there and an equal one near it that is joined, or that another one
     /// is joined to. Nobody knows which of the two it was.
     pub may_be_joined: [Vec<(usize, usize)>; 2],
+    /// For each side, words that it has in another line than the shared version, by the numbers of the lines.
+    pub moved: [Vec<Moved>; 2],
 }
 
 /// How far apart two equal lines may stand that are taken for each other.
@@ -64,13 +67,24 @@ impl Lines {
         let find = |side: &[Paragraph]| {
             if !ids_are_known && is_unchanged(side) {
                 Ok(Matches::of_the_same(side.len()))
-            } else if ids_are_known {
-                Ok(matching::find_pieces(old, side, &given(old, side), stop))
             } else {
-                matching::find(old, side, &[], Strictness::Usual, stop)
+                let strictness = if ids_are_known {
+                    Strictness::Strict
+                } else {
+                    Strictness::Usual
+                };
+                matching::find(old, side, &given(old, side), strictness, stop)
             }
         };
-        let found = [find(sides[0])?, find(sides[1])?];
+        let mut found = [find(sides[0])?, find(sides[1])?];
+        // If one side changed nothing, there is nothing that the other could have put elsewhere in vain.
+        let mut moved = [vec![], vec![]];
+        if !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
+            moved = [0, 1].map(|side| moved::find(old, sides[side], &found[side].pairs));
+        }
+        if ids_are_known {
+            forget_what_both_may_have_removed(old, sides, &mut found, &moved);
+        }
         let mut lines = Self {
             all: (0..old.len())
                 .map(|row| Line {
@@ -82,6 +96,7 @@ impl Lines {
             group: vec![],
             is_joined: [vec![false; old.len()], vec![false; old.len()]],
             may_be_joined: [vec![], vec![]],
+            moved: [vec![], vec![]],
         };
         let mut line_of = [0, 1].map(|side| found[side].pairs.clone());
         if !ids_are_known {
@@ -136,6 +151,11 @@ impl Lines {
         for line in 0..lines.all.len() {
             lines.group[line] = lines.first_of_group(line);
         }
+        for (side, moved) in moved.iter_mut().enumerate() {
+            let of = &lines.of[side];
+            moved.iter_mut().for_each(|moved| moved.to = of[moved.to]);
+        }
+        lines.moved = moved;
         lines.may_be_joined = [0, 1].map(|side| {
             let is_joined = &lines.is_joined[side];
             let wholes = found[side].joins.iter();
@@ -146,7 +166,7 @@ impl Lines {
                 let is_gone = lines.all[line].at[side].is_none() && !is_joined[line];
                 let is_twin = |other: &usize| {
                     (is_joined[*other] || wholes.contains(other))
-                        && old[*other].text == old[line].text
+                        && plain(&old[*other].text) == plain(&old[line].text)
                 };
                 Some((line, near.find(is_twin).filter(|_| is_gone)?))
             };
@@ -423,6 +443,7 @@ impl Lines {
         self.of.swap(0, 1);
         self.is_joined.swap(0, 1);
         self.may_be_joined.swap(0, 1);
+        self.moved.swap(0, 1);
     }
 }
 
@@ -443,6 +464,46 @@ impl EqualLines {
 
     fn start(&self) -> Option<char> {
         start_of(&self.text)
+    }
+}
+
+/// A paragraph with a new ID may be an old one that was cut out and put in again, or that somebody wrote anew.
+/// That matters only if the other side still has it. If that removed it, the new one is one more, and if that
+/// has the new one, too, it is known which one it is.
+fn forget_what_both_may_have_removed(
+    old: &[Paragraph],
+    sides: [&[Paragraph]; 2],
+    found: &mut [Matches; 2],
+    moved: &[Vec<Moved>; 2],
+) {
+    let has_line = [0, 1].map(|side| {
+        let found = &found[side];
+        let mut has_line = vec![false; old.len()];
+        moved[side]
+            .iter()
+            .for_each(|moved| has_line[moved.from] = true);
+        let lines = found.pairs.iter().flatten();
+        lines.for_each(|line| has_line[*line] = true);
+        found
+            .joins
+            .iter()
+            .for_each(|(gone, _)| has_line[*gone] = true);
+        has_line
+    });
+    let ids = sides.map(|side| side.iter().map(|para| para.id).collect::<HashSet<_>>());
+    for (side, found) in found.iter_mut().enumerate() {
+        for row in 0..found.pairs.len() {
+            let id = sides[side][row].id;
+            let is_new = |line: &usize| {
+                let is_there = ids[1 - side].contains(&id);
+                old[*line].id != id && (is_there || !has_line[1 - side][*line])
+            };
+            if let Some(line) = found.pairs[row].filter(is_new) {
+                found.pairs[row] = None;
+                found.splits.retain(|(_, whole)| *whole != line);
+                found.joins.retain(|(_, whole)| *whole != row);
+            }
+        }
     }
 }
 

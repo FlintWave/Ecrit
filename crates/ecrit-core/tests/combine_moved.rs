@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One side put words into another paragraph, and the other changed the one that they were in. They stand
+//! once, and what the other side made of them is in a note.
+mod common;
+mod edits;
+
+use common::plain;
+use ecrit_core::ParaKind::{
+    Action, Character, Dialogue, Note, Parenthetical, SceneHeading, Transition,
+};
+use ecrit_core::combine::commands;
+use ecrit_core::{ParaId, ParaKind, Paragraph, Place, Session};
+use edits::triples::{combined, run};
+
+type Line<'a> = (u128, ParaKind, &'a str);
+
+fn script(lines: &[Line]) -> Vec<Paragraph> {
+    let lines = lines.iter().map(|(number, kind, text)| Paragraph {
+        id: ParaId::from_u128(*number),
+        kind: *kind,
+        text: (*text).to_owned(),
+    });
+    lines.collect()
+}
+
+/// Combines both ways round, and once more with each side. Every line has its kind in front.
+#[track_caller]
+fn check(old: &[Line], one: &[Line], other: &[Line], wanted: &[(ParaKind, &str)]) {
+    let [old, one, other] = [old, one, other].map(script);
+    let result = combined(Some(&old), &one, &other, true).paras;
+    let shape = |paras: &[Paragraph]| -> Vec<(ParaKind, String)> {
+        let lines = paras.iter().map(|para| (para.kind, para.text.clone()));
+        lines.collect()
+    };
+    let wanted: Vec<(ParaKind, String)> = wanted
+        .iter()
+        .map(|(kind, text)| (*kind, (*text).to_owned()))
+        .collect();
+    assert_eq!(shape(&result), wanted);
+    let swapped = combined(Some(&old), &other, &one, true).paras;
+    assert_eq!(swapped, result, "swapped");
+    for side in [&one, &other] {
+        let again = combined(Some(&old), &result, side, true).paras;
+        assert_eq!(shape(&again), wanted, "again");
+    }
+}
+
+const HALL: Line = (1, SceneHeading, "INT. HALL - DAY");
+
+#[test]
+fn a_line_joined_to_one_of_another_kind_and_changed_by_the_other() {
+    let old = [
+        HALL,
+        (2, Action, "The clock ticks."),
+        (3, Dialogue, "Nobody ever told me about the boat."),
+    ];
+    let one = [
+        HALL,
+        (
+            2,
+            Action,
+            "The clock ticks. Nobody ever told me about the boat.",
+        ),
+    ];
+    let other = [
+        HALL,
+        old[1],
+        (3, Dialogue, "Nobody ever told me about the old boat."),
+    ];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (
+                Action,
+                "The clock ticks. Nobody ever told me about the old boat.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_rest_of_two_paragraphs_when_everything_between_was_taken_out() {
+    let old = [
+        HALL,
+        (
+            2,
+            Action,
+            "She walks along the wall and stops at the last door on the left.",
+        ),
+        (
+            3,
+            Action,
+            "Then the lights go out, and somebody laughs in the dark behind her.",
+        ),
+    ];
+    // From the middle of the one to the middle of the other.
+    let one = [
+        HALL,
+        (
+            2,
+            Action,
+            "She walks along the wall and somebody laughs in the dark behind her.",
+        ),
+    ];
+    let other = [
+        HALL,
+        old[1],
+        (
+            3,
+            Action,
+            "Then the lights go out, and somebody coughs in the dark behind her.",
+        ),
+    ];
+    // What was taken out stays out, and the note holds the line that was changed and nothing else.
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (
+                Action,
+                "She walks along the wall and somebody laughs in the dark behind her.",
+            ),
+            (
+                Note,
+                "Other version: Then the lights go out, and somebody coughs in the dark behind her.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn what_was_taken_out_with_a_join_stays_out() {
+    let road = (3, SceneHeading, "EXT. ROAD - NIGHT");
+    let old = [
+        HALL,
+        (2, Dialogue, "This lantern wakes behind."),
+        road,
+        (4, Action, "Without a feather, it finds nothing."),
+    ];
+    // This side moved the scene and wrote something into it.
+    let changed = "Without a feather or a coat, it finds nothing.";
+    let one = [road, (4, Action, changed), HALL, old[1]];
+    let joined = "This lantern wakes. Without a feather, it finds nothing.";
+    let other = [HALL, (2, Dialogue, joined)];
+    let note = format!("Other version: {changed}");
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Dialogue, joined),
+            (Note, &note),
+        ],
+    );
+}
+
+#[test]
+fn a_short_line_that_was_put_behind_another_one() {
+    let old = [
+        HALL,
+        (2, Character, "BEN"),
+        (3, Dialogue, "Again?"),
+        (4, Character, "MARA"),
+        (5, Dialogue, "I said so."),
+    ];
+    let one = [HALL, old[3], (5, Dialogue, "I said so. Again?")];
+    let other = [HALL, old[1], (3, Dialogue, "Again? Now?"), old[3], old[4]];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Character, "MARA"),
+            (Dialogue, "I said so. Again?"),
+            (Note, "Other version: Again? Now?"),
+        ],
+    );
+}
+
+#[test]
+fn a_single_word_that_was_cut_off() {
+    let old = [HALL, (2, Dialogue, "Keep ringing.")];
+    let one = [HALL, (2, Dialogue, "Keep "), (3, Dialogue, "ringing.")];
+    let other = [HALL, (2, Dialogue, "Keep on ringing.")];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Dialogue, "Keep"),
+            (Dialogue, "on ringing."),
+        ],
+    );
+}
+
+#[test]
+fn a_line_that_was_put_in_elsewhere_with_other_words() {
+    let old = [
+        HALL,
+        (2, Action, "A dog barks at the empty street."),
+        (3, Action, "The rain gets heavier."),
+        (4, Action, "Someone knocks."),
+    ];
+    // Cut out and put in again, it has another ID.
+    let one = [
+        HALL,
+        old[2],
+        old[3],
+        (9, Action, "Outside, a dog barks at the empty street."),
+    ];
+    let other = [
+        HALL,
+        (2, Action, "A dog barks at the empty street, twice."),
+        old[2],
+        old[3],
+    ];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Action, "The rain gets heavier."),
+            (Action, "Someone knocks."),
+            (Action, "Outside, a dog barks at the empty street."),
+            (
+                Note,
+                "Other version: A dog barks at the empty street, twice.",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn words_that_both_put_into_different_lines() {
+    let old = [
+        HALL,
+        (2, Action, "Ben waits for the bus."),
+        (3, Action, "It was the last night of the year."),
+        (4, Action, "A door slams."),
+        (5, Action, "Mara laughs at the two of them."),
+    ];
+    let first = "Ben waits, and it was the last night of the year, for a taxi.";
+    let one = [HALL, (2, Action, first), old[3], old[4]];
+    let second = "Mara laughs. Because it was the last night of the year, she stays.";
+    let other = [HALL, old[1], old[3], (5, Action, second)];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Action, first),
+            (Action, "A door slams."),
+            (Action, "Mara laughs at the two of them."),
+            (Note, &format!("Other version: {second}")),
+        ],
+    );
+}
+
+#[test]
+fn a_line_that_came_back_with_its_scene_after_its_words_went_elsewhere() {
+    let old = [
+        HALL,
+        (2, Action, "The van skids to a stop."),
+        (3, SceneHeading, "INT. OFFICE - NIGHT"),
+    ];
+    // One removed the scene but for the last line, and the other joined that to one of the scene.
+    let one = [old[2]];
+    let other = [
+        HALL,
+        (2, Action, "The van skids to a stop. INT. OFFICE - NIGHT"),
+        (4, Action, "Nobody gets out."),
+    ];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Action, "The van skids to a stop. INT. OFFICE - NIGHT"),
+            (Action, "Nobody gets out."),
+        ],
+    );
+}
+
+#[test]
+fn a_scene_that_stays_has_the_pieces_of_its_lines_too() {
+    let (first, second) = (
+        "The snow falls on the empty square.",
+        "Behind the church, a clock strikes four.",
+    );
+    let whole = format!("{first} {second}");
+    let bar = (5, SceneHeading, "INT. BAR - NIGHT");
+    let old = [HALL, (2, Action, &whole), (3, Action, "Ben waits."), bar];
+    let one = [
+        HALL,
+        (2, Action, first),
+        (4, Action, second),
+        (3, Action, "Ben waits for the bus."),
+        bar,
+    ];
+    let other = [bar];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Action, first),
+            (Action, second),
+            (Action, "Ben waits for the bus."),
+            (SceneHeading, "INT. BAR - NIGHT"),
+        ],
+    );
+}
+
+#[test]
+fn a_word_at_the_end_of_a_line_that_is_its_own() {
+    let old = [
+        HALL,
+        (2, Dialogue, "Never."),
+        (
+            3,
+            Dialogue,
+            "The road was dry, and it had never seen so much snow.",
+        ),
+    ];
+    // The second line was cut behind a word that is all the first one says.
+    let one = [
+        HALL,
+        (3, Dialogue, "The road was dry, and it had never"),
+        (4, Dialogue, "seen so much snow."),
+    ];
+    let other = [HALL, (2, Action, "Never."), old[2]];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Action, "Never."),
+            (Dialogue, "The road was dry, and it had never"),
+            (Dialogue, "seen so much snow."),
+        ],
+    );
+}
+
+#[test]
+fn an_equal_line_is_that_line_and_not_a_part_of_another() {
+    let (bath, hall) = (
+        (1, SceneHeading, "INT. BATH"),
+        (3, SceneHeading, "INT. HALL, SAME"),
+    );
+    let cut = "CUT TO:";
+    let last = (
+        6,
+        Action,
+        "The door opens and in walks Scott, a glove on his left hand.",
+    );
+    let old = [
+        bath,
+        (2, Transition, cut),
+        hall,
+        (4, Transition, cut),
+        (5, SceneHeading, "INT. ROOM 412, SAME"),
+        last,
+    ];
+    let one = [
+        (1, SceneHeading, "INT. BATH [[COLOR RED]]"),
+        (2, Parenthetical, cut),
+        hall,
+        old[3],
+        old[4],
+        last,
+    ];
+    let other = [hall, old[3], bath, old[1], old[4], last];
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let paras = combined(Some(&old), &one, &other, false).paras;
+    let cuts = paras.iter().filter(|para| para.text == cut);
+    // By words alone it may be one more: nobody knows that the one that moved has a new kind on this side.
+    assert!(cuts.count() >= 2);
+    assert_eq!(combined(Some(&old), &other, &one, false).paras, paras);
+}
+
+#[test]
+fn one_of_two_equal_lines_was_put_in_again_and_nobody_knows_which() {
+    // The other side changed one of the two. That may be the one that is gone.
+    let harbor = "EXT. HARBOR - LATER";
+    let old = [(1, SceneHeading, harbor), (2, SceneHeading, harbor)];
+    let one = [(3, SceneHeading, harbor)];
+    let other = [old[0], (2, SceneHeading, "EXT. - LATER")];
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let paras = combined(Some(&old), &one, &other, true).paras;
+    let texts: Vec<&str> = paras.iter().map(|para| para.text.as_str()).collect();
+    assert_eq!(texts, [harbor, "EXT. - LATER"]);
+    assert_eq!(combined(Some(&old), &other, &one, true).paras, paras);
+}
+
+#[test]
+fn the_cursor_stays_in_a_speech_that_was_joined_across_a_name() {
+    let old = [
+        HALL,
+        (2, Character, "BEN"),
+        (3, Dialogue, "Yes."),
+        (4, Character, "MARA"),
+        (5, Dialogue, "Sit down."),
+    ];
+    let disk = [HALL, old[1], (3, Dialogue, "Yes. Sit down.")];
+    let live = [HALL, old[1], old[2], old[3], (5, Dialogue, "One down.")];
+    let [old, disk, live] = [&old[..], &disk, &live].map(script);
+    let result = combined(Some(&old), &old, &disk, true);
+    let mut session = Session::new(live);
+    let start = session.snapshot();
+    let changes = commands(&start, &result).unwrap();
+    // Behind the word that was typed since.
+    let typed = Place {
+        para: ParaId::from_u128(5),
+        at: 3,
+    };
+    let place = changes.place_after(&start, typed);
+    assert!(run(&mut session, changes.commands));
+    let now = plain(session.document().paragraphs());
+    let last = now.last().unwrap();
+    assert_eq!(last.text, "Yes. One down.");
+    assert_eq!((place.para, place.at), (last.id, "Yes. One".len()));
+}

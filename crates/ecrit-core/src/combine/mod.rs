@@ -14,6 +14,7 @@ mod likeness;
 mod lines;
 mod matching;
 mod merging;
+mod moved;
 mod names;
 mod new_ids;
 mod order;
@@ -297,7 +298,7 @@ fn combine_paras(
     merging.decide(&order, stop)?;
     let is_later =
         !how.first_stands && order.first_knows_all_moves && merging.is_first_side_later();
-    if !is_later && !how.ids_are_known {
+    if !is_later {
         merging.put_back_equal_lines();
     }
     stop.check()?;

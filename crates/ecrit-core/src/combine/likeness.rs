@@ -390,7 +390,7 @@ pub(super) fn size_of(text: &str) -> u32 {
 
 /// The words of a text and the size of each. In a writing without spaces every two letters that stand
 /// side by side are one.
-fn words(text: &str) -> Vec<(String, u32)> {
+pub(super) fn words(text: &str) -> Vec<(String, u32)> {
     let mut found = vec![];
     let mut word = String::new();
     let mut row: Vec<char> = vec![];

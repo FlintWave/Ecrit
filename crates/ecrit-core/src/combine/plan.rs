@@ -463,26 +463,25 @@ impl Plan {
         self.now = now;
     }
 
-    /// Joins a paragraph to the one above, where that has the words of both now.
+    /// Joins a paragraph to the one above, where that has the words of both now. What stood between them goes
+    /// first, such as the name over the second one.
     fn join_what_was_joined(&mut self) {
         let part = self.part;
         let mut row = 0;
         while row + 1 < self.now.len() {
-            let (first, second) = (&self.now[row], &self.now[row + 1]);
-            let gap = self.wanted.get(&first.id).and_then(|target| {
-                let both = self.target[*target]
-                    .text
-                    .strip_prefix(first.text.as_str())?;
-                let gap = both.strip_suffix(second.text.as_str())?;
-                let is_gone = !self.wanted.contains_key(&second.id);
-                let have_words = !first.text.is_empty() && !second.text.is_empty();
-                let is_joined = is_gone && have_words && gap.trim().is_empty();
-                is_joined.then(|| gap.to_owned())
-            });
-            let Some(gap) = gap else {
+            let Some((second, gap)) = self.joined_to(row) else {
                 row += 1;
                 continue;
             };
+            let between: Vec<ParaId> = self
+                .now
+                .drain(row + 1..second)
+                .map(|para| para.id)
+                .collect();
+            if !between.is_empty() {
+                self.commands
+                    .push(Command::DeleteParas { part, ids: between });
+            }
             let second = self.now.remove(row + 1);
             let first = &mut self.now[row];
             if !gap.is_empty() {
@@ -502,6 +501,29 @@ impl Plan {
             });
             first.text += &(gap + &second.text);
         }
+    }
+
+    /// The next paragraph whose words were joined to those of this one, and what is between them now.
+    fn joined_to(&self, row: usize) -> Option<(usize, String)> {
+        let first = &self.now[row];
+        let whole = &self.target[*self.wanted.get(&first.id)?].text;
+        let added = whole.strip_prefix(first.text.as_str())?;
+        if first.text.is_empty() || added.is_empty() {
+            return None;
+        }
+        let spaces = added.len() - added.trim_start().len();
+        let below = self.now.iter().enumerate().skip(row + 1);
+        let mut gone = below.take_while(|(_, para)| !self.wanted.contains_key(&para.id));
+        gone.find_map(|(row, second)| {
+            let starts = |gap: &usize| {
+                let rest = added
+                    .get(*gap..)
+                    .and_then(|rest| rest.strip_prefix(&second.text));
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            };
+            let gap = (0..=spaces).filter(|_| !is_blank(second)).find(starts)?;
+            Some((row, added[..gap].to_owned()))
+        })
     }
 
     /// The script is never without a paragraph. If nothing of it stays, what is new goes in first.
