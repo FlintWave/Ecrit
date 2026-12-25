@@ -166,6 +166,14 @@ impl<'a> Writer<'a> {
     }
 
     fn some_words(&mut self) -> String {
+        // Everybody writes these now and then.
+        if self.editor.random.one_in(3) {
+            return (*self
+                .editor
+                .random
+                .pick(&["Yes.", "I know.", "What?", "Wait."]))
+            .to_owned();
+        }
         let count = 1 + self.below(4);
         let words = (0..count).map(|_| {
             let words = &self.editor.material.words;

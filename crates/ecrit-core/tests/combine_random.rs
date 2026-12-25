@@ -65,7 +65,6 @@ fn check_triple(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'stat
     if !lost.is_empty() {
         fail("lost", &|| {
             println!("{lost:?}");
-
             show_all();
         });
     }

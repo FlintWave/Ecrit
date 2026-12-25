@@ -1231,6 +1231,38 @@ fn a_join_is_known_even_if_the_first_line_was_written_anew() {
 }
 
 #[test]
+fn one_of_two_equal_lines_was_joined_and_nobody_knows_which() {
+    let long = "Not until we figure out how it works.";
+    let old = known(&[
+        (1, "INT. HALL"),
+        (2, long),
+        (3, "Promise."),
+        (4, "Promise."),
+    ]);
+    // The fourth line was joined to the second, and the third removed. The other side has only the fourth.
+    let joined = format!("{long} Promise.");
+    let one = known(&[(1, "INT. HALL"), (2, &joined)]);
+    let other = known(&[(1, "INT. HALL"), (4, "Promise.")]);
+    let combined = go(Some(&old), &one, &other);
+    assert_eq!(short(&combined.paras), "INT. HALL\nPromise.");
+}
+
+#[test]
+fn a_few_words_that_both_added_are_not_one_addition() {
+    let old = known(&[
+        (1, "INT. HALL"),
+        (2, "Down the hall on the right, and pull the door."),
+    ]);
+    let (hall, down) = (old.paras[0].text.as_str(), old.paras[1].text.as_str());
+    let longer = format!("{down} I know.");
+    let one = known(&[(1, hall), (2, &longer)]);
+    let other = known(&[(1, hall), (2, down), (3, "A phone rings."), (4, "I know.")]);
+    let combined = go(Some(&old), &one, &other);
+    let wanted = format!("{hall}\n{longer}\nA phone rings.\nI know.");
+    assert_eq!(short(&combined.paras), wanted);
+}
+
+#[test]
 fn a_line_that_both_added_goes_along_when_one_moves_the_scene() {
     let hall = [(1, "INT. HALL"), (2, "The clock ticks in the dark.")];
     let cellar = [(3, "INT. CELLAR"), (4, "Something drips on the stairs.")];

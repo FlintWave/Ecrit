@@ -258,6 +258,7 @@ impl<'a> Merging<'a> {
             stop.check()?;
             self.decide_group(&group);
         }
+        self.keep_what_may_be_joined();
         for side in [0, 1] {
             for level in [SPOKEN, BLOCK, 1] {
                 self.keep_together(side, level, &order.moved[1 - side]);
@@ -630,6 +631,24 @@ impl<'a> Merging<'a> {
             && at[other].is_none()
             && !self.lines.is_joined[other][line]
             && !(self.is_laid_out_anew[other] && is_blank_line(old))
+    }
+
+    /// Of two equal lines one was joined to another line, and one is gone. If the other side removed what the
+    /// first was joined to, the second may be the one whose words stood there.
+    fn keep_what_may_be_joined(&mut self) {
+        let group = &self.lines.group;
+        let standing = (0..group.len()).filter(|line| self.stands[*line].is_some());
+        let standing: HashSet<usize> = standing.map(|line| group[line]).collect();
+        for side in [0, 1] {
+            for (gone, joined) in &self.lines.may_be_joined[side] {
+                if self.stands[*gone].is_none()
+                    && !standing.contains(&self.lines.group[*joined])
+                    && let Some(para) = self.para(1 - side, *gone)
+                {
+                    self.stand(*gone, para.text.clone());
+                }
+            }
+        }
     }
 
     /// Where something stays in a speech or scene that the other side removed, all of that stays.

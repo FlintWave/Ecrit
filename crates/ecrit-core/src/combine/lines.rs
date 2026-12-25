@@ -28,7 +28,13 @@ pub(super) struct Lines {
     pub group: Vec<usize>,
     /// For each side, the lines of the shared version whose words it joined to another.
     pub is_joined: [Vec<bool>; 2],
+    /// For each side, a line that is gone there and an equal one near it that is joined. Nobody knows which
+    /// of the two it was.
+    pub may_be_joined: [Vec<(usize, usize)>; 2],
 }
+
+/// How far apart two equal lines may stand that are taken for each other.
+const NEAR: usize = 12;
 
 impl Lines {
     /// If the IDs are known, equal ones tell which paragraph is which, and words only where there is no such
@@ -72,6 +78,7 @@ impl Lines {
             of: [vec![], vec![]],
             group: vec![],
             is_joined: [vec![false; old.len()], vec![false; old.len()]],
+            may_be_joined: [vec![], vec![]],
         };
         let mut line_of = [0, 1].map(|side| found[side].pairs.clone());
         for side in [0, 1] {
@@ -117,10 +124,21 @@ impl Lines {
                 }
             }
         }
-        lines.unite_pieces_on_the_other_side(&pieces);
+        lines.unite_pieces_on_the_other_side(sides, &pieces);
         for line in 0..lines.all.len() {
             lines.group[line] = lines.first_of_group(line);
         }
+        lines.may_be_joined = [0, 1].map(|side| {
+            let is_joined = &lines.is_joined[side];
+            let twin = |line: usize| {
+                let mut near = line.saturating_sub(NEAR)..old.len().min(line + NEAR);
+                let is_gone = lines.all[line].at[side].is_none() && !is_joined[line];
+                let is_twin =
+                    |other: &usize| is_joined[*other] && old[*other].text == old[line].text;
+                Some((line, near.find(is_twin).filter(|_| is_gone)?))
+            };
+            (0..old.len()).filter_map(twin).collect()
+        });
         Ok(lines)
     }
 
@@ -217,13 +235,15 @@ impl Lines {
     }
 
     /// One side may have joined two paragraphs after the other changed them. Then neither of them is known
-    /// to be a piece of anything old.
-    fn unite_pieces_on_the_other_side(&mut self, pieces: &Pieces) {
+    /// to be a piece of anything old. But a few new words on both sides are equal by accident.
+    fn unite_pieces_on_the_other_side(&mut self, sides: [&[Paragraph]; 2], pieces: &Pieces) {
         for (side, pieces) in [(1, &pieces.of_first), (0, &pieces.of_second)] {
-            for (piece, whole) in pieces {
-                let (piece, whole) = (self.of[side][*piece], self.of[1 - side][*whole]);
+            for (row, whole) in pieces {
+                let (piece, whole) = (self.of[side][*row], self.of[1 - side][*whole]);
                 let line = self.all[piece];
-                if line.at[1 - side].is_none() && self.all[whole].at[side].is_some() {
+                let is_long = || size_of(&sides[side][*row].text) >= LONG_LINE;
+                let is_known = line.old.is_some() || is_long();
+                if is_known && line.at[1 - side].is_none() && self.all[whole].at[side].is_some() {
                     if let Some(old) = line.old {
                         self.is_joined[1 - side][old] = true;
                     }
@@ -260,6 +280,7 @@ impl Lines {
         self.all.iter_mut().for_each(|line| line.at.swap(0, 1));
         self.of.swap(0, 1);
         self.is_joined.swap(0, 1);
+        self.may_be_joined.swap(0, 1);
     }
 }
 

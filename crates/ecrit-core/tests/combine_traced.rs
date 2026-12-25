@@ -481,6 +481,9 @@ fn check_bare(case: &Case, ids_are_known: bool) -> Vec<&'static str> {
             versions[3],
         ];
         show_words(name, &numbers, versions);
+        if is_shown(name) {
+            println!("{lost:?}");
+        }
         failed.push(name);
     }
     failed
