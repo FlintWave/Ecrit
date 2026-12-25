@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Erasing for good. Nothing is taken out of a file, because a file remembers more than it shows. A new
+//! one is written that never held the words, and all others are removed.
+//!
+//! Until the new file has its name, the old one is whole and counts. From then on the new one counts, and
+//! it says itself that the others still have to go. So there is no moment at which neither is true.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use ecrit_core::{DraftId, SessionId};
+
+use super::Fault;
+use super::database::{Database, Made, about, damaged_row, pack_up};
+use super::folder::Step;
+use super::format::{Row, pack_frame};
+use super::open::History;
+use super::rows::{Copy, FileRow, Pack};
+
+/// Erasing that is under way. Nothing has changed until [`History::finish_erasing`], and to give it up it
+/// is enough to call [`History::stop_erasing`].
+#[derive(Debug)]
+pub struct Erasure {
+    /// The new file under a name that does not count.
+    to: Database,
+    /// The last edit to erase.
+    until: u64,
+    /// The next edit to bring over.
+    next: u64,
+    /// The sessions of which something is left.
+    sessions: HashSet<String>,
+    /// Drafts that are to go altogether, and may not because something was written in them since.
+    forget: Vec<DraftId>,
+}
+
+/// What came of erasing.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Erased {
+    /// Files that could not be removed and still hold what was erased, for example because another program
+    /// has them open. It is tried again at every opening.
+    pub left: Vec<PathBuf>,
+    /// The version from which on each draft can still be undone, for
+    /// [`Session::forget_before`](ecrit_core::Session::forget_before).
+    pub versions: Vec<(DraftId, u64)>,
+}
+
+impl Database {
+    /// The number of the last edit that was made before a time, and 0 if there is none. Clocks can be set
+    /// back, so there may be edits before it that claim to be later. They are erased too.
+    pub fn last_before(&self, at_ms: i64) -> Result<u64, Fault> {
+        let (mut found, mut is_whole) = (0, true);
+        self.walk::<Row>(0, u64::MAX, |id, row| {
+            is_whole &= row.is_some();
+            if row.is_some_and(|row| row.at_ms < at_ms) {
+                found = id;
+            }
+            is_whole
+        })?;
+        if !is_whole {
+            return Err(damaged_row::<Row>());
+        }
+        let mut keys = self.keys::<Pack>("last_id", u64::MAX)?;
+        while let Some((first, _)) = keys.pop() {
+            for pack in self.all::<Pack>(first, first)? {
+                if pack.last < found {
+                    return Ok(found);
+                }
+                if pack.first_ms >= at_ms {
+                    continue;
+                }
+                let rows = pack.rows()?;
+                let before = rows.iter().filter(|row| row.at_ms < at_ms);
+                if let Some(last) = before.map(|row| row.id).max() {
+                    return Ok(last);
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+impl History {
+    /// Begins to erase every edit up to one with this number. What is left starts from the scripts as they
+    /// were after it. A draft in `forget` is left out altogether, unless something was written in it since.
+    ///
+    /// The drafts are read back for this, which takes some tens of milliseconds each. If the script of one
+    /// cannot be had because of damage, a new full copy of it has to be put in first.
+    pub fn start_erasing(&mut self, until: u64, forget: &[DraftId]) -> Result<Erasure, Fault> {
+        if self.database.takes_over()?.is_some() {
+            return Err(Fault::Misuse("Not everything has been taken over yet."));
+        }
+        if until > self.database.newest() {
+            return Err(Fault::Misuse("There is no edit with that number yet."));
+        }
+        let number = self.database.number() + 1;
+        let new = self.folder.unfinished_erasing(&self.folder.history(number));
+        self.folder.remove_database(&new)?;
+        let project = self.database.project()?;
+        let follows = Some(self.database.number());
+        let to = Database::create(&new, number, &project, Made::Erased, follows)?;
+        let mut erasure = Erasure {
+            to,
+            until,
+            next: until + 1,
+            sessions: HashSet::new(),
+            forget: forget.to_vec(),
+        };
+        let started = self.start_from_copies(&mut erasure);
+        if let Err(fault) = started {
+            self.stop_erasing(erasure);
+            return Err(fault);
+        }
+        Ok(erasure)
+    }
+
+    fn start_from_copies(&self, erasure: &mut Erasure) -> Result<(), Fault> {
+        let mut copies = vec![];
+        for draft in self.database.drafts()? {
+            if !erasure.forget.contains(&draft) {
+                copies.extend(self.copy_after(draft, erasure.until)?);
+            }
+        }
+        erasure.to.at_once(|to| {
+            to.set_meta(about::CLEARS, "1")?;
+            copies.iter().try_for_each(|copy| to.put(copy))
+        })
+    }
+
+    /// A draft as it was after an edit. `None` if it began later.
+    fn copy_after(&self, draft: DraftId, after: u64) -> Result<Option<Copy>, Fault> {
+        let Some(mut stretch) = self.database.stretch(draft, after)? else {
+            return Ok(None);
+        };
+        while self.database.fetch(&mut stretch, 5_000)? {}
+        let at_ms = stretch.copied_ms();
+        let (past, bad) = stretch.read()?;
+        // Of an edit that is lost for good nobody knows more than that it is missing. What the draft was
+        // before it is the best there is. Damage can be repaired first.
+        if bad.is_some_and(|bad| !self.database.lost().holds(bad.id)) {
+            return Err(Fault::Damaged(
+                "A script cannot be read as it was at that time.".to_owned(),
+            ));
+        }
+        Copy::of(past.document(), after, at_ms, true).map(Some)
+    }
+
+    /// Brings over about so many of the edits that stay, and says whether there are more. A thousand take
+    /// some milliseconds. Edits can be written meanwhile, but none may be packed.
+    pub fn erase_some(&mut self, erasure: &mut Erasure, most: u64) -> Result<bool, Fault> {
+        let newest = self.database.newest();
+        let first = erasure.next;
+        if first > newest {
+            return Ok(false);
+        }
+        let mut last = newest.min(first.saturating_add(most.max(1) - 1));
+        let packs = self.database.packs_with(first, last)?;
+        last = packs.iter().fold(last, |last, pack| last.max(pack.1));
+        let mut taken: Vec<Pack> = vec![];
+        for (key, _) in packs {
+            for pack in self.database.all::<Pack>(key, key)? {
+                taken.extend(rest_of(pack, erasure.until)?);
+            }
+        }
+        let rows = self.database.all::<Row>(first, last)?;
+        let sessions = taken.iter().map(|pack| &pack.session);
+        let sessions = sessions.chain(rows.iter().map(|row| &row.session));
+        erasure.sessions.extend(sessions.cloned());
+        if !erasure.forget.is_empty() {
+            let mut written = drafts_in(&rows);
+            for pack in &taken {
+                written.extend(drafts_in(&pack.rows()?));
+            }
+            self.keep_after_all(erasure, &written)?;
+        }
+        erasure.to.at_once(|to| {
+            taken.iter().try_for_each(|pack| to.insert(pack))?;
+            rows.iter().try_for_each(|row| to.insert(row))
+        })?;
+        erasure.next = last + 1;
+        Ok(last < newest)
+    }
+
+    /// Something was written in a draft after the erased part, so it cannot be left out.
+    fn keep_after_all(
+        &self,
+        erasure: &mut Erasure,
+        written: &HashSet<String>,
+    ) -> Result<(), Fault> {
+        let is_written = |draft: &DraftId| written.contains(&draft.to_string());
+        let kept: Vec<DraftId> = erasure.forget.iter().copied().filter(is_written).collect();
+        for draft in kept {
+            if let Some(copy) = self.copy_after(draft, erasure.until)? {
+                erasure.to.put(&copy)?;
+            }
+            erasure.forget.retain(|forgotten| *forgotten != draft);
+        }
+        Ok(())
+    }
+
+    /// Gives up erasing. Everything is as before.
+    pub fn stop_erasing(&self, erasure: Erasure) {
+        let path = erasure.to.path().to_owned();
+        erasure.to.abandon();
+        let _ = self.folder.remove_database(&path);
+    }
+
+    /// Finishes erasing: puts the new file in the place of the old one and removes every other. `open`
+    /// names the sessions that are open. Flushers have to be dropped before, and a second copy should be
+    /// made soon after.
+    ///
+    /// After [`Fault::Disk`] nobody knows which file counts, and the history has to be begun again from
+    /// memory. After any other fault everything is as before.
+    pub fn finish_erasing(
+        &mut self,
+        mut erasure: Erasure,
+        open: &[SessionId],
+    ) -> Result<Erased, Fault> {
+        while self.erase_some(&mut erasure, 5_000)? {}
+        let written = self.bring_the_rest(&mut erasure, open);
+        let versions = written.and_then(|()| self.versions_in(&erasure));
+        let versions = match versions {
+            Ok(versions) => versions,
+            Err(fault) => {
+                self.stop_erasing(erasure);
+                return Err(fault);
+            }
+        };
+        let reach = self.database.reach();
+        let number = erasure.to.number();
+        let (new, path) = (erasure.to.path().to_owned(), self.folder.history(number));
+        let placed = erasure
+            .to
+            .close()
+            .and_then(|()| Ok(self.folder.put_in_place(&new, &path)?));
+        if let Err(fault) = placed {
+            let removed = self.folder.remove_database(&new);
+            let removed = removed.and_then(|()| self.folder.remove_database(&path));
+            // If it cannot be taken back, there are two files now, and the new one counts.
+            removed.map_err(|error| Fault::Disk(error.to_string()))?;
+            return Err(fault);
+        }
+        let changed = self.change_to(&path, number);
+        changed.map_err(|fault| Fault::Disk(fault.to_string()))?;
+        self.database.go_on_after(reach);
+        self.flusher()?.finish(self.database.reach())?;
+        let left = self.clear()?;
+        Ok(Erased { left, versions })
+    }
+
+    fn change_to(&mut self, path: &std::path::Path, number: u32) -> Result<(), Fault> {
+        let new = Self::with(&self.folder, Database::open(path, number)?);
+        let old = std::mem::replace(self, new);
+        old.abandon();
+        Ok(())
+    }
+
+    /// The full copies after the erased part, the sessions, and what is known about script files.
+    fn bring_the_rest(&self, erasure: &mut Erasure, open: &[SessionId]) -> Result<(), Fault> {
+        let until = erasure.until;
+        let mut copies = vec![];
+        for (key, after) in self.database.keys::<Copy>("after_id", u64::MAX)? {
+            if after > until {
+                copies.extend(self.database.all::<Copy>(key, key)?);
+            }
+        }
+        let mut sessions = self.database.sessions()?;
+        sessions.retain(|sitting| {
+            open.contains(&sitting.session)
+                || erasure.sessions.contains(&sitting.session.to_string())
+        });
+        let files = self.files_without_words(until, &erasure.forget)?;
+        let lost = self.database.lost().after(until);
+        self.folder
+            .about_to(|| Step::Commit(erasure.to.path().to_owned()))?;
+        erasure.to.at_once(|to| {
+            copies.iter().try_for_each(|copy| to.insert(copy))?;
+            to.set_sessions(&sessions)?;
+            files.iter().try_for_each(|row| to.insert(row))?;
+            to.add_lost(&lost)
+        })
+    }
+
+    /// The rows about script files. A title page can hold erased words too, so only the newest frame of
+    /// each draft stays.
+    fn files_without_words(&self, until: u64, forget: &[DraftId]) -> Result<Vec<FileRow>, Fault> {
+        let mut rows = self.database.all::<FileRow>(0, u64::MAX)?;
+        let mut newest = HashMap::new();
+        for row in &mut rows {
+            row.file.frame = None;
+            if row.file.after <= until {
+                row.file.script = None;
+            }
+            newest.extend(row.file.draft.map(|draft| (draft, row.id)));
+        }
+        for (draft, id) in newest {
+            // One that cannot be read any more is written again with the next file.
+            let frame = self.database.frame_of(draft, id);
+            if let Ok(Some((frame, _))) = frame
+                && !forget.contains(&draft)
+                && let Some(row) = rows.iter_mut().find(|row| row.id == id)
+            {
+                row.file.frame = Some(pack_frame(&frame)?);
+            }
+        }
+        Ok(rows)
+    }
+
+    fn versions_in(&self, erasure: &Erasure) -> Result<Vec<(DraftId, u64)>, Fault> {
+        let mut versions = vec![];
+        for draft in erasure.to.drafts()? {
+            if let Some(stretch) = erasure.to.stretch(draft, erasure.until)? {
+                let (past, _) = stretch.read()?;
+                versions.push((draft, past.document().version()));
+            }
+        }
+        Ok(versions)
+    }
+
+    /// Removes every file but the one that counts, and returns those that could not be removed. When none
+    /// is left, the file does not say any more that it has to be done.
+    pub(super) fn clear(&mut self) -> Result<Vec<PathBuf>, Fault> {
+        let listing = self.folder.list()?;
+        let own = self.database.number();
+        let others = listing
+            .histories
+            .into_iter()
+            .filter(|number| *number != own);
+        let mut databases: Vec<PathBuf> = others.map(|n| self.folder.history(n)).collect();
+        databases.extend(listing.set_aside.into_iter().map(|aside| aside.path));
+        if listing.has_second_copy && !self.is_copy_of_this()? {
+            databases.push(self.folder.second_copy());
+        }
+        let mut left = vec![];
+        for path in databases {
+            if self.folder.remove_database(&path).is_err() {
+                left.push(path);
+            }
+        }
+        for path in listing.remains {
+            if self.folder.remove(&path).is_err() {
+                left.push(path);
+            }
+        }
+        self.folder.flush_names()?;
+        if left.is_empty() {
+            self.database.remove_meta(about::CLEARS)?;
+            self.flusher()?.flush()?;
+        }
+        Ok(left)
+    }
+
+    /// Whether the second copy was made from this file, so that nothing in it is from before.
+    fn is_copy_of_this(&self) -> Result<bool, Fault> {
+        let own = self.database.meta(about::FOLLOWS)?;
+        let copy = Database::look_at_remains(&self.folder.second_copy(), 0);
+        let theirs = copy.and_then(|copy| copy.meta(about::FOLLOWS));
+        Ok(theirs.is_ok_and(|theirs| theirs == own))
+    }
+}
+
+/// What stays of a pack that may begin in the erased part.
+fn rest_of(pack: Pack, until: u64) -> Result<Option<Pack>, Fault> {
+    if pack.first > until {
+        return Ok(Some(pack));
+    }
+    let mut rows = pack.rows()?;
+    rows.retain(|row| row.id > until);
+    pack_up(&rows)
+}
+
+fn drafts_in(rows: &[Row]) -> HashSet<String> {
+    rows.iter().filter_map(|row| row.draft.clone()).collect()
+}

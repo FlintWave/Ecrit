@@ -60,6 +60,11 @@ impl Stretch {
         self.copy.after
     }
 
+    /// The time of its full copy.
+    pub(super) fn copied_ms(&self) -> i64 {
+        self.copy.at_ms
+    }
+
     /// Something damaged was passed over on the way. The script may be whole all the same, by way of an
     /// earlier copy, but the file has to be repaired.
     pub fn is_damaged(&self) -> bool {

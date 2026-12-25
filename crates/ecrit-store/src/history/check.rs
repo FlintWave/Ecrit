@@ -3,7 +3,7 @@
 //! missing. SQLite does not notice a changed byte, and its own check looks only at the structure.
 
 use super::Fault;
-use super::database::{Database, about, damaged_row};
+use super::database::{Database, damaged_row};
 use super::format::Row;
 use super::numbers::Numbers;
 use super::rows::{Copy, FileRow, Kept, Meta, Pack, Sitting};
@@ -84,7 +84,7 @@ impl Database {
 
     fn look_for_missing(&self, check: &Check) -> Result<(), Fault> {
         // Until everything is taken over from an earlier file, much is missing here.
-        if self.meta(about::TAKES_OVER)?.is_some() {
+        if self.takes_over()?.is_some() {
             return Ok(());
         }
         let first = check.first.unwrap_or(1);

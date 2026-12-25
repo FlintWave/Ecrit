@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The history of a project as a whole: opening it, what a crash leaves, and what is told.
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use common::{
+    Life, Scratch, Story, assert_holds, assert_script, calm, check, flush, known, left_behind,
+    names, undo_all,
+};
+use ecrit_core::SessionId;
+use ecrit_store::history::Fault;
+use ecrit_store::history::folder::{Folder, Reach, Said};
+use ecrit_store::history::open::{Beginning, Findings, History};
+use ecrit_store::history::rows::{FileState, Sitting};
+
+#[test]
+fn a_history_is_closed_and_opened_again() {
+    let life = Life::new("life", Story::of(1, 2, 60));
+    assert!(History::open(&life.folder).unwrap().is_none());
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let again = History::begin(&life.folder, &Beginning::default());
+    assert!(matches!(again, Err(Fault::Misuse(_))));
+    history.second_copy(&calm()).unwrap();
+    history.close().unwrap();
+    assert_eq!(
+        names(life.folder.path()),
+        ["flushed", "history-1.db", "second-copy.db"]
+    );
+    let reach = Reach {
+        edit: life.story.len(),
+        file: 0,
+    };
+    assert_eq!(life.folder.read_mark().unwrap(), Said::Flushed(1, reach));
+
+    let (mut history, findings) = life.opens();
+    assert_eq!(findings, Findings::default());
+    assert_eq!(history.database().project().unwrap(), "cafe");
+    assert_holds(history.database(), &life.story);
+    assert_eq!(check(&mut history), Ok(()));
+    // An empty folder is no history either.
+    let empty = Scratch::new("empty");
+    assert!(History::open(&Folder::new(empty.path())).unwrap().is_none());
+}
+
+/// What a killed app leaves is opened without a word about it, except that the session was not closed.
+#[test]
+fn nothing_is_lost_when_the_app_is_killed() {
+    let life = Life::new("killed", Story::of(2, 1, 150));
+    let mut history = life.begin();
+    let sitting = Sitting {
+        session: life.story.records[0].record.session,
+        app: "0.1.0".to_owned(),
+        opened_ms: 5,
+        closed_ms: None,
+    };
+    history.database().open_session(&sitting).unwrap();
+    for id in 1..=life.story.len() {
+        life.writes(&mut history, id);
+        if id % 40 == 0 {
+            flush(&history);
+        }
+        if id % 13 == 0 {
+            let left = left_behind(life.folder.path());
+            let (killed, findings) = History::open(&Folder::new(left.path())).unwrap().unwrap();
+            assert_eq!(findings, Findings::default());
+            assert_eq!(killed.database().newest(), id);
+            assert_script(killed.database(), &life.story, id);
+            assert_eq!(
+                killed.database().sessions().unwrap(),
+                std::slice::from_ref(&sitting)
+            );
+        }
+    }
+}
+
+/// SQLite opens a database without its `-wal` file, and says nothing about what is missing.
+#[test]
+fn a_lost_wal_file_is_noticed_and_the_numbers_go_on() {
+    let damages: [fn(&Path); 4] = [
+        |wal| std::fs::remove_file(wal).unwrap(),
+        |wal| cut(wal, 100),
+        |wal| cut(wal, std::fs::metadata(wal).unwrap().len() / 2),
+        |wal| {
+            let mut bytes = std::fs::read(wal).unwrap();
+            let half = bytes.len() / 2;
+            bytes[half..].iter_mut().for_each(|byte| *byte ^= 0x55);
+            std::fs::write(wal, bytes).unwrap();
+        },
+    ];
+    for (n, damage) in damages.into_iter().enumerate() {
+        let mut life = Life::new("no-wal", Story::of(3, 1, 100));
+        let mut history = life.begin();
+        life.writes(&mut history, 30);
+        history.close().unwrap();
+        let (mut history, _) = life.opens();
+        life.writes_all(&mut history);
+        let file = known(life.story.drafts[0], 1, FileState::Started, 100, "A");
+        history.database_mut().add_file(&file).unwrap();
+        flush(&history);
+        let newest = life.story.len();
+        let left = left_behind(life.folder.path());
+        damage(&left.path().join("history-1.db-wal"));
+
+        let folder = Folder::new(left.path());
+        let (history, findings) = History::open(&folder).unwrap().unwrap();
+        let first = findings.lost.runs()[0].0;
+        assert_eq!(findings.lost.runs(), [(first, newest)], "damage {n}");
+        assert!((31..=newest).contains(&first));
+        assert_eq!(first == 31, n < 2);
+        assert_eq!(findings.lost_files, 1);
+        assert_eq!(findings.damaged, None);
+        assert_script(history.database(), &life.story, first - 1);
+        // Everything up to what is missing is there, and the next edit gets a new number.
+        assert_eq!(history.database().newest(), newest);
+        assert_eq!(history.database().newest_file(), 0);
+        drop(history);
+
+        // It is said once, and known from then on.
+        let (mut history, findings) = History::open(&folder).unwrap().unwrap();
+        assert_eq!(findings, Findings::default());
+        assert_eq!(history.database().lost().runs(), [(first, newest)]);
+        assert_eq!(check(&mut history), Ok(()));
+
+        // The history goes on from a new full copy, and undo goes back to it.
+        let copy = life.story.copy(0, newest, true);
+        history.database_mut().put(&copy).unwrap();
+        life.story.reopen();
+        life.story.goes_on(20);
+        life.writes_all(&mut history);
+        assert_script(history.database(), &life.story, life.story.len());
+        let draft = life.story.drafts[0];
+        let undone = undo_all(&history, draft);
+        assert_eq!(undone.document(), life.story.script(0, newest));
+        assert_eq!(check(&mut history), Ok(()));
+    }
+}
+
+fn cut(path: &Path, to: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(to).unwrap();
+}
+
+/// The mark may be older than the history after a power cut, and that means nothing. If it is not there,
+/// nobody knows.
+#[test]
+fn a_mark_that_is_missing_or_damaged_is_told() {
+    let life = Life::new("mark", Story::of(4, 1, 20));
+    let mut history = life.begin();
+    life.writes(&mut history, 10);
+    flush(&history);
+    let old = std::fs::read(life.folder.mark()).unwrap();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    std::fs::write(life.folder.mark(), &old).unwrap();
+    let (history, findings) = life.opens();
+    assert_eq!(findings, Findings::default());
+    history.close().unwrap();
+    let new = std::fs::read(life.folder.mark()).unwrap();
+    assert_ne!(old, new);
+    for damaged in [&b""[..], &new[..30], &[0; 100]] {
+        std::fs::write(life.folder.mark(), damaged).unwrap();
+        let (history, findings) = life.opens();
+        let expected = Findings {
+            is_mark_lost: true,
+            ..Findings::default()
+        };
+        assert_eq!(findings, expected);
+        history.close().unwrap();
+        assert_eq!(life.opens().1, Findings::default());
+    }
+    std::fs::remove_file(life.folder.mark()).unwrap();
+    assert!(life.opens().1.is_mark_lost);
+}
+
+#[test]
+fn a_mark_without_a_history_says_that_it_is_gone() {
+    let life = Life::new("gone", Story::of(5, 1, 20));
+    let mut history = life.begin();
+    let whole = left_behind(life.folder.path());
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    std::fs::remove_file(life.folder.history(1)).unwrap();
+    let (mut history, findings) = life.opens();
+    let last = life.story.len();
+    assert!(findings.damaged.is_some());
+    assert_eq!(findings.lost.runs(), [(1, last)]);
+    assert_eq!(history.database().drafts().unwrap(), []);
+    assert_eq!(history.database().newest(), last);
+    assert_eq!(history.database().number(), 2);
+    history
+        .database_mut()
+        .put(&life.story.copy(0, last, true))
+        .unwrap();
+    history.close().unwrap();
+    let (history, findings) = life.opens();
+    assert_eq!(findings, Findings::default());
+    assert_script(history.database(), &life.story, last);
+
+    // A history that was only just begun, and has lost nothing.
+    let folder = Folder::new(whole.path());
+    std::fs::remove_file(folder.history(1)).unwrap();
+    for name in names(whole.path()) {
+        if name != "flushed" {
+            std::fs::remove_file(whole.path().join(name)).unwrap();
+        }
+    }
+    assert!(History::open(&folder).unwrap().is_none());
+}
+
+/// A killed app may leave more files than the one that counts, also in the middle of a change.
+#[test]
+fn what_was_interrupted_is_cleared_away() {
+    let life = Life::new("remains", Story::of(6, 1, 30));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    let at = |name: &str| life.folder.path().join(name);
+    for name in [
+        "history-2.db.new",
+        "history-2.db.new-wal",
+        "second-copy.db.new-journal",
+    ] {
+        std::fs::write(at(name), "half").unwrap();
+    }
+    std::fs::write(at("history-9.db-wal"), "of a file that is gone").unwrap();
+    std::fs::write(at("notes.txt"), "not ours").unwrap();
+    std::fs::write(at("my history-7.db"), "not ours").unwrap();
+    let (history, findings) = life.opens();
+    assert_eq!(findings, Findings::default());
+    assert_holds(history.database(), &life.story);
+    history.close().unwrap();
+    let left = ["flushed", "history-1.db", "my history-7.db", "notes.txt"];
+    assert_eq!(names(life.folder.path()), left);
+}
+
+#[test]
+fn a_history_of_a_newer_app_is_left_alone() {
+    let life = Life::new("newer", Story::of(7, 1, 30));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    conn.execute_batch("PRAGMA user_version=2").unwrap();
+    drop(conn);
+    for name in [
+        "history-2.db.new",
+        "set-aside-20270101T000000Z-history-1.db-wal",
+    ] {
+        std::fs::write(life.folder.path().join(name), "newer").unwrap();
+    }
+    let everything = || -> Vec<(String, Vec<u8>)> {
+        let names = names(life.folder.path()).into_iter();
+        names
+            .map(|name| {
+                (
+                    name.clone(),
+                    std::fs::read(life.folder.path().join(name)).unwrap(),
+                )
+            })
+            .collect()
+    };
+    let before = everything();
+    let opened = History::open(&life.folder);
+    assert_eq!(opened.err(), Some(Fault::Newer(2)));
+    let begun = History::begin(&life.folder, &Beginning::default());
+    assert!(matches!(begun, Err(Fault::Misuse(_))));
+    let begun = History::begin_again(&life.folder, &Beginning::default());
+    assert_eq!(begun.err(), Some(Fault::Newer(2)));
+    assert_eq!(everything(), before);
+}
+
+#[test]
+fn a_second_process_is_refused_and_changes_nothing() {
+    let life = Life::new("second", Story::of(8, 1, 30));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    std::fs::write(life.folder.path().join("history-2.db.new"), "half").unwrap();
+    let before = names(life.folder.path());
+    assert_eq!(History::open(&life.folder).err(), Some(Fault::InUse));
+    let begun = History::begin_again(&life.folder, &Beginning::default());
+    assert_eq!(begun.err(), Some(Fault::InUse));
+    assert_eq!(names(life.folder.path()), before);
+    assert_holds(history.database(), &life.story);
+}
+
+#[test]
+fn it_shows_when_the_files_are_moved_or_deleted() {
+    if cfg!(windows) {
+        // There nobody can do that to a file that is open.
+        return;
+    }
+    let begin = || {
+        let life = Life::new("moved", Story::of(9, 1, 30));
+        let mut history = life.begin();
+        life.writes_all(&mut history);
+        assert!(history.is_in_place());
+        (life, history)
+    };
+    let (life, history) = begin();
+    std::fs::remove_file(life.folder.history(1)).unwrap();
+    assert!(!history.is_in_place());
+    let (life, history) = begin();
+    std::fs::remove_file(life.folder.path().join("history-1.db-wal")).unwrap();
+    assert!(!history.is_in_place());
+    // Another file under the same name.
+    let (life, history) = begin();
+    let path = life.folder.history(1);
+    let moved = life.folder.path().join("elsewhere.db");
+    std::fs::rename(&path, &moved).unwrap();
+    std::fs::copy(&moved, &path).unwrap();
+    assert!(!history.is_in_place());
+    let (life, history) = begin();
+    std::fs::rename(life.folder.path(), life.scratch.path().join("moved")).unwrap();
+    assert!(!history.is_in_place());
+}
+
+#[test]
+fn the_second_copy_holds_everything_and_gives_way() {
+    let mut life = Life::new("copy", Story::of(10, 1, 400));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let second = life.folder.second_copy();
+    let hurry = Arc::new(AtomicBool::new(true));
+    assert_eq!(history.second_copy(&hurry), Err(Fault::Interrupted));
+    assert!(!second.exists());
+    hurry.store(false, Ordering::Relaxed);
+    history.second_copy(&hurry).unwrap();
+    let first = std::fs::read(&second).unwrap();
+
+    life.story.goes_on(10);
+    life.writes_all(&mut history);
+    hurry.store(true, Ordering::Relaxed);
+    assert_eq!(history.second_copy(&hurry), Err(Fault::Interrupted));
+    assert_eq!(std::fs::read(&second).unwrap(), first);
+    // A `-wal` file beside the old copy must not be taken for one of the new.
+    std::fs::write(life.folder.path().join("second-copy.db-wal"), &first).unwrap();
+    history.second_copy(&calm()).unwrap();
+    history.close().unwrap();
+    assert_eq!(
+        names(life.folder.path()),
+        ["flushed", "history-1.db", "second-copy.db"]
+    );
+
+    // It takes the place of the history when that is gone.
+    std::fs::remove_file(life.folder.history(1)).unwrap();
+    let (mut history, findings) = life.opens();
+    assert!(findings.damaged.is_some());
+    assert!(findings.lost.is_empty());
+    assert_holds(history.database(), &life.story);
+    assert_eq!(check(&mut history), Ok(()));
+}
+
+/// Otherwise a byte that has changed unnoticed would be in both.
+#[test]
+fn damage_does_not_get_into_the_second_copy() {
+    let mut life = Life::new("copy-damage", Story::of(11, 1, 100));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.second_copy(&calm()).unwrap();
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    conn.execute_batch("UPDATE records SET at_ms = 1 WHERE id = 50")
+        .unwrap();
+    drop(conn);
+    let before = std::fs::read(life.folder.second_copy()).unwrap();
+    let (mut history, _) = life.opens();
+    life.story.goes_on(5);
+    life.writes_all(&mut history);
+    assert!(matches!(
+        history.second_copy(&calm()),
+        Err(Fault::Damaged(_))
+    ));
+    assert_eq!(std::fs::read(life.folder.second_copy()).unwrap(), before);
+    assert_eq!(names(life.folder.path()).len(), 4);
+    // And so the edit comes back.
+    let (mut history, findings) = history.repair().unwrap();
+    assert!(findings.damaged.is_some() && findings.lost.is_empty());
+    assert_holds(history.database(), &life.story);
+    history.second_copy(&calm()).unwrap();
+}
+
+#[test]
+fn a_script_is_recalled_as_far_as_it_is_needed() {
+    let mut story = Story::new(12, 2);
+    for _ in 0..4 {
+        story.goes_on(100);
+        story.reopen();
+    }
+    let life = Life::new("recall", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let last = life.story.len();
+    for after in (50..last).step_by(50) {
+        for draft in 0..2 {
+            let copy = life.story.copy(draft, after, false);
+            history.database_mut().put(&copy).unwrap();
+        }
+    }
+    for (n, draft) in life.story.drafts.iter().enumerate() {
+        let recalled = history.recall(*draft, 20).unwrap().unwrap();
+        assert_eq!((recalled.bad, recalled.is_damaged), (None, false));
+        assert!(recalled.start > 0);
+        assert_eq!(recalled.past.document(), life.story.script(n, last));
+        let undone = undo_all(&history, *draft);
+        assert_eq!(undone.document(), life.story.script(n, 0));
+        assert_eq!(history.recall(*draft, 10_000).unwrap().unwrap().start, 0);
+    }
+    let stranger = ecrit_core::DraftId::from_u128(1);
+    assert!(history.recall(stranger, 1).unwrap().is_none());
+    assert_eq!(SessionId::from_u128(1).to_string().len(), 32);
+}

@@ -54,6 +54,21 @@ impl Numbers {
         Self(missing)
     }
 
+    /// Those of them that are higher than a number.
+    pub fn after(&self, number: u64) -> Self {
+        let runs = self.0.iter().filter(|run| run.1 > number);
+        Self(runs.map(|run| (run.0.max(number + 1), run.1)).collect())
+    }
+
+    /// Those that are in here and not in the other.
+    pub fn without(&self, other: &Self) -> Self {
+        let runs = self
+            .0
+            .iter()
+            .map(|(first, last)| other.missing(*first, *last));
+        Self(runs.flat_map(|runs| runs.0).collect())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -142,6 +157,14 @@ mod tests {
                 numbers.count() as usize,
                 plain.iter().filter(|x| **x).count()
             );
+            for (n, there) in plain.iter().enumerate() {
+                let is_after = n as u64 > from;
+                assert_eq!(numbers.after(from).holds(n as u64), *there && is_after);
+                let without = numbers.without(&missing);
+                assert_eq!(without, numbers, "nothing that is missing is there");
+            }
+            let all = Numbers(vec![(0, 39)]);
+            assert_eq!(all.without(&numbers), numbers.missing(0, 39));
             assert_eq!(numbers.to_string().parse(), Ok(numbers));
         }
         assert_eq!("".parse(), Ok(Numbers::default()));

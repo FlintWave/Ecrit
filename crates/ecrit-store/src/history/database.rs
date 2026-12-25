@@ -49,12 +49,17 @@ pub(super) mod about {
     pub const MADE: &str = "made";
     pub const FOLLOWS: &str = "follows";
     pub const TAKES_OVER: &str = "takes_over";
+    pub const CLEARS: &str = "clears";
     pub const LOST: &str = "lost";
 }
 
 /// After so many rows about files the frame is written again, even when it is the same. Then it is found
 /// quickly, and damage to one row does not reach far.
 const FRAME_AGAIN: u64 = 500;
+
+/// So many numbers in a row are tried behind a damaged page when nobody knows where the numbers end. One
+/// page of the tree above the edits leads to a few thousand of them.
+const TRIES: u32 = 200_000;
 
 /// Packing stops at this many bytes. A few edits can be very large.
 const PACK_BYTES: usize = 8 << 20;
@@ -124,10 +129,27 @@ impl Database {
             database.lost.last(),
         ];
         database.newest = last.into_iter().flatten().max().unwrap_or(0);
+        if let Some(before) = database.takes_over()? {
+            // Those that have not come over yet have their numbers all the same.
+            database.newest = database.newest.max(before.saturating_sub(1));
+        }
         let last = database.last::<FileRow>("id")?;
         database.next_file = last.map_or(1, |row| row.id + 1);
         database.set_writing(true)?;
         Ok(database)
+    }
+
+    /// Opens a file only to take over what can be read of it. It may be damaged, and nothing about it
+    /// changes. Its newest numbers are not known.
+    pub(super) fn look_at_remains(path: &Path, number: u32) -> Result<Self, Fault> {
+        let conn = connect(path, false)?;
+        if version_of(&conn, path)? > i64::from(FORMAT) {
+            return Err(Fault::Newer(version_of(&conn, path)?));
+        }
+        for table in [Row::TABLE, Pack::TABLE, Copy::TABLE] {
+            conn.prepare(&format!("SELECT * FROM {table}"))?;
+        }
+        Ok(Self::with(conn, path, number))
     }
 
     fn with(conn: Connection, path: &Path, number: u32) -> Self {
@@ -271,6 +293,16 @@ impl Database {
         Ok(())
     }
 
+    /// The number of the first edit after those that are still to be taken over from an earlier file.
+    /// `None` when that is done, and 0 when only the end of it is left to do.
+    pub fn takes_over(&self) -> Result<Option<u64>, Fault> {
+        let before = self.meta(about::TAKES_OVER)?;
+        let before = before.map(|before| before.parse());
+        before
+            .transpose()
+            .map_err(|_| damaged("It is not clear what is still to be taken over."))
+    }
+
     /// The edits that are missing for good.
     pub fn lost(&self) -> &Numbers {
         &self.lost
@@ -348,6 +380,109 @@ impl Database {
                 break;
             }
         }
+        Ok(())
+    }
+
+    /// As [`Database::walk`], but goes on behind everything that cannot be read, and says whether there was
+    /// such a thing.
+    pub(super) fn walk_rest<T: Kept>(
+        &self,
+        from: u64,
+        to: u64,
+        mut each: impl FnMut(u64, Option<T>),
+    ) -> Result<bool, Fault> {
+        let mut is_whole = true;
+        let walked = behind_damage(from, to, |from, last| {
+            self.walk(from, to, |key, row| {
+                is_whole &= row.is_some();
+                *last = Some(key);
+                each(key, row);
+                true
+            })
+        })?;
+        Ok(walked && is_whole)
+    }
+
+    /// The key and one other number of every row, as far as they can be read. The rows are not looked at,
+    /// so this is quick, and the numbers may be damaged.
+    pub(super) fn keys<T: Kept>(&self, column: &str, to: u64) -> Result<Vec<(u64, u64)>, Fault> {
+        let (table, key) = (T::TABLE, T::KEY);
+        let mut query = self.conn.prepare(&format!(
+            "SELECT {key}, {column} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
+        ))?;
+        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
+        let mut keys = vec![];
+        behind_damage(0, to, |from, last| {
+            let mut rows = query.query([highest(from), highest(to)])?;
+            while let Some(row) = rows.next()? {
+                let number = |n| row.get::<_, i64>(n).map(|n| u64::try_from(n).unwrap_or(0));
+                let key = number(0)?;
+                *last = Some(key);
+                keys.push((key, number(1).unwrap_or(0)));
+            }
+            Ok(())
+        })?;
+        Ok(keys)
+    }
+
+    /// The edits in a range that are here, packed or not.
+    pub(super) fn present(&self, from: u64, to: u64) -> Result<Numbers, Fault> {
+        let mut present = Numbers::default();
+        for (first, last) in self.packs_with(from, to)? {
+            present.add(first, last);
+        }
+        let query = "SELECT id FROM records WHERE id BETWEEN ?1 AND ?2 ORDER BY id";
+        let mut query = self.conn.prepare_cached(query)?;
+        let mut rows = query.query([number_out(from)?, number_out(to)?])?;
+        while let Some(row) = rows.next()? {
+            let id = u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
+            present.add(id, id);
+        }
+        Ok(present)
+    }
+
+    /// Whether there is a full copy like this one, damaged or not.
+    pub(super) fn has_copy(&self, copy: &Copy) -> Result<bool, Fault> {
+        let query = "SELECT EXISTS(SELECT 1 FROM copies WHERE after_id = ?1 AND draft IS ?2)";
+        let mut query = self.conn.prepare_cached(query)?;
+        let values = params![number_out(copy.after)?, copy.draft];
+        Ok(query.query_row(values, |row| row.get(0))?)
+    }
+
+    pub(super) fn copy_at(&self, draft: DraftId, after: u64) -> Result<Copy, Fault> {
+        let (copy, _) = self.copy_until(draft, after)?;
+        let copy = copy.filter(|copy| copy.after == after);
+        copy.ok_or_else(damaged_row::<Copy>)
+    }
+
+    /// Every full copy of a draft: the draft, the edit after which it is, and whether the history begins
+    /// anew there. Those of one draft follow each other from the oldest.
+    pub(super) fn beginnings(&self) -> Result<Vec<(DraftId, u64, bool)>, Fault> {
+        let query = "SELECT draft, after_id, starts FROM copies WHERE draft IS NOT NULL
+                     ORDER BY draft, after_id";
+        let mut query = self.conn.prepare(query)?;
+        let mut rows = query.query([])?;
+        let mut all = vec![];
+        while let Some(row) = rows.next()? {
+            let draft: String = row.get(0)?;
+            let draft = draft.parse().map_err(|_| damaged("A draft has no ID."))?;
+            let after = u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0);
+            all.push((draft, after, row.get(2)?));
+        }
+        Ok(all)
+    }
+
+    /// Takes the place of every row about sessions.
+    pub(super) fn set_sessions(&self, sessions: &[Sitting]) -> Result<(), Fault> {
+        self.conn.execute_batch("DELETE FROM sessions")?;
+        sessions.iter().try_for_each(|sitting| self.insert(sitting))
+    }
+
+    /// The numbers of the newest rows after others have been put in, and nothing remembered of before.
+    pub(super) fn look_again(&mut self) -> Result<(), Fault> {
+        let last = self.last::<FileRow>("id")?.map_or(0, |row| row.id);
+        self.next_file = self.next_file.max(last + 1);
+        self.frames.clear();
         Ok(())
     }
 
@@ -745,6 +880,30 @@ impl Database {
     }
 }
 
+/// Reads a range of rows, and after each fault goes on behind the last good one. A damaged page hides
+/// several rows, so the numbers behind it are tried one by one. Says whether there was no damage.
+fn behind_damage(
+    from: u64,
+    to: u64,
+    mut read: impl FnMut(u64, &mut Option<u64>) -> Result<(), Fault>,
+) -> Result<bool, Fault> {
+    let (mut next, mut is_whole, mut in_vain) = (from, true, 0);
+    while next <= to {
+        let mut last = None;
+        match read(next, &mut last) {
+            Ok(()) => return Ok(is_whole),
+            Err(Fault::Damaged(_)) => is_whole = false,
+            Err(other) => return Err(other),
+        }
+        in_vain = if last.is_some() { 0 } else { in_vain + 1 };
+        if to == u64::MAX && in_vain > TRIES {
+            break;
+        }
+        next = last.unwrap_or(next) + 1;
+    }
+    Ok(is_whole)
+}
+
 type Work = Result<Option<String>, Fault>;
 
 impl Copy {
@@ -782,21 +941,26 @@ pub(super) fn pack_up(rows: &[Row]) -> Result<Option<Pack>, Fault> {
     Ok(Some(packed))
 }
 
-/// Opens a file and looks which version of Écrit it is from, without changing anything about it.
+/// Opens a file of this version of Écrit, without changing anything about it yet.
 fn look_into(path: &Path) -> Result<Connection, Fault> {
     let conn = connect(path, false)?;
-    // SQLite makes an empty `-wal` file if there is none, and takes only that away again.
-    let has_wal = std::fs::metadata(wal_of(path)).is_ok_and(|wal| wal.len() > 0);
-    keep_wal(&conn, has_wal)?;
-    let said = |what: &str| conn.query_row(what, [], |row| row.get::<_, i64>(0));
-    let version = said("PRAGMA user_version")?;
+    let version = version_of(&conn, path)?;
     if version > i64::from(FORMAT) {
         return Err(Fault::Newer(version));
     }
-    if version != i64::from(FORMAT) || said("PRAGMA application_id")? != i64::from(APPLICATION) {
+    let app: i64 = conn.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    if version != i64::from(FORMAT) || app != i64::from(APPLICATION) {
         return Err(damaged("This is no history."));
     }
     Ok(conn)
+}
+
+/// Which version of Écrit a file is from. This is what is read first of all, and nothing changes by it.
+fn version_of(conn: &Connection, path: &Path) -> Result<i64, Fault> {
+    // SQLite makes an empty `-wal` file if there is none, and takes only that away again.
+    let has_wal = std::fs::metadata(wal_of(path)).is_ok_and(|wal| wal.len() > 0);
+    keep_wal(conn, has_wal)?;
+    Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection, Fault> {
@@ -854,11 +1018,14 @@ pub(super) fn forgive_damage(result: Result<(), Fault>) -> Result<(), Fault> {
 impl From<rusqlite::Error> for Fault {
     fn from(error: rusqlite::Error) -> Self {
         let words = error.to_string();
-        // All tables and columns that are asked for were made with the file.
-        let is_unknown = ["no such table", "no such column", "has no column"]
-            .iter()
-            .any(|unknown| words.contains(unknown));
-        if is_unknown {
+        // All tables and columns that are asked for were made with the file, and so was its format.
+        let is_unknown = [
+            "no such table",
+            "no such column",
+            "has no column",
+            "unsupported file format",
+        ];
+        if is_unknown.iter().any(|unknown| words.contains(unknown)) {
             return Self::Damaged(words);
         }
         match error.sqlite_error_code() {

@@ -6,12 +6,16 @@
 pub mod core;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ecrit_core::fountain::Frame;
 use ecrit_core::{Document, DraftId, Past, Record, Session, SessionId};
+use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
+use ecrit_store::history::folder::{Folder, Reach};
 use ecrit_store::history::format::{Stored, pack_frame};
+use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::{Copy, FileState, KnownFile};
 use ecrit_store::history::stretch::BadEdit;
 
@@ -217,5 +221,137 @@ pub fn known(draft: DraftId, hash: u8, state: FileState, after: u64, title: &str
         saves: "{}".to_owned(),
         script: None,
         frame: Some(pack_frame(&frame(title)).unwrap()),
+    }
+}
+
+/// A copy of a folder as it lies there, which is what an app leaves that is killed at this moment.
+pub fn left_behind(folder: &Path) -> Scratch {
+    let copy = Scratch::new("left-behind");
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, copy.path().join(path.file_name().unwrap())).unwrap();
+    }
+    copy
+}
+
+pub fn names(folder: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(folder).unwrap();
+    let mut names: Vec<String> = names
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A history of a story, written as the app writes it.
+pub struct Life {
+    pub scratch: Scratch,
+    pub folder: Folder,
+    pub story: Story,
+}
+
+impl Life {
+    pub fn new(name: &str, story: Story) -> Self {
+        let scratch = Scratch::new(name);
+        // One that has to be made first.
+        let folder = Folder::new(&scratch.path().join("projects/salt"));
+        Self {
+            scratch,
+            folder,
+            story,
+        }
+    }
+
+    pub fn begin(&self) -> History {
+        let scripts: Vec<Copy> = (0..self.story.drafts.len())
+            .map(|draft| self.story.copy(draft, 0, true))
+            .collect();
+        let beginning = Beginning {
+            project: "cafe",
+            scripts: &scripts,
+            ..Beginning::default()
+        };
+        History::begin(&self.folder, &beginning).unwrap()
+    }
+
+    /// Writes the edits that are not there yet, up to one of them.
+    pub fn writes(&self, history: &mut History, to: u64) {
+        let database = history.database_mut();
+        for stored in &self.story.records {
+            if stored.id > database.newest() && stored.id <= to {
+                database.append(stored).unwrap();
+            }
+        }
+    }
+
+    pub fn writes_all(&self, history: &mut History) {
+        self.writes(history, self.story.len());
+    }
+
+    pub fn opens(&self) -> (History, Findings) {
+        History::open(&self.folder).unwrap().unwrap()
+    }
+
+    /// Begins a new file from what is in memory: the scripts, and the edits from one on.
+    pub fn begins_again(&self, waiting_from: u64) -> Result<History, Fault> {
+        let last = self.story.len();
+        let scripts: Vec<Copy> = (0..self.story.drafts.len())
+            .map(|draft| self.story.copy(draft, last, true))
+            .collect();
+        let beginning = Beginning {
+            project: "cafe",
+            scripts: &scripts,
+            waiting: &self.story.records[waiting_from as usize - 1..],
+            sittings: &[],
+            reach: Reach {
+                edit: last,
+                file: 0,
+            },
+        };
+        History::begin_again(&self.folder, &beginning)
+    }
+}
+
+/// Writes down that everything so far is flushed, as the thread does that flushes.
+pub fn flush(history: &History) {
+    let reach = history.database().reach();
+    let mut flusher = history.flusher().unwrap();
+    flusher.flush().unwrap();
+    flusher.remember(reach).unwrap();
+}
+
+/// Looks through all of a file.
+pub fn check(history: &mut History) -> Result<(), Fault> {
+    let database = history.database_mut();
+    let mut check = database.start_check();
+    while database.check_some(&mut check, 10_000)? {}
+    database.check_structure(&calm())
+}
+
+/// Nothing is in a hurry.
+pub fn calm() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
+/// Undoes everything in a session, as far as it goes, reading older parts as they are wanted.
+pub fn undo_all(history: &History, draft: DraftId) -> Session {
+    let recalled = history.recall(draft, 10).unwrap().unwrap();
+    let mut start = recalled.start;
+    let mut session = Session::resume(recalled.past);
+    loop {
+        while session.wants_older() {
+            let Some(mut older) = history.database().older(draft, start).unwrap() else {
+                session.give_up_older();
+                break;
+            };
+            while history.database().fetch(&mut older, 50).unwrap() {}
+            start = older.copy_after();
+            if session.add_older(older.read().unwrap().0).is_err() {
+                session.give_up_older();
+            }
+        }
+        if session.undo(0).is_err() {
+            return session;
+        }
     }
 }

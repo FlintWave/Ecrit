@@ -12,6 +12,8 @@ const SECOND_COPY: &str = "second-copy.db";
 const MARK: &str = "flushed";
 const SET_ASIDE: &str = "set-aside-";
 const UNFINISHED: &str = ".new";
+/// Comes before that in the name of a file that is written to erase something.
+const ERASING: &str = ".erasing";
 /// What SQLite puts beside a database, under the name of that and one of these.
 const BESIDE: [&str; 3] = ["-wal", "-journal", "-shm"];
 
@@ -48,6 +50,8 @@ pub struct Listing {
     /// What was interrupted before it was done, and what belongs to a database that is gone.
     pub remains: Vec<PathBuf>,
     pub has_second_copy: bool,
+    /// Erasing was interrupted before the new file was finished.
+    pub was_erasing: bool,
     /// The highest number in any name, also of files that are only remains. A new file never gets a
     /// number that was used: SQLite would take an old `-wal` file for its own.
     pub highest: u32,
@@ -125,6 +129,10 @@ impl Folder {
         with_ending(path, UNFINISHED)
     }
 
+    pub fn unfinished_erasing(&self, path: &Path) -> PathBuf {
+        with_ending(&with_ending(path, ERASING), UNFINISHED)
+    }
+
     pub fn list(&self) -> io::Result<Listing> {
         let mut names = vec![];
         for entry in fs::read_dir(&self.path)? {
@@ -136,6 +144,9 @@ impl Folder {
             let database = BESIDE.iter().find_map(|end| name.strip_suffix(end));
             let whole = database.unwrap_or(name);
             let whole = whole.strip_suffix(UNFINISHED).unwrap_or(whole);
+            let erasing = whole.strip_suffix(ERASING);
+            listing.was_erasing |= erasing.is_some();
+            let whole = erasing.unwrap_or(whole);
             let number = number_of(whole);
             if number.is_none() && whole != SECOND_COPY {
                 continue;
@@ -176,7 +187,11 @@ impl Folder {
             to = self.path.join(name(&format!("-{again}")));
         }
         self.rename_if_there(&wal_of(&from), &wal_of(&to))?;
-        self.rename_if_there(&from, &to)?;
+        if let Err(error) = self.rename_if_there(&from, &to) {
+            // They belong together, also when something else holds on to one of them.
+            self.rename_if_there(&wal_of(&to), &wal_of(&from))?;
+            return Err(error);
+        }
         self.flush_names()?;
         Ok(to)
     }
