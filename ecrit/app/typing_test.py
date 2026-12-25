@@ -181,7 +181,7 @@ class TypingTest(QWidget):
 
     def _refresh(self) -> None:
         undo, redo = self.page.session.labels()
-        self.undo.setText(f"Undo {undo}" if undo else "Nothing to Undo")
+        self.undo.setText("Nothing to Undo" if undo is None else f"Undo {undo}".strip())
         self.redo.setText(f"Redo {redo}" if redo else "Nothing to Redo")
         self._show_kind()
 

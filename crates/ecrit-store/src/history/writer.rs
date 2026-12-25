@@ -742,8 +742,14 @@ impl Writer {
         is_done(Chore::EndSessions, self);
         self.packs = true;
         let mut packed = Ok(());
-        while packed.is_ok() && self.packs && Instant::now() < by {
-            packed = self.pack();
+        while packed.is_ok() && Instant::now() < by {
+            // Without the rest of an earlier file there is no second copy.
+            let takes_over = self.shared.lock().takes_over;
+            packed = match (takes_over, self.packs) {
+                (true, _) => self.take_over(),
+                (false, true) => self.pack(),
+                (false, false) => break,
+            };
         }
         if !self.packs {
             is_done(Chore::Pack, self);
