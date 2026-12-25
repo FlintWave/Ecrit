@@ -51,8 +51,12 @@ From the CI of `page-width-and-escape`:
 
 In rough order: Final Draft files and spell check, podcast and audio play formats, stage plays, git and cloud
 sync, sharing, voice read-back through Vocalist, dictation through Hex, alternates, a map of drafts
-(`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion, plugins,
+(`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion (see below), plugins,
 game scripts with branching dialogue, more languages.
+
+**Android and iOS** (the owner, 2026-12-25: wanted later, not to be planned yet). They get apps of their own, in Kotlin and in Swift, on the same Rust crates. So
+whatever a phone would need too belongs in Rust: the project, undo, the history, files, combining versions, pages and PDF. Python has the windows and what holds
+them together, and no rule about scripts. Before Apple's store can carry the app, the license needs an added permission from everyone who holds rights in the code.
 
 Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
 took 12.6 ms, against 16 ms for a whole frame.
