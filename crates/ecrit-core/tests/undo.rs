@@ -150,15 +150,9 @@ fn typing_after_undo() {
         })
         .collect();
     assert_eq!(typed, "one two three four x");
-    let set_aside = writer
-        .session
-        .steps()
-        .iter()
-        .map(|step| step.is_set_aside());
-    assert_eq!(
-        set_aside.collect::<Vec<_>>(),
-        [true, true, true, true, false]
-    );
+    let steps = writer.session.steps();
+    let set_aside: Vec<bool> = steps.iter().map(|step| step.is_set_aside()).collect();
+    assert_eq!(set_aside, [true, true, true, true, false]);
 }
 
 #[test]
@@ -715,8 +709,9 @@ fn records_know_their_step() {
         .records()
         .iter()
         .map(|record| {
-            assert_eq!(record.step.session, session);
-            (record.step.number, record.origin)
+            let step = record.step.unwrap();
+            assert_eq!(step.session, session);
+            (step.number, record.origin)
         })
         .collect();
     use Origin::{Redo, Typing, Undo};
@@ -786,7 +781,7 @@ fn undo_can_be_built_again_from_the_records() {
     let (mut done, mut undone) = (vec![], vec![]);
     for record in writer.session.records() {
         let (_, reverse) = document.apply_all(&record.commands).unwrap();
-        let number = record.step.number as usize;
+        let number = record.step.unwrap().number as usize;
         match record.origin {
             Origin::Undo => {
                 assert_eq!(done.pop(), Some(number));

@@ -9,8 +9,10 @@ pub mod fountain;
 mod ids;
 mod notice;
 mod paragraph;
+mod past;
 mod session;
 mod snapshot;
+mod steps;
 #[cfg(feature = "test-panic")]
 pub mod test_panic;
 mod text;
@@ -21,8 +23,10 @@ pub use document::Document;
 pub use ids::{BadId, DraftId, ParaId, SessionId};
 pub use notice::Notice;
 pub use paragraph::{ParaKind, Paragraph, Place, Selection};
+pub use past::Past;
 pub use session::{Outcome, Session};
 pub use snapshot::Snapshot;
+pub use steps::{Misfit, NEAR_THE_OLDEST, Step};
 
 /// The version this core was built as.
 pub fn version() -> &'static str {

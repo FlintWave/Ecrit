@@ -88,6 +88,8 @@ pub enum Refusal {
     WouldEmpty,
     /// There is nothing to change, undo or redo.
     Nothing,
+    /// There are older steps, and they have not been read back yet.
+    NotYet,
     /// The text holds characters that would show as something else, such as the end of a paragraph.
     BadText,
 }
@@ -103,6 +105,7 @@ impl fmt::Display for Refusal {
             Self::NotTogether => "Those paragraphs are not next to each other.",
             Self::WouldEmpty => "A script must keep at least one paragraph.",
             Self::Nothing => "There is nothing to change.",
+            Self::NotYet => "The older steps are still being read.",
             Self::BadText => "That text contains characters that a script cannot hold.",
         })
     }
@@ -153,8 +156,9 @@ pub struct Record {
     pub origin: Origin,
     pub now_ms: u64,
     /// The undo step this belongs to. A record made by undo or redo names the step it takes back or
-    /// repeats, and only its origin tells it from the step itself.
-    pub step: StepId,
+    /// repeats, and only its origin tells it from the step itself. An edit from outside that is not the
+    /// writer's own belongs to none.
+    pub step: Option<StepId>,
     /// What was selected before. For undo and redo it is where the step itself left the selection,
     /// because nobody asks where the cursor has gone since.
     pub before: Selection,

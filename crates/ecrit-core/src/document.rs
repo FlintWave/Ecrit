@@ -42,6 +42,23 @@ impl Document {
         }
     }
 
+    /// A document exactly as it was stored. `None` if it is none: without a paragraph, with an ID that
+    /// comes twice, with text that no paragraph can hold, or with a version that nobody can have reached.
+    pub fn restore(draft: DraftId, version: u64, paras: Vec<Paragraph>) -> Option<Self> {
+        let mut seen = HashSet::with_capacity(paras.len());
+        let is_sound = !paras.is_empty()
+            && version < 1 << 60
+            && paras
+                .iter()
+                .all(|para| seen.insert(para.id) && is_clean(&para.text));
+        is_sound.then(|| Self {
+            draft,
+            version,
+            paras: paras.into_iter().map(Arc::new).collect(),
+            guess: AtomicUsize::new(0),
+        })
+    }
+
     pub fn from_snapshot(snapshot: &Snapshot) -> Self {
         Self {
             draft: snapshot.draft(),

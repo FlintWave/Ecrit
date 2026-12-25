@@ -69,6 +69,7 @@ impl Refused {
             Self::Core(Refusal::NotTogether) => "not_together",
             Self::Core(Refusal::WouldEmpty) => "would_empty",
             Self::Core(Refusal::Nothing) => "nothing",
+            Self::Core(Refusal::NotYet) => "not_yet",
             Self::Core(Refusal::BadText) => "bad_text",
             Self::UnknownKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",

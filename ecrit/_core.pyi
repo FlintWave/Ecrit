@@ -56,6 +56,7 @@ text of a `split` stood behind the position, and has to be taken out of the firs
 
 type Reason = Literal[
     "nothing",
+    "not_yet",
     "stopped",
     "out_of_range",
     "unknown_paragraph",
@@ -76,10 +77,11 @@ class CoreRefusal(ValueError):
     """The core did not do what was asked, and nothing changed. The message is in plain words.
 
     `reason` is `nothing` when there was nothing to change, undo or redo. That is ordinary, and
-    needs no message. It is `stopped` when the core has failed. Then every later edit is refused
-    too, but `paragraphs()`, `text()` and `version` give the script from before the edit that
-    failed, so that the words can be saved. If it failed in this very call, `__cause__` is a
-    `RuntimeError` with what it said.
+    needs no message. It is `not_yet` when undo has reached steps that are still being read from the
+    history, and can be tried again a moment later. It is `stopped` when the core has failed. Then
+    every later edit is refused too, but `paragraphs()`, `text()` and `version` give the script from
+    before the edit that failed, so that the words can be saved. If it failed in this very call,
+    `__cause__` is a `RuntimeError` with what it said.
     """
 
     reason: Reason

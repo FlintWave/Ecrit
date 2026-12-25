@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One sitting at one script: the document, its undo steps and the record of every edit.
 
+use std::sync::Arc;
+
 use crate::command::{Command, Origin, Record, Refusal};
 use crate::document::Document;
 use crate::edit;
@@ -8,9 +10,11 @@ use crate::fountain;
 use crate::ids::{DraftId, ParaId, SessionId};
 use crate::notice::Notice;
 use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
+use crate::past::Past;
 use crate::snapshot::Snapshot;
+use crate::steps::{Misfit, Step, Steps};
 use crate::text::{byte_at, clean_lines, length};
-use crate::undo::{Change, Labels, Replay, Step, UndoLog, UndoProvider, ends_sentence};
+use crate::undo::{Change, Labels, Replay, UndoLog, UndoProvider, ends_sentence};
 
 /// What an edit did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,8 +46,59 @@ impl Session {
         Self {
             id,
             document: Document::new(DraftId::random(), paras),
-            log: UndoLog::new(id),
+            log: UndoLog::new(id, Steps::new(0, true)),
         }
+    }
+
+    /// Goes on where a history ends, as if it had never been closed: the same script, the same steps to
+    /// undo and redo, with their names and selections. This session has an ID of its own, and what is
+    /// typed next is a new step. See [`Past::is_settled`] for how much of the history has to be there.
+    pub fn resume(past: Past) -> Self {
+        let id = SessionId::random();
+        let (document, steps) = past.into_parts();
+        Self {
+            id,
+            document,
+            log: UndoLog::new(id, steps),
+        }
+    }
+
+    /// Whether undo is getting close to the oldest step it knows while there are older ones. They are the
+    /// stretch that ends at version [`Session::start`].
+    pub fn wants_older(&self) -> bool {
+        self.log.steps().wants_older()
+    }
+
+    /// The version of the script from which on the history is known.
+    pub fn start(&self) -> u64 {
+        self.log.steps().start()
+    }
+
+    /// Adds the stretch of history that ends where the known part starts. Takes next to no time. If it
+    /// does not fit, nothing changes.
+    pub fn add_older(&mut self, older: Past) -> Result<(), Misfit> {
+        let (document, steps) = older.into_parts();
+        if document.draft() != self.draft() || document.version() != self.start() {
+            return Err(Misfit::Version);
+        }
+        self.log.steps_mut().put_before(steps)
+    }
+
+    /// Makes do with the steps that are known, because the older ones cannot be had.
+    pub fn give_up_older(&mut self) {
+        self.log.steps_mut().set_first();
+    }
+
+    /// Lets go of every edit that was made before a version of the script. They can neither be undone nor
+    /// redone any more, and their words are gone from the memory of this session.
+    pub fn forget_before(&mut self, version: u64) {
+        self.log.forget_before(version);
+    }
+
+    /// Whether the next step to undo was made by this session. When it was not, undo has reached the
+    /// start of this sitting.
+    pub fn is_next_undo_own(&self) -> bool {
+        self.log.is_next_undo_own()
     }
 
     pub fn id(&self) -> SessionId {
@@ -68,14 +123,14 @@ impl Session {
         self.document.snapshot()
     }
 
-    /// Every edit since the start, including undo and redo.
-    pub fn records(&self) -> &[Record] {
+    /// Every edit of this session, including undo and redo.
+    pub fn records(&self) -> &[Arc<Record>] {
         self.log.records()
     }
 
-    /// Every undo step made since the start, including those that were set aside.
-    pub fn steps(&self) -> &[Step] {
-        self.log.steps()
+    /// Every undo step that is known, including those that were set aside, in the order they were made.
+    pub fn steps(&self) -> Vec<&Step> {
+        self.log.steps().all()
     }
 
     pub fn labels(&self) -> Labels {

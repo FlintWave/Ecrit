@@ -4,9 +4,9 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 
 ## 1. The core
 
-- [ ] 1.1 `Record.step` is optional (D8). Nothing else in the record changes.
-- [ ] 1.2 `Session::resume` from a copy and records (D7), with steps, redo, steps set aside, labels and selections. A record that does not fit is refused with its number, and nothing panics.
-- [ ] 1.3 Older steps can be added in front of a live session (D7). The core tells when it wants them, and whether the next undo belongs to an earlier session.
+- [x] 1.1 `Record.step` is optional (D8). Nothing else in the record changes.
+- [x] 1.2 `Session::resume` from a copy and records (D7), with steps, redo, steps set aside, labels and selections. A record that does not fit is refused with its number, and nothing panics.
+- [x] 1.3 Older steps can be added in front of a live session (D7). The core tells when it wants them, and whether the next undo belongs to an earlier session.
 
 ## 2. The database
 

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What one press of Undo takes back, and how changes are gathered into such steps.
 
-use std::ops::Range;
+use std::sync::Arc;
 
 use crate::command::{Command, Origin, RECORD_FORMAT, Record, Refusal, StepId};
 use crate::document::Document;
 use crate::ids::SessionId;
 use crate::notice::Notice;
 use crate::paragraph::Selection;
+use crate::steps::{Step, Steps};
 
 /// Typing that starts this long after the last change is a new step.
 pub const PAUSE_MS: u64 = 2_000;
@@ -57,108 +58,127 @@ pub trait UndoProvider {
     fn labels(&self) -> Labels;
 }
 
-/// What one press of Undo takes back.
-#[derive(Clone, Debug)]
-pub struct Step {
-    records: Range<usize>,
-    /// The commands that take the step back, the one to apply first standing last.
-    reverse: Vec<Command>,
-    set_aside: bool,
-}
-
-impl Step {
-    /// The records the step was made by, as positions among the records of the session.
-    pub fn records(&self) -> Range<usize> {
-        self.records.clone()
-    }
-
-    /// The step was undone, and then something else was written. Redo no longer reaches it.
-    pub fn is_set_aside(&self) -> bool {
-        self.set_aside
-    }
-}
-
-/// Every edit of a session and the steps they make up, in the order they were made. None is ever
-/// removed. The edits of undo and redo are among the records, and belong to no step of their own.
+/// The edits of a session and the steps they make up. Where a history was read back, the steps of earlier
+/// sessions are among them. The edits of undo and redo are among the records, and belong to no step of
+/// their own.
 #[derive(Clone, Debug)]
 pub struct UndoLog {
     session: SessionId,
-    records: Vec<Record>,
-    steps: Vec<Step>,
-    /// The steps that Undo takes back, as positions in `steps`. The next one stands last.
-    done: Vec<usize>,
-    /// The steps that Redo brings back. The next one stands last.
-    undone: Vec<usize>,
-    /// More typing may still join the last step. Its records are then the last ones there are.
+    /// The edits of this session.
+    records: Vec<Arc<Record>>,
+    /// How many steps this session has made.
+    made: u64,
+    /// How many edits it has made.
+    written: u64,
+    steps: Steps,
+    /// More typing may still join the last step, which is then the one written last.
     open: bool,
 }
 
 impl UndoLog {
-    pub fn new(session: SessionId) -> Self {
+    pub(crate) fn new(session: SessionId, steps: Steps) -> Self {
         Self {
             session,
             records: vec![],
-            steps: vec![],
-            done: vec![],
-            undone: vec![],
+            made: 0,
+            written: 0,
+            steps,
             open: false,
         }
     }
 
-    pub fn records(&self) -> &[Record] {
+    pub fn records(&self) -> &[Arc<Record>] {
         &self.records
     }
 
-    pub fn steps(&self) -> &[Step] {
+    pub(crate) fn steps(&self) -> &Steps {
         &self.steps
+    }
+
+    pub(crate) fn steps_mut(&mut self) -> &mut Steps {
+        &mut self.steps
+    }
+
+    /// Whether the next step to undo was made by this session.
+    pub(crate) fn is_next_undo_own(&self) -> bool {
+        let next = self.steps.next_undo();
+        next.is_ok_and(|step| step.id().session == self.session)
     }
 
     /// The command that would take back the last command of the very last edit, and whether the edit
     /// was that command alone. `None` if undo or redo came last.
+    ///
+    /// The last edit may be of an earlier session. The writer sees the same script and does the same
+    /// thing, so it has to end the same.
     pub(crate) fn way_back(&self) -> Option<(&Command, bool)> {
-        let step = self.steps.last()?;
-        let last = self.records.last()?;
-        let is_last = step.records.end == self.records.len();
-        let back = step.reverse.last().filter(|_| is_last)?;
-        Some((back, last.commands.len() == 1))
-    }
-
-    fn records_of(&self, step: usize) -> &[Record] {
-        &self.records[self.steps[step].records()]
-    }
-
-    fn label(&self, step: usize) -> &'static str {
-        label(self.records_of(step))
+        let step = self.steps.just_written()?;
+        let last = self.steps.last()?;
+        Some((step.way_back().next()?, last.commands.len() == 1))
     }
 
     /// Whether more typing carries on where the last step stopped.
     fn is_continued_by(&self, change: &Change) -> bool {
-        let (Some(step), Some(last)) = (self.steps.last(), self.records.last()) else {
+        let (Some(step), Some(last)) = (self.steps.just_written(), self.steps.last()) else {
             return false;
         };
         let stopped_at = last.after.cursor;
         change.now_ms.saturating_sub(last.now_ms) < PAUSE_MS
-            && step.reverse.len() + change.reverse.len() <= MOST_CHANGES
+            && step.commands().count() + change.commands.len() <= MOST_CHANGES
             && (change.before.anchor == stopped_at || change.before.cursor == stopped_at)
+    }
+
+    /// Lets go of every edit that was made before a version of the script.
+    pub(crate) fn forget_before(&mut self, version: u64) {
+        self.records.retain(|record| record.base >= version);
+        self.steps.forget_before(version);
+        self.open = false;
+    }
+
+    fn keep(&mut self, step: StepId, change: Change) -> Arc<Record> {
+        let record = Arc::new(Record {
+            format: RECORD_FORMAT,
+            session: self.session,
+            seq: self.written,
+            base: change.base,
+            origin: change.origin,
+            now_ms: change.now_ms,
+            step: Some(step),
+            before: change.before,
+            after: change.after,
+            commands: change.commands,
+        });
+        self.written += 1;
+        self.records.push(Arc::clone(&record));
+        record
     }
 
     /// Applies the commands of a step one way or the other, and records that.
     fn replay(
         &mut self,
         document: &mut Document,
-        step: usize,
-        commands: Vec<Command>,
         origin: Origin,
         now_ms: u64,
     ) -> Result<Replay, Refusal> {
-        let records = self.records_of(step);
-        let start = records.first().ok_or(Refusal::Nothing)?.before;
-        let end = records.last().ok_or(Refusal::Nothing)?.after;
-        let (before, after) = match origin {
-            Origin::Undo => (end, start),
-            _ => (start, end),
+        let is_undo = origin == Origin::Undo;
+        let step = if is_undo {
+            self.steps.next_undo()?
+        } else {
+            self.steps.next_redo()?
         };
-        let label = self.label(step);
+        let (id, label) = (step.id(), step.label());
+        let (before, after, commands): (_, _, Vec<Command>) = if is_undo {
+            (
+                step.after(),
+                step.before(),
+                step.way_back().cloned().collect(),
+            )
+        } else {
+            (
+                step.before(),
+                step.after(),
+                step.commands().cloned().collect(),
+            )
+        };
         let base = document.version();
         let (notices, _) = document.apply_all(&commands)?;
         self.open = false;
@@ -172,55 +192,38 @@ impl UndoLog {
             after,
             ends_sentence: false,
         };
-        self.keep(step, change);
+        let record = self.keep(id, change);
+        if is_undo {
+            self.steps.undid(record);
+        } else {
+            self.steps.redid(record);
+        }
         Ok(Replay {
             notices,
             selection: after,
             label,
         })
     }
-
-    fn keep(&mut self, step: usize, change: Change) {
-        self.records.push(Record {
-            format: RECORD_FORMAT,
-            session: self.session,
-            seq: self.records.len() as u64,
-            base: change.base,
-            origin: change.origin,
-            now_ms: change.now_ms,
-            step: StepId {
-                session: self.session,
-                number: step as u64,
-            },
-            before: change.before,
-            after: change.after,
-            commands: change.commands,
-        });
-    }
 }
 
 impl UndoProvider for UndoLog {
     fn record(&mut self, mut change: Change) {
-        for step in self.undone.drain(..) {
-            self.steps[step].set_aside = true;
-        }
         let typing = is_typing(change.origin);
         let continues = typing && change.commands.iter().all(is_text);
-        if !(self.open && continues && self.is_continued_by(&change)) {
-            self.done.push(self.steps.len());
-            self.steps.push(Step {
-                records: self.records.len()..self.records.len(),
-                reverse: vec![],
-                set_aside: false,
-            });
+        let joined = self.steps.just_written().map(Step::id);
+        let joined = joined.filter(|_| self.open && continues && self.is_continued_by(&change));
+        let id = joined.unwrap_or(StepId {
+            session: self.session,
+            number: self.made,
+        });
+        if joined.is_none() {
+            self.made += 1;
         }
         // Typing over several paragraphs cannot continue a step, but the letters after it belong to it.
         self.open = typing && !change.ends_sentence && stays_in_line(&change.commands);
-        let number = self.steps.len() - 1;
-        let step = &mut self.steps[number];
-        step.records.end += 1;
-        step.reverse.extend(change.reverse.drain(..).rev());
-        self.keep(number, change);
+        let reverse = std::mem::take(&mut change.reverse);
+        let record = self.keep(id, change);
+        self.steps.wrote(record, reverse, joined.is_some());
     }
 
     fn end_step(&mut self) {
@@ -228,28 +231,17 @@ impl UndoProvider for UndoLog {
     }
 
     fn undo(&mut self, document: &mut Document, now_ms: u64) -> Result<Replay, Refusal> {
-        let &step = self.done.last().ok_or(Refusal::Nothing)?;
-        let commands = self.steps[step].reverse.iter().rev().cloned().collect();
-        let replay = self.replay(document, step, commands, Origin::Undo, now_ms)?;
-        self.done.pop();
-        self.undone.push(step);
-        Ok(replay)
+        self.replay(document, Origin::Undo, now_ms)
     }
 
     fn redo(&mut self, document: &mut Document, now_ms: u64) -> Result<Replay, Refusal> {
-        let &step = self.undone.last().ok_or(Refusal::Nothing)?;
-        let records = self.records_of(step).iter();
-        let commands = records.flat_map(|record| record.commands.iter().cloned());
-        let replay = self.replay(document, step, commands.collect(), Origin::Redo, now_ms)?;
-        self.undone.pop();
-        self.done.push(step);
-        Ok(replay)
+        self.replay(document, Origin::Redo, now_ms)
     }
 
     fn labels(&self) -> Labels {
         Labels {
-            undo: self.done.last().map(|&step| self.label(step)),
-            redo: self.undone.last().map(|&step| self.label(step)),
+            undo: self.steps.next_undo().ok().map(Step::label),
+            redo: self.steps.next_redo().ok().map(Step::label),
         }
     }
 }
@@ -282,7 +274,7 @@ fn stays_in_line(commands: &[Command]) -> bool {
 }
 
 /// The name of a step, as in "Undo Typing". It never hides that words were taken out.
-fn label(records: &[Record]) -> &'static str {
+pub(crate) fn label(records: &[Arc<Record>]) -> &'static str {
     let Some(first) = records.first() else {
         return "";
     };
