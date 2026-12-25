@@ -106,6 +106,12 @@ fn spelled(text: &str) -> Vec<String> {
     words(text).into_iter().map(|(word, _)| word).collect()
 }
 
+/// Whether a text has the words of another one side by side. Somebody who joins two of them may write a small
+/// letter or a comma where they meet.
+pub(super) fn has_words_of(text: &str, other: &str) -> bool {
+    has_row(&spelled(text), &spelled(other))
+}
+
 fn has_row(words: &[String], row: &[String]) -> bool {
     words.windows(row.len().max(1)).any(|words| words == row)
 }
@@ -124,25 +130,28 @@ impl Lost {
 
     /// Which words of it are at the end of another paragraph or are all of it, even if they are few.
     /// `was` is what that one said before, and nothing if it is new, and `is_own` tells which words it has
-    /// from there.
+    /// from there. `is_beside` is whether they stood side by side, or only with a name between them.
     fn at_an_end_of(
         &self,
         has: &[String],
         is_own: &[bool],
         was: &[String],
         place: Place,
+        is_beside: bool,
     ) -> Option<(usize, usize)> {
         let (own, count) = (&self.words, self.words.len());
         let is_new_at_end = |size: usize| !is_own[has.len() - size..].contains(&true);
         let is_new_at_start = |size: usize| !is_own[..size].contains(&true);
+        // A single word such as "Nothing." does not tell that it comes from a paragraph that stood somewhere else.
+        let is_known = |size: usize| size > 1 || is_beside;
         // All of it.
         let is_joined = has.ends_with(own) && is_new_at_end(count)
             || has.starts_with(own) && is_new_at_start(count);
-        if is_joined && self.has_all_lost(0..count) {
+        if is_joined && self.has_all_lost(0..count) && is_known(count) {
             return Some((0, count));
         }
         // It was cut, and both pieces were changed.
-        if was.is_empty() {
+        if was.is_empty() && is_known(has.len()) {
             let start = count.saturating_sub(has.len());
             if own.ends_with(has) && self.has_all_lost(start..count) {
                 return Some((start, has.len()));
@@ -242,13 +251,18 @@ pub(super) fn find(old: &[Paragraph], side: &[Paragraph], line_of: &[Option<usiz
             }
         }
     }
+    // Whoever speaks in the script already has the name from there, and not from a line that tells of him.
+    let name_of = |para: &Paragraph| spelled(para.text.split('(').next().unwrap_or_default());
+    let names = old.iter().filter(|para| para.kind == ParaKind::Character);
+    let names: HashSet<Vec<String>> = names.map(name_of).collect();
     let mut found: Vec<Moved> = vec![];
     let mut above = 0;
     for (row, para) in side.iter().enumerate() {
         let own = line_of[row];
         above = own.unwrap_or(above);
         let was = own.map(|line| &old[line]);
-        if was.is_some_and(|was| was.text == para.text) || is_other_version(para) {
+        let is_name = para.kind == ParaKind::Character && names.contains(&name_of(para));
+        if was.is_some_and(|was| was.text == para.text) || is_other_version(para) || is_name {
             continue;
         }
         let was = was.map_or_else(Vec::new, |was| spelled(&was.text));
@@ -267,17 +281,23 @@ pub(super) fn find(old: &[Paragraph], side: &[Paragraph], line_of: &[Option<usiz
                 let same = gone.zip(&has[at..]);
                 let count = same.take_while(|((one, _), other)| one == other).count();
                 let far = Reverse(lost.line.abs_diff(above));
-                let is_whole = count == lost.words.len();
-                (Some(lost.line) != own).then_some((count, far, is_whole, lost.line, *start))
+                let ends = [*start == 0, start + count == lost.words.len()];
+                (Some(lost.line) != own).then_some((count, far, ends, lost.line, *start))
             });
-            let Some((count, Reverse(far), is_whole, line, start)) = there.max() else {
+            let Some((count, Reverse(far), ends, line, start)) = there.max() else {
                 at += 1;
                 continue;
             };
             let size: u32 = sized[at..at + count].iter().map(|(_, size)| size).sum();
             let row_of_words = &has[at..at + count];
-            let is_enough = size >= ENOUGH_ANYWHERE
-                || size >= ENOUGH_NEAR && (far <= NEAR || is_whole || count == has.len());
+            // Two words such as "in the" from the middle of a paragraph are nearly everywhere. Where one was
+            // cut or joined, they are at an end of it, and at an end of the other one or beside what that said
+            // before.
+            let is_whole = ends == [true, true] || count == has.len();
+            let is_at_end = at == 0 || at + count == has.len();
+            let is_beside = is_at_end || is_own[at - 1] || is_own[at + count];
+            let is_part = ends.contains(&true) && is_beside && far <= NEAR;
+            let is_enough = size >= ENOUGH_ANYWHERE || size >= ENOUGH_NEAR && (is_whole || is_part);
             if is_enough && !has_row(&was, row_of_words) {
                 found.push(Moved {
                     from: line,
@@ -318,9 +338,18 @@ pub(super) fn find(old: &[Paragraph], side: &[Paragraph], line_of: &[Option<usiz
                 None if now[lost.line] == Some(row + 1) => Place::Below,
                 _ => Place::Apart,
             };
+            // A name may be left between the two.
+            let is_beside = |own: usize| {
+                let between = own.min(lost.line) + 1..own.max(lost.line);
+                let is_name = |line: usize| old[line].kind == ParaKind::Character;
+                between
+                    .into_iter()
+                    .all(|line| is_gone(&line) || is_name(line))
+            };
+            let is_beside = place != Place::Apart || own.is_some_and(is_beside);
             let is_known = found[first..].iter().any(|moved| moved.from == lost.line);
             if let Some((start, size)) = lost
-                .at_an_end_of(&has, &is_own, &was, place)
+                .at_an_end_of(&has, &is_own, &was, place, is_beside)
                 .filter(|_| !is_known)
             {
                 found.push(Moved {

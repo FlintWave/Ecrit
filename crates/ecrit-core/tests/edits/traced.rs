@@ -489,7 +489,8 @@ fn cut_off(
             continue;
         };
         for piece in row.saturating_sub(6)..now.len().min(row + 7) {
-            if was.contains_key(&paras[piece].id) {
+            let was = was.get(&paras[piece].id);
+            if was.is_some_and(|row| !old[*row].is_empty()) {
                 continue;
             }
             let is_below = piece > row;

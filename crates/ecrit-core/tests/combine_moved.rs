@@ -611,6 +611,138 @@ fn a_line_that_both_have_has_its_words_from_neither() {
     );
 }
 
+/// One of two equal names was joined to the line below, and written with small letters there. The other name
+/// was taken out with its speech.
+#[test]
+fn a_name_that_became_a_word_of_the_next_line_does_not_bring_back_another() {
+    let beat = (6, Action, "A long beat, then he laughs.");
+    let sand = (7, Action, "Nobody on the sand moves.");
+    let old = [
+        HALL,
+        (2, Character, "WILL"),
+        (3, Dialogue, "Friend of yours?"),
+        (4, Character, "WILL"),
+        (5, Dialogue, "No, they do not."),
+        beat,
+        sand,
+    ];
+    let now = "Will, a long beat, then he laughs.";
+    let one = [HALL, (6, Action, now), sand];
+    let changed = (7, Action, "Nobody on the wet sand moves.");
+    let mut other = old;
+    let wanted = |sand| [(SceneHeading, HALL.2), (Action, now), (Action, sand)];
+    check(&old, &one, &other, &wanted(sand.2));
+    other[6] = changed;
+    check(&old, &one, &other, &wanted(changed.2));
+
+    // Nor does it if a word was changed, too, and the other side changed nothing.
+    let slams = "The old door slams shut.";
+    let old = [
+        HALL,
+        (2, Action, slams),
+        (3, Dialogue, "Is it raining again?"),
+        (4, Action, slams),
+        (5, Action, "Nobody moves in the hall."),
+    ];
+    let one = [
+        HALL,
+        (
+            5,
+            Action,
+            "The old door falls shut. Nobody moves in the hall.",
+        ),
+    ];
+    check(&old, &one, &old, &one.map(|(_, kind, text)| (kind, text)));
+}
+
+#[test]
+fn two_common_words_do_not_tell_where_a_line_went() {
+    let old = [
+        HALL,
+        (2, Action, "The singing stops in the middle of a line."),
+        (3, SceneHeading, "EXT. SANDS - NIGHT"),
+        (4, Action, "Nobody moves."),
+    ];
+    let boat = (9, Action, "Somebody sits in the boat.");
+    let one = [old[2], old[3], boat];
+    let mut other = old;
+    other[1].2 = "The loud singing stops in the middle of a line.";
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, other[1].2),
+        (SceneHeading, old[2].2),
+        (Action, old[3].2),
+        (Action, boat.2),
+    ];
+    check(&old, &one, &other, &wanted);
+    // Nor do the last two, if a new line has them somewhere in it.
+    let line = (9, Action, "She sings of a line in the snow.");
+    let one = [old[2], old[3], line];
+    let wanted = [&wanted[..4], &[(Action, line.2)]].concat();
+    check(&old, &one, &other, &wanted);
+}
+
+/// One side took a line out that tells of somebody, and gave him a new speech. The other changed that line, and
+/// took out the only speech that he had.
+/// Whoever only changes a name keeps its paragraph. If name and line are both new, somebody else says it.
+#[test]
+fn one_word_under_a_new_name_is_another_line() {
+    let old = [
+        HALL,
+        (2, Character, "ODILE"),
+        (3, Dialogue, "Listen."),
+        (4, SceneHeading, "EXT. SANDS - NIGHT"),
+        (5, Action, "Nobody moves."),
+    ];
+    let new = [(7, Character, "TOM"), (8, Dialogue, "Listen.")];
+    let one = [old[0], new[0], new[1], old[3], old[4]];
+    let mut other = old;
+    other[2].2 = "Be quiet.";
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Character, "ODILE"),
+        (Dialogue, "Be quiet."),
+        (Character, "TOM"),
+        (Dialogue, "Listen."),
+        (SceneHeading, old[3].2),
+        (Action, old[4].2),
+    ];
+    check(&old, &one, &other, &wanted);
+    // With its own ID it is the old one with a new name.
+    let one = [old[0], (2, Character, "TOM"), old[2], old[3], old[4]];
+    let wanted = [
+        &wanted[..1],
+        &[(Character, "TOM")],
+        &wanted[2..3],
+        &wanted[5..],
+    ]
+    .concat();
+    check(&old, &one, &other, &wanted);
+}
+
+#[test]
+fn a_name_over_a_new_speech_does_not_come_from_a_line() {
+    for name in ["DAPPER MAN", "DAPPER"] {
+        let hall = [
+            HALL,
+            (2, Character, "DAPPER MAN"),
+            (3, Dialogue, "We are not open yet."),
+            (4, Action, "Dapper Man stops at the door and looks around."),
+            (5, SceneHeading, "EXT. SANDS - NIGHT"),
+            (6, Action, "Nobody moves."),
+        ];
+        let new = [
+            (7, Character, name),
+            (8, Dialogue, "Then I will come again."),
+        ];
+        let one = [hall[0], hall[1], hall[2], hall[4], hall[5], new[0], new[1]];
+        let now = (4, Action, "Dapper Man stops at the green door.");
+        let other = [hall[0], now, hall[4], hall[5]];
+        let wanted = other.iter().chain(&new).map(|line| (line.1, line.2));
+        check(&hall, &one, &other, &wanted.collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn the_cursor_stays_in_a_speech_that_was_joined_across_a_name() {
     let old = [

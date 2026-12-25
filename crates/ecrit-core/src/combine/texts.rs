@@ -195,6 +195,9 @@ pub(super) fn with_both_changes(
 /// one, if the change goes across such a place, if a piece would have other words than it had, or none, or if
 /// a note would be cut in two.
 pub(super) fn cut_alike(old: &str, new: &str, pieces: &[&str]) -> Option<Vec<String>> {
+    if pieces.iter().any(|piece| piece.trim().is_empty()) {
+        return None;
+    }
     let (changed, now) = change(old, new);
     let mut cut = vec![];
     let (mut at, mut start) = (0, 0);
@@ -204,7 +207,7 @@ pub(super) fn cut_alike(old: &str, new: &str, pieces: &[&str]) -> Option<Vec<Str
         let count = piece.chars().filter(is_letter).count();
         let letters = old[at..].char_indices();
         let mut letters = letters.filter(|(_, letter)| is_letter(letter));
-        let (end, letter) = letters.nth(count.checked_sub(1)?)?;
+        let (end, letter) = letters.nth(count - 1)?;
         let end = at + end + letter.len_utf8();
         if squeezed(&old[at..end]) != squeezed(piece) {
             return None;
@@ -239,14 +242,16 @@ pub(super) fn cut_alike(old: &str, new: &str, pieces: &[&str]) -> Option<Vec<Str
         piece.to_owned()
     });
     let cut: Vec<String> = cut.collect();
-    let has_words = |piece: &String| !piece.trim().is_empty();
+    // Nor may only a note be left of a piece.
+    let has_words = |piece: &str| !without_notes(piece).trim().is_empty();
+    let mut both = cut.iter().zip(pieces);
+    let have_words = both.all(|(now, was)| !now.is_empty() && (has_words(now) || !has_words(was)));
     // A note that is cut in two can be seen, or hides what follows.
     let shown: String = cut
         .iter()
         .map(|piece| squeezed(&without_notes(piece)))
         .collect();
-    let is_sound = cut.iter().all(has_words) && shown == squeezed(&without_notes(new));
-    is_sound.then_some(cut)
+    (have_words && shown == squeezed(&without_notes(new))).then_some(cut)
 }
 
 /// Cuts a text into words and what stands between them, letter for letter.
@@ -401,6 +406,10 @@ mod tests {
         assert_eq!(added.unwrap(), ["One. [[a]]", "Three."]);
         let in_note = cut_alike("One.\nTwo.", "One. [[a\nb]] Three.", &["One.", "Two."]);
         assert_eq!(in_note, None);
+        let only_a_note = cut_alike("One.\nTwo.", "One. [[a]]", &["One.", "Two."]);
+        assert_eq!(only_a_note, None);
+        let note = cut_alike("One.\n[[a]]", "One.\n[[b]]", &["One.", "[[a]]"]);
+        assert_eq!(note.unwrap(), ["One.", "[[b]]"]);
         assert_eq!(cut_alike("a b c", "a b d", &["a", "b"]), None);
         assert_eq!(cut_alike("é ü", "é", &["é", "ü"]), None);
         assert_eq!(cut_alike("a", "b", &["", "a"]), None);

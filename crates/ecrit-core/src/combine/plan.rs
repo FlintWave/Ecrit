@@ -361,7 +361,8 @@ fn in_terms_of_script(combined: &Combined, wanted: Vec<Paragraph>) -> Vec<Paragr
                 text,
             }));
         } else {
-            para.kind = kind(first);
+            let with_words = starts.iter().find(|start| !is_blank(start));
+            para.kind = kind(with_words.unwrap_or(&first));
             script.push(para);
         }
     }

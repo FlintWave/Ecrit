@@ -106,6 +106,7 @@ pub(super) struct Pairing<'a> {
     to_old: Vec<Option<usize>>,
     /// The new paragraphs whose old one was known from the start. No rule changes those.
     given: Vec<bool>,
+    some_are_given: bool,
     /// Headings that turned out to stand over different scenes, however alike they are.
     parted: BTreeSet<(usize, usize)>,
     /// Gaps in which nothing was found: where each starts and ends in the old and in the new script.
@@ -161,6 +162,7 @@ impl<'a> Pairing<'a> {
             to_new: vec![None; old.len()],
             to_old: vec![None; new.len()],
             given: vec![false; new.len()],
+            some_are_given: false,
             parted: BTreeSet::new(),
             unlike: BTreeSet::new(),
             names: [HashSet::new(), HashSet::new()],
@@ -183,6 +185,7 @@ impl<'a> Pairing<'a> {
         self.to_old.fill(None);
         self.parted.clear();
         self.unlike.clear();
+        self.some_are_given = !given.is_empty();
         for (old, new) in given {
             self.pair(*old, *new);
             self.given[*new] = true;
@@ -207,6 +210,7 @@ impl<'a> Pairing<'a> {
         self.pair_gaps()?;
         self.drop_names_without_their_lines();
         self.drop_short_lines_out_of_place();
+        self.drop_names_without_their_lines();
         self.find_pieces();
         Ok(())
     }
@@ -592,6 +596,12 @@ impl<'a> Pairing<'a> {
     fn find_pieces(&mut self) {
         self.split_from.fill(None);
         self.joined_to.fill(None);
+        // A single word such as "Nothing." is a piece only of what it stood beside.
+        let may_be_piece = |says: &[Saying], matched: &[Option<usize>], piece: usize, at: usize| {
+            let mut between = piece.min(at) + 1..piece.max(at);
+            says[piece].words.len() > 1
+                || between.all(|line| matched[line].is_none() || says[line].is_name())
+        };
         for new in 0..self.new.len() {
             let Some(old) = self.to_old[new] else {
                 continue;
@@ -604,6 +614,7 @@ impl<'a> Pairing<'a> {
                 let is_piece = |n: &usize| {
                     self.to_old[*n].is_none()
                         && self.split_from[*n].is_none()
+                        && may_be_piece(&self.new.says, &self.to_old, *n, new)
                         && are_pieces(whole, &self.new.says, new, *n)
                 };
                 if let Some(other) = nearby(new, self.new.len()).find(is_piece) {
@@ -623,6 +634,7 @@ impl<'a> Pairing<'a> {
                 let is_piece = |n: &usize| {
                     self.to_new[*n].is_none()
                         && self.joined_to[*n].is_none()
+                        && may_be_piece(&self.old.says, &self.to_new, *n, old)
                         && are_pieces(piece, &self.old.says, old, *n)
                 };
                 if let Some(other) = nearby(old, self.old.len()).find(is_piece) {
@@ -721,10 +733,11 @@ impl<'a> Pairing<'a> {
     }
 
     /// Whether two names are those of two characters. If neither is found in the other script, it may be one
-    /// character with a new name.
+    /// character with a new name. But where IDs are known, a name that was only changed still has its own.
     fn are_two_people(&self, old: usize, new: usize) -> bool {
+        let is_new = self.some_are_given && !self.given[new];
         let (old, new) = (self.old.says[old].same, self.new.says[new].same);
-        old != new && (self.names[0].contains(&new) || self.names[1].contains(&old))
+        old != new && (is_new || self.names[0].contains(&new) || self.names[1].contains(&old))
     }
 
     /// Whether the headings above and below two headings are the same ones.
@@ -902,7 +915,15 @@ impl<'a> Pairing<'a> {
             {
                 return true;
             }
-            let has_same_above = *new > 0 && old > 0 && self.to_old[*new - 1] == Some(old - 1);
+            // The name over it goes with it, and says no more than the line itself.
+            let is_name = |says: Option<&Saying>| says.is_some_and(Saying::is_name);
+            let above = |at: usize, script: &Script| {
+                let above = at.checked_sub(1)?;
+                let is_under_name = is_name(script.says.get(above));
+                above.checked_sub(usize::from(is_under_name))
+            };
+            let above = above(*new, &self.new).zip(above(old, &self.old));
+            let has_same_above = above.is_some_and(|(new, old)| self.to_old[new] == Some(old));
             // The heading of the next scene says nothing about how this one ends. But the title of an act
             // belongs to what comes below.
             let below = self.new.says.get(*new + 1);

@@ -37,6 +37,33 @@ fn get(count: &Count, word: &str) -> i32 {
     count.get(word).copied().unwrap_or(0)
 }
 
+/// Who takes out a passage and puts in the same one, line by line, still has it. The random editor does that
+/// now and then, because what it adds may come from the script that it began with. Three lines are the least,
+/// and twelve words, because there may be many like "ANNA", "Yes.", "TOM".
+fn put_back(shared: &[Paragraph], side: &[Paragraph]) -> Vec<(ParaId, ParaId)> {
+    let is_same = |old: &Paragraph, new: &Paragraph| old.kind == new.kind && old.text == new.text;
+    let ids = |script: &[Paragraph]| script.iter().map(|para| para.id).collect::<HashSet<_>>();
+    let (known, there) = (ids(shared), ids(side));
+    let mut found = vec![];
+    for old in 0..shared.len() {
+        for new in 0..side.len() {
+            let both = shared[old..].iter().zip(&side[new..]);
+            let run = both.take_while(|(old, new)| {
+                is_same(old, new) && !there.contains(&old.id) && !known.contains(&new.id)
+            });
+            let run: Vec<_> = run.map(|(old, new)| (new.id, old.id)).collect();
+            let size: usize = side[new..new + run.len()]
+                .iter()
+                .map(|para| words(&para.text).len())
+                .sum();
+            if run.len() >= 3 && size >= 12 {
+                found.extend(run);
+            }
+        }
+    }
+    found
+}
+
 /// Words that a script must have and may have, given what each side did.
 #[derive(Debug, Default)]
 pub struct Bounds {
@@ -47,6 +74,12 @@ pub struct Bounds {
 
 impl Bounds {
     pub fn new(shared: &[Paragraph], sides: &[&[Paragraph]], kinship: &Kinship) -> Self {
+        let mut kinship = kinship.clone();
+        for side in sides {
+            for (new, old) in put_back(shared, side) {
+                kinship.note(new, old);
+            }
+        }
         // Pieces count together with what they were cut from.
         let group = |paras: &[Paragraph]| {
             let mut groups: BTreeMap<ParaId, Count> = BTreeMap::new();
@@ -177,13 +210,27 @@ pub fn under_other_names(script: &[Paragraph], sides: [&[Paragraph]; 2]) -> Vec<
         by_text.entry(words(text)).or_default().push(name.clone());
         before.entry(id).or_default().push(name);
     }
+    // One side may have put it under this name, and the other changed a word of it. But if both changed the
+    // words, those that were put under the name have to stand there, and not in the note.
+    let in_notes = script.iter().filter(|para| para.kind == ParaKind::Note);
+    let in_notes = in_notes.filter_map(|para| para.text.strip_prefix(OTHER_VERSION));
+    let in_notes: Vec<Vec<String>> = in_notes.map(words).collect();
+    let said_there: Vec<_> = sides.into_iter().flat_map(said).collect();
+    let is_put = |name: &String, text: &str| {
+        let text = words(text);
+        said_there.iter().any(|(_, other, there)| {
+            let there = words(there);
+            let same = text.iter().filter(|word| there.contains(word)).count();
+            other == name && same * 2 >= text.len() && !in_notes.contains(&there)
+        })
+    };
     let is_wrong = |(id, name, text): &(ParaId, String, &str)| {
         let had = [before.get(id), by_text.get(&words(text))]
             .into_iter()
             .flatten();
         let mut had = had.flatten().peekable();
         let is_new = name.split(' ').any(is_new_name);
-        had.peek().is_some() && !is_new && !had.any(|before| before == name)
+        had.peek().is_some() && !is_new && !had.any(|before| before == name) && !is_put(name, text)
     };
     let wrong = said(script).into_iter().filter(is_wrong);
     wrong

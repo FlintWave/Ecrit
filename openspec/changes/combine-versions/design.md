@@ -11,6 +11,7 @@ owner's prototype folder (`2026-12-24-match-trial.tar.gz`). It is the model for 
 | `.../combine/likeness.rs` | How alike two paragraphs are, by their words |
 | `.../combine/matching.rs` | Which paragraph is which |
 | `.../combine/lines.rs` | One list of everything that is in any version |
+| `.../combine/moved.rs` | Words that a side has in another paragraph than before |
 | `.../combine/merging.rs` | What each line says in the end |
 | `.../combine/order.rs` | Where each line stands |
 | `.../combine/plan.rs` | The commands that turn the live script into the result, and following the cursor through them |
@@ -66,13 +67,26 @@ with the origin `OutsideFile`, with `place_after` for the cursor, and not while 
 Every word that either side has and that neither side removed on purpose is in the result. Where a rule cannot decide, both are
 kept. A wrong match is worse than a missed one.
 
+The long runs of task 4.1 showed that this takes more than deciding line by line:
+
+- **Equal lines are counted.** A script has "CUT TO:" or "Yes." many times, and one of them says nothing about which it was. So the result
+  has as many as the changes of both sides add up to. One that was joined to another line, cut in two or has a new name in it counts, too.
+- **Words that a side put into another paragraph stand once.** If the other side changed the paragraph that they came from, both paragraphs
+  are decided together: the version of the side that moved them stands, and the other goes into a note. Four words in a row are known
+  again anywhere. Two are enough within 24 paragraphs, if they were at an end of the one and are at an end of the other, and a single one
+  only directly beside. Fewer would find "in the" everywhere. A name over a speech is never taken for moved words.
+- **A line that somebody took out and put back in the same words is still that line,** also with known IDs, because another program gives
+  it a new one. But one of fewer than four words under another name is not: somebody else says "Yes." there.
+- **If one side changed nothing, the result is the other side as it is.** No rule is asked.
+
 ### D2. No side is "here"
 The order of the two versions never changes the result. Which one goes first is decided by their words alone. If the IDs of only one
 side are known, they are not used for either.
 
 ### D3. The other version of a line goes into a note
 A Fountain note directly below: "Other version: ...". It does not print. A note that an earlier combining made is recognized, so that
-combining again adds none.
+combining again adds none. Every line has its own note, even if two lines have the same other version. Marks such as `/*` and `[[` are
+taken over whole or not at all, and never as letters inside another word.
 
 ### D4. The order of the rules
 As in "For the plan" of the research note: eight rules for matching, nine for combining. Each has a name in the code and a test of
@@ -86,12 +100,16 @@ script keeps the IDs that it has, so a paragraph that is new on this computer ha
 ### D6. One step, on the live script
 `combine` runs on frozen versions in the background. `commands` then compares with the live script: what the writer typed meanwhile
 stands. It is repeated until nothing changed in between. The commands are one edit with the origin `OutsideFile`.
-A paragraph that nothing changed gets no command, so its cursor, notes and history stay.
+A paragraph that nothing changed gets no command, so its cursor, notes and history stay. The words in which the cursor stands are followed
+into the paragraph that they are joined to or cut into.
 
 ### D7. Titles, comics and plan documents
 The title page is combined field by field by the same principle (project-backbone, D2). The other version of a field goes into a note at the
 top of the script. A field that moved or has other capitals in its name is removed and added again, because no command does that. Écrit's own fields, whose
-names start with a colon, are in no file: they are left out of every version, and no command and no finding names one. Comic scripts use the same rules, with a page or panel as the scene.
+names start with a colon, are in no file: they are left out of every version, and no command and no finding names one.
+A field that one side removed and the other emptied is gone. If both sides put the fields into another order, the one that comes first in the
+alphabet is taken. It must not depend on how long the pages are, because the result is longer than either.
+Comic scripts use the same rules, with a page or panel as the scene.
 Automatic comic numbers are left out of the comparison (step 9 adds them).
 
 ### D9. A file that another program laid out anew

@@ -170,6 +170,10 @@ impl Lines {
             moved.iter_mut().for_each(|moved| moved.to = of[moved.to]);
         }
         lines.moved = moved;
+        // If one side changed nothing, everything is as the other one has it.
+        if sides.into_iter().any(is_unchanged) {
+            return Ok(lines);
+        }
         lines.may_be_joined = [0, 1].map(|side| {
             let is_joined = &lines.is_joined[side];
             let wholes = found[side].joins.iter();

@@ -19,7 +19,7 @@ use super::likeness::{
     without_continued,
 };
 use super::lines::{EqualLines, Lines, find_equal_lines};
-use super::moved::Moved;
+use super::moved::{self, Moved};
 use super::names::NewNames;
 use super::new_ids::{Taken, made_for};
 use super::order::Order;
@@ -743,12 +743,38 @@ impl<'a> Merging<'a> {
             [true, false] => 0,
             _ if was_chosen => 1,
             _ if self.how.first_stands => 0,
-            _ => group.mover.or(group.only_one_reshaped()).unwrap_or(0),
+            _ => {
+                let speaker = self.only_one_with_another_speaker(group);
+                let other_place = group.mover.or(speaker).or(group.only_one_reshaped());
+                other_place.unwrap_or(0)
+            }
         };
         self.stand_as_on(group, side);
         if let Some(line) = group.parts[side].last().filter(|_| has_words[1 - side]) {
             self.notes.push((*line, changed[1 - side].clone()));
             self.told.push((*line, Told::TwoVersions));
+        }
+    }
+
+    /// The side that gave a speech to somebody else, if the other did not. The name over it is from there, and
+    /// has to stand over the words that it was put over.
+    fn only_one_with_another_speaker(&self, group: &Group) -> Option<usize> {
+        let over = |line: &usize| self.in_old[*line].over(SPOKEN);
+        let old = group.olds.iter().find_map(over)?;
+        let old = self.old_para(old).map(|name| &name.text)?;
+        let has_another = [0, 1].map(|side| {
+            let over = |line: &usize| self.name_over(side, *line);
+            let name = group.parts[side].iter().find_map(over);
+            let name = name.and_then(|name| self.para(side, name));
+            let own = self.names[side].put_into(old);
+            name.is_some_and(|name| {
+                plain(without_continued(&name.text)) != plain(without_continued(&own))
+            })
+        });
+        match has_another {
+            [true, false] => Some(0),
+            [false, true] => Some(1),
+            _ => None,
         }
     }
 
@@ -771,10 +797,9 @@ impl<'a> Merging<'a> {
     fn keep_what_may_be_joined(&mut self) {
         let group = &self.lines.group;
         let has_words = |joined: usize, text: &str| {
-            let words = format!(" {} ", plain(text));
             let lines = (0..group.len()).filter(|line| group[*line] == group[joined]);
             let mut standing = lines.filter_map(|line| self.stands[line].as_ref());
-            standing.any(|line| format!(" {} ", plain(&line.text)).contains(&words))
+            standing.any(|line| moved::has_words_of(&line.text, text))
         };
         let pairs = [0, 1].map(|side| {
             let pairs = self.lines.may_be_joined[side].iter();

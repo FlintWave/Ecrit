@@ -1290,6 +1290,40 @@ fn cut_text_in_the_second_paragraph_of_a_speech_is_not_lost() {
     assert_eq!(now[2].kind, ParaKind::CutText);
 }
 
+/// A speech with an empty line of action in it is one speech in its file.
+#[test]
+fn an_empty_line_in_a_speech_gets_none_of_its_words() {
+    let name = (ParaKind::Character, "SHROUD");
+    let empty = (ParaKind::Action, "");
+    let mobster = (ParaKind::Dialogue, "A small mobster.");
+    let last = (ParaKind::Action, "He nods.");
+    let below = [name, mobster, empty, last];
+    let above = [name, empty, mobster, last];
+    for (script, now) in [
+        (below, "A small mobster. [[check this]]"),
+        (above, "A tall mobster."),
+    ] {
+        let script = script.into_iter().zip(1..);
+        let script = script.map(|((kind, text), number)| Paragraph {
+            id: ParaId::from_u128(number),
+            kind,
+            text: text.to_owned(),
+        });
+        let session = Session::new(script.collect());
+        let live = Version::of_script(&session.snapshot(), &Default::default());
+        let disk = format!("SHROUD\n{now}\n\nHe nods.\n");
+        let disk = Version::of_file(&read(disk.as_bytes()).unwrap());
+        let combined = go(Some(&live), &live, &disk);
+        let changes = commands(&session.snapshot(), &combined).unwrap();
+        let mut document = session.document().clone();
+        document.apply_all(&changes.commands).unwrap();
+        let paras = plain(document.paragraphs());
+        let said = paras.iter().filter(|para| !para.text.is_empty());
+        let said: Vec<_> = said.map(|para| (para.kind, para.text.as_str())).collect();
+        assert_eq!(said, [name, (ParaKind::Dialogue, now), last]);
+    }
+}
+
 #[test]
 fn action_that_somebody_made_a_speech_is_one() {
     let version = |paras: &[(u128, ParaKind, &str)]| Version {
@@ -1957,4 +1991,56 @@ fn a_line_that_became_a_name_is_not_put_over_other_lines_with_its_new_words() {
     let sorry = "I'm sorry! You should not have asked me to do it!";
     let other = script(&[(2, ParaKind::Dialogue, sorry), hat, no]);
     assert_eq!(times(&old, &one, &other, sorry), 1);
+}
+
+/// The name and the words that stand under it are from one side, whichever goes first.
+#[test]
+fn the_words_of_the_side_that_gave_them_to_somebody_else_stand() {
+    let hall = "INT. HALL\nThe jackets lie on the stairs.";
+    let old = format!("{hall}\nODILE: Nobody carries all of these jackets at once.");
+    let given = format!("{hall}\nJUN: Nobody ever carries all of those jackets.");
+    let own = format!("{hall}\nODILE: Nobody carries three of these wet jackets at once.");
+    let wanted =
+        format!("{given}\n[[Other version: Nobody carries three of these wet jackets at once.]]");
+    let two = "two versions: Nobody ever carries all, Other version: Nobody carries";
+    let renamed = |by: &str| format!("{by} changed JUN");
+    check(Some(&old), &given, &own, &wanted, &[&renamed("One"), two]);
+    check(Some(&old), &own, &given, &wanted, &[&renamed("Other"), two]);
+}
+
+/// "Nothing." is said many times. If all else in a scene is new, that is, too, whoever says it.
+#[test]
+fn a_short_line_in_a_new_scene_does_not_go_with_the_old_one() {
+    let depot = "INT. DEPOT\nThe glove lies where it always lies.";
+    let boat = "INT. BOAT\nODILE: The wet floor lifts again under the lamps.\nJUN: Nothing.";
+    let tower = "INT. TOWER\nMARA: Who has been up here without telling me?\nJUN: Nothing.";
+    check(
+        Some(&format!("{boat}\n{depot}")),
+        depot,
+        &format!("{tower}\n{depot}"),
+        &format!("{tower}\n{depot}"),
+        &[
+            "Other added INT. TOWER | MARA | Who has been up | JUN | Nothing.",
+            "Both removed INT. BOAT | ODILE | The wet floor lifts | JUN | Nothing.",
+        ],
+    );
+}
+
+#[test]
+fn a_single_word_was_not_put_there_from_somewhere_else() {
+    let engine = "The engine lifts her out of the tide.";
+    let line = "INT. HARBOR\nMARA: Somebody broke the window behind the stairs.";
+    check(
+        Some(&format!("{line}\n{engine}\nTOM: Nothing.")),
+        &format!("{line} Nothing.\n{engine}\nTOM: From where?"),
+        &format!("{line}\n{engine}\nTOM: Fences."),
+        &format!("{line} Nothing.\n{engine}\nTOM: From where?\nTOM: Fences."),
+        &[
+            "One changed Somebody broke the window",
+            "One added TOM | From where?",
+            "Both removed TOM | Nothing.",
+            "Other added TOM | Fences.",
+            "both added: TOM, TOM",
+        ],
+    );
 }
