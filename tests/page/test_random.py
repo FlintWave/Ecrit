@@ -14,7 +14,8 @@ from PySide6.QtCore import QMimeData, QPoint, Qt
 from PySide6.QtGui import QDrag, QInputMethodEvent, QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import Session
+from ecrit._core import Project
+from ecrit.app.live import LivePart
 from ecrit.ui.page.clipboard import FORMAT
 from ecrit.ui.page.look import KINDS
 
@@ -162,7 +163,7 @@ class Chance:
         writer.page._finish_composing()
         if self.dice.random() < 0.8:
             self.select() if self.dice.random() < 0.3 else self.click()
-        before, version = writer.session.paragraphs(), writer.session.version
+        before, version = writer.part.paragraphs(), writer.part.version
         if self.dice.random() < 0.8:
             self.note(f"paste {text!r}")
             writer.paste(text)
@@ -170,12 +171,12 @@ class Chance:
             to = self.place_in_view()
             self.note(f"drop {text!r} at {to}")
             writer.drop(*to, text)
-        if writer.session.version != version:
-            after = writer.session.paragraphs()
+        if writer.part.version != version:
+            after = writer.part.paragraphs()
             writer.standard(Standard.Undo)
-            assert writer.session.paragraphs() == before
+            assert writer.part.paragraphs() == before
             writer.standard(Standard.Redo)
-            assert writer.session.paragraphs() == after
+            assert writer.part.paragraphs() == after
 
     def cut_and_paste(self) -> None:
         self.note("cut, move and paste")
@@ -222,9 +223,9 @@ class Chance:
                 start, length = dice.randint(0, 12), dice.choice([0, 1, 3, -2, 40])
                 marks = [Attribute(AttributeType.Selection, start, length, None)]
             self.note(f"compose {letters!r}{f' and mark {length} from {start}' if marks else ''}")
-            before = self.writer.session.version
+            before = self.writer.part.version
             self.writer.compose(letters, attributes=marks)
-            assert self.writer.session.version == before
+            assert self.writer.part.version == before
             assert self.writer.composing == letters
         if dice.random() < 0.2:
             self.resize()
@@ -274,9 +275,9 @@ class Chance:
                 QTextCursor(page.document()).insertText("Q")
                 QApplication.processEvents()
                 page.strict = True
-                now = self.writer.session.paragraphs()
+                now = self.writer.part.paragraphs()
                 done = self.writer.drop(*to, drag.mimeData(), action)
-                assert (done, self.writer.session.paragraphs()) == (Drop.IgnoreAction, now)
+                assert (done, self.writer.part.paragraphs()) == (Drop.IgnoreAction, now)
                 assert page.textCursor().selectedText() == before
                 return done
 
@@ -339,9 +340,10 @@ class Chance:
             self.note("outside, at the start")
             QTextCursor(page.document()).insertText(self.text(3))
         self.note("show another script, and this one again")
-        page.set_session(Session([(None, "note", "another")]))
+        project = Project([(None, "note", "another")])
+        page.set_part(LivePart(project, project.draft))
         assert page.toPlainText() == "another"
-        page.set_session(self.writer.session)
+        page.set_part(self.writer.part)
         page.strict = True
 
     def cut_and_put_back(self) -> None:
@@ -356,11 +358,11 @@ class Chance:
         if not page.textCursor().hasSelection() or page.textCursor().selectedText().strip() == "":
             return
         self.note(f"cut {ends} of row {row} and put it back")
-        before = writer.session.paragraphs()
+        before = writer.part.paragraphs()
         writer.standard(Standard.Cut)
         writer.standard(Standard.Paste)
-        assert writer.session.paragraphs()[:row] == before[:row]
-        assert [text for _, _, text in writer.session.paragraphs()] == [t for _, _, t in before]
+        assert writer.part.paragraphs()[:row] == before[:row]
+        assert [text for _, _, text in writer.part.paragraphs()] == [t for _, _, t in before]
 
     def change_kind(self) -> None:
         kind = self.dice.choice(KINDS)
@@ -379,10 +381,10 @@ class Chance:
         width = self.dice.choice([450, 520, 900, 900, 1300])
         height = self.dice.choice([400, 700])
         self.note(f"resize to {width} by {height}")
-        version = self.writer.session.version
+        version = self.writer.part.version
         page.resize(width, height)
         QApplication.processEvents()
-        assert (self.writer.composing, self.writer.session.version) == (composing, version)
+        assert (self.writer.composing, self.writer.part.version) == (composing, version)
 
     def undo(self) -> None:
         times = self.dice.choice([1, 1, 2, 5, 20])
@@ -438,27 +440,27 @@ class Chance:
 def test_the_page_and_the_core_never_disagree(open_page, seed: int) -> None:
     paras = [(kind, f"{kind} 😀 é line") for kind in KINDS] * 8
     writer = open_page(*paras)
-    first = writer.session.paragraphs()
+    first = writer.part.paragraphs()
     chance = Chance(writer, seed)
     edits = turn = 0
     try:
         while edits < EDITS:
             turn += 1
-            version = writer.session.version
+            version = writer.part.version
             chance.act()
             writer.check()
-            edits += writer.session.version != version
+            edits += writer.part.version != version
             if turn % CHECK_LOOK_EVERY == 0:
                 writer.check_look()
-        last = writer.session.paragraphs()
+        last = writer.part.paragraphs()
         chance.note("undo everything")
         steps = 0
-        while writer.session.labels()[0]:
+        while writer.part.labels()[0]:
             writer.page.undo()
             steps += 1
         writer.check()
         writer.check_look()
-        undone = writer.session.paragraphs()
+        undone = writer.part.paragraphs()
         chance.note(f"redo all {steps} steps")
         for _ in range(steps):
             writer.page.redo()
@@ -469,4 +471,4 @@ def test_the_page_and_the_core_never_disagree(open_page, seed: int) -> None:
         error.add_note(f"Seed {seed}, turn {turn}, edit {edits}. The last actions:\n  {did}")
         raise
     assert undone == first
-    assert writer.session.paragraphs() == last
+    assert writer.part.paragraphs() == last

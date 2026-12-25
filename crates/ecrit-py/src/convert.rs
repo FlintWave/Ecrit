@@ -5,10 +5,12 @@
 //! paragraph a line break is `\n` in the core and U+2028 in Qt.
 
 use std::borrow::Cow;
+use std::convert::Infallible;
 
 use ecrit_core::fountain::Unreadable;
 use ecrit_core::{
-    Document, FieldChange, Fields, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal,
+    Document, DocumentKind, FieldChange, Fields, Notice, Origin, ParaId, ParaKind, Paragraph,
+    PartId, Place, Project, Refusal, Selection, Spot,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -19,7 +21,8 @@ pyo3::create_exception!(
     ecrit._core,
     CoreRefusal,
     PyValueError,
-    "The core did not do what was asked, and nothing changed. `reason` says why in one word."
+    "The core did not do what was asked, and nothing changed. `reason` says why in one word. `draft` is the ID of the \
+     draft to open first, if that is the reason, and otherwise None."
 );
 
 /// Why something was not done.
@@ -29,9 +32,11 @@ pub enum Refused {
     /// A position between the two halves of a letter that UTF-16 counts as two.
     InsideLetter,
     BadId,
+    BadPartId,
     UnknownKind,
+    UnknownPartKind,
     UnknownOrigin,
-    UnknownDraft,
+    UnknownCommand,
     Unreadable(Unreadable),
     /// The core panicked, now or earlier. The text is what it said, if that was now.
     Stopped(Option<String>),
@@ -56,8 +61,10 @@ impl Refused {
             Self::InsideLetter => "That place is in the middle of a letter.".to_owned(),
             Self::BadId => "That is not the ID of a paragraph.".to_owned(),
             Self::UnknownKind => "There is no such type of paragraph.".to_owned(),
+            Self::BadPartId => "That is not the ID of a part.".to_owned(),
+            Self::UnknownPartKind => "There is no such type of document.".to_owned(),
             Self::UnknownOrigin => "There is no such origin of a change.".to_owned(),
-            Self::UnknownDraft => "That is not the ID of a draft.".to_owned(),
+            Self::UnknownCommand => "There is no such command.".to_owned(),
             Self::Unreadable(unreadable) => unreadable.to_string(),
             Self::Stopped(_) => "The script core stopped.".to_owned(),
         }
@@ -65,7 +72,7 @@ impl Refused {
 
     fn reason(&self) -> &'static str {
         match self {
-            Self::Core(Refusal::UnknownPart) | Self::UnknownDraft => "unknown_draft",
+            Self::Core(Refusal::UnknownPart) | Self::BadPartId => "unknown_part",
             Self::Core(Refusal::UnknownParagraph) | Self::BadId => "unknown_paragraph",
             Self::Core(Refusal::UnknownField) => "unknown_field",
             Self::Core(Refusal::OutOfRange) | Self::InsideLetter => "out_of_range",
@@ -86,8 +93,9 @@ impl Refused {
             Self::Core(Refusal::TwoDrafts) => "two_drafts",
             Self::Core(Refusal::NotAlone) => "not_alone",
             Self::Core(Refusal::TooMuch) => "too_much",
-            Self::UnknownKind => "unknown_kind",
+            Self::UnknownKind | Self::UnknownPartKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",
+            Self::UnknownCommand => "unknown_command",
             Self::Unreadable(Unreadable::NotUtf8 { .. }) => "not_utf8",
             Self::Unreadable(Unreadable::NotText) => "not_text",
             Self::Unreadable(Unreadable::TooLarge) => "too_large",
@@ -101,7 +109,13 @@ impl Refused {
         if let Self::Stopped(Some(said)) = &self {
             error.set_cause(py, Some(PyRuntimeError::new_err(said.clone())));
         }
-        match error.value(py).setattr("reason", self.reason()) {
+        let draft = match self {
+            Self::Core(Refusal::OtherDraft(draft)) => Some(draft.to_string()),
+            _ => None,
+        };
+        let value = error.value(py);
+        let told = value.setattr("reason", self.reason());
+        match told.and_then(|()| value.setattr("draft", draft)) {
             Ok(()) => error,
             Err(other) => other,
         }
@@ -118,6 +132,78 @@ impl FromPyObject<'_, '_> for Id {
         let text: PyBackedStr = value.extract()?;
         let id = text.parse().map_err(|_| Refused::BadId.raise(value.py()))?;
         Ok(Self(id))
+    }
+}
+
+/// The ID of a part, which looks the same.
+pub struct Part(pub PartId);
+
+impl FromPyObject<'_, '_> for Part {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let text: PyBackedStr = value.extract()?;
+        let id = text.parse();
+        let id = id.map_err(|_| Refused::BadPartId.raise(value.py()))?;
+        Ok(Self(id))
+    }
+}
+
+/// An ID on its way out. Every letter that somebody types sends five of them, and this takes a fraction of the time
+/// of `to_string`.
+pub struct IdOut(u128);
+
+impl From<ParaId> for IdOut {
+    fn from(id: ParaId) -> Self {
+        Self(id.as_u128())
+    }
+}
+
+impl From<PartId> for IdOut {
+    fn from(id: PartId) -> Self {
+        Self(id.as_u128())
+    }
+}
+
+impl<'py> IntoPyObject<'py> for IdOut {
+    type Target = PyString;
+    type Output = Bound<'py, PyString>;
+    type Error = Infallible;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Infallible> {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = [0; 32];
+        let (pairs, _) = text.as_chunks_mut();
+        for (pair, byte) in pairs.iter_mut().zip(self.0.to_be_bytes()) {
+            *pair = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
+        }
+        let text = str::from_utf8(&text).expect("digits and letters");
+        Ok(PyString::new(py, text))
+    }
+}
+
+/// What a part is called. The project itself has no kind in the core.
+pub fn kind_of_part(kind: Option<DocumentKind>) -> &'static str {
+    match kind {
+        Some(DocumentKind::Draft) => "draft",
+        Some(DocumentKind::Plan) => "plan",
+        None => "project",
+    }
+}
+
+/// The kind of a document that is to be added.
+pub struct PartKind(pub DocumentKind);
+
+impl FromPyObject<'_, '_> for PartKind {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let name: PyBackedStr = value.extract()?;
+        match &*name {
+            "draft" => Ok(Self(DocumentKind::Draft)),
+            "plan" => Ok(Self(DocumentKind::Plan)),
+            _ => Err(Refused::UnknownPartKind.raise(value.py())),
+        }
     }
 }
 
@@ -184,6 +270,73 @@ impl WidePlace {
     }
 }
 
+/// What is selected, and in which document, as Python counts it.
+#[derive(Clone, Copy)]
+pub struct WideSpot {
+    pub part: PartId,
+    pub anchor: WidePlace,
+    pub cursor: WidePlace,
+}
+
+impl FromPyObject<'_, '_> for WideSpot {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let (Part(part), anchor, cursor) = value.extract()?;
+        Ok(Self {
+            part,
+            anchor,
+            cursor,
+        })
+    }
+}
+
+impl WideSpot {
+    pub fn new(project: &Project, spot: Spot) -> Result<Self, Refused> {
+        let document = document_of(project, spot.part)?;
+        let Selection { anchor, cursor } = spot.selection;
+        let wide = WidePlace::new(document, anchor)?;
+        Ok(Self {
+            part: spot.part,
+            anchor: wide,
+            cursor: if cursor == anchor {
+                wide
+            } else {
+                WidePlace::new(document, cursor)?
+            },
+        })
+    }
+
+    pub fn find(self, project: &Project) -> Result<Spot, Refused> {
+        self.find_in(document_of(project, self.part)?)
+    }
+
+    /// The same in a copy of the document.
+    pub fn find_in(self, document: &Document) -> Result<Spot, Refused> {
+        let selection = Selection {
+            anchor: self.anchor.find(document)?,
+            cursor: self.cursor.find(document)?,
+        };
+        Ok(selection.within(self.part))
+    }
+
+    pub fn out(self, py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        let (anchor, cursor) = (place_out(py, self.anchor)?, place_out(py, self.cursor)?);
+        (IdOut::from(self.part), anchor, cursor).into_pyobject(py)
+    }
+}
+
+/// A document to write in, or the reason why there is none.
+pub fn document_of(project: &Project, part: PartId) -> Result<&Document, Refused> {
+    let document = project.document(part);
+    let is_itself = part == project.part();
+    let refusal = || match is_itself {
+        true => Refusal::NoParagraphs,
+        false => Refusal::UnknownPart,
+    };
+    document.ok_or_else(|| refusal().into())
+}
+
 /// Turns a position in UTF-16 into code points. The core refuses one past the end of the text.
 fn code_points(text: &str, wide_at: usize) -> Result<usize, Refused> {
     let has_wide_letters = text.bytes().any(|byte| byte >= 0xf0);
@@ -226,13 +379,13 @@ fn origin_in(name: &str) -> Option<Origin> {
 
 /// A place as `(id, position)`.
 pub fn place_out(py: Python<'_>, place: WidePlace) -> PyResult<Bound<'_, PyTuple>> {
-    (place.para.to_string(), place.at).into_pyobject(py)
+    (IdOut::from(place.para), place.at).into_pyobject(py)
 }
 
 /// A paragraph as `(id, kind, text)`.
 pub fn para_out<'py>(py: Python<'py>, para: &Paragraph) -> PyResult<Bound<'py, PyTuple>> {
     let (kind, text) = (para.kind.name(), text_out(&para.text));
-    (para.id.to_string(), kind, text).into_pyobject(py)
+    (IdOut::from(para.id), kind, text).into_pyobject(py)
 }
 
 /// Many of something as a tuple. An outcome holds no list anywhere, because someone could put the
@@ -254,7 +407,7 @@ pub fn fields_out<'py>(py: Python<'py>, fields: &Fields) -> PyResult<Bound<'py, 
 
 /// A notice as a tuple that starts with its name.
 pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, PyTuple>> {
-    let id = |id: &ParaId| id.to_string();
+    let id = |id: &ParaId| IdOut::from(*id);
     let ids = |ids: &[ParaId]| PyTuple::new(py, ids.iter().map(id));
     match notice {
         Notice::TextInserted {

@@ -201,22 +201,21 @@ def test_no_qt_is_loaded(tmp_path: Path) -> None:
 def test_the_longest_action_is_the_one_edited(tmp_path: Path, capsys, monkeypatch) -> None:
     path = put(tmp_path, "a.fountain")
     edits = []
-    real = module.Session
+    real = module.Project
 
     class Spy:
         def __init__(self, paras, fields) -> None:
-            self.session = real(paras, fields=fields)
+            self.project = real(paras, fields)
 
         def __getattr__(self, name):
             if name == "replace":
-                return lambda start, end, text, *rest: (
-                    edits.append((self.session.text(start[0]), start[1], text)),
-                    self.session.replace(start, end, text, *rest),
+                return lambda part, start, end, text, *rest: (
+                    edits.append((self.project.text(part, start[0]), start[1], text)),
+                    self.project.replace(part, start, end, text, *rest),
                 )[1]
-            return getattr(self.session, name)
+            return getattr(self.project, name)
 
-    monkeypatch.setattr(module, "Session", Spy)
-    monkeypatch.setattr(module, "write_fountain", lambda spy, source: WRITE(spy.session, source))
+    monkeypatch.setattr(module, "Project", Spy)
     assert check(capsys, path)[0] == 0
     assert edits == [("She waits by the door.", 22, " word")]
 
@@ -230,8 +229,8 @@ class Spoiled:
     def __init__(self, when: int, old: bytes, new: bytes) -> None:
         self.asked, self.when, self.old, self.new = 0, when, old, new
 
-    def __call__(self, session, source):
-        written = WRITE(session, source)
+    def __call__(self, snapshot, source):
+        written = WRITE(snapshot, source)
         self.asked += 1
         if self.asked != self.when:
             return written

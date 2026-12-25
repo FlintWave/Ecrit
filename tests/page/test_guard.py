@@ -16,7 +16,8 @@ from PySide6.QtGui import (
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import CoreRefusal, Session
+from ecrit._core import CoreRefusal
+from ecrit.app.live import LivePart
 from ecrit.ui.page import PageDrift
 from ecrit.ui.page import script_page as module
 
@@ -115,7 +116,7 @@ def test_an_outside_change_is_an_error_in_tests(script, qtbot, change) -> None:
 @pytest.mark.parametrize(("change", "after"), CHANGES.items())
 def test_an_outside_change_is_kept_otherwise(script, caplog, change, after: list[str]) -> None:
     script.page.strict = False
-    before = script.session.paragraphs()
+    before = script.part.paragraphs()
     with caplog.at_level(logging.WARNING):
         change(script)
         QApplication.processEvents()
@@ -127,8 +128,8 @@ def test_an_outside_change_is_kept_otherwise(script, caplog, change, after: list
     assert "one" not in caplog.text.replace("without", "")
 
     script.page.undo()
-    assert script.session.paragraphs() == before
-    assert script.session.labels()[0] is None
+    assert script.part.paragraphs() == before
+    assert script.part.labels()[0] is None
     script.check()
     script.check_look()
 
@@ -153,7 +154,7 @@ def test_every_small_change_of_the_text_is_noticed(open_page) -> None:
                 writer.check()
                 # Over whole lines the core keeps the last break, as when someone types over them.
                 assert "".join(writer.texts) == "".join(shown), (start, end, text)
-                while writer.session.labels()[0]:
+                while writer.part.labels()[0]:
                     page.undo()
 
 
@@ -302,7 +303,7 @@ def test_an_outside_change_during_a_composition_far_down(open_page, how: str, ov
     """Qt forgets the paragraph with the unfinished text, and using it after that crashes."""
     writer = open_page(*(f"line {n}" for n in range(4_200)))
     writer.page.strict = False
-    before = writer.session.paragraphs()
+    before = writer.part.paragraphs()
     writer.place(2_000, 1, *((2_001, 3) if over else (None,)))
     writer.compose("ni")
     replace_all(writer.page, how)
@@ -314,7 +315,7 @@ def test_an_outside_change_during_a_composition_far_down(open_page, how: str, ov
     writer.type("Z")
     writer.page.undo()
     writer.page.undo()
-    assert writer.session.paragraphs() == before
+    assert writer.part.paragraphs() == before
     writer.check()
 
 
@@ -395,14 +396,14 @@ def test_an_undo_of_qt_itself_does_nothing(script) -> None:
 
 
 class Broken:
-    """A session whose edits fail in a way of our choosing."""
+    """A part whose edits fail in a way of our choosing."""
 
-    def __init__(self, session: Session, reason: str) -> None:
-        self._session = session
+    def __init__(self, part: LivePart, reason: str) -> None:
+        self._part = part
         self.reason = reason
 
     def __getattr__(self, name: str):
-        return getattr(self._session, name)
+        return getattr(self._part, name)
 
     def _refuse(self, *_: object) -> None:
         refusal = CoreRefusal("The script core stopped.")
@@ -414,7 +415,7 @@ class Broken:
 
 def test_a_core_that_stops_leaves_the_words_readable(script, signals) -> None:
     heard = signals(script.page, "stopped")
-    script.page._session = Broken(script.session, "stopped")
+    script.page._part = Broken(script.part, "stopped")
     script.compose("ni")
     script.type("X")
 
@@ -439,7 +440,7 @@ def test_a_core_that_stops_leaves_the_words_readable(script, signals) -> None:
 
 def test_a_core_that_stops_at_an_outside_change(script) -> None:
     script.page.strict = False
-    script.page._session = Broken(script.session, "stopped")
+    script.page._part = Broken(script.part, "stopped")
     cursor_over(script, 0, 1, 2, 0).insertText("X\nY\nZ\nZ")
     QApplication.processEvents()
 
@@ -457,7 +458,7 @@ def test_a_core_that_stops_at_an_outside_change(script) -> None:
     script.page.setFont(font)
     assert script.page.toPlainText() == "oX\nY\nZ\nZthree"
 
-    script.page.set_session(script.session)
+    script.page.set_part(script.part)
     script.check()
     script.check_look()
     assert not script.page.isReadOnly()
@@ -472,10 +473,10 @@ def other(open_page):
 
 
 def test_a_composition_is_finished_in_the_script_that_is_left(script, other, input_method) -> None:
-    old = script.session
+    old = script.part
     script.place(2, 1, 0, 1)
     input_method.compose(script, "ni")
-    script.page.set_session(other.session)
+    script.page.set_part(other.part)
 
     assert [text for _, _, text in old.paragraphs()] == ["onihree"]
     assert script.page.toPlainText() == "other script"
@@ -485,11 +486,11 @@ def test_a_composition_is_finished_in_the_script_that_is_left(script, other, inp
 def test_a_composition_that_cannot_be_finished_ends_with_its_script(
     script, other, input_method
 ) -> None:
-    old = script.session
+    old = script.part
     script.place(2, 1, 0, 1)
     input_method.finishes = False
     input_method.compose(script, "ni")
-    script.page.set_session(other.session)
+    script.page.set_part(other.part)
 
     # It has to be told, or the next key would go on with it in the new script.
     assert input_method.unfinished == ""
@@ -499,10 +500,10 @@ def test_a_composition_that_cannot_be_finished_ends_with_its_script(
 
 
 def test_an_outside_change_is_kept_in_the_script_that_is_left(script, other) -> None:
-    old = script.session
+    old = script.part
     script.page.strict = False
     insert(script)
-    script.page.set_session(other.session)
+    script.page.set_part(other.part)
     QApplication.processEvents()
 
     assert [text for _, _, text in old.paragraphs()] == ["one", "tXY", "Zwo", "three"]
@@ -519,8 +520,8 @@ def test_what_is_pending_is_dropped_if_the_core_has_stopped(
     script.place(0, 1, *((1, 1) if over else (None,)))
     input_method.compose(script, "ni")
     insert(script)
-    script.page._session = Broken(script.session, "stopped")
-    script.page.set_session(other.session)
+    script.page._part = Broken(script.part, "stopped")
+    script.page.set_part(other.part)
     QApplication.processEvents()
 
     assert heard == []
@@ -534,21 +535,21 @@ def test_what_is_pending_is_dropped_if_the_core_has_stopped(
 
 def test_a_core_that_had_stopped_before(script, signals) -> None:
     heard = signals(script.page, "stopped")
-    script.page.set_session(Broken(script.session, "stopped"))
+    script.page.set_part(Broken(script.part, "stopped"))
 
     assert heard == [()]
     assert script.page.isReadOnly()
     assert script.page.toPlainText() == "one\ntwo\nthree"
     assert "stopped" in script.page.accessibleDescription()
 
-    script.page.set_session(script.session)
+    script.page.set_part(script.part)
     assert not script.page.isReadOnly()
     assert "stopped" not in script.page.accessibleDescription()
 
 
 def test_a_refusal_that_should_never_happen(script, caplog) -> None:
-    session = script.session
-    script.page._session = Broken(session, "out_of_range")
+    part = script.part
+    script.page._part = Broken(part, "out_of_range")
     with pytest.raises(PageDrift):
         script.page.undo()
 
@@ -559,7 +560,7 @@ def test_a_refusal_that_should_never_happen(script, caplog) -> None:
     script.check()
     script.check_look()
     assert script.selection == (1, 2, 1, 2)
-    script.page._session = session
+    script.page._part = part
     script.type("X")
     assert script.texts == ["one", "twXo", "three"]
 

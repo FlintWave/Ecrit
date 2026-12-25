@@ -218,8 +218,8 @@ always stays.
 - `Project(paras, fields)` is a new project with one draft. `keep(history)` has a history keep it from its first edit on. The two are apart because the program
   writes down which file the draft came from in between, so a project in a history always has that row (D10). `Project.resume(history)` goes on with the draft that
   was open last, or with one that is named.
-- **Reading:** `parts()` lists every part with its kind and version. `snapshot(part)` takes a moment whatever its size, and any thread may use it. It has the
-  paragraphs, the fields, the kind and the version. `write_fountain` and `count_words` work on one and let go of Python's lock. So the project itself has
+- **Reading:** `parts()` lists every part with its kind and version. `snapshot(part)` takes microseconds, however large the part is, and any thread may use it. It has
+  the paragraphs, the fields, the kind and the version. `write_fountain` and `count_words` work on one and let go of Python's lock. So the project itself has
   nothing for reading paragraphs or fields: there is one way.
 - **Edits name the part first,** because a paragraph has the same ID in a draft and in its copy. Where the writer stands when a field is changed or a part is added
   can be in another document, so these take a spot, which is a document with two places in it.

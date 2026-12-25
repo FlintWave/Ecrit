@@ -2,10 +2,13 @@
 //! The script core as Python sees it. Nothing here decides anything about a script: this crate turns
 //! Python's values into the core's and back. `ecrit/_core.pyi` describes the result.
 
+mod commands;
 mod convert;
 mod fountain;
 mod history;
-mod session;
+mod outcome;
+mod project;
+mod snapshot;
 #[cfg(feature = "test-disk")]
 mod test_disk;
 
@@ -20,9 +23,13 @@ mod _core {
         FountainSource, OpenedScript, WrittenScript, read_fountain, write_fountain,
     };
     #[pymodule_export]
-    use crate::history::{Found, History, HistoryFault, Standing};
+    use crate::history::{Found, History, HistoryFault, KnownFile, Standing};
     #[pymodule_export]
-    use crate::session::{Outcome, Session};
+    use crate::outcome::Outcome;
+    #[pymodule_export]
+    use crate::project::Project;
+    #[pymodule_export]
+    use crate::snapshot::{Snapshot, count_words};
     #[cfg(feature = "test-disk")]
     #[pymodule_export]
     use crate::test_disk::disk_for_test;

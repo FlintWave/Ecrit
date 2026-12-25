@@ -28,7 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ecrit._core import CoreRefusal, Session, read_fountain
+from ecrit._core import CoreRefusal, Project, read_fountain
+from ecrit.app.live import LivePart
 from ecrit.check_script import read_file
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.page.look import KINDS, name_of
@@ -58,7 +59,7 @@ class Box(QComboBox):
 
 
 class TypingTest(QWidget):
-    def __init__(self, session: Session, file_name: str | None = None) -> None:
+    def __init__(self, part: LivePart, file_name: str | None = None) -> None:
         super().__init__()
         title = "Écrit typing test"
         self.setWindowTitle(f"{title}: {file_name}" if file_name else title)
@@ -117,7 +118,7 @@ class TypingTest(QWidget):
         self.page.stopped.connect(self._stop)
 
         self._resize_text()
-        self.page.set_session(session)
+        self.page.set_part(part)
         self._refresh()
         self.show_time(0.0)
 
@@ -180,7 +181,7 @@ class TypingTest(QWidget):
             self.copy_all.setFocus(reason)
 
     def _refresh(self) -> None:
-        undo, redo = self.page.session.labels()
+        undo, redo = self.page.part.labels()
         self.undo.setText("Nothing to Undo" if undo is None else f"Undo {undo}".strip())
         self.redo.setText(f"Redo {redo}" if redo else "Nothing to Redo")
         self._show_kind()
@@ -230,12 +231,12 @@ def run(script: int | Path) -> int:
         except CoreRefusal as refusal:
             print(f"{script} cannot be opened. {refusal}", file=sys.stderr)
             return 1
-        session, name = Session(opened.paragraphs, fields=opened.fields), script.name
+        project, name = Project(opened.paragraphs, opened.fields), script.name
     else:
-        session, name = Session(sample_script(script)), None
+        project, name = Project(sample_script(script)), None
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationDisplayName("Écrit")
-    window = TypingTest(session, name)
+    window = TypingTest(LivePart(project, project.draft), name)
     window.resize(1000, 900)
     window.show()
     window.page.setFocus()

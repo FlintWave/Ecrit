@@ -414,8 +414,7 @@ impl Keeper {
     /// to light since is. Never waits for the disk, and like an edit it is safe when a later
     /// [`Keeper::flush`] says so.
     ///
-    /// Nobody calls this yet. The program does when the message is on the screen: see task 3.5 of the change
-    /// `project-backbone`.
+    /// The program calls this when the message is on the screen.
     pub fn acknowledge(&self, shown: &Findings) -> Result<(), Fault> {
         self.shared().check_process()?;
         let mut state = self.shared().lock();
