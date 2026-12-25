@@ -891,6 +891,46 @@ fn closing_says_when_there_is_no_time_to_save_files_that_are_gone() {
     }
 }
 
+/// Whether SQLite keeps other processes out of the history that is used. It would not notice if that ended: a
+/// process loses its locks on a file as soon as it closes that file anywhere.
+#[cfg(target_os = "linux")]
+fn is_locked(folder: &Folder) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let path = folder.history(folder.list().unwrap().histories[0]);
+    let file = format!(":{} ", std::fs::metadata(path).unwrap().ino());
+    let own = format!(" {} ", std::process::id());
+    let locks = std::fs::read_to_string("/proc/locks").unwrap();
+    locks
+        .lines()
+        .any(|lock| lock.contains(&file) && lock.contains(&own))
+}
+
+/// The files that are held for saving them are closed before the same history is opened again.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_other_process_gets_in_after_files_were_held() {
+    let mut desk = Desk::new("locks", 87, quick());
+    for round in 0..30 {
+        desk.writes(40);
+        desk.flush().unwrap();
+        assert!(is_locked(&desk.folder), "{round}");
+        if round % 3 > 0 {
+            WAYS[round % 4].1(desk.folder.path());
+            desk.until("it is noticed", |now| now.last_trouble.is_some());
+            desk.until_kept();
+            desk.bell.until("the rest has come over", || {
+                files(desk.folder.path(), "set-aside", "").is_empty()
+            });
+            assert!(is_locked(&desk.folder), "{round}");
+        }
+        desk.reopens(quick());
+        desk.writes(1);
+        desk.until_kept();
+        assert!(is_locked(&desk.folder), "{round}");
+    }
+    desk.close_and_check();
+}
+
 /// A mistake in Écrit itself comes back every time. It is tried again now and then, and not all the time.
 #[test]
 fn a_panic_while_files_that_are_gone_are_saved_does_not_come_back_at_once() {
