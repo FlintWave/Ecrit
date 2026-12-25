@@ -46,12 +46,32 @@ copy as soon as possible.
 - **WHEN** the database file is deleted while the app is open
 - **THEN** the app is told within a few seconds, and a new history holds the whole script and every edit that was in memory
 
+#### Scenario: Killed during a repair
+- **WHEN** the app is killed between any two steps of a repair
+- **THEN** the next opening finishes the repair, every edit is there or named as lost, and what was found before is still told
+
+#### Scenario: Told until it was shown
+- **WHEN** something was found and the app ends before it has said that it has shown it
+- **THEN** every later opening tells it again
+
+#### Scenario: A file that could not be read whole
+- **WHEN** something in an old file or in the second copy could not be read, or an edit is missing
+- **THEN** that file stays in the folder through all later repairs, until the writer erases the history
+
+#### Scenario: Edits that had to make room
+- **WHEN** too many edits waited for the disk and some of them are gone
+- **THEN** everyone who flushes or closes hears it, until the app has shown which ones
+
 ### Requirement: Erased means gone
 After erasing, no file of the history SHALL contain a word that was only in the erased part.
 
 #### Scenario: A deleted sentence
 - **WHEN** a sentence was written and deleted last month and everything before today is erased
 - **THEN** it is found in no file of the history, also not inside packed data
+
+#### Scenario: Something that stays cannot be read
+- **WHEN** an edit or a full copy that is not to be erased cannot be read while erasing
+- **THEN** no file is removed, the caller is told, and the history is repaired
 
 ### Requirement: A history from someone else does no harm
 Opening a history SHALL take a bounded amount of memory and time whatever is in its files, run nothing that is in them, and touch
