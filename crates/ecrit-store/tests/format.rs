@@ -14,6 +14,7 @@ use ecrit_store::history::format::{
     FORMAT, Row, Stored, Unreadable, checksum, pack, pack_copy, unpack, unpack_copy, unpack_frame,
     unpack_rest,
 };
+use ecrit_store::history::numbers::HIGHEST;
 
 fn round_trip(stored: &Stored) {
     let row = stored.to_row().unwrap();
@@ -22,7 +23,7 @@ fn round_trip(stored: &Stored) {
     Arc::make_mut(&mut same.record).now_ms = u64::try_from(stored.at_ms).unwrap();
     assert_eq!(Stored::from_row(&row).as_ref(), Ok(&same), "{row:?}");
     let packed = pack(std::slice::from_ref(&row)).unwrap();
-    assert_eq!(unpack(&packed).unwrap(), [row]);
+    assert_eq!(unpack(&packed, row.id, row.id).unwrap(), [row]);
 }
 
 fn stored(id: u64, record: &Record) -> Stored {
@@ -53,7 +54,8 @@ fn everything_a_writer_does_comes_back_as_it_was() {
             .zip(records)
             .map(|(id, record)| stored(id, record).to_row().unwrap())
             .collect();
-        assert_eq!(unpack(&pack(&rows).unwrap()).unwrap(), rows);
+        let packed = pack(&rows).unwrap();
+        assert_eq!(unpack(&packed, 1, rows.len() as u64).unwrap(), rows);
 
         let document = writer.session.document();
         let copy = unpack_copy(&pack_copy(document).unwrap()).unwrap();
@@ -179,7 +181,7 @@ fn one_of_everything() -> Vec<Record> {
             now_ms: 5,
             step: (origin != Origin::CoWriter).then_some(StepId {
                 session: SessionId::from_u128(n as u128),
-                number: u64::MAX >> 1,
+                number: HIGHEST,
             }),
             before: if n % 2 == 0 {
                 selected
@@ -330,6 +332,10 @@ fn what_is_not_format_1_is_refused() {
         );
     }
     spoil(|row| row.format = 0);
+    spoil(|row| row.id = HIGHEST + 1);
+    spoil(|row| row.seq = HIGHEST + 1);
+    spoil(|row| row.base = u64::MAX);
+    spoil(|row| row.step = row.step.take().map(|(session, _)| (session, HIGHEST + 1)));
     spoil(|row| row.draft = None);
     spoil(|row| row.session = "x".to_owned());
     spoil(|row| row.draft = row.draft.as_ref().map(|draft| draft.to_uppercase()));
@@ -344,12 +350,13 @@ fn what_is_not_format_1_is_refused() {
     row.edit = row.edit.replacen('{', "{\"mood\":[1,{}],", 1);
     assert_eq!(Stored::from_row(&row), Stored::from_row(&good));
 
-    assert!(unpack(b"no frame").is_err());
+    assert!(unpack(b"no frame", 1, 1).is_err());
+    let id = good.id;
     let mut packed = pack(&[good]).unwrap();
     for n in 0..packed.len() {
         packed[n] ^= 0x10;
         // A changed byte in the head of a frame may be without meaning, but never changes an edit.
-        if let Ok(rows) = unpack(&packed) {
+        if let Ok(rows) = unpack(&packed, id, id) {
             assert_eq!(rows.len(), 1, "byte {n}");
             assert!(Stored::from_row(&rows[0]) == Stored::from_row(&row.clone()) || rows[0] != row);
         }
@@ -373,7 +380,7 @@ fn a_large_edit_is_no_problem() {
     for (id, record) in (1..).zip(session.records()) {
         let row = stored(id, record).to_row().unwrap();
         let packed = pack(std::slice::from_ref(&row)).unwrap();
-        let read = Stored::from_row(&unpack(&packed).unwrap()[0]).unwrap();
+        let read = Stored::from_row(&unpack(&packed, id, id).unwrap()[0]).unwrap();
         assert_eq!(read.record.commands, record.commands);
     }
 }
@@ -465,9 +472,95 @@ fn what_is_left_of_a_damaged_pack_is_right() {
     assert!(costs > packed.len() / 7 - 10, "{costs}");
     // A frame that has no checksum was not written by Écrit, whatever is in it.
     let bare = zstd::encode_all(&zstd::decode_all(&packed[..]).unwrap()[..], 3).unwrap();
-    assert_eq!(unpack(&bare).unwrap(), rows);
+    assert_eq!(unpack(&bare, 1, 252).unwrap(), rows);
     assert!(unpack_rest(&bare).is_empty());
     // Cut off in the middle, the frames before that are left.
     assert_eq!(unpack_rest(&packed[..frames[1] + 50]), rows[..100]);
-    assert!(unpack(&packed[..frames[1] + 50]).is_err());
+    assert!(unpack(&packed[..frames[1] + 50], 1, 252).is_err());
+}
+
+/// A pack holds just the edits that it says. Whatever else is in there is refused at the first that differs.
+#[test]
+fn a_pack_with_other_edits_is_refused() {
+    let mut writer = Writer::new(small_script());
+    writer.types("Rain.");
+    let rows: Vec<Row> = (1..)
+        .zip(writer.session.records())
+        .map(|(id, record)| stored(id, record).to_row().unwrap())
+        .collect();
+    let packed = pack(&rows).unwrap();
+    assert_eq!(unpack(&packed, 1, 5).unwrap(), rows);
+    let others = [(1, 4), (1, 6), (2, 5), (0, 5), (1, HIGHEST), (1, u64::MAX)];
+    for (first, last) in others {
+        assert!(unpack(&packed, first, last).is_err(), "{first} {last}");
+    }
+}
+
+/// Packed data of a few bytes that unpacks to a great deal comes from someone who wants to fill the memory.
+#[test]
+fn a_few_bytes_do_not_fill_the_memory() {
+    let mebi = 1 << 20;
+    let zeros = |size: usize| {
+        let mut encoder = zstd::Encoder::new(vec![], 3).unwrap();
+        encoder.include_checksum(true).unwrap();
+        for _ in 0..size / mebi {
+            std::io::Write::write_all(&mut encoder, &vec![b'\n'; mebi]).unwrap();
+        }
+        encoder.finish().unwrap()
+    };
+    // Empty lines are none, so this is just as much as may be, and then more.
+    assert_eq!(unpack(&zeros(16 * mebi), 1, 0), Ok(vec![]));
+    let bomb = zeros(17 * mebi);
+    assert!(bomb.len() < 10_000);
+    assert!(unpack(&bomb, 1, 0).is_err());
+    assert!(unpack_copy(&bomb).is_err() && unpack_frame(&bomb).is_err());
+    // Many that stand behind each other count together, also when it is tried to save what is left.
+    let line = pack(&[row_with(&"a".repeat(200_000))]).unwrap();
+    let many = line.repeat(400);
+    assert!(many.len() < 200_000);
+    assert!(unpack(&many, 1, 400).is_err());
+    let rest: usize = unpack_rest(&many).iter().map(|row| row.edit.len()).sum();
+    assert!((14 * mebi..=16 * mebi).contains(&rest), "{rest}");
+    // Nor does looking back a long way. This says it needs 128 MB for that.
+    let mut far = zstd::Encoder::new(vec![], 3).unwrap();
+    far.window_log(27).unwrap();
+    std::io::Write::write_all(&mut far, b"\n").unwrap();
+    assert!(unpack(&far.finish().unwrap(), 1, 0).is_err());
+}
+
+fn row_with(text: &str) -> Row {
+    let mut session = Session::new(small_script());
+    let at = place(4, 0);
+    session
+        .replace_range(at, at, text, Origin::Paste, 0)
+        .unwrap();
+    stored(1, &session.records()[0]).to_row().unwrap()
+}
+
+/// What can be written can be read again, also when it packs far better than any script.
+#[test]
+fn megabytes_of_the_same_letter_come_back() {
+    let row = row_with(&"a".repeat(17 << 20));
+    let packed = pack(std::slice::from_ref(&row)).unwrap();
+    assert!(packed.len() > (17 << 20) / 16 && packed.len() < 2 << 20);
+    assert_eq!(unpack_rest(&packed).as_slice(), std::slice::from_ref(&row));
+    let back = unpack(&packed, 1, 1).unwrap();
+    assert!(back == [row], "it is not the same");
+    // Any other program can read it too.
+    let lines = zstd::decode_all(&packed[..]).unwrap();
+    assert_eq!(lines.iter().filter(|byte| **byte == b'\n').count(), 1);
+}
+
+/// Damage can look like the start of a frame, thousands of times. That takes no longer than reading.
+#[test]
+fn what_only_looks_like_a_frame_costs_little() {
+    let start = [0x28, 0xb5, 0x2f, 0xfd, 0x04];
+    let mut data = start.repeat(400_000);
+    let good = pack(&[row_with("Rain.")]).unwrap();
+    let begun = std::time::Instant::now();
+    assert!(unpack_rest(&data).is_empty());
+    assert!(begun.elapsed().as_secs() < 5);
+    data.truncate(500);
+    data.extend(&good);
+    assert_eq!(unpack_rest(&data).len(), 1);
 }

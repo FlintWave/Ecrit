@@ -4,6 +4,10 @@
 use std::fmt;
 use std::str::FromStr;
 
+/// No number of an edit, a version or a row is higher. So one more can always be added, SQLite can hold it, and
+/// every program that reads JSON knows it exactly.
+pub const HIGHEST: u64 = (1 << 53) - 1;
+
 /// Runs of numbers, from the lowest up. No two of them touch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Numbers(Vec<(u64, u64)>);
@@ -45,6 +49,9 @@ impl Numbers {
             }
             if from > next {
                 missing.push((next, from - 1));
+            }
+            if to >= last {
+                return Self(missing);
             }
             next = to + 1;
         }
@@ -94,7 +101,7 @@ impl fmt::Display for Numbers {
     }
 }
 
-/// Text that is no list of runs.
+/// Text that is no list of runs, from the lowest up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoNumbers;
 
@@ -106,7 +113,13 @@ impl FromStr for Numbers {
         for run in text.split_ascii_whitespace() {
             let (first, last) = run.split_once('-').ok_or(NoNumbers)?;
             let number = |text: &str| text.parse::<u64>().map_err(|_| NoNumbers);
-            numbers.add(number(first)?, number(last)?);
+            let (first, last) = (number(first)?, number(last)?);
+            // In any other order it would take for ever to put a long list together.
+            let is_next = numbers.last().is_none_or(|before| before < first);
+            if !is_next || last < first || last > HIGHEST {
+                return Err(NoNumbers);
+            }
+            numbers.add(first, last);
         }
         Ok(numbers)
     }
@@ -127,6 +140,8 @@ mod tests {
         assert_eq!(numbers.runs(), [(0, 30)]);
         numbers.add(u64::MAX, u64::MAX);
         assert_eq!(numbers.last(), Some(u64::MAX));
+        let missing = numbers.missing(25, u64::MAX);
+        assert_eq!(missing.runs(), [(31, u64::MAX - 1)]);
     }
 
     #[test]
@@ -168,7 +183,10 @@ mod tests {
             assert_eq!(numbers.to_string().parse(), Ok(numbers));
         }
         assert_eq!("".parse(), Ok(Numbers::default()));
-        for wrong in ["1", "1-", "a-b", "-", "1-2,3-4"] {
+        let highest = format!("1-{}", HIGHEST + 1);
+        for wrong in [
+            "1", "1-", "a-b", "-", "1-2,3-4", "3-4 1-2", "1-2 2-3", "2-1", &highest,
+        ] {
             assert_eq!(wrong.parse::<Numbers>(), Err(NoNumbers));
         }
     }

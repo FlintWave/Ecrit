@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ecrit_core::fountain::Frame;
@@ -14,9 +14,9 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, ffi, params};
 
 use super::Fault;
-use super::folder::{Reach, wal_of};
+use super::folder::{Reach, are_plain, wal_of};
 use super::format::{FORMAT, Row, Stored, Unreadable, pack, pack_copy, unpack_frame, unpack_rest};
-use super::numbers::Numbers;
+use super::numbers::{HIGHEST, Numbers};
 use super::rows::{
     Copy, FileRow, FileState, Kept, KnownFile, Meta, Pack, SCHEMA, Sitting, is_other_value,
     number_out,
@@ -67,17 +67,54 @@ const UNREADABLE: [i32; 4] = [
 /// quickly, and damage to one row does not reach far.
 const FRAME_AGAIN: u64 = 500;
 
-/// So many numbers in a row are tried behind a damaged page when nobody knows where the numbers end. One
-/// page of the tree above the edits leads to a few thousand of them.
+/// So many numbers in a row are tried behind a damaged page. One page of the tree above the edits leads to a
+/// few thousand of them.
 const TRIES: u32 = 200_000;
+
+/// After so many steps SQLite asks whether to go on.
+const STEPS: u32 = 1_000;
+/// It may ask so many times about one row, and once more for so many bytes of the file. To look at every row
+/// of a file takes far fewer.
+const ASKS: u64 = 20_000;
+const BYTES_AN_ASK: u64 = 500;
 
 /// Packing stops at this many bytes. A few edits can be very large.
 const PACK_BYTES: usize = 8 << 20;
+
+/// Sees to it that SQLite comes to an end. The pages of a damaged file can lead to each other in a circle.
+#[derive(Debug, Default)]
+struct Patience {
+    /// How often it has asked since the last row.
+    asked: AtomicU64,
+    most: AtomicU64,
+}
+
+impl Patience {
+    fn begins_anew(&self) {
+        self.asked.store(0, Ordering::Relaxed);
+    }
+
+    /// Says how large the file is now.
+    fn measures(&self, path: &Path) {
+        let size = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
+        let size = size(path) + size(&wal_of(path));
+        self.most
+            .store(ASKS + size / BYTES_AN_ASK, Ordering::Relaxed);
+    }
+
+    fn is_over(&self) -> bool {
+        self.asked.fetch_add(1, Ordering::Relaxed) >= self.most.load(Ordering::Relaxed)
+    }
+}
+
+/// Everything that a file consists of by its own account: the kind, the name, and how it was made.
+type Parts = Vec<(String, String, Option<String>)>;
 
 /// An open history file.
 #[derive(Debug)]
 pub struct Database {
     conn: Connection,
+    patience: Arc<Patience>,
     path: PathBuf,
     number: u32,
     /// The number of the last edit, or of the last full copy or lost edit if that is later.
@@ -104,12 +141,12 @@ impl Database {
         made: Made,
         follows: Option<u32>,
     ) -> Result<Self, Fault> {
-        let conn = connect(path, true)?;
+        let (conn, patience) = connect(path, true)?;
         settle_in(&conn)?;
-        let mut database = Self::with(conn, path, number);
+        let mut database = Self::with(conn, patience, path, number);
         database.at_once(|database| {
-            database.conn.execute_batch(SCHEMA)?;
-            database.conn.execute_batch(&format!(
+            database.conn().execute_batch(SCHEMA)?;
+            database.conn().execute_batch(&format!(
                 "PRAGMA application_id={APPLICATION}; PRAGMA user_version={FORMAT};"
             ))?;
             let follows = follows.map(|number| number.to_string());
@@ -130,9 +167,16 @@ impl Database {
     /// Opens a history file. One of a later version of Écrit is refused, and nothing about it changes.
     /// So is a damaged one, as far as the first looks tell.
     pub fn open(path: &Path, number: u32) -> Result<Self, Fault> {
-        let conn = look_into(path)?;
+        if !are_plain(path) {
+            // Whoever put a link there may have had a reason. So nothing is done about it, and it is told.
+            return Err(Fault::Disk(format!(
+                "{} is a link or no file at all.",
+                path.display()
+            )));
+        }
+        let (conn, patience) = look_into(path)?;
         settle_in(&conn)?;
-        let mut database = Self::with(conn, path, number);
+        let mut database = Self::with(conn, patience, path, number);
         if let Some(lost) = database.meta(about::LOST)? {
             let lost = lost.parse();
             database.lost = lost.map_err(|_| damaged("The list of lost edits is damaged."))?;
@@ -159,28 +203,33 @@ impl Database {
     /// Opens a file only to take over what can be read of it. It may be damaged, and nothing about it
     /// changes. Its newest numbers are not known.
     pub(super) fn look_at_remains(path: &Path, number: u32) -> Result<Self, Fault> {
-        let conn = connect(path, false)?;
+        if !are_plain(path) {
+            return Err(damaged("It is no plain file."));
+        }
+        let (conn, patience) = connect(path, false)?;
         version_of(&conn, path)?;
-        let mut database = Self::with(conn, path, number);
-        for (table, columns) in [
-            (Meta::TABLE, Meta::COLUMNS),
-            (Sitting::TABLE, Sitting::COLUMNS),
-            (FileRow::TABLE, FileRow::COLUMNS),
-            (Copy::TABLE, Copy::COLUMNS),
-            (Row::TABLE, Row::COLUMNS),
-            (Pack::TABLE, Pack::COLUMNS),
+        let mut database = Self::with(conn, patience, path, number);
+        for (table, columns, key) in [
+            (Meta::TABLE, Meta::COLUMNS, Meta::KEY),
+            (Sitting::TABLE, Sitting::COLUMNS, Sitting::KEY),
+            (FileRow::TABLE, FileRow::COLUMNS, FileRow::KEY),
+            (Copy::TABLE, Copy::COLUMNS, Copy::KEY),
+            (Row::TABLE, Row::COLUMNS, Row::KEY),
+            (Pack::TABLE, Pack::COLUMNS, Pack::KEY),
         ] {
-            let query = format!("SELECT {columns} FROM {table}");
-            if database.conn.prepare(&query).is_err() {
+            let query = format!("SELECT {columns}, {key} FROM {table}");
+            let conn = database.conn();
+            if !is_plain_table(conn, table)? || conn.prepare(&query).is_err() {
                 database.gone.push(table);
             }
         }
         Ok(database)
     }
 
-    fn with(conn: Connection, path: &Path, number: u32) -> Self {
+    fn with(conn: Connection, patience: Arc<Patience>, path: &Path, number: u32) -> Self {
         Self {
             conn,
+            patience,
             path: path.to_owned(),
             number,
             newest: 0,
@@ -192,6 +241,12 @@ impl Database {
         }
     }
 
+    /// For the next thing to ask SQLite for.
+    fn conn(&self) -> &Connection {
+        self.patience.begins_anew();
+        &self.conn
+    }
+
     /// Whether closing puts everything into the one file. It is off until the file is known to be good.
     fn set_writing(&self, writing: bool) -> Result<(), Fault> {
         keep_wal(&self.conn, !writing)
@@ -200,7 +255,7 @@ impl Database {
     fn last<T: Kept>(&self, by: &str) -> Result<Option<T>, Fault> {
         let (table, columns) = (T::TABLE, T::COLUMNS);
         let query = format!("SELECT {columns} FROM {table} ORDER BY {by} DESC LIMIT 1");
-        let row = self.conn.query_row(&query, [], T::read).optional()?;
+        let row = self.conn().query_row(&query, [], T::read).optional()?;
         row.map(|row| row.ok_or_else(damaged_row::<T>)).transpose()
     }
 
@@ -261,7 +316,7 @@ impl Database {
 
     fn checkpoint(&self) -> Result<(), Fault> {
         let query = "PRAGMA wal_checkpoint(TRUNCATE)";
-        let busy: i64 = self.conn.query_row(query, [], |row| row.get(0))?;
+        let busy: i64 = self.conn().query_row(query, [], |row| row.get(0))?;
         if busy != 0 {
             return Err(Fault::Disk("The history is busy.".to_owned()));
         }
@@ -273,16 +328,16 @@ impl Database {
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        self.conn().execute_batch("BEGIN IMMEDIATE")?;
         let (newest, lost) = (self.newest, self.lost.clone());
         let files = (self.last_file, self.next_file);
         let done = work(self).and_then(|done| {
-            self.conn.execute_batch("COMMIT")?;
+            self.conn().execute_batch("COMMIT")?;
             Ok(done)
         });
         if done.is_err() {
             // After some faults SQLite has rolled back by itself, and then this only says so.
-            let _ = self.conn.execute_batch("ROLLBACK");
+            let _ = self.conn().execute_batch("ROLLBACK");
             (self.newest, self.lost) = (newest, lost);
             (self.last_file, self.next_file) = files;
             self.frames.clear();
@@ -293,7 +348,7 @@ impl Database {
     /// What the file says about itself.
     pub fn meta(&self, key: &str) -> Result<Option<String>, Fault> {
         let query = "SELECT key, value, crc FROM meta WHERE key = ?1";
-        let mut query = self.conn.prepare_cached(query)?;
+        let mut query = self.conn().prepare_cached(query)?;
         let found = query.query_row([key], Meta::read).optional()?;
         found
             .map(|meta| meta.ok_or_else(damaged_row::<Meta>))
@@ -311,7 +366,7 @@ impl Database {
     }
 
     pub(super) fn set_meta(&mut self, key: &str, value: &str) -> Result<(), Fault> {
-        if self.conn.is_autocommit() {
+        if self.conn().is_autocommit() {
             return self.at_once(|database| database.set_meta(key, value));
         }
         self.remove_meta(key)?;
@@ -323,7 +378,7 @@ impl Database {
 
     pub(super) fn remove_meta(&self, key: &str) -> Result<(), Fault> {
         let mut query = self
-            .conn
+            .conn()
             .prepare_cached("DELETE FROM meta WHERE key = ?1")?;
         query.execute([key])?;
         Ok(())
@@ -338,13 +393,20 @@ impl Database {
     /// The number of the first file that was begun after something was erased. All files with lower numbers
     /// are still to be removed. `None` when that is done.
     pub(super) fn clears(&self) -> Result<Option<u64>, Fault> {
-        self.number_in(about::CLEARS)
+        let first = self.number_in(about::CLEARS)?;
+        if first.is_some_and(|first| first > u64::from(self.number)) {
+            // This file would have to go as well.
+            return Err(damaged(SENSELESS));
+        }
+        Ok(first)
     }
 
     pub(super) fn number_in(&self, key: &str) -> Result<Option<u64>, Fault> {
-        let number = self.meta(key)?.map(|number| number.parse());
-        let number = number.transpose();
-        number.map_err(|_| damaged("What the file says about itself makes no sense."))
+        let number = self.meta(key)?.map(|number| number.parse::<u64>());
+        let number = number.map(|number| number.ok().filter(|n| *n <= HIGHEST));
+        number
+            .map(|number| number.ok_or_else(|| damaged(SENSELESS)))
+            .transpose()
     }
 
     /// The edits that are missing for good.
@@ -368,7 +430,7 @@ impl Database {
     }
 
     pub(super) fn insert<T: Kept>(&self, row: &T) -> Result<(), Fault> {
-        row.insert(&self.conn)
+        row.insert(self.conn())
     }
 
     /// Writes one edit. When this returns, a crash of the app does not lose it any more, and after the
@@ -390,11 +452,11 @@ impl Database {
 
     /// Keeps a full copy. It takes the place of one of the same draft after the same edit.
     pub fn put(&mut self, copy: &Copy) -> Result<(), Fault> {
-        if self.conn.is_autocommit() {
+        if self.conn().is_autocommit() {
             return self.at_once(|database| database.put(copy));
         }
         let query = "DELETE FROM copies WHERE after_id = ?1 AND draft IS ?2";
-        let mut remove = self.conn.prepare_cached(query)?;
+        let mut remove = self.conn().prepare_cached(query)?;
         remove.execute(params![number_out(copy.after)?, copy.draft])?;
         drop(remove);
         self.insert(copy)?;
@@ -414,15 +476,16 @@ impl Database {
             return Ok(());
         }
         let (table, columns, key) = (T::TABLE, T::COLUMNS, T::KEY);
-        let mut query = self.conn.prepare_cached(&format!(
+        let mut query = self.conn().prepare_cached(&format!(
             "SELECT {columns}, {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
         ))?;
         let last = query.column_count() - 1;
         let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
         let mut rows = query.query([highest(from), highest(to)])?;
+        let mut next = from;
         while let Some(row) = rows.next()? {
-            let number: i64 = row.get(last)?;
-            let number = u64::try_from(number).map_err(|_| damaged("A number is negative."))?;
+            self.patience.begins_anew();
+            let number = in_order(row, last, &mut next)?;
             if !each(number, T::read(row)?) {
                 break;
             }
@@ -457,42 +520,66 @@ impl Database {
             return Ok(vec![]);
         }
         let (table, key) = (T::TABLE, T::KEY);
-        let mut query = self.conn.prepare(&format!(
+        let mut query = self.conn().prepare(&format!(
             "SELECT {key}, {column} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
         ))?;
         let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
         let mut keys = vec![];
         behind_damage(0, to, |from, last| {
             let mut rows = query.query([highest(from), highest(to)])?;
+            let mut next = from;
             while let Some(row) = rows.next()? {
-                let number = |n| row.get::<_, i64>(n).map(|n| u64::try_from(n).unwrap_or(0));
-                let key = number(0)?;
+                self.patience.begins_anew();
+                let key = in_order(row, 0, &mut next)?;
                 *last = Some(key);
-                keys.push((key, number(1).unwrap_or(0)));
+                let other = row.get::<_, i64>(1).ok();
+                keys.push((key, other.and_then(|n| u64::try_from(n).ok()).unwrap_or(0)));
             }
             Ok(())
         })?;
         Ok(keys)
     }
 
-    /// The lowest key of a table up to a number, as far as it can be read.
-    pub(super) fn first_key<T: Kept>(&self, to: u64) -> Result<Option<u64>, Fault> {
-        if self.gone.contains(&T::TABLE) {
-            return Ok(None);
-        }
-        let (table, key) = (T::TABLE, T::KEY);
-        let mut query = self.conn.prepare(&format!(
-            "SELECT {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key} LIMIT 1"
-        ))?;
-        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
+    /// The key of the first row of a table up to a number that is whole.
+    pub(super) fn first_whole<T: Kept>(&self, to: u64) -> Result<Option<u64>, Fault> {
         let mut first = None;
-        behind_damage(0, to, |from, _| {
-            let values = [highest(from), highest(to)];
-            let key = query.query_row(values, |row| row.get::<_, i64>(0));
-            first = key.optional()?.and_then(|key| u64::try_from(key).ok());
-            Ok(())
+        behind_damage(0, to, |from, last| {
+            self.walk::<T>(from, to, |key, row| {
+                *last = Some(key);
+                first = row.map(|_| key);
+                first.is_none()
+            })
         })?;
         Ok(first)
+    }
+
+    /// The key of the last row of a table that is whole, and how many damaged ones stand behind it. What
+    /// those say of themselves is not to be believed, but each of them was one once.
+    pub(super) fn last_whole<T: Kept>(&self) -> Result<(Option<u64>, u64), Fault> {
+        let mut damaged = 0;
+        for (key, _) in self.keys::<T>(T::KEY, u64::MAX)?.into_iter().rev() {
+            let mut is_whole = false;
+            let walked = self.walk::<T>(key, key, |_, row| {
+                is_whole = row.is_some();
+                false
+            });
+            forgive_damage(walked)?;
+            if is_whole {
+                return Ok((Some(key), damaged));
+            }
+            damaged += 1;
+        }
+        Ok((None, damaged))
+    }
+
+    /// Whether the index of the full copies knows one after this edit in this row. The number stands there a
+    /// second time, so it is right even if the row itself is damaged.
+    pub(super) fn is_indexed(&self, key: u64, after: u64) -> Result<bool, Fault> {
+        let mut query = self.conn().prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM copies INDEXED BY sqlite_autoindex_copies_1
+             WHERE after_id = ?1 AND rowid = ?2)",
+        )?;
+        Ok(query.query_row([number_out(after)?, number_out(key)?], |row| row.get(0))?)
     }
 
     /// The edits in a range that are here, packed or not.
@@ -502,10 +589,12 @@ impl Database {
             present.add(first, last);
         }
         let query = "SELECT id FROM records WHERE id BETWEEN ?1 AND ?2 ORDER BY id";
-        let mut query = self.conn.prepare_cached(query)?;
+        let mut query = self.conn().prepare_cached(query)?;
         let mut rows = query.query([number_out(from)?, number_out(to)?])?;
+        let mut next = from;
         while let Some(row) = rows.next()? {
-            let id = u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
+            self.patience.begins_anew();
+            let id = in_order(row, 0, &mut next)?;
             present.add(id, id);
         }
         Ok(present)
@@ -514,7 +603,7 @@ impl Database {
     /// Whether there is a full copy like this one, damaged or not.
     pub(super) fn has_copy(&self, copy: &Copy) -> Result<bool, Fault> {
         let query = "SELECT EXISTS(SELECT 1 FROM copies WHERE after_id = ?1 AND draft IS ?2)";
-        let mut query = self.conn.prepare_cached(query)?;
+        let mut query = self.conn().prepare_cached(query)?;
         let values = params![number_out(copy.after)?, copy.draft];
         Ok(query.query_row(values, |row| row.get(0))?)
     }
@@ -530,7 +619,7 @@ impl Database {
     pub(super) fn beginnings(&self) -> Result<Vec<(DraftId, u64, bool)>, Fault> {
         let query = "SELECT draft, after_id, starts FROM copies WHERE draft IS NOT NULL
                      ORDER BY draft, after_id";
-        let mut query = self.conn.prepare(query)?;
+        let mut query = self.conn().prepare(query)?;
         let mut rows = query.query([])?;
         let mut all = vec![];
         while let Some(row) = rows.next()? {
@@ -544,7 +633,7 @@ impl Database {
 
     /// Takes the place of every row about sessions.
     pub(super) fn set_sessions(&self, sessions: &[Sitting]) -> Result<(), Fault> {
-        self.conn.execute_batch("DELETE FROM sessions")?;
+        self.conn().execute_batch("DELETE FROM sessions")?;
         sessions.iter().try_for_each(|sitting| self.insert(sitting))
     }
 
@@ -569,7 +658,7 @@ impl Database {
 
     /// The first and last edits of the packs that hold any of these edits.
     pub(super) fn packs_with(&self, from: u64, to: u64) -> Result<Vec<(u64, u64)>, Fault> {
-        let mut query = self.conn.prepare_cached(
+        let mut query = self.conn().prepare_cached(
             "SELECT first_id, last_id FROM packs WHERE first_id <= ?2 AND last_id >= ?1
              ORDER BY first_id",
         )?;
@@ -600,7 +689,7 @@ impl Database {
     pub fn drafts(&self) -> Result<Vec<DraftId>, Fault> {
         let query = "SELECT draft FROM copies WHERE draft IS NOT NULL GROUP BY draft
                      ORDER BY max(after_id) DESC, max(rowid) DESC";
-        let mut query = self.conn.prepare_cached(query)?;
+        let mut query = self.conn().prepare_cached(query)?;
         let drafts = query.query_map([], |row| row.get::<_, String>(0))?;
         drafts
             .map(|draft| draft?.parse().map_err(|_| damaged("A draft has no ID.")))
@@ -614,7 +703,7 @@ impl Database {
             "SELECT {} FROM copies WHERE after_id <= ?1 AND draft = ?2 ORDER BY after_id DESC",
             Copy::COLUMNS
         );
-        let mut query = self.conn.prepare_cached(&query)?;
+        let mut query = self.conn().prepare_cached(&query)?;
         let mut found = query.query(params![number_out(after)?, draft.to_string()])?;
         let mut damaged = 0;
         while let Some(row) = found.next()? {
@@ -701,7 +790,7 @@ impl Database {
     pub(super) fn rest_of_pack(&self, first: u64) -> Result<Vec<Row>, Fault> {
         let query = "SELECT data FROM packs WHERE first_id = ?1";
         let data = self
-            .conn
+            .conn()
             .query_row(query, [number_out(first)?], |row| row.get::<_, Vec<u8>>(0));
         match data {
             Ok(data) => Ok(unpack_rest(&data)),
@@ -755,7 +844,7 @@ impl Database {
         };
         self.at_once(|database| {
             database.insert(&packed)?;
-            database.conn.execute(
+            database.conn().execute(
                 "DELETE FROM records WHERE id BETWEEN ?1 AND ?2",
                 [number_out(packed.first)?, number_out(packed.last)?],
             )?;
@@ -802,7 +891,7 @@ impl Database {
             "SELECT {} FROM files WHERE id <= ?1 ORDER BY id DESC",
             FileRow::COLUMNS
         );
-        let mut query = self.conn.prepare_cached(&query)?;
+        let mut query = self.conn().prepare_cached(&query)?;
         let mut found = query.query([number_out(id)?])?;
         let mut next = id;
         while let Some(row) = found.next()? {
@@ -863,7 +952,7 @@ impl Database {
 
     fn set_state(&self, mut row: FileRow, state: FileState) -> Result<(), Fault> {
         row.file.state = state;
-        self.conn.execute(
+        self.conn().execute(
             "UPDATE files SET state = ?2, crc = ?3 WHERE id = ?1",
             params![number_out(row.id)?, state.name(), row.checksum()],
         )?;
@@ -898,7 +987,7 @@ impl Database {
 
     fn files(&self, which: &str, values: &[&dyn ToSql]) -> Result<Vec<FileRow>, Fault> {
         let query = format!("SELECT {} FROM files {which}", FileRow::COLUMNS);
-        let mut query = self.conn.prepare_cached(&query)?;
+        let mut query = self.conn().prepare_cached(&query)?;
         let files = query.query_map(values, FileRow::read)?;
         files
             .map(|file| file?.ok_or_else(damaged_row::<FileRow>))
@@ -918,7 +1007,7 @@ impl Database {
             return Ok(false);
         };
         sitting.closed_ms = Some(at_ms);
-        self.conn.execute(
+        self.conn().execute(
             "UPDATE sessions SET closed_ms = ?2, crc = ?3 WHERE session = ?1",
             params![session.to_string(), at_ms, sitting.checksum()],
         )?;
@@ -944,14 +1033,20 @@ impl Database {
     /// Runs one long piece of work in SQLite that ends as soon as something more urgent comes up. Then
     /// nothing has changed, and it ends with [`Fault::Interrupted`].
     fn giving_way(&mut self, hurry: &Arc<AtomicBool>, work: &str, values: &[&dyn ToSql]) -> Work {
-        let asked = Arc::clone(hurry);
-        let asked = move || asked.load(Ordering::Relaxed);
-        self.conn.progress_handler(2_000, Some(asked))?;
+        let (asked, patience) = (Arc::clone(hurry), Arc::clone(&self.patience));
+        let asked = move || asked.load(Ordering::Relaxed) || patience.is_over();
+        self.patience.measures(&self.path);
+        self.conn.progress_handler(STEPS as i32, Some(asked))?;
         let said = self
-            .conn
+            .conn()
             .query_row(work, values, |row| row.get::<_, String>(0));
-        self.conn.progress_handler(0, None::<fn() -> bool>)?;
-        Ok(said.optional()?)
+        be_patient(&mut self.conn, &self.patience)?;
+        match said.optional() {
+            Err(error) if hurry.load(Ordering::Relaxed) && is_interrupted(&error) => {
+                Err(Fault::Interrupted)
+            }
+            said => Ok(said?),
+        }
     }
 
     /// Looks through the structure of the whole file. This can take seconds, but it gives way.
@@ -992,12 +1087,23 @@ fn behind_damage(
             Err(other) => return Err(other),
         }
         in_vain = if last.is_some() { 0 } else { in_vain + 1 };
-        if to == u64::MAX && in_vain > TRIES {
+        if in_vain > TRIES {
             break;
         }
-        next = last.unwrap_or(next) + 1;
+        // Never back again, whatever the damage has made of the numbers.
+        next = last.unwrap_or(next).max(next).saturating_add(1);
     }
     Ok(is_whole)
+}
+
+/// The key of the next row, which has to be higher than all before it. Damaged pages can give the same rows
+/// again and again.
+fn in_order(row: &rusqlite::Row<'_>, column: usize, next: &mut u64) -> Result<u64, Fault> {
+    let key: i64 = row.get(column)?;
+    let key = u64::try_from(key).ok().filter(|key| key >= next);
+    let key = key.ok_or_else(|| damaged("Rows do not stand in their order."))?;
+    *next = key + 1;
+    Ok(key)
 }
 
 type Work = Result<Option<String>, Fault>;
@@ -1038,14 +1144,61 @@ pub(super) fn pack_up(rows: &[Row]) -> Result<Option<Pack>, Fault> {
 }
 
 /// Opens a file of this version of Écrit, without changing anything about it yet.
-fn look_into(path: &Path) -> Result<Connection, Fault> {
-    let conn = connect(path, false)?;
+fn look_into(path: &Path) -> Result<(Connection, Arc<Patience>), Fault> {
+    let (conn, patience) = connect(path, false)?;
     let version = version_of(&conn, path)?;
     let app: i64 = conn.query_row("PRAGMA application_id", [], |row| row.get(0))?;
     if version != i64::from(FORMAT) || app != i64::from(APPLICATION) {
         return Err(damaged("This is no history."));
     }
-    Ok(conn)
+    // A trigger or a view would do what someone else wants whenever a table is used.
+    if parts_of(&conn)? != *own_parts()? {
+        return Err(damaged(
+            "It does not consist of the tables that Écrit makes.",
+        ));
+    }
+    patience.begins_anew();
+    Ok((conn, patience))
+}
+
+fn parts_of(conn: &Connection) -> Result<Parts, Fault> {
+    let mut parts = conn.prepare("SELECT type, name, sql FROM sqlite_schema LIMIT 100")?;
+    let parts = parts.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    let mut parts = parts.collect::<rusqlite::Result<Parts>>()?;
+    parts.sort_unstable();
+    Ok(parts)
+}
+
+/// What a file consists of that was made here.
+fn own_parts() -> Result<&'static Parts, Fault> {
+    static OWN: OnceLock<Parts> = OnceLock::new();
+    if let Some(parts) = OWN.get() {
+        return Ok(parts);
+    }
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(SCHEMA)?;
+    let parts = parts_of(&conn)?;
+    Ok(OWN.get_or_init(|| parts))
+}
+
+/// Whether a table is one, so that reading it does nothing but read. A view, a virtual table and a column
+/// that is worked out on reading can do anything.
+fn is_plain_table(conn: &Connection, table: &str) -> Result<bool, Fault> {
+    let query = "SELECT count(*) = 1 AND min(type = 'table' AND sql LIKE 'CREATE TABLE %')
+                 FROM (SELECT type, sql FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE LIMIT 2)";
+    let is_table = conn.query_row(query, [table], |row| row.get::<_, Option<bool>>(0));
+    let is_worked_out = "SELECT count(*) FROM pragma_table_xinfo(?1) WHERE hidden != 0";
+    let is_table = match is_table {
+        Ok(is_table) => is_table.unwrap_or(false),
+        Err(error) => return forgive_damage(Err(error.into())).map(|()| false),
+    };
+    if !is_table {
+        return Ok(false);
+    }
+    match conn.query_row(is_worked_out, [table], |row| row.get::<_, i64>(0)) {
+        Ok(count) => Ok(count == 0),
+        Err(error) => forgive_damage(Err(error.into())).map(|()| false),
+    }
 }
 
 /// The version that a file has by its first page. This is what is read first of all, and nothing changes by
@@ -1058,6 +1211,13 @@ fn version_of(conn: &Connection, path: &Path) -> Result<i64, Fault> {
     let has_wal = std::fs::metadata(wal_of(path)).is_ok_and(|wal| wal.len() > 0);
     keep_wal(conn, has_wal)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if !is_plain_table(conn, Meta::TABLE)? {
+        // There is nothing that could say more than that number.
+        return match version > i64::from(FORMAT) {
+            true => Err(Fault::Newer(version)),
+            false => Ok(version),
+        };
+    }
     let query = "SELECT key, value, crc FROM meta WHERE key = ?1";
     let said = conn.query_row(query, [about::FORMAT], Meta::read);
     let said = match said.optional().map_err(Fault::from) {
@@ -1071,19 +1231,32 @@ fn version_of(conn: &Connection, path: &Path) -> Result<i64, Fault> {
     }
 }
 
-fn connect(path: &Path, create: bool) -> Result<Connection, Fault> {
+fn connect(path: &Path, create: bool) -> Result<(Connection, Arc<Patience>), Fault> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let conn = Connection::open_with_flags(path, flags)?;
+    let mut conn = Connection::open_with_flags(path, flags)?;
     // Another app that is just closing gets a moment. Nobody waits for one that stays.
     conn.busy_timeout(Duration::from_millis(100))?;
     conn.set_prepared_statement_cache_capacity(48);
+    let patience = Arc::new(Patience::default());
+    patience.measures(path);
+    be_patient(&mut conn, &patience)?;
     // First of all, before anything is read: with it there is no `-shm` file, which SQLite would map into
     // memory, and a full disk under such a file ends the process.
-    conn.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY;")?;
-    Ok(conn)
+    //
+    // How much SQLite keeps in memory would otherwise be decided by a number in the file.
+    conn.execute_batch(
+        "PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-2000;",
+    )?;
+    Ok((conn, patience))
+}
+
+/// Ends whatever goes round in a circle.
+fn be_patient(conn: &mut Connection, patience: &Arc<Patience>) -> Result<(), Fault> {
+    let patience = Arc::clone(patience);
+    Ok(conn.progress_handler(STEPS as i32, Some(move || patience.is_over()))?)
 }
 
 /// The settings for a file that is written to.
@@ -1106,6 +1279,12 @@ fn keep_wal(conn: &Connection, keep: bool) -> Result<(), Fault> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, keep)?;
     Ok(())
 }
+
+fn is_interrupted(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)
+}
+
+const SENSELESS: &str = "What the file says about itself makes no sense.";
 
 pub(super) fn damaged(what: &str) -> Fault {
     Fault::Damaged(what.to_owned())
@@ -1144,7 +1323,8 @@ impl From<rusqlite::Error> for Fault {
         match error.sqlite_error_code() {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::InUse,
             Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Self::Damaged(words),
-            Some(ErrorCode::OperationInterrupted) => Self::Interrupted,
+            // Only a file whose pages lead nowhere takes so long. See `Patience`.
+            Some(ErrorCode::OperationInterrupted) => damaged("There is no end to it."),
             Some(ErrorCode::DiskFull) => Self::Full,
             _ => Self::Disk(words),
         }
@@ -1175,12 +1355,12 @@ mod tests {
             ffi::SQLITE_IOERR_SHORT_READ,
             ffi::SQLITE_IOERR_DATA,
             ffi::SQLITE_IOERR_CORRUPTFS,
+            ffi::SQLITE_INTERRUPT,
         ] {
             assert!(matches!(fault(code), Fault::Damaged(_)), "{code}");
         }
         assert_eq!(fault(ffi::SQLITE_FULL), Fault::Full);
         assert_eq!(fault(ffi::SQLITE_BUSY), Fault::InUse);
-        assert_eq!(fault(ffi::SQLITE_INTERRUPT), Fault::Interrupted);
         for code in [
             ffi::SQLITE_IOERR_WRITE,
             ffi::SQLITE_IOERR_FSYNC,

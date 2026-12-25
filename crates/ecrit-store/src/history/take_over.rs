@@ -10,8 +10,8 @@ use ecrit_core::DraftId;
 use super::Fault;
 use super::database::{Database, about, forgive_damage};
 use super::folder::{Folder, Reach};
-use super::format::{Row, unpack_copy};
-use super::numbers::Numbers;
+use super::format::{Row, Stored, Unreadable, unpack_copy};
+use super::numbers::{HIGHEST, Numbers};
 use super::open::History;
 use super::rows::{Copy, FileRow, Pack, Sitting};
 
@@ -37,11 +37,16 @@ pub(super) struct TakingOver {
     first: u64,
     /// The first file since something was erased. What is in older ones must not come back.
     clears: Option<u64>,
+    /// The highest number that an edit from there can have.
+    newest: u64,
     /// The edits that were known to be lost before.
     known_lost: Numbers,
     /// How many rows about files are missing.
     lost_files: u64,
     has_begun: bool,
+    /// So many portions one after another had nothing in them. Each one is twice as wide as the one before,
+    /// or a number that makes no sense would keep this busy for ever.
+    empty: u32,
     /// The full copies that are still to be looked at when all edits are here.
     doubtful: Option<Vec<(DraftId, u64)>>,
 }
@@ -73,9 +78,11 @@ impl TakingOver {
             has_unusable: false,
             first: 1,
             clears: None,
+            newest,
             known_lost: Numbers::default(),
             lost_files: 0,
             has_begun: false,
+            empty: 0,
             doubtful: None,
         };
         for (number, path) in &old {
@@ -113,22 +120,13 @@ impl TakingOver {
     pub fn reach(&self) -> Result<Reach, Fault> {
         let mut reach = Reach::default();
         for remains in &self.remains {
-            let database = &remains.database;
-            let last = |keys: Vec<(u64, u64)>| keys.last().map_or(0, |(key, _)| *key);
-            let edits = [
-                last(database.keys::<Row>("id", u64::MAX)?),
-                remains
-                    .copies
-                    .iter()
-                    .map(|(_, after)| *after)
-                    .max()
-                    .unwrap_or(0),
-                remains.last_packed()?,
-            ];
-            reach.edit = edits.into_iter().fold(reach.edit, u64::max);
-            reach.file = reach
-                .file
-                .max(last(database.keys::<FileRow>("id", u64::MAX)?));
+            let copied = remains.copies.iter().map(|(_, after)| *after).max();
+            let packed = remains.last_packed()?.max(copied.unwrap_or(0));
+            let (row, damaged) = remains.database.last_whole::<Row>()?;
+            let edit = packed.max(row.unwrap_or(packed) + damaged);
+            let (row, damaged) = remains.database.last_whole::<FileRow>()?;
+            reach.edit = reach.edit.max(edit.min(HIGHEST));
+            reach.file = reach.file.max((row.unwrap_or(0) + damaged).min(HIGHEST));
         }
         Ok(reach)
     }
@@ -205,9 +203,12 @@ impl TakingOver {
                 .partition(|(_, after)| after + 1 >= first);
             remains.copies = later;
             for (key, _) in now {
-                if let Some(copy) = remains.copy(key)?
-                    && !to.has_copy(&copy)?
-                {
+                let Some(copy) = remains.copy(key)? else {
+                    continue;
+                };
+                // One that nobody can read would only be in the way of an earlier one.
+                let is_none = matches!(unpack_copy(&copy.data), Err(Unreadable::Damaged(_)));
+                if !is_none && !to.has_copy(&copy)? {
                     to.insert(&copy)?;
                 }
             }
@@ -215,16 +216,21 @@ impl TakingOver {
         Ok(())
     }
 
-    /// Takes the edits of a range, and returns those that are nowhere.
-    fn take_edits(&self, to: &mut Database, first: u64, last: u64) -> Result<Numbers, Fault> {
+    /// Takes the edits of a range, and returns those that are nowhere. Takes note of whether there were any.
+    fn take_edits(&mut self, to: &mut Database, first: u64, last: u64) -> Result<Numbers, Fault> {
         for remains in &self.remains {
             if !to.present(first, last)?.missing(first, last).is_empty() {
-                remains.take_packs(to, first, last)?;
+                remains.take_packs(to, first, last, self.newest)?;
                 remains.take_rows(to, first, last)?;
             }
         }
-        let missing = to.present(first, last)?.missing(first, last);
-        let lost = missing.without(&self.known_lost);
+        let present = to.present(first, last)?;
+        self.empty = if present.is_empty() {
+            self.empty + 1
+        } else {
+            0
+        };
+        let lost = present.missing(first, last).without(&self.known_lost);
         to.add_lost(&lost)?;
         Ok(lost)
     }
@@ -235,11 +241,18 @@ impl Remains {
     fn of(path: &std::path::Path, number: u32, newest: u64) -> Result<Option<Self>, Fault> {
         let looked = Database::look_at_remains(path, number).and_then(|database| {
             let packs = database.keys::<Pack>("first_id", newest)?;
-            Ok(Self {
+            let copies = database.keys::<Copy>("after_id", u64::MAX)?;
+            let mut remains = Self {
                 packs: packs.into_iter().map(|(first, _)| first).collect(),
-                copies: database.keys::<Copy>("after_id", u64::MAX)?,
+                copies: vec![],
                 database,
-            })
+            };
+            for (key, after) in copies {
+                if after <= newest && remains.is_after(key, after)? {
+                    remains.copies.push((key, after));
+                }
+            }
+            Ok(remains)
         });
         match looked {
             Err(Fault::Damaged(_) | Fault::Newer(_)) => Ok(None),
@@ -250,20 +263,41 @@ impl Remains {
     /// The number of the first edit. A history that was erased begins with a full copy, and the edits after
     /// it are all there.
     fn first(&self) -> Result<Option<u64>, Fault> {
-        let mut first = self.packs.first().copied();
-        let mut copies = self.copies.clone();
-        copies.sort_unstable_by_key(|(_, after)| *after);
-        for (key, _) in copies {
-            if let Some(copy) = self.copy(key)? {
-                first = first.into_iter().chain([copy.after + 1]).min();
+        let mut first = self.copies.iter().map(|(_, after)| after + 1).min();
+        // What a damaged pack says of itself is not to be believed.
+        for &key in &self.packs {
+            let whole = self.pack(key)?.map(|pack| pack.first);
+            let rest = || Ok(self.database.rest_of_pack(key)?.first().map(|row| row.id));
+            let packed = whole.map_or_else(rest, |first| Ok::<_, Fault>(Some(first)))?;
+            if packed.is_some() {
+                first = first.into_iter().chain(packed).min();
                 break;
             }
         }
         // Behind the first good row there is no lower one.
         let highest = first.unwrap_or(u64::MAX);
-        let rows = self.database.first_key::<Row>(highest)?;
+        let row = self.database.first_whole::<Row>(highest)?;
+        Ok(first.into_iter().chain(row).min())
+    }
 
-        Ok(first.into_iter().chain(rows).min())
+    /// Whether a full copy is really after this edit.
+    fn is_after(&self, key: u64, after: u64) -> Result<bool, Fault> {
+        match self.database.is_indexed(key, after) {
+            Ok(true) => return Ok(true),
+            other => forgive_damage(other.map(|_| ()))?,
+        }
+        Ok(self.copy(key)?.is_some_and(|copy| copy.after == after))
+    }
+
+    /// A pack, if it can be read.
+    fn pack(&self, key: u64) -> Result<Option<Pack>, Fault> {
+        let mut found = None;
+        let walked = self.database.walk::<Pack>(key, key, |_, pack| {
+            found = pack;
+            false
+        });
+        forgive_damage(walked)?;
+        Ok(found)
     }
 
     /// A full copy, if it can be read.
@@ -278,41 +312,45 @@ impl Remains {
     }
 
     fn last_packed(&self) -> Result<u64, Fault> {
-        let Some(&first) = self.packs.last() else {
-            return Ok(0);
-        };
-        let mut last = first;
-        let walked = self.database.walk::<Pack>(first, first, |_, pack| {
-            last = pack.map_or(first, |pack| pack.last);
-            false
-        });
-        forgive_damage(walked)?;
-        let rest = self.database.rest_of_pack(first)?;
-        Ok(rest.last().map_or(last, |row| row.id.max(last)))
+        // Of a pack of which nothing can be read, it is certain that it held an edit.
+        let mut damaged = 0;
+        for &key in self.packs.iter().rev() {
+            if let Some(pack) = self.pack(key)? {
+                return Ok(pack.last + damaged);
+            }
+            let rest = self.database.rest_of_pack(key)?;
+            if let Some(last) = rest.iter().map(|row| row.id).max() {
+                return Ok(last + damaged);
+            }
+            damaged += 1;
+        }
+        Ok(damaged)
     }
 
-    fn take_packs(&self, to: &Database, first: u64, last: u64) -> Result<(), Fault> {
+    fn take_packs(&self, to: &Database, first: u64, last: u64, newest: u64) -> Result<(), Fault> {
         // The one before the first edit may reach into the range.
         let from = self.packs.partition_point(|pack| *pack <= first);
         let packs = self.packs[from.saturating_sub(1)..].iter();
         for &key in packs.take_while(|pack| **pack <= last) {
-            let mut found = None;
-            let walked = self.database.walk::<Pack>(key, key, |_, pack| {
-                found = pack;
-                false
-            });
-            forgive_damage(walked)?;
-            let rows = match found {
-                Some(pack) if pack.last < first => continue,
-                Some(pack) => {
-                    if to.present(pack.first, pack.last)?.is_empty() {
+            let pack = self.pack(key)?;
+            if pack.as_ref().is_some_and(|pack| pack.last < first) {
+                continue;
+            }
+            // What is in it has to be what it says, or it would hide that edits are missing.
+            let whole = pack.and_then(|pack| Some((pack.rows().ok()?, pack)));
+            let mut rows = match whole {
+                Some((rows, pack)) => {
+                    if pack.last <= newest && to.present(pack.first, pack.last)?.is_empty() {
                         to.insert(&pack)?;
                         continue;
                     }
-                    pack.rows()?
+                    rows
                 }
                 None => self.database.rest_of_pack(key)?,
             };
+            rows.retain(|row| row.id <= newest);
+            rows.sort_unstable_by_key(|row| row.id);
+            rows.dedup_by_key(|row| row.id);
             take_missing(to, &rows)?;
         }
         Ok(())
@@ -332,7 +370,9 @@ fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
         return Ok(());
     };
     let present = to.present(first.id, last.id)?;
-    let mut missing = rows.iter().filter(|row| !present.holds(row.id));
+    let is_edit = |row: &Row| !matches!(Stored::from_row(row), Err(Unreadable::Damaged(_)));
+    let missing = rows.iter().filter(|row| !present.holds(row.id));
+    let mut missing = missing.filter(|row| is_edit(row));
     missing.try_for_each(|row| to.insert(row))
 }
 
@@ -372,7 +412,7 @@ impl History {
             let most = if taking.remains.is_empty() {
                 before
             } else {
-                most.max(1)
+                most.clamp(1, HIGHEST >> 32) << taking.empty.min(32)
             };
             let first = before.saturating_sub(most).max(taking.first);
             let lost = self.database.at_once(|database| {

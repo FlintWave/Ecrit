@@ -11,11 +11,11 @@ use ecrit_core::{DraftId, NEAR_THE_OLDEST, Past};
 
 use super::Fault;
 use super::database::{Database, Made, about};
-use super::folder::{Folder, Listing, Mark, Reach, Said, Step, wal_of};
+use super::folder::{Folder, Listing, Mark, Reach, Said, Step, is_plain, wal_of};
 use super::format::Stored;
 use super::numbers::Numbers;
 use super::rows::{Copy, Sitting};
-use super::stretch::BadEdit;
+use super::stretch::{BadEdit, Room};
 pub use super::take_over::Taken;
 use super::take_over::TakingOver;
 
@@ -140,7 +140,7 @@ impl History {
         let path = folder.history(number);
         let mut opened = Database::open(&path, number);
         // SQLite cannot even read a file in this mode that may not be written.
-        if matches!(opened, Err(Fault::Disk(_))) && make_writable(&path) {
+        if matches!(opened, Err(Fault::Disk(_))) && is_plain(&path) && make_writable(&path) {
             opened = Database::open(&path, number);
         }
         match opened {
@@ -236,7 +236,7 @@ impl History {
             return Err(Fault::Misuse("There is already a history."));
         }
         // Before there is a file that could lose something.
-        let number = listing.highest + 1;
+        let number = Folder::number_after(listing.highest)?;
         let mut mark = folder.open_mark()?;
         mark.set(number, Reach::default())?;
         mark.flush()?;
@@ -259,10 +259,11 @@ impl History {
                 return Err(fault);
             }
         }
-        let mut number = listing.highest + 1;
+        let mut highest = listing.highest;
         if let Said::Flushed(marked, _) = folder.read_mark()? {
-            number = number.max(marked + 1);
+            highest = highest.max(marked);
         }
+        let number = Folder::number_after(highest)?;
         let history = Self::make(folder, number, Made::Trouble, follows, beginning)?;
         history.set_others_aside();
         Ok(history)
@@ -432,7 +433,8 @@ impl History {
         };
         while self.database.fetch(&mut stretch, EDITS)? {}
         let (mut start, is_damaged) = (stretch.copy_after(), stretch.is_damaged());
-        let (past, bad) = stretch.read()?;
+        let mut room = Room::default();
+        let (past, bad) = stretch.read_into(&mut room)?;
         let mut recalled = Recalled {
             past,
             start,
@@ -441,7 +443,7 @@ impl History {
         };
         recalled.past.set_near(least);
         while !recalled.past.is_settled() {
-            let older = self.older(draft, start, &mut recalled.is_damaged);
+            let older = self.older(draft, start, &mut recalled.is_damaged, &mut room);
             let Some((past, before)) = older? else {
                 recalled.past.set_first();
                 break;
@@ -463,6 +465,7 @@ impl History {
         draft: DraftId,
         start: u64,
         is_damaged: &mut bool,
+        room: &mut Room,
     ) -> Result<Option<(Past, u64)>, Fault> {
         let mut stretch = match self.database.older(draft, start) {
             Ok(Some(stretch)) => stretch,
@@ -477,7 +480,9 @@ impl History {
         *is_damaged |= stretch.is_damaged();
         let before = stretch.copy_after();
         // Whether it leads up to the copy is seen when it is put before the rest.
-        let (past, _) = stretch.read()?;
+        let (past, bad) = stretch.read_into(room)?;
+        // An edit that is lost was told when that was found. Any other that is not good is damage.
+        *is_damaged |= bad.is_some_and(|bad| !self.database.lost().holds(bad.id));
         Ok(Some((past, before)))
     }
 

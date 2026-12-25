@@ -12,7 +12,7 @@ use ecrit_core::{DraftId, SessionId};
 
 use super::Fault;
 use super::database::{Database, Made, about, damaged_row, pack_up};
-use super::folder::Step;
+use super::folder::{Folder, Step};
 use super::format::{Row, pack_frame};
 use super::open::History;
 use super::rows::{Copy, FileRow, Pack};
@@ -93,7 +93,7 @@ impl History {
             return Err(Fault::Misuse("There is no edit with that number yet."));
         }
         let highest = self.folder.list()?.highest;
-        let number = highest.max(self.database.number()) + 1;
+        let number = Folder::number_after(highest.max(self.database.number()))?;
         let new = self.folder.unfinished_erasing(&self.folder.history(number));
         let project = self.database.project()?;
         let follows = Some(self.database.number());

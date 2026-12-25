@@ -6,6 +6,7 @@ use rusqlite::{Connection, params};
 
 use super::Fault;
 use super::format::{Row, Unreadable, checksum, unpack};
+use super::numbers::HIGHEST;
 
 /// Described in `FORMAT.md`, word for word.
 pub(super) const SCHEMA: &str = "\
@@ -148,12 +149,7 @@ impl Pack {
 
     /// The edits in it, if they are what its columns say.
     pub fn rows(&self) -> Result<Vec<Row>, Unreadable> {
-        let rows = unpack(&self.data)?;
-        let numbers = self.first..=self.last;
-        let is_whole = rows.iter().map(|row| row.id).eq(numbers);
-        is_whole.then_some(rows).ok_or(Unreadable::Damaged(
-            "A pack does not hold the edits it should.",
-        ))
+        unpack(&self.data, self.first, self.last)
     }
 }
 
@@ -173,7 +169,8 @@ impl Kept for Pack {
                 data: found.get(5)?,
             };
             let crc: u32 = found.get(6)?;
-            Ok((pack.checksum() == crc).then_some(pack))
+            let is_whole = pack.first <= pack.last && pack.checksum() == crc;
+            Ok(is_whole.then_some(pack))
         })())
     }
 
@@ -237,7 +234,10 @@ impl Kept for Copy {
                 data: found.get(4)?,
             };
             let crc: u32 = found.get(5)?;
-            let is_whole = matches!(starts, 0 | 1) && copy.checksum() == crc;
+            let draft = copy.draft.as_deref().map(str::parse::<DraftId>);
+            let is_whole = matches!(starts, 0 | 1)
+                && copy.checksum() == crc
+                && draft.is_none_or(|draft| draft.is_ok());
             Ok(is_whole.then_some(copy))
         })())
     }
@@ -491,7 +491,8 @@ impl Kept for Meta {
 }
 
 pub(super) fn number_out(number: u64) -> Result<i64, Fault> {
-    i64::try_from(number).map_err(|_| Fault::Disk("A number is too large.".to_owned()))
+    let fitting = i64::try_from(number).ok().filter(|_| number <= HIGHEST);
+    fitting.ok_or(Fault::Disk("A number is too large.".to_owned()))
 }
 
 /// A damaged row can hold anything in any column, so a value of the wrong type is damage too.
@@ -514,8 +515,9 @@ pub(super) fn is_other_value(error: &rusqlite::Error) -> bool {
 }
 
 fn unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
-    let number: i64 = row.get(column)?;
-    u64::try_from(number).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, number))
+    let found: i64 = row.get(column)?;
+    let number = u64::try_from(found).ok().filter(|n| *n <= HIGHEST);
+    number.ok_or(rusqlite::Error::IntegralValueOutOfRange(column, found))
 }
 
 #[cfg(test)]

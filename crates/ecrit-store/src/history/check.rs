@@ -95,6 +95,9 @@ impl Database {
         if missing.is_empty() {
             return Ok(());
         }
-        Err(Fault::Damaged(format!("Edits are missing: {missing}.")))
+        let (count, runs) = (missing.count(), missing.runs());
+        let (first, last) = (runs[0].0, runs[runs.len() - 1].1);
+        let what = format!("{count} edits are missing between {first} and {last}.");
+        Err(Fault::Damaged(what))
     }
 }

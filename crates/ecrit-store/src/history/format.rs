@@ -15,6 +15,8 @@ use ecrit_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::numbers::HIGHEST;
+
 /// The number of this format.
 pub const FORMAT: u16 = 1;
 
@@ -217,9 +219,9 @@ impl Stored {
         let commands = edit.commands.into_iter();
         let commands = commands.map(|command| command_in(command, draft));
         let step = match &row.step {
-            Some((session, number)) => Some(StepId {
+            Some((session, step)) => Some(StepId {
                 session: id(session)?,
-                number: *number,
+                number: number(*step)?,
             }),
             None => None,
         };
@@ -227,8 +229,8 @@ impl Stored {
         let record = Record {
             format: row.format,
             session: id::<SessionId>(&row.session)?,
-            seq: row.seq,
-            base: row.base,
+            seq: number(row.seq)?,
+            base: number(row.base)?,
             origin: origin.ok_or(Unreadable::Damaged("An edit has no known origin."))?,
             now_ms: u64::try_from(row.at_ms).unwrap_or_default(),
             step,
@@ -237,7 +239,7 @@ impl Stored {
             commands: commands.collect::<Parsed<_>>()?,
         };
         Ok(Self {
-            id: row.id,
+            id: number(row.id)?,
             at_ms: row.at_ms,
             record: Arc::new(record),
         })
@@ -297,26 +299,62 @@ pub fn pack(rows: &[Row]) -> Parsed<Vec<u8>> {
     Ok(data)
 }
 
-pub fn unpack(data: &[u8]) -> Parsed<Vec<Row>> {
-    rows_in(&decompress(data, false)?)
+/// The edits of a pack, which have to be just those from the first up to and including the last.
+pub fn unpack(data: &[u8], first: u64, last: u64) -> Parsed<Vec<Row>> {
+    let lines = decompress(data)?;
+    let others = Unreadable::Damaged("A pack does not hold the edits it should.");
+    let mut rows: Vec<Row> = vec![];
+    let mut next = first;
+    for line in lines_in(&lines) {
+        let row: Row = parse(line)?;
+        if row.id != next || row.id > last {
+            return Err(others);
+        }
+        next += 1;
+        rows.push(row);
+    }
+    let is_whole = next == last.saturating_add(1);
+    is_whole.then_some(rows).ok_or(others)
 }
 
-fn rows_in(lines: &[u8]) -> Parsed<Vec<Row>> {
+fn lines_in(lines: &[u8]) -> impl Iterator<Item = &[u8]> {
     let lines = lines.split(|byte| *byte == b'\n');
-    lines.filter(|line| !line.is_empty()).map(parse).collect()
+    lines.filter(|line| !line.is_empty())
 }
 
-/// What can still be read of a damaged pack: the edits of every frame that is whole.
+/// What can still be read of a damaged pack: the edits of every frame that is whole. All of them together
+/// have no more room than those of a pack that is good.
 pub fn unpack_rest(data: &[u8]) -> Vec<Row> {
-    let starts = data.windows(FRAME_START.len()).enumerate();
-    let starts = starts.filter(|(_, start)| *start == FRAME_START);
-    let frames = starts.filter_map(|(at, _)| {
+    let (mut rows, mut at) = (vec![], 0);
+    let mut room = room_for(data.len());
+    // What looks like the start of a frame may stand inside of another one that is damaged. Each of them costs
+    // time as well as room.
+    let mut tries = TRIES;
+    while let Some(start) = next_frame(&data[at..]).filter(|_| tries > 0) {
+        at += start;
+        tries -= 1;
         // Without its checksum a frame says nothing about what it holds.
-        let has_checksum = data.get(at + FRAME_START.len())? & 4 != 0;
-        let lines = has_checksum.then(|| decompress(&data[at..], true))?;
-        rows_in(&lines.ok()?).ok()
-    });
-    frames.flatten().collect()
+        let has_checksum = data.get(at + FRAME_START.len()).is_some_and(|f| f & 4 != 0);
+        let unpacked = has_checksum.then(|| decompress_one(&data[at..], room));
+        let Some(Ok((lines, length))) = unpacked else {
+            at += 1;
+            continue;
+        };
+        room -= lines.len() as u64;
+        at += length.max(1);
+        let read: Parsed<Vec<Row>> = lines_in(&lines).map(parse).collect();
+        rows.extend(read.into_iter().flatten());
+    }
+    rows
+}
+
+/// So many times something in a damaged pack is taken for the start of a frame. A pack that Écrit writes has
+/// ten.
+const TRIES: usize = 1_000;
+
+fn next_frame(data: &[u8]) -> Option<usize> {
+    let mut starts = data.windows(FRAME_START.len());
+    starts.position(|start| start == FRAME_START)
 }
 
 /// The first bytes of every zstd frame.
@@ -335,7 +373,8 @@ pub fn pack_copy(document: &Document) -> Parsed<Vec<u8>> {
 }
 
 pub fn unpack_copy(data: &[u8]) -> Parsed<Document> {
-    let copy: CopyJson = parse_whole(&decompress(data, false)?)?;
+    let copy: CopyJson = parse_whole(&decompress(data)?)?;
+    number(copy.version)?;
     let paragraphs = copy.paragraphs.into_iter().map(paragraph_in);
     let paragraphs = paragraphs.collect::<Parsed<_>>()?;
     let document = Document::restore(id(&copy.draft)?, copy.version, paragraphs);
@@ -354,7 +393,7 @@ pub fn pack_frame(frame: &Frame) -> Parsed<Vec<u8>> {
 }
 
 pub fn unpack_frame(data: &[u8]) -> Parsed<Frame> {
-    let frame: FrameJson = parse_whole(&decompress(data, false)?)?;
+    let frame: FrameJson = parse_whole(&decompress(data)?)?;
     let mut known = ["\n", "\r\n", "\r"].into_iter();
     let line_ending = known.find(|known| *known == frame.line_ending);
     Ok(Frame {
@@ -371,27 +410,64 @@ fn compress(data: &[u8]) -> Parsed<Vec<u8>> {
     encoder.include_checksum(true).map_err(failed)?;
     encoder.include_contentsize(true).map_err(failed)?;
     std::io::Write::write_all(&mut encoder, data).map_err(failed)?;
-    encoder.finish().map_err(failed)
+    let mut packed = encoder.finish().map_err(failed)?;
+    // Megabytes of the same letter would become so small that nobody would believe them.
+    let least = data.len().div_ceil(TIMES as usize);
+    if data.len() as u64 > room_for(packed.len()) {
+        let empty = (least - packed.len()) as u32;
+        packed.extend(SKIPPED);
+        packed.extend(empty.to_le_bytes());
+        packed.resize(packed.len() + empty as usize, 0);
+    }
+    Ok(packed)
 }
 
-/// Nothing that Écrit packs is larger than this. A damaged number must not fill the memory.
-const LARGEST: u64 = 1 << 30;
+/// The start of a frame that holds nothing. Every zstd passes over it.
+const SKIPPED: [u8; 4] = [0x50, 0x2a, 0x4d, 0x18];
 
-/// Unpacks all frames that follow each other, or only the first one.
-fn decompress(data: &[u8], only_first: bool) -> Parsed<Vec<u8>> {
+/// What is packed never unpacks to more than this, or than so many times its own size if that is more. A few
+/// bytes from a stranger must not fill the memory.
+const ROOM: u64 = 16 << 20;
+const TIMES: u64 = 16;
+
+/// How large data can be that was packed into so many bytes.
+pub(super) fn room_for(packed: usize) -> u64 {
+    ROOM.max((packed as u64).saturating_mul(TIMES))
+}
+
+/// Unpacking never looks back further than this many bytes, as a power of two. Écrit needs 2 MB, and this is
+/// what everyone who packs for others is asked to stay below.
+const WINDOW: u32 = 23;
+
+/// Unpacks all frames that follow each other.
+fn decompress(data: &[u8]) -> Parsed<Vec<u8>> {
+    let decoder = zstd::Decoder::with_buffer(data);
+    Ok(unpacked(decoder, room_for(data.len()))?.0)
+}
+
+/// Unpacks only the first frame, and says how long it is.
+fn decompress_one(data: &[u8], room: u64) -> Parsed<(Vec<u8>, usize)> {
+    let decoder = zstd::Decoder::with_buffer(data);
+    let (out, left) = unpacked(decoder.map(zstd::Decoder::single_frame), room)?;
+    Ok((out, data.len() - left))
+}
+
+/// Also says how many bytes were not needed.
+fn unpacked(
+    decoder: std::io::Result<zstd::Decoder<'_, &[u8]>>,
+    room: u64,
+) -> Parsed<(Vec<u8>, usize)> {
     let failed = |_| Unreadable::Damaged("Packed data is damaged.");
-    let mut decoder = zstd::Decoder::new(data).map_err(failed)?;
-    if only_first {
-        decoder = decoder.single_frame();
-    }
+    let mut decoder = decoder.map_err(failed)?;
+    decoder.window_log_max(WINDOW).map_err(failed)?;
     let mut out = Vec::new();
-    let read = decoder.by_ref().take(LARGEST).read_to_end(&mut out);
-    if read.map_err(failed)? as u64 >= LARGEST {
+    let read = decoder.by_ref().take(room + 1).read_to_end(&mut out);
+    if read.map_err(failed)? as u64 > room {
         return Err(Unreadable::Damaged(
             "Packed data is larger than anything Écrit packs.",
         ));
     }
-    Ok(out)
+    Ok((out, decoder.finish().len()))
 }
 
 /// Everything written here has text for keys and holds nothing that JSON cannot say.
@@ -416,6 +492,11 @@ fn check_format(format: u16) -> Parsed<()> {
         0 => Err(Unreadable::Damaged("There is no format 0.")),
         newer => Err(Unreadable::Newer(newer)),
     }
+}
+
+fn number(number: u64) -> Parsed<u64> {
+    let fitting = Some(number).filter(|number| *number <= HIGHEST);
+    fitting.ok_or(Unreadable::Damaged("A number is too large."))
 }
 
 fn id<T: std::str::FromStr>(text: &str) -> Parsed<T> {

@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The files of a history and what they are called.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::numbers::HIGHEST;
+
+/// No file of a history has a higher number. Nobody ever gets there by writing.
+const HIGHEST_FILE: u32 = 999_999_999;
 const SECOND_COPY: &str = "second-copy.db";
 const MARK: &str = "flushed";
 const SET_ASIDE: &str = "set-aside-";
@@ -139,6 +144,7 @@ impl Folder {
             // A name that is no text is none of ours.
             names.extend(entry?.file_name().into_string());
         }
+        let all: HashSet<&str> = names.iter().map(String::as_str).collect();
         let mut listing = Listing::default();
         for name in &names {
             let database = BESIDE.iter().find_map(|end| name.strip_suffix(end));
@@ -153,7 +159,7 @@ impl Folder {
             }
             listing.highest = listing.highest.max(number.unwrap_or(0));
             let path = self.path.join(name);
-            let is_alone = database.is_some_and(|database| !names.iter().any(|n| n == database));
+            let is_alone = database.is_some_and(|database| !all.contains(database));
             if is_alone || whole != database.unwrap_or(name) {
                 listing.remains.push(path);
             } else if database.is_some() {
@@ -172,6 +178,12 @@ impl Folder {
         listing.set_aside.sort_unstable_by(|a, b| b.cmp(a));
         listing.remains.sort_unstable();
         Ok(listing)
+    }
+
+    /// The number after one, for a new file.
+    pub(super) fn number_after(number: u32) -> io::Result<u32> {
+        let next = Some(number + 1).filter(|next| *next <= HIGHEST_FILE);
+        next.ok_or_else(|| io::Error::other("The numbers of the files are used up."))
     }
 
     /// Gives a history that is not used any more a name that says so. The newest edits may be only in its
@@ -194,7 +206,7 @@ impl Folder {
         let name = |again: &str| format!("{SET_ASIDE}{time}{again}-history-{number}.db");
         let mut path = self.path.join(name(""));
         let mut again = 1;
-        while path.exists() || wal_of(&path).exists() {
+        while is_there(&path) || is_there(&wal_of(&path)) {
             again += 1;
             path = self.path.join(name(&format!("-{again}")));
         }
@@ -247,8 +259,15 @@ impl Folder {
     }
 
     pub fn read_mark(&self) -> io::Result<Said> {
-        match fs::read(self.mark()) {
-            Ok(line) => Ok(mark_in(&line).unwrap_or(Said::Unreadable)),
+        let path = self.mark();
+        if !is_plain(&path) {
+            // Reading from a pipe would wait for ever.
+            return Ok(Said::Unreadable);
+        }
+        let mut line = vec![];
+        let read = File::open(&path).and_then(|file| file.take(1_000).read_to_end(&mut line));
+        match read {
+            Ok(_) => Ok(mark_in(&line).unwrap_or(Said::Unreadable)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Said::Nothing),
             Err(error) => Err(error),
         }
@@ -256,6 +275,10 @@ impl Folder {
 
     /// Opens the file that remembers how far the history was flushed.
     pub fn open_mark(&self) -> io::Result<Mark> {
+        if !is_plain(&self.mark()) {
+            // What a link leads to is not ours, and would be written over.
+            fs::remove_file(self.mark())?;
+        }
         let mut options = OpenOptions::new();
         let options = options.write(true).create(true).truncate(false);
         Ok(Mark(options.open(self.mark())?))
@@ -276,7 +299,7 @@ impl Folder {
     pub fn remove_database(&self, path: &Path) -> io::Result<()> {
         for end in BESIDE {
             let beside = with_ending(path, end);
-            if beside.exists() {
+            if is_there(&beside) {
                 self.remove(&beside)?;
             }
         }
@@ -323,7 +346,25 @@ fn mark_in(line: &[u8]) -> Option<Said> {
         edit: edit.parse().ok()?,
         file: file.parse().ok()?,
     };
-    Some(Said::Flushed(number.parse().ok()?, reach))
+    let number = number.parse().ok()?;
+    let can_be = number <= HIGHEST_FILE && reach.edit <= HIGHEST && reach.file <= HIGHEST;
+    can_be.then_some(Said::Flushed(number, reach))
+}
+
+/// Whether there is something with this name, also a link that leads nowhere.
+fn is_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Whether a database and everything that SQLite may read along with it are files, as far as they are there.
+pub(super) fn are_plain(database: &Path) -> bool {
+    let beside = BESIDE.map(|end| with_ending(database, end));
+    is_plain(database) && beside.iter().all(|beside| is_plain(beside))
+}
+
+/// Whether there is a file, or nothing at all. A link, a pipe or a folder is neither.
+pub(super) fn is_plain(path: &Path) -> bool {
+    fs::symlink_metadata(path).map_or(true, |found| found.is_file())
 }
 
 /// The number in `history-3.db` and in `set-aside-20261224T153012Z-history-3.db`.
@@ -331,7 +372,8 @@ fn number_of(name: &str) -> Option<u32> {
     let (before, number) = name.strip_suffix(".db")?.rsplit_once("history-")?;
     let number = number.parse().ok()?;
     let is_ours = before.is_empty() || before.starts_with(SET_ASIDE);
-    (is_ours && name.ends_with(&format!("history-{number}.db"))).then_some(number)
+    (is_ours && number <= HIGHEST_FILE && name.ends_with(&format!("history-{number}.db")))
+        .then_some(number)
 }
 
 fn with_ending(path: &Path, ending: &str) -> PathBuf {
@@ -406,6 +448,9 @@ mod tests {
             "my history-3.db",
             "second-copy.db",
             "history-x.db",
+            "history-1000000000.db",
+            "history-4294967295.db",
+            "history-4294967296.db",
         ] {
             assert_eq!(number_of(name), None, "{name}");
         }
@@ -432,9 +477,18 @@ mod tests {
             assert_eq!(mark_in(&line.as_bytes()[..cut]), None);
         }
         let largest = Reach {
-            edit: u64::MAX,
-            file: u64::MAX,
+            edit: HIGHEST,
+            file: HIGHEST,
         };
-        assert_eq!(mark_line(u32::MAX, largest).len(), 100);
+        let line = mark_line(HIGHEST_FILE, largest);
+        assert_eq!(line.len(), 100);
+        let said = Said::Flushed(HIGHEST_FILE, largest);
+        assert_eq!(mark_in(line.as_bytes()), Some(said));
+        // Numbers that nobody can have reached are nobody's.
+        let beyond =
+            |number, edit, file| mark_in(mark_line(number, Reach { edit, file }).as_bytes());
+        assert_eq!(beyond(HIGHEST_FILE + 1, 1, 1), None);
+        assert_eq!(beyond(1, HIGHEST + 1, 1), None);
+        assert_eq!(beyond(1, 1, u64::MAX), None);
     }
 }
