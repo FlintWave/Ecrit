@@ -53,6 +53,10 @@ pub(super) mod about {
     pub const LOST: &str = "lost";
 }
 
+/// What SQLite reports when the disk does not give back what is on it: `SQLITE_IOERR_READ`,
+/// `SQLITE_IOERR_SHORT_READ`, `SQLITE_IOERR_DATA` and `SQLITE_IOERR_CORRUPTFS`.
+const UNREADABLE: [i32; 4] = [266, 522, 8_202, 8_458];
+
 /// After so many rows about files the frame is written again, even when it is the same. Then it is found
 /// quickly, and damage to one row does not reach far.
 const FRAME_AGAIN: u64 = 500;
@@ -336,8 +340,8 @@ impl Database {
 
     /// As [`Database::append`], for an edit that another thread has already written as JSON.
     pub fn append_row(&mut self, row: &Row) -> Result<(), Fault> {
-        if row.id <= self.newest {
-            return Err(Fault::Misuse("There is already an edit with that number."));
+        if row.id != self.newest + 1 {
+            return Err(Fault::Misuse("Edits have numbers that follow each other."));
         }
         self.insert(row)?;
         self.newest = row.id;
@@ -423,6 +427,23 @@ impl Database {
             Ok(())
         })?;
         Ok(keys)
+    }
+
+    /// The lowest key of a table up to a number, as far as it can be read.
+    pub(super) fn first_key<T: Kept>(&self, to: u64) -> Result<Option<u64>, Fault> {
+        let (table, key) = (T::TABLE, T::KEY);
+        let mut query = self.conn.prepare(&format!(
+            "SELECT {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key} LIMIT 1"
+        ))?;
+        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
+        let mut first = None;
+        behind_damage(0, to, |from, _| {
+            let values = [highest(from), highest(to)];
+            let key = query.query_row(values, |row| row.get::<_, i64>(0));
+            first = key.optional()?.and_then(|key| u64::try_from(key).ok());
+            Ok(())
+        })?;
+        Ok(first)
     }
 
     /// The edits in a range that are here, packed or not.
@@ -1026,6 +1047,11 @@ impl From<rusqlite::Error> for Fault {
             "unsupported file format",
         ];
         if is_unknown.iter().any(|unknown| words.contains(unknown)) {
+            return Self::Damaged(words);
+        }
+        // The disk cannot read some part of the file. The rest may be good, as after any other damage.
+        let extended = error.sqlite_extended_error_code();
+        if extended.is_some_and(|code| UNREADABLE.contains(&code)) {
             return Self::Damaged(words);
         }
         match error.sqlite_error_code() {

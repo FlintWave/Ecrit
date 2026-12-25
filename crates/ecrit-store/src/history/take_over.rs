@@ -10,7 +10,7 @@ use ecrit_core::DraftId;
 use super::Fault;
 use super::database::{Database, about, forgive_damage};
 use super::folder::{Folder, Reach};
-use super::format::{Row, unpack_copy};
+use super::format::{Row, Unreadable, unpack_copy};
 use super::numbers::Numbers;
 use super::open::History;
 use super::rows::{Copy, FileRow, Pack, Sitting};
@@ -74,8 +74,11 @@ impl TakingOver {
             let remains = Remains::of(&folder.second_copy(), 0, newest)?;
             taking.remains.extend(remains);
         }
-        let copies = taking.remains.iter().flat_map(|remains| &remains.copies);
-        taking.first = copies.map(|(_, after)| after + 1).min().unwrap_or(1);
+        let mut first = None;
+        for remains in &taking.remains {
+            first = first.into_iter().chain(remains.first()?).min();
+        }
+        taking.first = first.unwrap_or(1);
         Ok(taking)
     }
 
@@ -172,13 +175,7 @@ impl TakingOver {
                 .partition(|(_, after)| after + 1 >= first);
             remains.copies = later;
             for (key, _) in now {
-                let mut found = None;
-                let walked = remains.database.walk::<Copy>(key, key, |_, copy| {
-                    found = copy;
-                    false
-                });
-                forgive_damage(walked)?;
-                if let Some(copy) = found
+                if let Some(copy) = remains.copy(key)?
                     && !to.has_copy(&copy)?
                 {
                     to.insert(&copy)?;
@@ -211,6 +208,36 @@ impl Remains {
             Err(Fault::Damaged(_) | Fault::Newer(_)) => Ok(None),
             looked => looked.map(Some),
         }
+    }
+
+    /// The number of the first edit. A history that was erased begins with a full copy, and the edits after
+    /// it are all there.
+    fn first(&self) -> Result<Option<u64>, Fault> {
+        let mut first = self.packs.first().copied();
+        let mut copies = self.copies.clone();
+        copies.sort_unstable_by_key(|(_, after)| *after);
+        for (key, _) in copies {
+            if let Some(copy) = self.copy(key)? {
+                first = first.into_iter().chain([copy.after + 1]).min();
+                break;
+            }
+        }
+        // Behind the first good row there is no lower one.
+        let highest = first.unwrap_or(u64::MAX);
+        let rows = self.database.first_key::<Row>(highest)?;
+
+        Ok(first.into_iter().chain(rows).min())
+    }
+
+    /// A full copy, if it can be read.
+    fn copy(&self, key: u64) -> Result<Option<Copy>, Fault> {
+        let mut found = None;
+        let walked = self.database.walk::<Copy>(key, key, |_, copy| {
+            found = copy;
+            false
+        });
+        forgive_damage(walked)?;
+        Ok(found)
     }
 
     fn last_packed(&self) -> Result<u64, Fault> {
@@ -376,7 +403,10 @@ fn settle_copy(database: &mut Database, draft: DraftId, after: u64) -> Result<()
     };
     let mut stretch = stretch.up_to(after);
     while database.fetch(&mut stretch, 5_000)? {}
-    let document = unpack_copy(&copy.data)?;
+    let document = match unpack_copy(&copy.data) {
+        Err(Unreadable::Newer(_)) => return Ok(()),
+        document => document?,
+    };
     // It is the same script and as many commands have led to it. Then nothing is missing, whatever numbers
     // are.
     let leads_to_it = match stretch.read() {
@@ -384,7 +414,8 @@ fn settle_copy(database: &mut Database, draft: DraftId, after: u64) -> Result<()
             let last = past.document();
             last == &document && last.version() == document.version()
         }
-        Err(_) => false,
+        Err(Unreadable::Newer(_)) => return Ok(()),
+        Err(Unreadable::Damaged(_)) => false,
     };
     if copy.starts == leads_to_it {
         database.put(&Copy {

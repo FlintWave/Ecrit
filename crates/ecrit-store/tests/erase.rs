@@ -315,7 +315,7 @@ fn a_kill_at_any_step_erases_all_or_nothing_and_says_which() {
     let until = 100;
     let gone = words.gone(until);
     let mut erasure = history.start_erasing(until, &[]).unwrap();
-    let mut moment = || {
+    let moment = || {
         let copy = left_behind(&path);
         moments.lock().unwrap().push((Step::FlushNames, copy));
     };
@@ -541,6 +541,26 @@ fn edits_arrive_while_older_ones_are_erased() {
             words.life.story.len(),
         );
     }
+}
+
+/// Packing goes on meanwhile, also over the place where the erasing stands.
+#[test]
+fn edits_are_packed_while_older_ones_are_erased() {
+    let life = Life::new("packed", Story::of(27, 1, 120));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let mut erasure = history.start_erasing(10, &[]).unwrap();
+    for most in [30, 25, 40] {
+        assert!(history.erase_some(&mut erasure, 15).unwrap());
+        assert!(history.database_mut().pack_some(&[], most).unwrap());
+    }
+    let erased = history.finish_erasing(erasure, &[]).unwrap();
+    assert!(erased.left.is_empty());
+    let rows = history.database().all_rows().unwrap();
+    let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
+    assert_eq!(ids, (11..=life.story.len()).collect::<Vec<_>>());
+    assert_eq!(check(&mut history), Ok(()));
+    assert_script(history.database(), &life.story, 64);
 }
 
 /// A draft that the writer has removed can go altogether, unless something was written in it since.

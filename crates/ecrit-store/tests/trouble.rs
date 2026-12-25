@@ -435,6 +435,58 @@ fn what_is_damaged_in_the_old_file_comes_from_the_second_copy() {
     }
 }
 
+/// The first full copies are gone, and nothing leads to the scripts of that time any more. The edits are
+/// taken over all the same.
+#[test]
+fn edits_without_their_full_copy_are_taken_over() {
+    let (life, history) = long_life("no-first", 13);
+    history.close().unwrap();
+    std::fs::remove_file(life.folder.second_copy()).unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    let change = "UPDATE copies SET after_id = 5 WHERE after_id = 0";
+    assert_eq!(conn.execute(change, []).unwrap(), 2);
+
+    drop(conn);
+    let (history, _) = life.opens();
+    let (mut history, findings) = history.repair().unwrap();
+    assert!(findings.lost.is_empty(), "{}", findings.lost);
+    assert_eq!(
+        history.database().all_rows().unwrap().len() as u64,
+        life.story.len()
+    );
+    for after in [70, 71, 140, 200, life.story.len()] {
+        assert_script(history.database(), &life.story, after);
+    }
+    assert!(
+        history
+            .database()
+            .stretch(life.story.drafts[0], 69)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(check(&mut history), Ok(()));
+}
+
+/// The end of the file is cut off, as by a disk that was full or a copy that was interrupted.
+#[test]
+fn a_file_that_is_cut_short_costs_what_was_cut_off() {
+    let (life, history) = long_life("cut", 14);
+    history.close().unwrap();
+    let size = std::fs::metadata(life.folder.history(1)).unwrap().len();
+    for part in 0..24 {
+        let scratch = left_behind(life.folder.path());
+        let folder = Folder::new(scratch.path());
+        let has_second_copy = part % 2 == 0;
+        if !has_second_copy {
+            std::fs::remove_file(folder.second_copy()).unwrap();
+        }
+        let to = size * part / 24;
+        spoil(&folder.history(1), |bytes| bytes.truncate(to as usize));
+        let what = format!("cut to {to}, second copy {has_second_copy}");
+        assert_repaired(&folder, &life.story, has_second_copy, &what);
+    }
+}
+
 /// Trouble again before everything has come over from the first time.
 #[test]
 fn trouble_on_trouble_loses_nothing() {
@@ -483,7 +535,7 @@ fn edits_that_were_never_written_are_named() {
     assert_eq!(check(&mut history), Ok(()));
 }
 
-/// The disk is really full. This needs a small one of its own: `tests/full-disk.sh`.
+/// The disk is really full. This needs a small one of its own, and `tests/full-disk.sh` makes that.
 #[test]
 fn a_full_disk_costs_nothing_that_was_written() {
     let Some(disk) = std::env::var_os("ECRIT_SMALL_DISK") else {

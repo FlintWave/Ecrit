@@ -370,6 +370,10 @@ fn a_number_is_never_used_twice() {
         let again = database.append(&story.records[n]);
         assert!(matches!(again, Err(Fault::Misuse(_))));
     }
+    // And none is left out, because that would look like damage.
+    let mut later = story.records[0].clone();
+    later.id = database.newest() + 2;
+    assert!(matches!(database.append(&later), Err(Fault::Misuse(_))));
     assert_holds(&database, &story);
 }
 
@@ -945,4 +949,16 @@ fn all_of_it_can_be_copied_into_one_file() {
     database.copy_into(&other, &hurry).unwrap();
     assert_holds(&database, &story);
     assert_holds(&Database::open(&other, 1).unwrap(), &story);
+}
+
+/// Everything that takes long can be done on other threads.
+#[test]
+fn everything_can_go_to_another_thread() {
+    fn goes<T: Send>() {}
+    goes::<Database>();
+    goes::<ecrit_store::history::open::History>();
+    goes::<ecrit_store::history::open::Flusher>();
+    goes::<ecrit_store::history::stretch::Stretch>();
+    goes::<ecrit_store::history::rows::Copy>();
+    goes::<Past>();
 }

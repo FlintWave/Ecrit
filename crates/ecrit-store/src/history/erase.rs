@@ -92,12 +92,15 @@ impl History {
         if until > self.database.newest() {
             return Err(Fault::Misuse("There is no edit with that number yet."));
         }
-        let number = self.database.number() + 1;
+        let highest = self.folder.list()?.highest;
+        let number = highest.max(self.database.number()) + 1;
         let new = self.folder.unfinished_erasing(&self.folder.history(number));
-        self.folder.remove_database(&new)?;
         let project = self.database.project()?;
         let follows = Some(self.database.number());
-        let to = Database::create(&new, number, &project, Made::Erased, follows)?;
+        let to = Database::create(&new, number, &project, Made::Erased, follows);
+        let to = to.inspect_err(|_| {
+            let _ = self.folder.remove_database(&new);
+        })?;
         let mut erasure = Erasure {
             to,
             until,
@@ -145,7 +148,7 @@ impl History {
     }
 
     /// Brings over about so many of the edits that stay, and says whether there are more. A thousand take
-    /// some milliseconds. Edits can be written meanwhile, but none may be packed.
+    /// some milliseconds. Edits can be written and packed meanwhile.
     pub fn erase_some(&mut self, erasure: &mut Erasure, most: u64) -> Result<bool, Fault> {
         let newest = self.database.newest();
         let first = erasure.next;
@@ -158,7 +161,8 @@ impl History {
         let mut taken: Vec<Pack> = vec![];
         for (key, _) in packs {
             for pack in self.database.all::<Pack>(key, key)? {
-                taken.extend(rest_of(pack, erasure.until)?);
+                // If it was packed since, some of it is over there already.
+                taken.extend(rest_of(pack, first - 1)?);
             }
         }
         let rows = self.database.all::<Row>(first, last)?;
@@ -215,8 +219,14 @@ impl History {
         mut erasure: Erasure,
         open: &[SessionId],
     ) -> Result<Erased, Fault> {
-        while self.erase_some(&mut erasure, 5_000)? {}
-        let written = self.bring_the_rest(&mut erasure, open);
+        let brought = loop {
+            match self.erase_some(&mut erasure, 5_000) {
+                Ok(true) => {}
+                Ok(false) => break Ok(()),
+                Err(fault) => break Err(fault),
+            }
+        };
+        let written = brought.and_then(|()| self.bring_the_rest(&mut erasure, open));
         let versions = written.and_then(|()| self.versions_in(&erasure));
         let versions = match versions {
             Ok(versions) => versions,
@@ -343,7 +353,11 @@ impl History {
         }
         self.folder.flush_names()?;
         if left.is_empty() {
-            self.database.remove_meta(about::CLEARS)?;
+            match self.database.remove_meta(about::CLEARS) {
+                // Then it is done once more at the next opening.
+                Err(Fault::Full) => return Ok(left),
+                removed => removed?,
+            }
             self.flusher()?.flush()?;
         }
         Ok(left)
@@ -358,7 +372,7 @@ impl History {
     }
 }
 
-/// What stays of a pack that may begin in the erased part.
+/// The edits of a pack after one with a number.
 fn rest_of(pack: Pack, until: u64) -> Result<Option<Pack>, Fault> {
     if pack.first > until {
         return Ok(Some(pack));

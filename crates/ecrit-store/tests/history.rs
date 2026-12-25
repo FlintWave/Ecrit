@@ -413,3 +413,17 @@ fn a_script_is_recalled_as_far_as_it_is_needed() {
     assert!(history.recall(stranger, 1).unwrap().is_none());
     assert_eq!(SessionId::from_u128(1).to_string().len(), 32);
 }
+
+/// The history holds every deleted line, so other users of the computer have no business in it.
+#[cfg(unix)]
+#[test]
+fn only_the_owner_can_look_into_the_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let life = Life::new("private", Story::of(13, 1, 3));
+    drop(life.begin());
+    let mode = std::fs::metadata(life.folder.path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+}

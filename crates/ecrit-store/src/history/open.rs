@@ -141,7 +141,8 @@ impl History {
             if listing.was_erasing {
                 findings.erasing = Some(Erasing::NotDone);
             }
-            folder.finish_setting_aside()?;
+            // What does not work now is tried again when something is taken over.
+            let _ = folder.finish_setting_aside();
             for path in folder.list()?.remains {
                 if folder.remove(&path).is_err() {
                     findings.left.push(path);
@@ -488,6 +489,12 @@ fn write_beginning(
     for sitting in beginning.sittings {
         database.open_session(sitting)?;
     }
+    if let Some(first) = beginning.waiting.first() {
+        database.go_on_after(Reach {
+            edit: first.id.saturating_sub(1),
+            file: 0,
+        });
+    }
     for stored in beginning.waiting {
         database.append(stored)?;
     }
@@ -502,16 +509,24 @@ fn write_beginning(
     Ok(())
 }
 
-/// Makes a folder if there is none, for good.
+/// Makes a folder if there is none, for good. It holds every deleted line, so nobody else may look into it.
 fn make_folder(path: &Path) -> Result<(), Fault> {
     if path.is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(path)?;
-    if let Some(above) = path.parent().filter(|above| above.is_dir()) {
-        Folder::new(above).flush_names()?;
+    let above = path.parent().filter(|above| !above.as_os_str().is_empty());
+    if let Some(above) = above {
+        make_folder(above)?;
     }
-    Ok(())
+    let mut folder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    match folder.create(path) {
+        // Something else was faster.
+        Err(_) if path.is_dir() => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(()) => Ok(Folder::new(above.unwrap_or(Path::new("."))).flush_names()?),
+    }
 }
 
 /// Puts what was written on the disk, on a thread of its own.
