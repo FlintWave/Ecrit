@@ -108,6 +108,12 @@ jobs:
       - name: Validate OpenSpec
         run: npx --yes @fission-ai/openspec@2.3.0 validate --all --strict .
 
+      # Features wait until the parts of the app talk to each other. BACKBONE.md says which do.
+      - name: Backbone first
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: python3 tools/backbone_gate.py "$BRANCH"
+
   # Holes are found in old code too, so this also runs every night. The tools are fixed versions, checked
   # before they run. None of them needs an account.
   watch:
