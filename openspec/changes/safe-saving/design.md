@@ -11,7 +11,7 @@ disks and methods: S2 to S8 of `openspec/research/2026-12-23-safe-to-use-gate.md
 | `ecrit-store/src/files/place.rs` | A folder that was opened once, and files in it, without following links |
 | `.../files/swap.rs` | Writing a whole file so that the old or the new one is there at every moment |
 | `.../script.rs` | One open script: session, history, file, and what to do in which order |
-| `ecrit-py` | `OpenScript`: opening, saving now, closing, and how things stand |
+| `ecrit-py`, `ecrit/app/live.py` | Opening, saving now, closing and how things stand, on the live project. Saves are jobs that have to finish, and outside changes come in as edits like any other |
 
 ## Decisions
 
