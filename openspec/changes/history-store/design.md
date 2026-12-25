@@ -1,7 +1,7 @@
 # Design
 
 Measured settings, schema and faults: `openspec/research/2026-12-24-sqlite-history.md`. Rules: sections 4 and 5 of the design in
-`first-working-version`.
+`first-working-version`. How a whole project of several parts is stored and read back is decided in D5 of `project-backbone`.
 
 ## Parts
 
@@ -27,13 +27,14 @@ anywhere, so a second keeper would lose its lock without a sign when the first l
 first is completely done with it. It waits up to a second for that, and is then refused like another process.
 
 ### D2. What is stored
-The tables of the research note, with the draft added to records and copies:
-- `records`: one row for each edit with format, session, number in the session, time of day, version it was made to, origin,
-  step, draft, the edit as JSON, and a checksum over the row
+The tables of the research note, with the part of the project (a draft, a plan document or the project itself) added to records and copies:
+- `records`: one row for each part that an edit changes, with format, session, number in the session, how many rows of the same edit
+  follow, time of day, part, version it was made to, origin, step, the draft that was open, the edit as JSON, and a checksum over the row
 - `packs`: closed sessions, packed with zstd in frames of 100 edits, so that damage costs only those. Larger frames do not pack
   better
-- `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes. An edit
-  with a great deal of text counts for several, one for about every 800 bytes
+- `points`: where the whole project is known, at the start of a session and every 10,000 edits, whatever parts they are of. An edit
+  with a great deal of text counts for several, one for about every 800 bytes. Each has the fields of the project and a list of all documents
+- `copies`: full documents with IDs and kinds, made at a point if the document has changed since its last copy
 - `files`: every script file the app has written, read or combined: draft, SHA-256, size, time of day, what happened to it (`started`,
   `finished`, `read`, `combined`), the number of the last edit it contains, room for the save counts of other computers, and a full
   copy with IDs when its script is not exactly the one after that edit. Also its frame: packed JSON with what surrounds the script
@@ -44,8 +45,8 @@ The tables of the research note, with the draft added to records and copies:
 - `meta`: format and project ID, why the file was begun and which one it follows, what is still to be taken over or removed, and the
   edits that are lost for good. Any other number that is missing means damage
 
-`draft` may be `NULL`: plan documents, ideas and the color key (step 12) will share the one order of undo steps, in rows with a format
-number of their own. Rows of different formats can stand in one file.
+Plan documents share the one order of undo steps with the drafts. Ideas and the color key (step 12) can do so too, as parts or in rows with
+a format number of their own. Rows of different formats can stand in one file.
 A history made by a newer Écrit, by `user_version` or by the format of a row that is needed, is refused with a reason of its own. It is
 never set aside, repaired, packed or changed, and no new history is started in its place.
 After erasing, only the newest frame of each draft is left, because a title page can hold erased words too.
@@ -75,7 +76,7 @@ disk hanging. The callback comes when something changes for the page or for undo
 
 ### D5. When it goes wrong
 After any failed write or flush the file is not used any more: it is set aside under a name with the date, and a new one is started
-from a full copy of the script and the edits that are still in memory. What is in the old one comes over in small portions, the newest
+from full copies of the whole project and the edits that are still in memory. What is in the old one comes over in small portions, the newest
 first, and what is damaged there comes from the second copy. The old file goes when all of it could be read and nothing is missing
 (D13). If that fails too, the keeper tries again every few seconds. Edits stay in memory until they are flushed, not only until they
 are committed: after a failed flush nobody knows what became of the last ones. At most 200,000 wait there, then the oldest make room
@@ -100,14 +101,15 @@ The mark is only written on closing when the file it speaks of is still there.
 What reads the history while that goes on (opening a draft, older steps, a question) waits for the new file, and what was read from the
 old one is not mixed with it.
 Trouble that comes back within a few seconds waits as long before the next attempt, so that a disk that fails again and again is not
-filled with new files. The full copies come from scripts that the keeper keeps for itself, never from a live session, which may have
-stopped halfway. A mistake in one of the threads is trouble like any other. In a process that was forked off nothing is kept.
+filled with new files. The full copies come from a project that the keeper keeps for itself, never from a live session, which may have
+stopped halfway. A mistake in one of the threads is trouble like any other. It is told as such and counted (`Standing.troubles`), because
+nothing else would show that a new file was begun for no good reason. In a process that was forked off nothing is kept.
 A file is known by its number. On a network share that can change while the file is open. So when both files have other numbers, it counts
 whether what is written into the open `-wal` file is also in the one at that path. That was only tested with numbers that were noted
 wrongly, not on a share.
 
 ### D6. Opening
-In the order of the research note: settings, tables, newest number, newest copy, records after it with their checksums, then packing
+In the order of the research note: settings, tables, newest number, newest point, records after it with their checksums, then packing
 of closed sessions, and `quick_check` when nothing else is to do. Beside the database a small file holds the highest numbers of
 edits and of rows about files that were flushed. If the database ends before them, the caller is told how many are missing. If that file
 is missing or damaged, the caller is told that nobody knows. Where the history begins is known as well: with the first edit, or with
@@ -118,14 +120,15 @@ what can be read from it and from the second copy goes into a new one, and the c
 it has shown it (D13).
 
 ### D7. Undo after reopening
-`Session::resume` takes a full copy and the records after it and gives the session as it was: the same script, steps, labels and
-selections, the same redo, the same steps set aside. The new session has its own ID and starts a new step.
+`Session::resume` takes the project at a point and the records after it and gives the session as it was: the same parts, steps, labels and
+selections, the same redo, the same steps set aside. The new session has its own ID and starts a new step. It opens the draft that was
+asked for, or else the one that was open last.
 Not everything is read at once. At opening at least the last 10,000 edits are there, and everything that redo needs. Older ones are
 read in the background when undo comes within 1,000 edits of the oldest, and added in front. The writer never waits for
 that: the only sign is that undo goes on. If undo gets there first, the page asks again when they have arrived. If they are damaged, the
 history is repaired once for them. If that does not bring them back, undo ends there and the session says why.
-When a project opens, every draft that is not open gets a new full copy if more than 1,000 edits were written since its last one. A draft
-that is opened gets one when anything was written since.
+When a project opens there is a new point if anything was written since the last one. Only documents that have changed get a copy there. So
+opening takes as long after a year in another draft as after a day in this one.
 The core can tell whether the next undo step belongs to an earlier session, because step 7 pauses there.
 
 ### D8. Records without a step
@@ -149,8 +152,9 @@ files set aside are removed. What was erased cannot be undone to any more, also 
 half-way, the next opening finishes the work or finds the old file whole, and says which. That it was finished is said once, also when
 a file is left that cannot be removed. While a project is open, the keeper does it
 between the edits, and lets go of what it has in memory. Every open session then has to forget the same. The caller learns which files could
-not be removed, and the new file remembers that some are left, so that every opening tries again. A draft that is to be left out has to
-be closed. A session that is opened while something is erased is read again afterwards.
+not be removed, and the new file remembers that some are left, so that every opening tries again. The new file begins with a point of the
+whole project. A draft can only be left out while no session is open, and stays if anything later names it. A session that is opened
+while something is erased is read again afterwards.
 What erasing does not bring over is gone with the old files. So if anything that stays cannot be read, or an edit is missing that was not
 told yet, nothing is erased. The history is repaired, the caller is told, and erasing can be tried again.
 

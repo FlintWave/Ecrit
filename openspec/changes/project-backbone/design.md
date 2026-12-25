@@ -139,7 +139,7 @@ nothing with them until the last one is there, and says how many are waiting. If
 
 - `draft` becomes `part` in every table. The project itself is a part like the others, so `part` is never empty in `records` and `copies`.
 - `records` gets `rest`, how many records of the same edit are still to come, and `open`, the draft that was open. `open` is `NULL` when it is the part of
-  the record, as for nearly every letter, so a row takes no more room than before.
+  the record, as for nearly every letter. Both take one byte each then.
 - The JSON of an edit says where the selections are only when that is not the part of the record (`before_in`, `after_in`). Every record of an edit of several
   parts lists all of them (`parts`, in the order of the records). So one that is left alone by damage says itself that it is not whole, and what the others changed.
 - `add_part` is a command like the others, with `type`, `fields`, `paragraphs` and `copied_from`.
@@ -150,10 +150,13 @@ nothing with them until the last one is there, and says how many are waiting. If
 - So a list and a copy that do not belong together are noticed, also when a row has vanished without a sign.
 - `starts` says that the edits before a point do not lead to it. It belongs to the point and no longer to each copy. Such a point has copies of all documents.
 - A point is due at every opening, unless nothing was written since the last one, and after 10,000 edits or as much work, whatever parts they are of. What it costs
-  is the documents that changed and some 20 to 30 bytes for each of the others. Drafts that are not open need no copies of their own any more.
+  is the documents that changed and some 20 to 30 bytes for each of the others. Drafts that are not open need no copies of their own any more. If nothing was
+  written since the last one, only the draft that is open is written into that. So it is known which one was open last, unless a draft was opened later in the same
+  sitting and nothing was written after that.
 - The records of an edit of several parts are handed over one after another. The keeper holds them until the last is there, writes them in one transaction, and
-  never lets go of a part of them. Packs may divide an edit, because nothing is lost by that.
-- `meta.project` is the ID of the project part.
+  never lets go of a part of them. Packs may divide an edit, because nothing is lost by that. Records come in the order of their `seq`, and one that is left out is
+  noticed. A record that is refused changes nothing, so the right one can still follow. While only a part of an edit is there, flushing and closing say so.
+- `meta.project` is the ID of the project part. It is written with the first point of a session, so a history is opened without knowing the project.
 
 **One project, one session.** A keeper has at most one open session, and that holds the whole project. `begin` is for a history that has no project yet, or none
 of which anything can be read. `resume` goes on with the draft that was open last, or with another that the caller names.
@@ -171,7 +174,9 @@ of which anything can be read. `resume` goes on with the draft that was open las
 everything can be read, or from nothing, and goes over all that can be read after it in order:
 
 - An edit that is damaged, missing or does not fit ends the parts that it changes. So does an edit of several parts of which one record is missing: none of them is
-  applied. Later edits of a part that has ended are not applied either, and end the other parts that they change. All other parts go on.
+  applied. Later edits of a part that has ended are not applied either. All other parts go on, also where a later edit changes them together with one that has ended:
+  its records are all there, so whatever was written in the good parts comes back, and the one that has ended is older than they are in any case. (First it was
+  written here that such an edit ends the good parts too. That would have thrown away words that can be read.)
 - A point that can be read says exactly what the project was. A document that is not at the version it lists comes back from its copy. If there is none that can be
   read, the document stays as it is, and is named.
 - A copy whose point cannot be read counts for its own document.
@@ -180,20 +185,26 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - The undo steps are those since the last place where a copy had to step in. An edit that goes back to a step that is missing is applied without being one, and the
   steps begin behind it.
 - If no draft can be read, an empty one with the same ID takes its place, and is named like the others. Otherwise the plan documents could not be opened.
+- After a gap in the edits undo ends behind it in all drafts, because nobody knows which of them the missing edits changed. If there is no point that can be read,
+  the project itself is named as older, because its fields are not known.
 - The next session begins with a point that `starts`.
+- Lost edits are told by number. Their parts are named when a later edit or a point shows that something is missing in them.
 
 **Taking over** old files brings points and copies like edits, the newest first. Afterwards it is looked for every point behind a gap whether the edits lead to it.
-What is left of an edit of several parts counts as lost with what is missing, and stays in the file.
+That is done up to a limit on work, because each of those points can get a copy of everything. Where it was not looked, undo ends. What is left of an edit of several
+parts counts as lost with what is missing, and stays in the file, also at the very end of the history. A row that has vanished without a sign is noted at the
+point that lists it.
 
 **Erasing** makes a point with copies of all documents at the chosen edit, or at the end of that edit when it has several records. All later points and copies come
-over as they are. A draft can be left out altogether only while no session is open, and stays if anything later names it. One draft always stays.
+over as they are. A draft can be left out altogether only while no session is open, and stays if anything later names it, also as the one that was open. One draft
+always stays.
 
 **The rest:**
 
 - Stretches fit together when the versions of all parts are the same at the seam. The open draft may have been added after the point a stretch starts from, so
   `Past` starts with any draft and is told at the end which one is open.
-- The core gets three small things for this: the versions of all parts can be asked for, a project takes in an edit that was read back without its selection and its
-  step (with the same limit on work), and `Past` does nothing new.
+- The core gets a few small things for this: the versions of all parts can be asked for, a project takes in an edit that was read back without its selection and its
+  step (with the same limit on work), a project gives its documents away without copying them, and `Past` lets go of the records of an edit that never ended.
 - **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
   `FORMAT.md` says so at its top.
 

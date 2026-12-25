@@ -25,6 +25,30 @@ Undo MUST take back the latest step that touches the open draft, the plan or the
 - **WHEN** the program is closed or killed and started again
 - **THEN** Undo and Redo go through the same steps, in the same order, as they would have before
 
+### Requirement: The history keeps the whole project
+The history MUST give back every draft, every plan document and the project's own fields as they were, and MUST NOT lose anything in one part because another
+cannot be read.
+
+#### Scenario: One draft is damaged
+- **WHEN** a draft cannot be read any more, or only an older version of it
+- **THEN** all other parts come back as they were, that one is named, and what is written next is kept
+
+#### Scenario: Half an edit
+- **WHEN** an edit changed several parts, and what it did to one of them is missing after a crash or damage
+- **THEN** none of it is applied, and it is told like other lost edits
+
+#### Scenario: Many drafts
+- **WHEN** the writer types in one of 30 drafts
+- **THEN** that takes no more room on the disk than in a project of one draft, but for a line for each document at every opening
+
+#### Scenario: A draft from long ago
+- **WHEN** a draft is opened in which nothing was written for years
+- **THEN** it is there as fast as any other, and Undo goes on in it to its first edit
+
+#### Scenario: Erasing
+- **WHEN** everything before some point is erased
+- **THEN** every part is there as it was at that point, and nothing that was only in the edits before it is in any file
+
 ### Requirement: Every part hears every change
 Every part of the app MUST get every change of the project in the same order, whichever part asked for it, and the page MUST NOT wait for any other part.
 
