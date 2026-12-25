@@ -109,7 +109,8 @@ impl Changes {
                     if now.para == *para {
                         now.at -= now.at.min(*end) - now.at.min(*start);
                     }
-                    *lengths.entry(*para).or_default() -= end - start;
+                    let length = lengths.entry(*para).or_default();
+                    *length = length.saturating_sub(end - start);
                 }
                 Command::Split { at, new_id, .. } => {
                     if now.para == at.para && now.at > at.at {
@@ -119,7 +120,7 @@ impl Changes {
                         };
                     }
                     let whole = lengths.insert(at.para, at.at).unwrap_or(at.at);
-                    lengths.insert(*new_id, whole - at.at);
+                    lengths.insert(*new_id, whole.saturating_sub(at.at));
                 }
                 Command::Join { first, second, .. } => {
                     let added = lengths.remove(second).unwrap_or(0);

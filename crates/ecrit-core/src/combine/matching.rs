@@ -108,6 +108,8 @@ pub(super) struct Pairing<'a> {
     given: Vec<bool>,
     /// Headings that turned out to stand over different scenes, however alike they are.
     parted: BTreeSet<(usize, usize)>,
+    /// Gaps in which nothing was found: where each starts and ends in the old and in the new script.
+    unlike: BTreeSet<[usize; 4]>,
     /// What the names over speeches say in the old and in the new script.
     names: [HashSet<u32>; 2],
     split_from: Vec<Option<usize>>,
@@ -173,6 +175,7 @@ impl<'a> Pairing<'a> {
             to_old: vec![None; new.len()],
             given: vec![false; new.len()],
             parted: BTreeSet::new(),
+            unlike: BTreeSet::new(),
             names: [HashSet::new(), HashSet::new()],
             split_from: vec![None; new.len()],
             joined_to: vec![None; old.len()],
@@ -192,6 +195,7 @@ impl<'a> Pairing<'a> {
         self.to_new.fill(None);
         self.to_old.fill(None);
         self.parted.clear();
+        self.unlike.clear();
         for (old, new) in given {
             self.pair(*old, *new);
             self.given[*new] = true;
@@ -398,7 +402,7 @@ impl<'a> Pairing<'a> {
             };
             if let Some(from) = old_above {
                 let count = self.to_new[from..].iter().take_while(is_free).count();
-                self.pair_in_order(from..from + count, start..at);
+                self.pair_in_order(from..from + count, start..at)?;
             }
             // What is left may belong to what stands above the paragraph that follows.
             let old_below = match self.to_old.get(at) {
@@ -412,14 +416,18 @@ impl<'a> Pairing<'a> {
                     .take_while(is_free)
                     .count();
                 let count = self.to_new[..to].iter().rev().take_while(is_free).count();
-                self.pair_in_order(to - count..to, at - left..at);
+                self.pair_in_order(to - count..to, at - left..at)?;
             }
         }
         Ok(())
     }
 
     /// Finds the best way to pair two stretches without changing the order.
-    fn pair_in_order(&mut self, mut old: Range<usize>, mut new: Range<usize>) {
+    fn pair_in_order(
+        &mut self,
+        mut old: Range<usize>,
+        mut new: Range<usize>,
+    ) -> Result<(), Stopped> {
         if old.len() * new.len() > MOST_PAIRS {
             let are_same =
                 |old: usize, new: usize| self.old.says[old].same == self.new.says[new].same;
@@ -438,10 +446,20 @@ impl<'a> Pairing<'a> {
             (new.start, new.end) = (new.start + start, new.end - end);
         }
         if old.is_empty() || new.is_empty() {
-            return;
+            return Ok(());
         }
         if old.len() * new.len() <= MOST_PAIRS {
-            return self.pair_by_table(old, new, false);
+            // Where nothing was alike before, nothing is now.
+            let gap = [old.start, old.end, new.start, new.end];
+            if self.unlike.contains(&gap) {
+                return Ok(());
+            }
+            let rows = new.clone();
+            self.pair_by_table(old, new, false)?;
+            if self.to_old[rows].iter().all(Option::is_none) {
+                self.unlike.insert(gap);
+            }
+            return Ok(());
         }
         let pieces = old.len().max(new.len()).div_ceil(PIECE_OF_A_LARGE_GAP);
         let piece = |range: &Range<usize>, n: usize| {
@@ -449,11 +467,17 @@ impl<'a> Pairing<'a> {
             start(n)..start(n + 1)
         };
         for n in 0..pieces {
-            self.pair_by_table(piece(&old, n), piece(&new, n), true);
+            self.pair_by_table(piece(&old, n), piece(&new, n), true)?;
         }
+        Ok(())
     }
 
-    fn pair_by_table(&mut self, old: Range<usize>, new: Range<usize>, only_equal: bool) {
+    fn pair_by_table(
+        &mut self,
+        old: Range<usize>,
+        new: Range<usize>,
+        only_equal: bool,
+    ) -> Result<(), Stopped> {
         /// Keeps neighbors together where everything else is equal.
         const FOR_NEIGHBORS: i32 = 150;
         const NO_PAIR: i32 = i32::MIN / 2;
@@ -462,6 +486,7 @@ impl<'a> Pairing<'a> {
         let mut best = vec![0; width * (old.len() + 1)];
         let mut paired = vec![NO_PAIR; best.len()];
         for (row, old) in old.clone().enumerate() {
+            self.stop.check()?;
             for (column, new) in new.clone().enumerate() {
                 let (above, here) = (row * width + column, (row + 1) * width + column + 1);
                 let is_parted = !self.parted.is_empty() && self.parted.contains(&(old, new));
@@ -492,11 +517,12 @@ impl<'a> Pairing<'a> {
                 column -= 1;
             }
         }
+        Ok(())
     }
 
     /// How good it is to take two paragraphs for the same one. 0 if they are not.
     fn gain(&self, old: &Saying, new: &Saying) -> i32 {
-        let size = |says: &Saying| (says.size * 1_000 / (12 * ONE_WORD)).min(1_000) as i32;
+        let size = |says: &Saying| (says.size.min(12 * ONE_WORD) * 1_000 / (12 * ONE_WORD)) as i32;
         if old.same == new.same {
             return match (old.is_empty(), old.kind == new.kind) {
                 (true, _) => 50,

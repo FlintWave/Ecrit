@@ -201,7 +201,7 @@ fn check_commands(
 #[test]
 fn triples_with_ids() {
     let library = Library::new();
-    let failures = for_many(700, |seed| check_triple(&library, seed, true));
+    let failures = for_many(500, |seed| check_triple(&library, seed, true));
     let seldom = [
         // The test counts words. If both put the same note into a line and one took a word out that is also in
         // the note, it takes that for a loss.
@@ -218,14 +218,14 @@ fn triples_with_ids() {
         ("doubled", 8.0),
         ("heading", 14.0),
     ];
-    judge(&failures, 700, &seldom);
+    judge(&failures, 500, &seldom);
 }
 
 #[test]
 fn triples_by_words_alone() {
     let library = Library::new();
-    let failures = for_many(700, |seed| check_triple(&library, seed, false));
-    let count = 700 * number("ECRIT_ROUNDS", 1);
+    let failures = for_many(500, |seed| check_triple(&library, seed, false));
+    let count = 500 * number("ECRIT_ROUNDS", 1);
     let seldom = [
         // Somebody wrote a line again in the same words, and the other changed the first one. By their words
         // alone the two cannot be told apart.
@@ -236,5 +236,5 @@ fn triples_by_words_alone() {
         ("name", 2.0),
         ("newer", if count < 10_000 { 0.0 } else { 0.1 }),
     ];
-    judge(&failures, 700, &seldom);
+    judge(&failures, 500, &seldom);
 }

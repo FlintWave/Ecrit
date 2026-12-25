@@ -1159,3 +1159,86 @@ fn what_is_typed_now_is_not_taken_for_the_other_version_in_a_note() {
     );
     assert_eq!(now.len(), 4);
 }
+
+#[test]
+fn the_cursor_stays_with_its_words() {
+    let hall = (1, "INT. HALL");
+    let start = [
+        hall,
+        (2, "Café 😀 noir. The clock ticks. A door slams."),
+        (3, "Rain."),
+        (4, "Ben waits."),
+    ];
+    let old = known(&start);
+    let session = Session::new(old.paras.clone());
+    let live = session.snapshot();
+    // Takes in a version from the disk, and gives the words around the cursor that stood before `words`.
+    let after = |disk: &[(u128, &str)], para: u128, words: &str| {
+        let combined = go(Some(&old), &old, &known(disk));
+        let changes = commands(&live, &combined).unwrap();
+        let text = &old
+            .paras
+            .iter()
+            .find(|p| p.id.as_u128() == para)
+            .unwrap()
+            .text;
+        let before = &text[..text.find(words).unwrap()];
+        let at = Place {
+            para: ParaId::from_u128(para),
+            at: before.chars().count(),
+        };
+        let place = changes.place_after(&live, at);
+        let mut document = session.document().clone();
+        document.apply_all(&changes.commands).unwrap();
+        assert_eq!(
+            short(&plain(document.paragraphs())),
+            short(&known(disk).paras)
+        );
+        document.check(place).unwrap();
+        let row = document.row(place.para).unwrap();
+        let text = &document.paragraphs()[row].text;
+        let (before, after): (Vec<_>, Vec<_>) =
+            text.chars().enumerate().partition(|(n, _)| *n < place.at);
+        let text =
+            |letters: Vec<(usize, char)>| letters.into_iter().map(|(_, c)| c).collect::<String>();
+        format!("{}|{}", text(before), text(after))
+    };
+    let with = |second: &'static str| [hall, (2, second), start[2], start[3]];
+    // Words in front of it came, went or changed, behind letters of all sizes.
+    let longer = with("Café 😀 au lait. The clock ticks. A door slams.");
+    assert_eq!(
+        after(&longer, 2, "clock"),
+        "Café 😀 au lait. The |clock ticks. A door slams."
+    );
+    let shorter = with("Café 😀. The clock ticks. A door slams.");
+    assert_eq!(
+        after(&shorter, 2, "clock"),
+        "Café 😀. The |clock ticks. A door slams."
+    );
+    // The words behind it changed.
+    let later = with("Café 😀 noir. The clock ticks. A window slams.");
+    assert_eq!(
+        after(&later, 2, "clock"),
+        "Café 😀 noir. The |clock ticks. A window slams."
+    );
+    // Its paragraph was cut, joined to the one above, moved, or taken out.
+    let cut = [
+        hall,
+        (2, "Café 😀 noir."),
+        (9, "The clock ticks. A door slams."),
+        start[2],
+        start[3],
+    ];
+    assert_eq!(after(&cut, 2, "clock"), "The |clock ticks. A door slams.");
+    let joined = [hall, start[1], (3, "Rain. Ben waits.")];
+    assert_eq!(after(&joined, 4, "waits"), "Rain. Ben |waits.");
+    let moved = [hall, start[3], start[1], start[2]];
+    assert_eq!(after(&moved, 4, "waits"), "Ben |waits.");
+    let gone = [hall, start[1], start[3]];
+    assert_eq!(
+        after(&gone, 3, "."),
+        "Café 😀 noir. The clock ticks. A door slams.|"
+    );
+    let all_new = [(20, "INT. BAR"), (21, "Nobody is here.")];
+    assert_eq!(after(&all_new, 3, "."), "|INT. BAR");
+}

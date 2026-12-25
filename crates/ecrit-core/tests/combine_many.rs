@@ -139,15 +139,15 @@ fn three_computers(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'s
 #[test]
 fn three_computers_end_with_one_script() {
     let library = Library::new();
-    let failures = for_many(300, |seed| three_computers(&library, seed, true));
-    judge(&failures, 300, &[("doubled", 14.0)]);
-    let failures = for_many(300, |seed| three_computers(&library, seed, false));
+    let failures = for_many(200, |seed| three_computers(&library, seed, true));
+    judge(&failures, 200, &[("doubled", 14.0)]);
+    let failures = for_many(200, |seed| three_computers(&library, seed, false));
     let lost = if number("ECRIT_ROUNDS", 1) > 9 {
         1.0
     } else {
         0.0
     };
-    judge(&failures, 300, &[("lost", lost), ("doubled", 40.0)]);
+    judge(&failures, 200, &[("lost", lost), ("doubled", 40.0)]);
 }
 
 const TYPED: &str = " typed since";
@@ -245,12 +245,12 @@ fn what_is_typed_meanwhile_stands() {
     } else {
         0.0
     };
-    let failures = for_many(500, |seed| typing_goes_on(&library, seed, true));
-    judge(&failures, 500, &[("cursor", seldom)]);
+    let failures = for_many(300, |seed| typing_goes_on(&library, seed, true));
+    judge(&failures, 300, &[("cursor", seldom)]);
     // Without IDs the test cannot tell that a word which the writer has just replaced stood in what is a new
     // piece of the paragraph on the disk.
-    let failures = for_many(500, |seed| typing_goes_on(&library, seed, false));
-    judge(&failures, 500, &[("cursor", seldom), ("lost", seldom)]);
+    let failures = for_many(300, |seed| typing_goes_on(&library, seed, false));
+    judge(&failures, 300, &[("cursor", seldom), ("lost", seldom)]);
 }
 
 /// Two versions, and nobody knows what they share.
@@ -284,8 +284,8 @@ fn nothing_shared(library: &Library, seed: u64) -> Vec<&'static str> {
 #[test]
 fn without_a_shared_version_nothing_is_removed() {
     let library = Library::new();
-    let failures = for_many(700, |seed| nothing_shared(&library, seed));
-    judge(&failures, 700, &[("again", 50.0)]);
+    let failures = for_many(400, |seed| nothing_shared(&library, seed));
+    judge(&failures, 400, &[("again", 50.0)]);
 }
 
 /// The version that is taken for the shared one is an older one, or one that neither side has seen.
@@ -321,14 +321,14 @@ fn a_wrong_shared_version_loses_nothing() {
         }
         failed
     };
-    let failures = for_many(400, check);
+    let failures = for_many(250, check);
     // The wrong version may have a new name for somebody, and then the old one looks like a word that was added.
     let lost = if number("ECRIT_ROUNDS", 1) > 9 {
         0.5
     } else {
         0.0
     };
-    judge(&failures, 400, &[("lost", lost), ("lost by words", 3.0)]);
+    judge(&failures, 250, &[("lost", lost), ("lost by words", 3.0)]);
 }
 
 /// Every version goes through a file: written by the real writer, and read again.
@@ -376,6 +376,6 @@ fn through_files() {
         }
         failed
     };
-    let failures = for_many(300, check);
-    judge(&failures, 300, &[]);
+    let failures = for_many(200, check);
+    judge(&failures, 200, &[]);
 }

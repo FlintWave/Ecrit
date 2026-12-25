@@ -139,6 +139,56 @@ fn a_line_repeated_twenty_thousand_times_and_a_very_long_paragraph() {
     assert!(start.elapsed() < Duration::from_secs(20));
 }
 
+/// Prose has long paragraphs that share many small words, and that is much to compare.
+#[test]
+fn two_novels_that_have_nothing_in_common() {
+    let count = if is_long_series() { 400 } else { 100 };
+    let novel = |seed: u64| -> Script {
+        let mut random = Random(seed);
+        let words = made_script(120, &mut random);
+        let words: Vec<&str> = words.iter().flat_map(|(_, text)| text.split(' ')).collect();
+        let text = |random: &mut Random| {
+            let words = (0..600).map(|_| *random.pick(&words));
+            words.collect::<Vec<_>>().join(" ")
+        };
+        (1..=count)
+            .map(|n| para(n, ParaKind::Action, &text(&mut random)))
+            .collect()
+    };
+    let (one, other) = (novel(1), novel(2));
+    let start = Instant::now();
+    let result = combined(Some(&one), &one, &other, false);
+    println!("two novels: {:?}", start.elapsed());
+    assert_eq!(result.paras.len() as u128, count);
+    assert!(start.elapsed() < Duration::from_secs(60));
+
+    // It can be stopped in the middle of that.
+    let stop = AtomicBool::new(false);
+    let late = std::thread::scope(|scope| {
+        let work = scope.spawn(|| {
+            let result = match_paras(&one, &other, &stop);
+            (result.is_err(), Instant::now())
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let told = Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        let (was_stopped, ended) = work.join().unwrap();
+        was_stopped.then(|| ended.saturating_duration_since(told))
+    });
+    println!("stopped after {late:?}");
+    assert!(late.is_none_or(|late| late < Duration::from_secs(5)));
+}
+
+#[test]
+fn a_single_paragraph_of_millions_of_words() {
+    let long = |word: &str| "a b ".repeat(700_000) + word;
+    let versions = ["", "now"].map(|word| vec![para(1, ParaKind::Action, &long(word))]);
+    let start = Instant::now();
+    let result = combined(Some(&versions[0]), &versions[0], &versions[1], false);
+    assert_eq!(result.paras[0].text, versions[1][0].text);
+    println!("a paragraph of 1,400,000 words: {:?}", start.elapsed());
+}
+
 #[test]
 fn the_work_stops_when_it_is_told_to() {
     let shared = long_script(4_200, 1);
