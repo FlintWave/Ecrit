@@ -47,6 +47,11 @@ struct Told {
 /// thread waits for it.
 pub(super) fn run(shared: &Shared, look_again: &(dyn Fn() + Send)) {
     let mut told = Told::default();
+    // Whatever goes wrong in here or in the app, the disk still has to be watched.
+    while catch_unwind(AssertUnwindSafe(|| work(shared, look_again, &mut told))).is_err() {}
+}
+
+fn work(shared: &Shared, look_again: &(dyn Fn() + Send), told: &mut Told) {
     let mut ages = Ages::default();
     let mut last = Instant::now();
     let tick = shared.pace.slow / LOOKS;
@@ -65,14 +70,13 @@ pub(super) fn run(shared: &Shared, look_again: &(dyn Fn() + Send)) {
         match state.life {
             Life::Over => return,
             // Nobody is there any more who could look.
-            Life::Dropped => told = now.clone(),
+            Life::Dropped => *told = now.clone(),
             _ => {}
         }
-        if now != told {
+        if now != *told {
             drop(state);
-            // Whatever goes wrong in there is not the business of the history.
-            let _ = catch_unwind(AssertUnwindSafe(look_again));
-            told = now;
+            *told = now;
+            look_again();
             continue;
         }
         if state.edits.len() > shared.pace.most {
@@ -121,6 +125,7 @@ fn read(shared: &Shared, fetched: Fetched) {
     } = fetched;
     let (after, is_damaged) = (stretch.copy_after(), stretch.is_damaged());
     let to = stretch.to();
+    // Somebody waits for this, also when it fails.
     let read = catch_unwind(AssertUnwindSafe(|| stretch.read()));
     let read = match read {
         Ok(Ok((past, None))) => Ok(past),

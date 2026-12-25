@@ -315,7 +315,15 @@ impl Writer {
                     about_to_write(history)?;
                     history.database_mut().at_once(|database| {
                         database.open_session(&sitting)?;
-                        copy.iter().try_for_each(|copy| database.put(copy))
+                        let Some(copy) = copy else {
+                            return Ok(());
+                        };
+                        // If nothing was written since the last one, that one stays. It may say that the
+                        // history begins there.
+                        if starts || !database.has_copy(&copy)? {
+                            database.put(&copy)?;
+                        }
+                        Ok(())
                     })
                 })
             }

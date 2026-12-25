@@ -110,6 +110,22 @@ fn undo_goes_back_to_the_first_edit_ever_made() {
     desk.keeper.close(LONG).unwrap();
 }
 
+/// A draft is opened again and again without an edit. Its history still begins where it began.
+#[test]
+fn opening_without_writing_changes_nothing_about_undo() {
+    let mut desk = Desk::new("reopened", 8, small());
+    for edits in [0, 0, 3, 0] {
+        desk.writes(edits);
+        reopens(&mut desk, small());
+        assert!(!desk.writer.session.wants_older(), "after {edits}");
+    }
+    let (waited, why) = undo_all(&mut desk);
+    assert_eq!((waited, why), (0, None));
+    let paras = desk.writer.session.document().paragraphs().iter();
+    assert!(paras.map(|para| &**para).eq(&desk.first));
+    desk.keeper.close(LONG).unwrap();
+}
+
 /// The disk hangs while undo needs it. The writer goes on, and undo does too when it answers.
 #[test]
 fn while_the_disk_hangs_undo_waits_and_nothing_else_does() {
@@ -256,38 +272,36 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
             has_second_copy
         );
         assert!(desk.standing().troubles > 0);
-        // It goes on from there, and the next opening finds nothing wrong.
-        desk.writer = Writer::new(vec![]);
-        let last = resumed
+        // It goes on from there, and the next opening finds nothing wrong. If something is missing, the
+        // history begins anew there, also when it is opened again without an edit.
+        desk.writer.session = resumed.session;
+        desk.kept = Some(resumed.kept);
+        reopens(&mut desk, quick());
+        let begins = move |history: &History| {
+            let newest = history.database().newest();
+            let copied = history
+                .database()
+                .stretch(draft, newest)?
+                .unwrap()
+                .copy_after();
+            Ok::<_, Fault>(history.database().older(draft, copied)?.is_none())
+        };
+        assert_eq!(desk.keeper.ask(LONG, begins), Ok(Ok(!has_second_copy)));
+        let last = desk
+            .writer
             .session
             .document()
             .paragraphs()
             .last()
             .unwrap()
-            .clone();
-        desk.writer.session = resumed.session;
-        desk.writer
-            .moves_to(ecrit_core::Selection::cursor(ecrit_core::Place {
-                para: last.id,
-                at: 0,
-            }));
-        desk.kept = Some(resumed.kept);
-        desk.writer
+            .id;
+        let place = ecrit_core::Place { para: last, at: 0 };
+        let typing = ecrit_core::Origin::Typing;
+        let typed = desk
+            .writer
             .session
-            .replace_range(
-                ecrit_core::Place {
-                    para: last.id,
-                    at: 0,
-                },
-                ecrit_core::Place {
-                    para: last.id,
-                    at: 0,
-                },
-                "on",
-                ecrit_core::Origin::Typing,
-                1,
-            )
-            .unwrap();
+            .replace_range(place, place, "on", typing, 1);
+        typed.unwrap();
         desk.hand_over();
         let script = desk.writer.session.document().clone();
         reopens(&mut desk, quick());

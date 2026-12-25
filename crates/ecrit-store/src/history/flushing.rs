@@ -12,11 +12,22 @@ use super::writer::said;
 
 /// Puts everything that is written on the disk, now and then and whenever somebody asks.
 pub(super) fn run(shared: &Shared) {
+    while let Err(panic) = catch_unwind(AssertUnwindSafe(|| work(shared))) {
+        // Whatever it had in its hands is gone. The thread that writes gives it another file.
+        let mut state = shared.lock();
+        state.is_flusher_out = false;
+        state.flushing = None;
+        state.fault = Some((state.epoch, Fault::Panicked(said(&*panic))));
+        drop(state);
+        shared.wake_all();
+    }
+}
+
+fn work(shared: &Shared) {
     let mut last: Option<Instant> = None;
     while let Some(mut task) = next(shared, last) {
         last = Some(Instant::now());
-        let done = catch_unwind(AssertUnwindSafe(|| flush(&mut task)));
-        let done = done.unwrap_or_else(|panic| Err(Fault::Panicked(said(&*panic))));
+        let done = flush(&mut task);
         finish(shared, task, done);
     }
 }
