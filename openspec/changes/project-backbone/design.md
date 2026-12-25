@@ -282,6 +282,22 @@ beside it that presses real keys. The app has no code for tests. It types in the
 undoes across them, and looks at every place that shows the same thing. Then the program is closed, or killed, and started again.
 Every later step makes this test longer.
 
+### D13. No limit that a writer can reach
+Decided by the owner on 2026-12-25: Écrit does not limit how large anything is that a writer makes. Three such limits were built in and go away:
+
+| Limit until now | What happens in its place |
+|---|---|
+| A script file of more than 32 MB is refused | A file of any size is opened. Whether it is text is looked at piece by piece from the start, so a film that was picked by mistake is still refused at once, for what it is and not for its size |
+| One edit that goes over the script more than 2,000 times, and over 64 GB in all, is refused | Écrit never refuses a change of its own for its size: replacing everywhere, combining two versions, a paste. Finding the place gets cheap enough, or the change is kept as several edits of one step, all or nothing. The builder measures which |
+| When 200,000 edits wait for a disk that hangs, the oldest are dropped from undo | They wait for as long as it takes. Memory is the only end of that |
+
+After damage, undo in a very large project could end earlier than it had to, because looking for more was too much work for one go. That work goes on in the
+background now.
+
+**What stays are bounds for files that are damaged or made to do harm.** A few bytes can say that they unpack to a gigabyte, and without a bound such a file would
+take all memory of the computer. These bounds grow with the size of the file, and Écrit writes everything so that it is within them, however large. A test makes
+sure of that with sizes far beyond any real script. If a bound ever stands in the way of something that Écrit made itself, that is a mistake in the bound.
+
 ## Risks
 
 - **Undo with parts is easy to get subtly wrong.** A slow, simple model of D3 runs beside the real one: a million random edits, undos, redos, restarts and

@@ -50,6 +50,21 @@ cannot be read.
 - **WHEN** everything before some point is erased
 - **THEN** every part is there as it was at that point, and nothing that was only in the edits before it is in any file
 
+### Requirement: No size is too large
+Écrit MUST NOT refuse, shorten or drop anything a writer made because of its size or number.
+
+#### Scenario: A script beyond any real one
+- **WHEN** a script file of 100 MB is opened, everything in it that matches is replaced in one go, and the project is closed and opened again
+- **THEN** all of it is there, and one Undo takes the replacement back
+
+#### Scenario: The disk hangs for hours
+- **WHEN** the writer makes a million edits while nothing can be written
+- **THEN** every one of them is kept and can be undone, and all of them are written when the disk is back
+
+#### Scenario: A film picked by mistake
+- **WHEN** a very large file that is not text is opened
+- **THEN** it is refused at once, because it is not text
+
 ### Requirement: Every part hears every change
 Every part of the app MUST get every change of the project in the same order, whichever part asked for it, and the page MUST NOT wait for any other part.
 
