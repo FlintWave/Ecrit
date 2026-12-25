@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::likeness::{ONE_WORD, Strictness, depth_of, is_blank, size_of, without_continued};
+use super::likeness::{
+    ONE_WORD, Strictness, depth_of, is_blank, is_spoken, size_of, text_that_counts,
+    without_continued,
+};
 use super::matching::{self, Matches};
 use super::script::{BLOCK, SPOKEN, Shelter, level_of, shelters};
 use super::texts::{plain, squeezed};
@@ -28,8 +31,8 @@ pub(super) struct Lines {
     pub group: Vec<usize>,
     /// For each side, the lines of the shared version whose words it joined to another.
     pub is_joined: [Vec<bool>; 2],
-    /// For each side, a line that is gone there and an equal one near it that is joined. Nobody knows which
-    /// of the two it was.
+    /// For each side, a line that is gone there and an equal one near it that is joined, or that another one
+    /// is joined to. Nobody knows which of the two it was.
     pub may_be_joined: [Vec<(usize, usize)>; 2],
 }
 
@@ -81,6 +84,11 @@ impl Lines {
             may_be_joined: [vec![], vec![]],
         };
         let mut line_of = [0, 1].map(|side| found[side].pairs.clone());
+        if !ids_are_known {
+            for side in [0, 1] {
+                match_next_to_neighbors(old, sides[side], &mut line_of[side]);
+            }
+        }
         for side in [0, 1] {
             for (row, line) in line_of[side].iter().enumerate() {
                 if let Some(line) = line {
@@ -130,11 +138,16 @@ impl Lines {
         }
         lines.may_be_joined = [0, 1].map(|side| {
             let is_joined = &lines.is_joined[side];
+            let wholes = found[side].joins.iter();
+            let wholes = wholes.filter_map(|(_, whole)| lines.all[lines.of[side][*whole]].old);
+            let wholes: HashSet<usize> = wholes.collect();
             let twin = |line: usize| {
                 let mut near = line.saturating_sub(NEAR)..old.len().min(line + NEAR);
                 let is_gone = lines.all[line].at[side].is_none() && !is_joined[line];
-                let is_twin =
-                    |other: &usize| is_joined[*other] && old[*other].text == old[line].text;
+                let is_twin = |other: &usize| {
+                    (is_joined[*other] || wholes.contains(other))
+                        && old[*other].text == old[line].text
+                };
                 Some((line, near.find(is_twin).filter(|_| is_gone)?))
             };
             (0..old.len()).filter_map(twin).collect()
@@ -172,21 +185,150 @@ impl Lines {
         let may_be_same = MayBeSame::new(sides, found, how.ids_are_known, &self.all, line_of);
         let pairs = both.pairs.iter().enumerate();
         let pairs = pairs.filter_map(|(second, first)| Some(((*first)?, second)));
-        let mut unify = |lines: &mut Self, first: usize, second: usize| {
-            if may_be_same.check(first, second, &both.pairs) {
-                lines.unify(line_of, first, second);
+        let is_same =
+            |(first, second): &(usize, usize)| may_be_same.check(*first, *second, &both.pairs);
+        let pairs: Vec<_> = pairs.filter(is_same).collect();
+        // By words, one that stands between the same lines on both sides is the same one.
+        let is_sure = |(first, second): (usize, usize)| {
+            if how.ids_are_known {
+                sides[0][first].id == sides[1][second].id
+            } else {
+                may_be_same.are_in_same_run([first, second], &both.pairs)
             }
         };
-        pairs.for_each(|(first, second)| unify(self, first, second));
-        for (first, second) in equal_lines(sides, line_of) {
-            if may_be_same.check(first, second, &both.pairs) {
-                self.unify(line_of, first, second);
-            }
-        }
+        self.unify_all(old, sides, line_of, pairs, found, &is_sure);
+        let equal = equal_lines(sides, line_of);
+        let equal = equal.into_iter().filter(is_same).collect();
+        self.unify_all(old, sides, line_of, equal, found, &is_sure);
         Ok(Pieces {
             of_first: both.splits,
             of_second: both.joins,
         })
+    }
+
+    /// Takes pairs of paragraphs for the same ones. If one side only cut a line out and put it in again, and
+    /// the other copied it, there are two of them. So equal lines are counted, and not more of them are
+    /// taken for one than both have added or both have taken out. Neither is a piece that one side cut from an
+    /// old line the same as what the other wrote.
+    fn unify_all(
+        &mut self,
+        old: &[Paragraph],
+        sides: [&[Paragraph]; 2],
+        line_of: &mut [Vec<Option<usize>>; 2],
+        pairs: Vec<(usize, usize)>,
+        found: &[Matches; 2],
+        is_sure: &dyn Fn((usize, usize)) -> bool,
+    ) {
+        let mut both_new: BTreeMap<EqualLines, Vec<(usize, usize)>> = BTreeMap::new();
+        for (first, second) in pairs {
+            let paras = [&sides[0][first], &sides[1][second]];
+            let is_known = is_sure((first, second))
+                || line_of[0][first].is_some()
+                || line_of[1][second].is_some()
+                || paras.iter().any(|para| is_blank(para));
+            let [one, other] = paras.map(EqualLines::of);
+            if is_known || one != other {
+                self.unify(line_of, first, second);
+            } else {
+                both_new.entry(one).or_default().push((first, second));
+            }
+        }
+        if both_new.is_empty() {
+            return;
+        }
+        let changed = self.changed_lines(old, sides);
+        both_new.retain(|line, _| {
+            let is_long = size_of(&line.text) >= 3 * ONE_WORD;
+            let text = format!(" {} ", line.text);
+            let is_piece = [0, 1].map(|side| {
+                let mut all = changed.iter().filter(|(_, on)| on[side]);
+                is_long && all.any(|(was, _)| was.contains(&text))
+            });
+            is_piece[0] == is_piece[1]
+        });
+        let room = self.room_for_equal_lines(old, sides, found, &both_new);
+        for (line, mut pairs) in both_new {
+            let room = room.get(&line).copied().unwrap_or(0);
+            // The same ones whichever side is the first: those that moved least. If two are the other way
+            // round on the sides, neither or both.
+            let order =
+                |(first, second): &(usize, usize)| (first.abs_diff(*second), *first.min(second));
+            pairs.sort_unstable_by_key(order);
+            let next = pairs.get(room).map(order);
+            pairs.truncate(room);
+            for pair in pairs {
+                if Some(order(&pair)) != next {
+                    self.unify(line_of, pair.0, pair.1);
+                }
+            }
+        }
+    }
+
+    /// The words of the old lines that say something else now or are gone, and on which sides that is so.
+    fn changed_lines(
+        &self,
+        old: &[Paragraph],
+        sides: [&[Paragraph]; 2],
+    ) -> Vec<(String, [bool; 2])> {
+        let lines = self.all.iter().zip(old).filter_map(|(line, was)| {
+            let is_changed = [0, 1].map(|side| {
+                let now = line.at[side].map(|row| &sides[side][row].text);
+                now != Some(&was.text)
+            });
+            let text = || format!(" {} ", plain(&text_that_counts(was.kind, &was.text)));
+            (is_changed != [false, false]).then(|| (text(), is_changed))
+        });
+        lines.collect()
+    }
+
+    /// How many new lines of each kind and text may be the same ones on both sides, so that no line that one
+    /// side added on top of the others is gone.
+    fn room_for_equal_lines(
+        &self,
+        old: &[Paragraph],
+        sides: [&[Paragraph]; 2],
+        found: &[Matches; 2],
+        wanted: &BTreeMap<EqualLines, Vec<(usize, usize)>>,
+    ) -> HashMap<EqualLines, usize> {
+        let versions = [old, sides[0], sides[1]];
+        let [old, one, other] = find_equal_lines(versions, &wanted.keys().collect());
+        let sides = [one, other];
+        let mut count: HashMap<&EqualLines, [usize; 3]> = HashMap::new();
+        for (version, lines) in [&old, &sides[0], &sides[1]].into_iter().enumerate() {
+            for line in lines.iter().flatten() {
+                count.entry(line).or_default()[version] += 1;
+            }
+        }
+        let mut room: HashMap<EqualLines, usize> = HashMap::new();
+        for (line, [was, one, other]) in count {
+            let more = [one, other].map(|now| now.saturating_sub(was));
+            room.insert(line.clone(), more[0].min(more[1]));
+        }
+        // One that was joined to another is still there.
+        let joined = found.iter().flat_map(|found| &found.joins);
+        let joined: HashSet<usize> = joined.map(|(gone, _)| *gone).collect();
+        let mut taken: HashMap<&EqualLines, usize> = HashMap::new();
+        for line in &self.all {
+            let was = line.old.and_then(|row| old[row].as_ref());
+            let now = [0, 1].map(|side| line.at[side].and_then(|row| sides[side][row].as_ref()));
+            let is_gone =
+                line.at == [None, None] && line.old.is_none_or(|row| !joined.contains(&row));
+            if let Some(was) = was.filter(|_| is_gone) {
+                *room.entry(was.clone()).or_default() += 1;
+            }
+            if let [Some(one), Some(other)] = now
+                && one == other
+                && was != Some(one)
+            {
+                *taken.entry(one).or_default() += 1;
+            }
+        }
+        for (line, taken) in taken {
+            if let Some(room) = room.get_mut(line) {
+                *room = room.saturating_sub(taken);
+            }
+        }
+        room
     }
 
     /// Takes a paragraph of each side for the same one, if at most one of them is known to be an old one.
@@ -282,6 +424,87 @@ impl Lines {
         self.is_joined.swap(0, 1);
         self.may_be_joined.swap(0, 1);
     }
+}
+
+/// A kind and the words of it. Lines that have the same are equal, whatever marks they have.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct EqualLines {
+    kind: String,
+    text: String,
+}
+
+impl EqualLines {
+    pub fn of(para: &Paragraph) -> Self {
+        Self {
+            kind: format!("{:?}", para.kind),
+            text: plain(&text_that_counts(para.kind, &para.text)),
+        }
+    }
+
+    fn start(&self) -> Option<char> {
+        start_of(&self.text)
+    }
+}
+
+/// Which paragraphs of three versions are among some lines. Most need not be read for that.
+pub(super) fn find_equal_lines(
+    versions: [&[Paragraph]; 3],
+    wanted: &HashSet<&EqualLines>,
+) -> [Vec<Option<EqualLines>>; 3] {
+    let starts: HashSet<Option<char>> = wanted.iter().map(|line| line.start()).collect();
+    versions.map(|paras| {
+        let lines = paras.iter().map(|para| {
+            let start = start_of(&para.text);
+            let may_be = starts.contains(&start) || matches!(start, Some('[' | '/'));
+            let line = may_be.then(|| EqualLines::of(para));
+            line.filter(|line| wanted.contains(line))
+        });
+        lines.collect()
+    })
+}
+
+/// A few words that moved along with the line above or below them are hardly found by themselves. So where
+/// an equal line is gone next to that one, it is the same. Names and headings go with what is under them,
+/// and what somebody says goes with what is above it: [`matching`] has decided about those.
+fn match_next_to_neighbors(old: &[Paragraph], side: &[Paragraph], line_of: &mut [Option<usize>]) {
+    let mut is_there = vec![false; old.len()];
+    line_of
+        .iter()
+        .flatten()
+        .for_each(|line| is_there[*line] = true);
+    let mut look = |row: usize, neighbor: Option<usize>, is_below: bool| {
+        let next = neighbor.and_then(|row| line_of.get(row).copied().flatten());
+        let line = next.and_then(|line| {
+            if is_below {
+                line.checked_sub(1)
+            } else {
+                Some(line + 1).filter(|line| *line < old.len())
+            }
+        });
+        if let Some(line) = line
+            && line_of[row].is_none()
+            && !is_there[line]
+            && !is_blank(&side[row])
+            && side[row].kind != ParaKind::Character
+            && depth_of(&side[row]).is_none()
+            && !(is_below && is_spoken(side[row].kind))
+            && old[line].kind == side[row].kind
+            && EqualLines::of(&old[line]) == EqualLines::of(&side[row])
+        {
+            line_of[row] = Some(line);
+            is_there[line] = true;
+        }
+    };
+    (0..side.len()).for_each(|row| look(row, row.checked_sub(1), false));
+    (0..side.len())
+        .rev()
+        .for_each(|row| look(row, Some(row + 1), true));
+}
+
+/// The first letter of a text, as [`plain`] gives it.
+fn start_of(text: &str) -> Option<char> {
+    let first = text.chars().find(|letter| !letter.is_whitespace())?;
+    plain(first.encode_utf8(&mut [0; 4])).chars().next()
 }
 
 /// New lines of a few words that stand once on each side, and say the same.

@@ -96,6 +96,63 @@ pub(super) fn has_only_more_marks(kind: ParaKind, text: &str, other: &str) -> bo
     change(&was, &now).0.is_empty() && counts(text) == counts(other)
 }
 
+/// The notes and cut text inside a text, its scene number and its "(CONT'D)". `None` if these are not all
+/// that does not count, as with a note that somebody broke.
+fn marks(kind: ParaKind, text: &str) -> Option<Vec<String>> {
+    let mut marks = vec![];
+    let mut words = String::new();
+    let mut rest = text;
+    while let Some(start) = [rest.find("[["), rest.find("/*")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        let end = if rest[start..].starts_with("[[") {
+            "]]"
+        } else {
+            "*/"
+        };
+        let end = start + 2 + rest[start + 2..].find(end)? + 2;
+        words.push_str(&rest[..start]);
+        marks.push(squeezed(&rest[start..end]));
+        rest = &rest[end..];
+    }
+    words.push_str(rest);
+    let counts = text_that_counts(kind, &words);
+    let automatic = words.trim_end().get(counts.trim_end().len()..)?;
+    if !automatic.trim().is_empty() {
+        marks.push(squeezed(automatic));
+    }
+    (squeezed(&counts) == squeezed(&text_that_counts(kind, text))).then_some(marks)
+}
+
+/// Whether the other side has put in and taken out every mark that the first one did, whatever else it
+/// changed. Letters alone say nothing: "be" is in "number", too.
+fn has_done_the_same(kind: ParaKind, old: &str, marked: &str, other: &str) -> bool {
+    let changes = |text: &str| -> Option<[Vec<String>; 2]> {
+        let (mut gone, mut new) = (marks(kind, old)?, vec![]);
+        for mark in marks(kind, text)? {
+            match gone.iter().position(|was| *was == mark) {
+                Some(same) => drop(gone.remove(same)),
+                None => new.push(mark),
+            }
+        }
+        Some([gone, new])
+    };
+    let Some((marked, mut other)) = changes(marked).zip(changes(other)) else {
+        return false;
+    };
+    let has_any = marked.iter().any(|marks| !marks.is_empty());
+    let mut all = marked.iter().zip(&mut other);
+    let has_all = all.all(|(marks, there)| {
+        marks.iter().all(|mark| {
+            let same = there.iter().position(|other| other == mark);
+            same.map(|same| there.remove(same)).is_some()
+        })
+    });
+    has_any && has_all
+}
+
 /// Both changes of a paragraph in one text, if one of them only numbered or colored it or put a note into
 /// it, and they are at different places. Words that both sides changed are never mixed.
 pub(super) fn with_both_changes(
@@ -115,9 +172,7 @@ pub(super) fn with_both_changes(
     } else {
         (second, first)
     };
-    let (_, mark) = change(old, marked);
-    if !mark.trim().is_empty() && squeezed(worded).contains(&squeezed(mark)) {
-        // It is there already.
+    if has_done_the_same(kind, old, marked, worded) {
         return Some(worded.to_owned());
     }
     let (one, other) = (change(old, first), change(old, second));
@@ -289,6 +344,25 @@ mod tests {
         for text in [action(nilsen, marked), action(marked, nilsen)] {
             assert!(text.is_none_or(|text| text.contains("Nilsen The")));
         }
+        // Letters that are in another word are not the change that somebody made in a note.
+        let old_line = "Jun counts heads.[[Is the number a joke?]] He loses count.";
+        let note = "Jun counts heads.[[Is the number a be?]] He loses count.";
+        let words = "Jun number heads.[[Is the number a joke?]] He loses beads.";
+        let wanted = "Jun number heads.[[Is the number a be?]] He loses beads.";
+        for (one, other) in [(note, words), (words, note)] {
+            let both = with_both_changes(ParaKind::Action, old_line, one, other);
+            assert!(both.is_none_or(|both| both == wanted));
+        }
+        // A note that both put in or took out is there once.
+        let (one, two) = ("A. [[x]]", "A. [[y]] [[x]]");
+        let both = |old, one, other| with_both_changes(ParaKind::Action, old, one, other);
+        assert_eq!(both(one, two, "B. [[y]] [[x]]").unwrap(), "B. [[y]] [[x]]");
+        assert_eq!(both(two, one, "B. [[x]]").unwrap(), "B. [[x]]");
+        let kind = ParaKind::SceneHeading;
+        let both = |old, one, other| with_both_changes(kind, old, one, other);
+        let (day, night) = ("HALL - DAY #3#", "HALL - NIGHT #3#");
+        assert_eq!(both("HALL - DAY #2#", day, night).unwrap(), night);
+        let old = "INT. HALL - DAY";
         // Words on both sides are not for us to mix.
         assert_eq!(both(old, "EXT. HALL - DAY", night), None);
         // The note goes around the word that the other side changed.

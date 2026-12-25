@@ -1780,3 +1780,158 @@ fn a_part_of_a_word_is_another_word() {
     let combined = go(None, &one, &other).paras;
     assert_eq!(short(&combined), short(&other.paras));
 }
+
+/// How often a text stands in the combined script, whichever side is the first.
+#[track_caller]
+fn times(old: &Version, one: &Version, other: &Version, text: &str) -> usize {
+    let paras = go(Some(old), one, other).paras;
+    assert_eq!(go(Some(old), other, one).paras, paras, "swapped");
+    paras
+        .iter()
+        .map(|para| para.text.matches(text).count())
+        .sum()
+}
+
+fn without_ids(version: &Version) -> Version {
+    Version {
+        ids_are_known: false,
+        ..version.clone()
+    }
+}
+
+#[test]
+fn two_lines_with_the_same_other_version_have_a_note_each() {
+    let script = |line: &str| {
+        let lines = [
+            (1, "INT. HALL"),
+            (2, line),
+            (3, "A phone rings."),
+            (4, line),
+        ];
+        known(&lines)
+    };
+    let old = script("He said he would be here by noon.");
+    let one = script("He said he would be here by noon, and he is not.");
+    let other = script("He swore he would be here by noon.");
+    let combined = go(Some(&old), &one, &other);
+    let note = "[[Other version: He swore he would be here by noon.]]";
+    let line = "He said he would be here by noon, and he is not.";
+    let wanted = format!("INT. HALL\n{line}\n{note}\nA phone rings.\n{line}\n{note}");
+    assert_eq!(short(&combined.paras), wanted);
+    // Once more it brings no more of them.
+    let again = go(Some(&old), &combined_version(&combined), &other);
+    assert_eq!(short(&again.paras), wanted);
+}
+
+fn combined_version(combined: &Combined) -> Version {
+    Version {
+        paras: combined.paras.clone(),
+        ids_are_known: true,
+        ..Version::default()
+    }
+}
+
+#[test]
+fn a_copy_stays_when_the_other_side_puts_the_line_elsewhere() {
+    let line = "The clock ticks in the dark.";
+    let (hall, door) = ((1, "INT. HALL"), (3, "Somewhere below, a door slams."));
+    let old = known(&[hall, (2, line), door]);
+    // Cut out and put in again, the line has another ID.
+    let moved = known(&[hall, door, (8, line)]);
+    let copied = known(&[hall, (2, line), (9, line), door]);
+    assert_eq!(times(&old, &moved, &copied, line), 2);
+    // If both added one there is one more.
+    let also_copied = known(&[hall, (2, line), door, (8, line)]);
+    assert_eq!(times(&old, &also_copied, &copied, line), 2);
+}
+
+#[test]
+fn a_few_words_that_moved_along_are_not_those_that_the_other_side_added() {
+    let clock = (
+        1,
+        "The clock ticks in the dark, and nobody has wound it for years.",
+    );
+    let room = (3, "INT. ROOM - LATER");
+    let hospital = (5, "INT. HOSPITAL - MORNING");
+    let beds = (6, "Every drawer is open, and all the beds are empty.");
+    let old = known(&[clock, (2, "CUT TO:"), room, (4, "CUT TO:"), hospital, beds]);
+    let one = [
+        clock,
+        (2, "CUT TO:"),
+        (7, "CUT TO:"),
+        room,
+        (4, "CUT TO:"),
+        hospital,
+        beds,
+    ];
+    let boy = (8, "A boy waits.");
+    let other = known(&[
+        room,
+        (4, "CUT TO:"),
+        boy,
+        clock,
+        (2, "CUT TO:"),
+        hospital,
+        beds,
+    ]);
+    assert_eq!(times(&old, &known(&one), &other, "CUT TO:"), 3);
+    let [old, one, other] = [&old, &known(&one), &other].map(without_ids);
+    assert_eq!(times(&old, &one, &other, "CUT TO:"), 3);
+}
+
+#[test]
+fn equal_lines_are_counted_even_if_one_was_joined_to_another() {
+    // One side joined the second question to the answer. By words it may as well have been the first.
+    let old = known(&[
+        (1, "INT. HALL"),
+        (2, "What?"),
+        (3, "What?"),
+        (4, "I don't know."),
+    ]);
+    let one = known(&[(1, "INT. HALL"), (3, "What? I don't know.")]);
+    let other = [
+        (1, "INT. HALL"),
+        (2, "What?"),
+        (5, "Nothing."),
+        (4, "I don't know."),
+    ];
+    let [old, one, other] = [&old, &one, &known(&other)].map(without_ids);
+    assert!(times(&old, &one, &other, "What?") >= 1);
+}
+
+#[test]
+fn a_heading_that_moved_stays_when_the_other_side_gives_it_a_number() {
+    let snow = (
+        2,
+        "His snow drops one by one, and the wall is wet under the coat.",
+    );
+    let (first, last) = ((1, "INT. KITCHEN - MORNING"), (3, "INT. KITCHEN - MORNING"));
+    let old = known(&[first, snow, last]);
+    let one = known(&[last, snow]);
+    let other = known(&[snow, (3, "INT. KITCHEN - MORNING #12A#")]);
+    let [old, one, other] = [&old, &one, &other].map(without_ids);
+    assert_eq!(times(&old, &one, &other, "INT. KITCHEN"), 1);
+}
+
+#[test]
+fn a_line_that_became_a_name_is_not_put_over_other_lines_with_its_new_words() {
+    let script = |lines: &[(u128, ParaKind, &str)]| Version {
+        paras: lines
+            .iter()
+            .map(|(number, kind, text)| Paragraph {
+                id: ParaId::from_u128(*number),
+                kind: *kind,
+                text: (*text).to_owned(),
+            })
+            .collect(),
+        ids_are_known: true,
+        ..Version::default()
+    };
+    let hat = (1, ParaKind::Action, "Victor takes off his hat.");
+    let no = (3, ParaKind::Dialogue, "No, it was not.");
+    let old = script(&[hat, (2, ParaKind::Dialogue, "Victor?"), no]);
+    let one = script(&[hat, (2, ParaKind::Character, "Victor?"), no]);
+    let sorry = "I'm sorry! You should not have asked me to do it!";
+    let other = script(&[(2, ParaKind::Dialogue, sorry), hat, no]);
+    assert_eq!(times(&old, &one, &other, sorry), 1);
+}

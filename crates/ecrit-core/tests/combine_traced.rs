@@ -2,7 +2,8 @@
 //! Versions of scripts in which every word can be followed. See `edits/traced.rs`. The other random tests
 //! count the words of paragraphs; here each single word is known to be new, taken out, or still there.
 //!
-//! See `edits/many.rs` for the environment variables that make these run longer.
+//! See `edits/many.rs` for the environment variables that make these run longer. `ECRIT_SHRINK` names a check:
+//! each script that fails it is made as small as it can be while it still fails, and printed.
 mod common;
 mod edits;
 
@@ -18,6 +19,7 @@ use edits::triples::{Library, combined, run};
 
 const OTHER_VERSION: &str = "Other version:";
 
+#[derive(Clone)]
 struct Case {
     shared: Script,
     sides: [Script; 2],
@@ -52,13 +54,87 @@ impl Case {
 /// A word as it was before anybody got a new name.
 fn first_name(names: &HashMap<String, String>, word: &str) -> String {
     let mut word = word.to_owned();
-    for _ in 0..4 {
+    // Each new name stands for one that was there before, so this ends.
+    loop {
         let parts = word
             .split('\'')
             .map(|part| names.get(part).map_or(part, String::as_str));
-        word = parts.collect::<Vec<_>>().join("'");
+        let first = parts.collect::<Vec<_>>().join("'");
+        if first == word {
+            return word;
+        }
+        word = first;
     }
-    word
+}
+
+/// Words that are there less often than what can be seen in the three versions asks for. Whatever became of
+/// the single words: those that one side has more of than there were have to be there on top of those that the
+/// other side left, and what is on both sides is there. Names over speeches do not count.
+fn too_few(case: &Case, versions: [&[Paragraph]; 4]) -> Vec<String> {
+    let mut names = HashSet::new();
+    let count = |script: &[Paragraph]| {
+        let mut count: HashMap<String, i32> = HashMap::new();
+        for para in script {
+            for (word, _) in words(&para.text) {
+                *count.entry(first_name(&case.names, &word)).or_default() += 1;
+            }
+        }
+        count
+    };
+    for para in versions
+        .into_iter()
+        .flatten()
+        .filter(|p| p.kind == ParaKind::Character)
+    {
+        let words = words_of(&para.text).into_iter();
+        names.extend(words.map(|word| first_name(&case.names, &word)));
+    }
+    let [was, one, other, now] = versions.map(count);
+    let get = |count: &HashMap<String, i32>, word: &String| count.get(word).copied().unwrap_or(0);
+    // Paragraphs that both have more of than there were stand once, also if one of the two took out as many of
+    // the same words somewhere else. One of a few words may also have been joined to another.
+    let mut on_both: Vec<Paragraph> = vec![];
+    let times = |version: usize, text: &str| {
+        let text = words_of(text);
+        let paras = versions[version].iter().map(|para| words_of(&para.text));
+        let times = paras.map(|words| {
+            if text.len() < 4 {
+                return usize::from(words == text);
+            }
+            let (mut at, mut times) = (0, 0);
+            while at < words.len() {
+                let is_here = words[at..].starts_with(&text);
+                times += usize::from(is_here);
+                at += if is_here { text.len() } else { 1 };
+            }
+            times
+        });
+        times.sum::<usize>()
+    };
+    for para in versions[1] {
+        let more = |side: usize| times(side, &para.text).saturating_sub(times(0, &para.text));
+        let is_it = |both: &&Paragraph| words_of(&both.text) == words_of(&para.text);
+        let done = on_both.iter().filter(is_it).count();
+        if done < more(1).min(more(2)) {
+            on_both.push(para.clone());
+        }
+    }
+    let on_both = count(&on_both);
+    let all: HashSet<&String> = one.keys().chain(other.keys()).collect();
+    let mut few: Vec<String> = all
+        .into_iter()
+        .filter(|word| {
+            let (was, one, other) = (get(&was, word), get(&one, word), get(&other, word));
+            // Both may have added the same.
+            let both_added = (one - was).min(other - was).max(get(&on_both, word));
+            let least = one + other - was - both_added;
+            // The number of a scene brings no scene back.
+            !names.contains(*word) && *word != "12a" && get(&now, word) < least
+        })
+        .cloned()
+        .collect();
+    few.sort_unstable();
+    few
 }
 
 fn is_shown(name: &str) -> bool {
@@ -108,7 +184,7 @@ fn show_words(name: &str, numbers: &[char], versions: [(&str, &[Paragraph]); 4])
         for (version, script) in versions {
             for para in script.iter().filter(holds) {
                 println!(
-                    "  {version}: {:?} {:.200}",
+                    "  {version}: {:?} {:.700}",
                     para.kind,
                     bare(std::slice::from_ref(para))[0].text
                 );
@@ -174,21 +250,34 @@ fn without_equal_news(
 }
 
 /// By words alone, a line that somebody took out and wrote again in the same words is still the same one.
-/// Tells also which of these stand elsewhere now.
-fn as_words_tell(shared: &[Paragraph], side: &[Paragraph]) -> (Script, Vec<Paragraph>) {
+/// Tells also which of these stand elsewhere now. A new name does not make it another line.
+fn as_words_tell(
+    shared: &[Paragraph],
+    side: &[Paragraph],
+    names: &HashMap<String, String>,
+) -> (Script, Vec<Paragraph>) {
     let before: HashSet<_> = shared.iter().map(|para| para.id).collect();
-    let now: HashMap<_, _> = side.iter().map(|para| (para.id, &para.text)).collect();
-    let gone: Vec<_> = (0..shared.len())
-        .filter(|row| now.get(&shared[*row].id) != Some(&&shared[*row].text))
-        .collect();
-    let (was, is) = (bare(shared), bare(side));
-    let mut gone: Vec<Option<usize>> = gone.into_iter().map(Some).collect();
+    let seen = |script: &[Paragraph]| -> Script {
+        let paras = script.iter().map(|para| {
+            let words = words(&para.text).into_iter().filter(|word| word.0 != "12a");
+            let words = words.map(|word| first_name(names, &word.0));
+            Paragraph {
+                text: words.collect::<Vec<_>>().join(" "),
+                ..para.clone()
+            }
+        });
+        paras.collect()
+    };
+    let (was, is) = (seen(shared), seen(side));
+    let now: HashMap<_, _> = is.iter().map(|para| (para.id, &para.text)).collect();
+    let gone = (0..was.len()).filter(|row| now.get(&was[*row].id) != Some(&&was[*row].text));
+    let mut gone: Vec<Option<usize>> = gone.map(Some).collect();
     let mut elsewhere = vec![];
     let mut script = side.to_vec();
     for (row, para) in is
         .iter()
         .enumerate()
-        .filter(|(_, para)| !before.contains(&para.id))
+        .filter(|(_, para)| !before.contains(&para.id) && !para.text.is_empty())
     {
         let is_it = |old: &&mut Option<usize>| {
             old.is_some_and(|old| (was[old].kind, &was[old].text) == (para.kind, &para.text))
@@ -201,7 +290,7 @@ fn as_words_tell(shared: &[Paragraph], side: &[Paragraph]) -> (Script, Vec<Parag
             };
             let (above, below) = (next_to(&was, old), next_to(&is, row));
             if above[0] != below[0] && above[1] != below[1] {
-                elsewhere.push(para.clone());
+                elsewhere.extend(bare(&side[row..=row]));
             }
         }
     }
@@ -440,7 +529,7 @@ fn check_bare(case: &Case, ids_are_known: bool) -> Vec<&'static str> {
     let told = case
         .sides
         .each_ref()
-        .map(|side| as_words_tell(&case.shared, side));
+        .map(|side| as_words_tell(&case.shared, side, &case.names));
     let sides = if ids_are_known {
         [&case.sides[0][..], &case.sides[1][..]]
     } else {
@@ -461,6 +550,15 @@ fn check_bare(case: &Case, ids_are_known: bool) -> Vec<&'static str> {
             failed.push("written again");
         }
     }
+    let few = too_few(case, [&shared, &one, &other, &result]);
+    if !few.is_empty() {
+        if is_shown("too few") {
+            println!("{few:?}");
+        }
+        failed.push("too few");
+    }
+    let seen = as_people_see_them(&case.shared, sides, |word| first_name(&case.names, word));
+    let sides = seen.each_ref().map(|side| &side[..]);
     let needed = without_equal_news(needed(&case.shared, sides), &case.shared, sides);
     let lost = missing(&needed, &case.names, &result);
     let name = if ids_are_known {
@@ -624,6 +722,92 @@ fn typed_as_seen(case: &Case, live: &[Paragraph], ids_are_known: bool) -> Vec<&'
     }
 }
 
+fn check_all(case: &Case) -> Vec<&'static str> {
+    let mut failed = check_by_ids(case);
+    failed.extend(check_bare(case, true));
+    failed.extend(check_bare(case, false));
+    failed
+}
+
+/// Leaves out paragraphs as long as a check still fails. An old one goes from all versions, so that nobody
+/// seems to have done something else.
+fn shrink(mut case: Case, fails: impl Fn(&Case) -> bool) -> Case {
+    let versions = |case: &Case| {
+        [
+            case.shared.clone(),
+            case.sides[0].clone(),
+            case.sides[1].clone(),
+        ]
+    };
+    for _ in 0..3 {
+        let paras = versions(&case).into_iter().flatten().map(|para| para.id);
+        let mut seen = HashSet::new();
+        let ids: Vec<ParaId> = paras.filter(|id| seen.insert(*id)).collect();
+        let mut size = ids.len().div_ceil(2);
+        while size > 0 {
+            for ids in ids.chunks(size) {
+                let mut smaller = versions(&case);
+                for script in &mut smaller {
+                    script.retain(|para| !ids.contains(&para.id));
+                }
+                let [shared, one, other] = smaller;
+                let smaller = Case {
+                    shared,
+                    sides: [one, other],
+                    ..case.clone()
+                };
+                if fails(&smaller) {
+                    case = smaller;
+                }
+            }
+            size /= 2;
+        }
+    }
+    case
+}
+
+/// For `ECRIT_SHRINK`.
+fn print_smallest(case: &Case, failed: &[&'static str]) {
+    let Ok(name) = std::env::var("ECRIT_SHRINK") else {
+        return;
+    };
+    let Some(name) = failed.iter().find(|failed| **failed == name) else {
+        return;
+    };
+    // Which of the three it is: with the numbers, as people see it by IDs, or by words.
+    type Check<'a> = &'a dyn Fn(&Case) -> Vec<&'static str>;
+    let checks: [Check; 3] = [&check_by_ids, &|case| check_bare(case, true), &|case| {
+        check_bare(case, false)
+    }];
+    for (n, check) in checks.into_iter().enumerate() {
+        let fails = |case: &Case| check(case).contains(name);
+        if !fails(case) {
+            continue;
+        }
+        let small = shrink(case.clone(), fails);
+        let [one, other] = &small.sides;
+        let result = if n == 0 {
+            combined(Some(&small.shared), one, other, true).paras
+        } else {
+            combined(Some(&bare(&small.shared)), &bare(one), &bare(other), n == 1).paras
+        };
+        println!("---- {name}, {}", ["with numbers", "by IDs", "by words"][n]);
+        let versions = [
+            ("shared", &small.shared),
+            ("one", one),
+            ("other", other),
+            ("combined", &result),
+        ];
+        for (version, script) in versions {
+            println!("  == {version}");
+            for para in bare(script) {
+                let (id, text) = (para.id.as_u128() >> 112, para.text.replace('\n', " / "));
+                println!("  {id:04x} {:?} | {text}", para.kind);
+            }
+        }
+    }
+}
+
 #[test]
 fn what_is_typed_meanwhile_stays() {
     let library = Library::new();
@@ -638,20 +822,17 @@ fn every_word_is_there() {
     let library = Library::new();
     let failures = for_many(300, |seed| {
         let case = Case::random(&library, seed);
-        let mut failed = check_by_ids(&case);
-        failed.extend(check_bare(&case, true));
-        failed.extend(check_bare(&case, false));
+        let failed = check_all(&case);
+        print_smallest(&case, &failed);
         failed
     });
-    // By IDs nothing is ever lost. The others are how often of 1,000 one of these came about, and nobody can
-    // tell better: both took a line apart in different ways; one of two equal lines went, and nobody knows
-    // which; several lines were moved, or taken out and written again. For all of them hundreds were looked at.
+    // Nothing is ever lost, by IDs or by words. The others are how often of 1,000 one of these came about: both
+    // took a line apart in different ways; one of two equal lines went, and nobody knows which; several lines
+    // were moved, or taken out and written again. For all of them hundreds were looked at.
     let seldom = [
         ("doubled, moved", 50.0),
         ("back", 1.0),
         ("speaker", 4.0),
-        ("lost (bare)", 1.0),
-        ("lost by words", 1.0),
         ("written again", 20.0),
     ];
     judge(&failures, 300, &seldom);

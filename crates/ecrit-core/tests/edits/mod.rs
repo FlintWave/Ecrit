@@ -270,15 +270,13 @@ const NEW_NAMES: [[&str; 5]; 2] = [
     ["CUS", "IAS", "NART", "TTE", "STEN"],
 ];
 
+/// Whether a word has a new name in it. The old name may have been a part of a longer word: if a baker gets
+/// another name, so does his bakery.
 pub fn is_new_name(word: &str) -> bool {
     let word = word.to_uppercase();
-    let several = word.strip_suffix('S').unwrap_or(&word);
-    let is_one = |word: &str| {
-        let starts = NEW_NAMES[0].iter();
-        let mut ends = starts.filter_map(|start| word.strip_prefix(start));
-        ends.any(|end| NEW_NAMES[1].contains(&end))
-    };
-    is_one(&word) || is_one(several)
+    let starts = NEW_NAMES[0].iter();
+    let mut ends = starts.filter_map(|start| word.split_once(start));
+    ends.any(|(_, rest)| NEW_NAMES[1].iter().any(|end| rest.starts_with(end)))
 }
 
 /// Somebody at work on a script.

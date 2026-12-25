@@ -406,6 +406,193 @@ fn joined(one: &str, other: &str) -> String {
     [one, space, other].concat()
 }
 
+/// Two versions as people see them. A word that somebody typed again where it stood is no other word, and
+/// words that both put behind or before the same old word are the same words. A few words in a row that are
+/// gone in one place and stand in another were put there, whether they were moved or written again, and a few
+/// that are new on both sides may be the same ones. All of these get one number. `first_name` gives a word as it was before anybody got a new name.
+pub fn as_people_see_them(
+    shared: &[Paragraph],
+    sides: [&[Paragraph]; 2],
+    first_name: impl Fn(&str) -> String,
+) -> [Script; 2] {
+    let was: HashSet<char> = numbered(shared).into_keys().collect();
+    let read = |script: &[Paragraph]| -> Vec<Vec<(String, Option<char>)>> {
+        let paras = script.iter().map(|para| words(&para.text));
+        // The number of a scene says nothing about its heading.
+        let paras = paras.map(|words| words.into_iter().filter(|word| word.0 != "12a"));
+        let paras = paras.map(|words| words.map(|(word, n)| (first_name(&word), n)));
+        paras.map(Iterator::collect).collect()
+    };
+    let old = read(shared);
+    let mut sides = sides.map(<[Paragraph]>::to_vec);
+    for side in &mut sides {
+        let same = typed_again(&old, shared, &read(side), side, &was);
+        renumber(side, &same);
+        // Somebody may have copied a paragraph and then changed the first one.
+        let now: HashMap<ParaId, _> = side.iter().map(|para| para.id).zip(read(side)).collect();
+        let changed = shared.iter().zip(&old).filter(|(para, words)| {
+            let now = now.get(&para.id);
+            let texts =
+                |words: &[(String, _)]| words.iter().map(|word| word.0.clone()).collect::<Vec<_>>();
+            now.is_none_or(|now| texts(now) != texts(words))
+        });
+        let changed = changed
+            .flat_map(|(_, words)| words)
+            .filter_map(|word| word.1);
+        let same = put_elsewhere(&old, &read(side), &was, changed.collect());
+        renumber(side, &same);
+    }
+    let [one, other] = &mut sides;
+    let same = typed_again(&read(one), one, &read(other), other, &was);
+    renumber(other, &same);
+    let of_one: HashSet<char> = numbered(one).into_keys().collect();
+    let there: HashSet<char> = numbered(other).into_keys().collect();
+    let new = of_one.iter().copied();
+    let new = new.filter(|number| !was.contains(number) && !there.contains(number));
+    let new: HashSet<char> = new.collect();
+    let known = there.iter().copied();
+    let known = known.filter(|number| was.contains(number) || of_one.contains(number));
+    let same = put_elsewhere(&read(one), &read(other), &known.collect(), new);
+    renumber(other, &same);
+    sides
+}
+
+fn renumber(script: &mut [Paragraph], same: &HashMap<char, char>) {
+    for para in script {
+        let text = para.text.chars();
+        para.text = text.map(|c| same.get(&c).copied().unwrap_or(c)).collect();
+    }
+}
+
+type Read = [Vec<(String, Option<char>)>];
+
+/// New words that stand next to a word, or at the start or end of a paragraph, as an equal one does in `from`.
+fn typed_again(
+    from: &Read,
+    from_paras: &[Paragraph],
+    now: &Read,
+    paras: &[Paragraph],
+    was: &HashSet<char>,
+) -> HashMap<char, char> {
+    let numbers = now.iter().flatten().filter_map(|word| word.1);
+    let mut taken: HashSet<char> = numbers.collect();
+    let mut same: HashMap<char, char> = HashMap::new();
+    for is_backwards in [false, true] {
+        let in_order = |words: &[(String, Option<char>)]| {
+            let mut words = words.to_vec();
+            if is_backwards {
+                words.reverse();
+            }
+            words
+        };
+        // By words, a paragraph is the one that its first old word was in.
+        let mut place = HashMap::new();
+        for (words, para) in from.iter().zip(from_paras) {
+            let numbers = words.iter().filter_map(|word| word.1);
+            place.extend(numbers.map(|number| (number, para.id)));
+        }
+        let which = |words: &[(String, Option<char>)], para: ParaId| {
+            let mut numbers = in_order(words).into_iter().filter_map(|word| word.1);
+            numbers.find_map(|n| place.get(&n).copied()).unwrap_or(para)
+        };
+        // What stands next to each word, by its number, and first in each paragraph.
+        let mut next: HashMap<Result<char, ParaId>, (String, char)> = HashMap::new();
+        for (words, para) in from.iter().zip(from_paras) {
+            let mut last = Some(Err(para.id));
+            for (word, number) in in_order(words) {
+                if let Some((last, number)) = last.zip(number) {
+                    next.insert(last, (word, number));
+                }
+                last = number.map(Ok);
+            }
+        }
+        for (words, para) in now.iter().zip(paras) {
+            let mut last = Some(Err(which(words, para.id)));
+            for (word, number) in in_order(words) {
+                let Some(number) = number else {
+                    last = None;
+                    continue;
+                };
+                let known = same.get(&number).copied().unwrap_or(number);
+                let next = last.and_then(|last| next.get(&last));
+                let next = next.filter(|(text, next)| *text == word && !taken.contains(next));
+                let next = next.filter(|_| known == number && !was.contains(&number));
+                last = Some(Ok(known));
+                if let Some((_, next)) = next {
+                    same.insert(number, *next);
+                    taken.insert(*next);
+                    last = Some(Ok(*next));
+                }
+            }
+        }
+    }
+    same
+}
+
+/// New words that are a row of old ones that are gone: four of them, or a whole paragraph, which may have got
+/// more words before or behind it. The row may go on in the next paragraph, because somebody may have cut or
+/// joined some, and also behind a line that somebody put between.
+fn put_elsewhere(
+    old: &Read,
+    now: &Read,
+    was: &HashSet<char>,
+    mut gone: HashSet<char>,
+) -> HashMap<char, char> {
+    // Where paragraphs start and end, counted in words.
+    let ends = |read: &Read| {
+        let mut end = 0;
+        let ends = read.iter().map(|words| {
+            end += words.len();
+            end
+        });
+        ends.collect::<HashSet<usize>>()
+    };
+    let (old_ends, ends) = (ends(old), ends(now));
+    let old: Vec<_> = old.iter().flatten().collect();
+    let now: Vec<_> = now.iter().flatten().collect();
+    let mut starts: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, (word, number)) in old.iter().enumerate() {
+        if number.is_some_and(|number| gone.contains(&number)) {
+            starts.entry(word).or_default().push(at);
+        }
+    }
+    let mut same = HashMap::new();
+    let mut at = 0;
+    let mut goes_on = None;
+    while at < now.len() {
+        let length = |start: usize| {
+            let pairs = old[start..].iter().zip(&now[at..]);
+            let are_same = pairs.take_while(|(old, new)| {
+                let is_gone = old.1.is_some_and(|number| gone.contains(&number));
+                let is_new = new.1.is_some_and(|number| !was.contains(&number));
+                old.0 == new.0 && is_gone && is_new
+            });
+            are_same.count()
+        };
+        let found = starts.get(now[at].0.as_str()).into_iter().flatten();
+        let found = found.map(|start| (length(*start), *start));
+        let found = found.max_by_key(|(length, start)| (*length, std::cmp::Reverse(*start)));
+        let (count, start) = found.unwrap_or((0, 0));
+        let is_border = |at: usize, ends: &HashSet<usize>| at == 0 || ends.contains(&at);
+        let is_whole = (is_border(at, &ends) || is_border(at + count, &ends))
+            && is_border(start, &old_ends)
+            && is_border(start + count, &old_ends);
+        if count == 0 || count < 4 && !is_whole && goes_on != Some(start) {
+            at += 1;
+            continue;
+        }
+        for (old, new) in old[start..start + count].iter().zip(&now[at..]) {
+            if let (Some(old), Some(new)) = (old.1, new.1) {
+                gone.remove(&old);
+                same.insert(new, old);
+            }
+        }
+        at += count;
+        goes_on = Some(start + count);
+    }
+    same
+}
+
 /// A word and where it stands.
 #[derive(Clone, Debug)]
 pub struct Word {

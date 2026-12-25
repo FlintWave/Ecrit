@@ -18,7 +18,7 @@ use super::likeness::{
     ONE_WORD, OTHER_VERSION, is_blank, is_other_version, is_spoken, size_of, without_automatic,
     without_continued,
 };
-use super::lines::Lines;
+use super::lines::{EqualLines, Lines, find_equal_lines};
 use super::names::NewNames;
 use super::new_ids::{Taken, made_for};
 use super::order::Order;
@@ -28,6 +28,7 @@ use super::texts::{
     with_both_changes,
 };
 use super::{How, Stop, Stopped};
+use crate::fountain::without_notes;
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 
@@ -633,16 +634,26 @@ impl<'a> Merging<'a> {
             && !(self.is_laid_out_anew[other] && is_blank_line(old))
     }
 
-    /// Of two equal lines one was joined to another line, and one is gone. If the other side removed what the
-    /// first was joined to, the second may be the one whose words stood there.
+    /// Of two equal lines one was joined to another line, and one is gone. If the other side removed the words
+    /// of the first, the second may be the one whose words stood there.
     fn keep_what_may_be_joined(&mut self) {
         let group = &self.lines.group;
-        let standing = (0..group.len()).filter(|line| self.stands[*line].is_some());
-        let standing: HashSet<usize> = standing.map(|line| group[line]).collect();
-        for side in [0, 1] {
-            for (gone, joined) in &self.lines.may_be_joined[side] {
+        let has_words = |joined: usize, text: &str| {
+            let words = format!(" {} ", plain(text));
+            let lines = (0..group.len()).filter(|line| group[*line] == group[joined]);
+            let mut standing = lines.filter_map(|line| self.stands[line].as_ref());
+            standing.any(|line| format!(" {} ", plain(&line.text)).contains(&words))
+        };
+        let pairs = [0, 1].map(|side| {
+            let pairs = self.lines.may_be_joined[side].iter();
+            let pairs = pairs.filter(|(gone, joined)| {
+                self.stands[*gone].is_none() && !has_words(*joined, &self.old[*gone].text)
+            });
+            pairs.copied().collect::<Vec<_>>()
+        });
+        for (side, pairs) in pairs.iter().enumerate() {
+            for (gone, _) in pairs {
                 if self.stands[*gone].is_none()
-                    && !standing.contains(&self.lines.group[*joined])
                     && let Some(para) = self.para(1 - side, *gone)
                 {
                     self.stand(*gone, para.text.clone());
@@ -699,46 +710,52 @@ impl<'a> Merging<'a> {
 
     /// By their words alone, equal lines may have been taken for each other. So they are counted. Where
     /// neither side has fewer than there were, nobody removed any, and there are as many as on the side
-    /// with more. Otherwise there are at least as many as both sides have.
+    /// with more. Otherwise there are at least as many as both sides have, and what one side added comes on
+    /// top of what the other left.
     pub fn put_back_equal_lines(&mut self) {
-        type Count<'p> = HashMap<(ParaKind, &'p str), usize>;
-        fn add<'p>(count: &mut Count<'p>, kind: ParaKind, text: &'p str) {
-            if !text.is_empty() {
-                *count.entry((kind, text)).or_default() += 1;
-            }
+        let gone = self.old.iter().enumerate().filter_map(|(line, old)| {
+            let is_joined = self.lines.is_joined.iter().any(|joined| joined[line]);
+            let on_one = [0, 1].into_iter().find_map(|side| self.para(side, line));
+            let is_gone = self.stands[line].is_none() && !is_joined && !is_blank(old);
+            let text = on_one.filter(|_| is_gone)?.text.clone();
+            Some((line, EqualLines::of(old), text))
+        });
+        let gone: Vec<(usize, EqualLines, String)> = gone.collect();
+        if gone.is_empty() {
+            return;
         }
-        fn get(count: &Count<'_>, para: &Paragraph) -> usize {
-            let found = count.get(&(para.kind, para.text.as_str()));
-            found.copied().unwrap_or(0)
-        }
-        let count = |paras: &'a [Paragraph]| {
-            let mut count = Count::new();
-            for para in paras {
-                add(&mut count, para.kind, &para.text);
+        let wanted = gone.iter().map(|(_, equal, _)| equal).collect();
+        let count = |lines: &[Option<EqualLines>]| {
+            let mut count: HashMap<EqualLines, usize> = HashMap::new();
+            for line in lines.iter().flatten() {
+                *count.entry(line.clone()).or_default() += 1;
             }
             count
         };
-        let (before, on) = (count(self.old), self.sides.map(count));
-        let standing = self.stands.clone();
-        let mut there = Count::new();
-        for line in standing.iter().flatten() {
-            add(&mut there, line.kind, &line.text);
-        }
-        for (line, old) in self.old.iter().enumerate() {
-            let is_on_one = self.lines.all[line].at.iter().any(Option::is_some);
-            let is_joined = self.lines.is_joined.iter().any(|joined| joined[line]);
-            if self.stands[line].is_some() || !is_on_one || is_joined {
-                continue;
-            }
+        let standing = self.stands.iter().flatten().map(|line| Paragraph {
+            id: ParaId::from_u128(0),
+            kind: line.kind,
+            text: line.text.clone(),
+        });
+        let standing: Vec<Paragraph> = standing.collect();
+        let [before, one, other] =
+            find_equal_lines([self.old, self.sides[0], self.sides[1]], &wanted);
+        let (before, on) = (count(&before), [count(&one), count(&other)]);
+        let [standing, _, _] = find_equal_lines([&standing, &[], &[]], &wanted);
+        let mut there = count(&standing);
+        let get = |count: &HashMap<EqualLines, usize>, line: &EqualLines| {
+            count.get(line).copied().unwrap_or(0)
+        };
+        for (line, old, text) in &gone {
             let (before, one, other) = (get(&before, old), get(&on[0], old), get(&on[1], old));
             let least = if one.min(other) >= before {
                 one.max(other)
             } else {
-                one.min(other)
+                one.min(other).max((one + other).saturating_sub(before))
             };
             if get(&there, old) < least {
-                add(&mut there, old.kind, &old.text);
-                self.stand(line, old.text.clone());
+                *there.entry(old.clone()).or_default() += 1;
+                self.stand(*line, text.clone());
             }
         }
     }
@@ -792,14 +809,23 @@ impl<'a> Merging<'a> {
     }
 
     /// What a name says, to put it over one more line. Somebody may have joined its speech to it, or made
-    /// another kind of paragraph of it.
+    /// another kind of paragraph of it. Then it is what the side calls it on which it is a name. A note in it
+    /// stands once.
     fn name_alone(&self, line: usize) -> String {
         let is_name = |kind| kind == ParaKind::Character;
+        let on_side = |side: usize| {
+            let para = self.para(side, line).filter(|para| is_name(para.kind));
+            para.map(|para| self.names[1 - side].put_into(&para.text).into_owned())
+        };
+        let ways: Vec<String> = [0, 1].into_iter().filter_map(on_side).collect();
         let standing = self.stands[line].as_ref().filter(|line| is_name(line.kind));
-        let mut sides = [0, 1].into_iter().filter_map(|side| self.para(side, line));
-        let on_side = sides.find(|para| is_name(para.kind)).map(|para| &para.text);
-        let text = standing.map(|line| &line.text).or(on_side);
-        let text = text.map_or("", String::as_str);
+        let standing = standing.map(|line| &line.text);
+        let text = standing.filter(|text| ways.is_empty() || ways.contains(text));
+        let text = text.or(ways.first()).map_or("", String::as_str);
+        let shown = without_notes(text);
+        let text = Some(shown.trim_end())
+            .filter(|text| !text.is_empty())
+            .unwrap_or(text);
         let old = self.old_para(line).filter(|para| is_name(para.kind));
         let old = old.map(|para| {
             let first = self.names[0].put_into(&para.text);
@@ -858,7 +884,7 @@ impl<'a> Merging<'a> {
                             continue;
                         }
                     }
-                    name = Some((line, out.para.text.clone()));
+                    name = Some((line, self.name_alone(line)));
                 }
                 ParaKind::Note | ParaKind::CutText => {}
                 kind if is_spoken(kind) => {
@@ -909,13 +935,14 @@ impl<'a> Merging<'a> {
         script.insert(below, Out { line: None, para });
     }
 
-    /// Puts the other versions into notes. They stand below the speech, because one in it would part it.
+    /// Puts the other versions into notes. They stand below the speech, because one in it would part it. A
+    /// note that is there from the last time serves for one line. If two lines say the same on the other
+    /// side, there are two notes.
     fn add_notes(&self, script: Vec<Out>, taken: &mut Taken) -> Vec<Out> {
-        let mut is_there: HashSet<String> = script
-            .iter()
-            .filter(|out| is_other_version(&out.para))
-            .map(|out| squeezed(&out.para.text))
-            .collect();
+        let mut are_there: HashMap<String, usize> = HashMap::new();
+        for out in script.iter().filter(|out| is_other_version(&out.para)) {
+            *are_there.entry(squeezed(&out.para.text)).or_default() += 1;
+        }
         let mut notes: HashMap<usize, Vec<&str>> = HashMap::new();
         for (line, text) in &self.notes {
             notes.entry(*line).or_default().push(text);
@@ -934,7 +961,10 @@ impl<'a> Merging<'a> {
                 .flatten()
             {
                 let text = OTHER_VERSION.to_owned() + text;
-                if is_there.insert(squeezed(&text)) {
+                let there = are_there.entry(squeezed(&text)).or_default();
+                if *there > 0 {
+                    *there -= 1;
+                } else {
                     let para = Paragraph {
                         id: taken.give(made_for(out.para.id, &text)),
                         kind: ParaKind::Note,
