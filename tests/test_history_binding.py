@@ -85,6 +85,7 @@ def test_a_draft_goes_on_after_closing(tmp_path: Path) -> None:
     assert (found.missing, found.missing_files, found.left) == (0, 0, ())
     assert not found.is_end_unknown
     assert history.drafts() == [draft]
+    assert Session.resume(history, "0" * 32) is None
     session = Session.resume(history, draft)
     assert session is not None
     assert (session.draft, session.paragraphs()) == (draft, paras)
@@ -97,7 +98,9 @@ def test_a_draft_goes_on_after_closing(tmp_path: Path) -> None:
     with pytest.raises(CoreRefusal) as refused:
         writer.undo()
     assert refused.value.reason == "nothing" and session.undo_ends is None
-    assert Session.resume(history, "0" * 32) is None
+    # A session has the whole project, so there is only one at a time, whichever draft is asked for.
+    for other in (draft, "0" * 32):
+        assert fault(lambda other=other: Session.resume(history, other)).reason == "misuse"
     with pytest.raises(CoreRefusal) as refused:
         Session.resume(history, "salt")
     assert refused.value.reason == "unknown_draft"

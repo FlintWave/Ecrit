@@ -157,7 +157,8 @@ class Session:
     @staticmethod
     def resume(history: History, draft: str, limit_ms: int = ...) -> Session | None:
         """Goes on with a draft where its history ends, as if it had never been closed: undo and
-        redo reach back to its first edit. `None` if the history does not know it.
+        redo reach back to its first edit. `None` if the history does not know it. A session has the
+        whole project, so a history has only one at a time, and another one is refused.
 
         It reads from the disk, which takes a moment, and seconds if something has to be repaired.
         Without an answer in time it is refused with `HistoryFault`. If the last edits cannot be
