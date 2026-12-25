@@ -15,7 +15,7 @@ use std::sync::{Arc, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ecrit_core::{PartId, Past, Record};
+use ecrit_core::{PartId, Past, Project, Record};
 
 use super::Fault;
 use super::erase::Erased;
@@ -158,6 +158,12 @@ impl Keeper {
 
     /// Keeps a session from now on whose draft the history does not know. Never waits for the disk.
     pub fn begin(&self, session: &ecrit_core::Session) -> Result<Session, Fault> {
+        // The other parts would be missing in the history, and nobody would hear of it.
+        let project = session.project();
+        if *project != Project::of(session.document().clone()) || project.version() != 0 {
+            let only = "Only a project of one draft and nothing else can be kept so far.";
+            return Err(Fault::Misuse(only));
+        }
         let kept = self.keep(session, true, 0, None)?;
         kept.ok_or(Fault::Interrupted)
     }

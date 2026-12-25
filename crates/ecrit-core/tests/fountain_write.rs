@@ -33,7 +33,7 @@ impl Desk {
             para: self.id(0),
             at: 0,
         });
-        let origin = Origin::Menu;
+        let (origin, draft) = (Origin::Menu, self.session.draft());
         let count = self.session.document().paragraphs().len();
         // The selection has to exist before and after, so the paragraph it is in may not go.
         let after = match &command {
@@ -49,7 +49,13 @@ impl Desk {
             _ => at,
         };
         self.session
-            .run(vec![command], origin, 0, at, after)
+            .run(
+                vec![command],
+                origin,
+                0,
+                at.within(draft),
+                after.within(draft),
+            )
             .unwrap();
     }
 

@@ -100,7 +100,10 @@ fn describe_edit(text: &mut String, stored: &Stored) {
         "edit {id}: {origin}, {step}, draft {draft} version {base}, session {session} number {seq}, at {at_ms}"
     )
     .unwrap();
-    let (before, after) = (selection(record.before), selection(record.after));
+    let (before, after) = (
+        selection(record.before.selection),
+        selection(record.after.selection),
+    );
     writeln!(text, "  selected {before}, then {after}").unwrap();
     for one in &record.commands {
         writeln!(text, "  {}", command(one)).unwrap();
@@ -315,6 +318,10 @@ impl Maker {
             at: first.text.len().min(1),
         });
         let session = &mut self.drafts[draft];
+        let (before, after) = (
+            before.within(session.draft()),
+            after.within(session.draft()),
+        );
         session.run(commands, origin, now, before, after).unwrap();
         self.keep(draft);
     }

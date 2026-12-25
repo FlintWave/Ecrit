@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use common::core::{cursor, place, small_script};
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
 use common::{known, left_behind, names};
+use ecrit_core::{Command, Document, FieldChange, Fields, Origin, PartId, Project, Session};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Said};
 use ecrit_store::history::keeper::{Chore, Keeping};
@@ -272,16 +274,18 @@ fn an_edit_that_does_not_follow_is_refused() {
 fn a_part_that_is_added_is_refused() {
     let desk = Desk::new("adds", 18, quick());
     let session = &desk.writer.session;
-    let at = desk.writer.selection;
+    let at = desk.writer.spot();
     for part in [ecrit_core::PartId::from_u128(1), session.draft()] {
         let added = ecrit_core::Record {
             format: ecrit_core::RECORD_FORMAT,
             session: session.id(),
             seq: 0,
+            rest: 0,
             base: 0,
             origin: ecrit_core::Origin::Menu,
             now_ms: 0,
             step: None,
+            open: session.draft(),
             before: at,
             after: at,
             commands: vec![common::core::add_part(
@@ -293,6 +297,84 @@ fn a_part_that_is_added_is_refused() {
         assert!(matches!(refused, Err(Fault::Misuse(_))), "{refused:?}");
         assert_eq!(desk.standing().handed_over, 0);
         assert_eq!(desk.flush(), refused);
+    }
+}
+
+/// A draft with its plan, and a session on both.
+fn with_a_plan() -> (Session, PartId) {
+    let [draft, plan, project] = [1, 2, 3].map(PartId::from_u128);
+    let documents = vec![
+        Document::new(draft, small_script()),
+        Document::new_plan(plan, small_script()),
+    ];
+    let project = Project::restore(project, 0, Fields::default(), documents).unwrap();
+    (Session::of_project(project, draft).unwrap(), plan)
+}
+
+/// The history has room for one draft so far. A project that has more is refused, because what was left out would be
+/// missing the next time.
+#[test]
+fn a_project_of_several_parts_is_refused() {
+    let desk = Desk::new("project", 20, quick());
+    let (session, _) = with_a_plan();
+    let refused = desk.keeper.begin(&session).err();
+    assert!(matches!(refused, Some(Fault::Misuse(_))), "{refused:?}");
+    // Nor is there room for what the project itself says, nor for its ID.
+    let draft = Document::new(PartId::from_u128(1), small_script());
+    let mut project = Project::of(draft.clone());
+    project
+        .apply(&Command::SetField {
+            part: project.part(),
+            name: "Title".to_owned(),
+            change: FieldChange::Add {
+                text: "Salt".to_owned(),
+                after: None,
+            },
+        })
+        .unwrap();
+    let other = Project::restore(
+        PartId::from_u128(3),
+        0,
+        Fields::default(),
+        vec![draft.clone()],
+    );
+    for project in [project, other.unwrap()] {
+        let session = Session::of_project(project, draft.part()).unwrap();
+        let refused = desk.keeper.begin(&session).err();
+        assert!(matches!(refused, Some(Fault::Misuse(_))), "{refused:?}");
+    }
+    desk.keeper.begin(&Session::of(draft)).unwrap();
+    desk.close_and_check();
+}
+
+/// The same for the edits of a session that a history keeps already.
+#[test]
+fn an_edit_of_more_than_the_open_draft_is_refused() {
+    let (mut session, plan) = with_a_plan();
+    let draft = session.draft();
+    let types = |part| Command::InsertText {
+        part,
+        at: place(1, 0),
+        text: "a".to_owned(),
+    };
+    let at = |part| cursor(1, 0).within(part);
+    let edits = [
+        (vec![types(plan)], at(plan)),
+        (vec![types(draft)], at(plan)),
+        (vec![types(draft), types(plan)], at(draft)),
+    ];
+    for (n, (commands, at)) in edits.into_iter().enumerate() {
+        let desk = Desk::new(&format!("parts-{n}"), 21, quick());
+        let kept = &desk.keeper;
+        let kept = kept
+            .begin(&Session::of(session.document().clone()))
+            .unwrap();
+        let made = session.records().len();
+        session.run(commands, Origin::Menu, 0, at, at).unwrap();
+        let refused = kept.hand_over(&session.records()[made]);
+        assert!(matches!(refused, Err(Fault::Misuse(_))), "{n}: {refused:?}");
+        assert_eq!(desk.standing().handed_over, 0);
+        assert_eq!(desk.flush().map(|_| ()), refused.map(|_| ()));
     }
 }
 

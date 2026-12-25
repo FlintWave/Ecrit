@@ -7,7 +7,7 @@ use common::{DRAFT, NAMES, Op, Random, Writer, fields, para};
 use ecrit_core::ParaKind::Action;
 use ecrit_core::fountain::{Source, read, write};
 use ecrit_core::{
-    Command, Document, Field, FieldChange, Fields, Paragraph, Place, Selection, Session,
+    Command, Document, Field, FieldChange, Fields, Paragraph, Place, Selection, Session, Spot,
 };
 use fountain::*;
 
@@ -27,12 +27,13 @@ fn remove(name: &str) -> (String, FieldChange) {
     (name.to_owned(), FieldChange::Remove)
 }
 
-fn start(session: &Session) -> Selection {
+fn start(session: &Session) -> Spot {
     let first = &session.document().paragraphs()[0];
     Selection::cursor(Place {
         para: first.id,
         at: 0,
     })
+    .within(DRAFT)
 }
 
 /// Opens a file, changes its fields and compares the file that is saved. It has to read back as the same
@@ -43,7 +44,9 @@ fn check(file: &str, changes: &[(String, FieldChange)], expected: &str) {
     let mut session = Session::of(opened.draft(DRAFT));
     for (name, change) in changes {
         let at = start(&session);
-        session.set_field(at, name, change.clone(), 0).unwrap();
+        session
+            .set_field(at, DRAFT, name, change.clone(), 0)
+            .unwrap();
     }
     let saved = assert_written(&session.snapshot(), &opened.source);
     let saved_file = String::from_utf8(saved.file).unwrap();
@@ -173,7 +176,7 @@ fn one_field_changes_and_the_others_keep_their_bytes() {
 #[test]
 fn fields_of_our_own_are_not_in_the_file() {
     check(SALT, &[add(":name", "Second", None)], SALT);
-    let changes = [add(":name", "Second", Some("TITLE")), remove("author")];
+    let changes = [add(":name", "Second", None), remove("author")];
     check(
         SALT,
         &changes,
@@ -277,7 +280,7 @@ fn nothing_in_a_field_reaches_into_the_script() {
         let mut session = Session::of(open("INT. SEA\n\nB. ]] */").draft(DRAFT));
         let (name, change) = add("Title", text, None);
         session
-            .set_field(start(&session), &name, change, 0)
+            .set_field(start(&session), DRAFT, &name, change, 0)
             .unwrap();
         assert_written(&session.snapshot(), &Source::default());
     }
@@ -373,10 +376,10 @@ fn a_script_starts_below_the_title_page() {
         if let Some(text) = title {
             let (name, change) = set("Title", text);
             session
-                .set_field(start(&session), &name, change, 0)
+                .set_field(start(&session), DRAFT, &name, change, 0)
                 .unwrap();
         }
-        let at = start(&session).cursor;
+        let at = start(&session).selection.cursor;
         let typed = session.replace_range(at, at, "A.", ecrit_core::Origin::Typing, 0);
         typed.unwrap();
         let saved = assert_written(&session.snapshot(), &opened.source);

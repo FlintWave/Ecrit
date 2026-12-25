@@ -200,23 +200,31 @@ struct FormatJson {
     format: u16,
 }
 
+/// What the app is told when an edit [has no place](has_place_for).
+pub const NO_PLACE: &str = "Only edits of the open draft can be kept so far.";
+
+/// Whether a record can be stored. Format 1 has a place for edits of the open draft and for nothing else: not for
+/// a part that is added, nor for an edit of the plan, of the project itself or of several parts.
+pub fn has_place_for(record: &Record) -> bool {
+    let Some(draft) = record.part() else {
+        return false;
+    };
+    let is_own =
+        |command: &Command| command.part() == draft && !matches!(command, Command::AddPart { .. });
+    record.rest == 0
+        && [record.open, record.before.part, record.after.part] == [draft; 3]
+        && record.commands.iter().all(is_own)
+}
+
 impl Stored {
-    /// The columns to store. `None` for a record that no core makes: one with commands for another draft
-    /// than its first, or without any. Nor can a record be stored that adds a part.
+    /// The columns to store. `None` for a record that [has no place](has_place_for) in this format.
     pub fn to_row(&self) -> Option<Row> {
         let record = &self.record;
-        let draft = record.commands.first()?.part();
-        if record
-            .commands
-            .iter()
-            .any(|command| command.part() != draft)
-        {
-            return None;
-        }
+        let draft = record.part().filter(|_| has_place_for(record))?;
         let commands = record.commands.iter().map(command_out);
         let edit = EditJson {
-            before: selection_out(record.before),
-            after: selection_out(record.after),
+            before: selection_out(record.before.selection),
+            after: selection_out(record.after.selection),
             commands: commands.collect::<Option<_>>()?,
         };
         let step = record.step;
@@ -254,12 +262,14 @@ impl Stored {
             format: row.format,
             session: id::<SessionId>(&row.session)?,
             seq: number(row.seq)?,
+            rest: 0,
             base: number(row.base)?,
             origin: origin.ok_or(Unreadable::Damaged("An edit has no known origin."))?,
             now_ms: u64::try_from(row.at_ms).unwrap_or_default(),
             step,
-            before: selection_in(edit.before)?,
-            after: selection_in(edit.after)?,
+            open: draft,
+            before: selection_in(edit.before)?.within(draft),
+            after: selection_in(edit.after)?.within(draft),
             commands: commands.collect::<Parsed<_>>()?,
         };
         Ok(Self {

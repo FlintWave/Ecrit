@@ -561,6 +561,7 @@ def test_a_field_that_cannot_be_is_refused_in_plain_words() -> None:
         (("add_field", "a:b", "x", None), "bad_name", "cannot have that name"),
         (("add_field", "", "x", None), "bad_name", "cannot have that name"),
         (("add_field", "Date", "x", "Author"), "unknown_field", "no longer there"),
+        (("add_field", ":name", "x", "Title"), "wrong_neighbor", "title page"),
         (("set_field", "Author", "x"), "unknown_field", "no longer there"),
         (("set_field", "Title", "Salt"), "nothing", "nothing"),
         (("set_field", "Title", "\ud83d"), "bad_text", ""),

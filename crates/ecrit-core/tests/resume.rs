@@ -8,7 +8,7 @@ use common::*;
 use ecrit_core::ParaKind::*;
 use ecrit_core::{
     Command, Document, DocumentKind, Misfit, NEAR_THE_OLDEST, Origin, Paragraph, PartId, Past,
-    Record, Refusal, Selection, Session, Step, StepId,
+    Record, Refusal, Selection, Session, Spot, Step, StepId,
 };
 
 /// A writer with everything ever written, and a full copy after each edit.
@@ -71,14 +71,7 @@ impl Kept {
     }
 }
 
-type Seen = (
-    Vec<Command>,
-    Vec<Command>,
-    Selection,
-    Selection,
-    &'static str,
-    bool,
-);
+type Seen = (Vec<Command>, Vec<Command>, Spot, Spot, &'static str, bool);
 
 /// Everything that can be seen of a step. Its ID is left out where sessions differ.
 fn seen(step: &Step) -> Seen {
@@ -259,7 +252,7 @@ fn a_step_that_goes_on_across_full_copies_is_one_step() {
     let past = kept.in_stretches(&[0, 3, 5, 9, 12]);
     let mut resumed = Session::resume(past);
     assert_eq!(resumed.labels().undo, Some("Typing"));
-    assert_eq!(resumed.undo(0).unwrap().selection, cursor(1, 0));
+    assert_eq!(selection_of(&resumed.undo(0).unwrap()), cursor(1, 0));
     assert_eq!(resumed.document().paragraphs()[0].text, "");
     assert_eq!(resumed.undo(0), Err(Refusal::Nothing));
 }
@@ -318,7 +311,7 @@ fn enter_gives_a_joined_paragraph_back_after_reopening_too() {
     let mut kept = Kept::new(script.clone());
     kept.does(|writer| {
         let (start, end) = (place(1, 6), place(2, 0));
-        let before = Selection::cursor(end);
+        let before = Selection::cursor(end).within(writer.session.draft());
         let joined = writer
             .session
             .replace_range_from(before, start, end, "", Origin::Typing, 0);
@@ -327,7 +320,8 @@ fn enter_gives_a_joined_paragraph_back_after_reopening_too() {
     for cuts in [vec![0], vec![0, 1]] {
         let mut resumed = Session::resume(kept.in_stretches(&cuts));
         let at = place(1, 6);
-        resumed.split(Selection::cursor(at), at, Note, 0).unwrap();
+        let before = Selection::cursor(at).within(resumed.draft());
+        resumed.split(before, at, Note, 0).unwrap();
         assert_eq!(plain(resumed.document().paragraphs()), script);
     }
 }
@@ -380,7 +374,7 @@ fn steps_known_only_from_undo_still_work_without_the_older_part() {
     let mut resumed = Session::resume(past);
     let text = |session: &Session| session.document().paragraphs()[0].text.clone();
     assert_eq!(text(&resumed), "one two ");
-    assert_eq!(resumed.redo(0).unwrap().selection, cursor(1, 14));
+    assert_eq!(selection_of(&resumed.redo(0).unwrap()), cursor(1, 14));
     assert_eq!(text(&resumed), "one two three ");
     resumed.undo(0).unwrap();
     resumed.undo(0).unwrap();
@@ -500,8 +494,8 @@ fn a_record_without_a_step_is_followed() {
             at: place(1, 0),
             text: "Not mine. ".to_owned(),
         }],
-        before: cursor(1, 0),
-        after: cursor(1, 0),
+        before: cursor(1, 0).within(own.open),
+        after: cursor(1, 0).within(own.open),
         ..own.clone()
     };
     let mut past = kept.stretch(0, 2);
@@ -535,8 +529,8 @@ fn a_record_that_does_not_fit_is_refused_with_its_number_and_changes_nothing() {
     let spoil: [(&str, Spoil); 9] = [
         ("base", |r, _, _| r.base += 1),
         ("no commands", |r, _, _| r.commands.clear()),
-        ("before", |r, gone, _| r.before = gone),
-        ("after", |r, gone, _| r.after = gone),
+        ("before", |r, gone, _| r.before.selection = gone),
+        ("after", |r, gone, _| r.after.selection = gone),
         ("one more command", |r, _, draft| {
             r.commands.push(Command::DeleteText {
                 part: draft,
@@ -643,7 +637,7 @@ fn an_undo_has_to_match_its_step() {
         start: 5,
         end: 6,
     }];
-    undo.after = cursor(3, 5);
+    undo.after.selection = cursor(3, 5);
     assert_eq!(kept.stretch(0, 1).add(undo), Err(Misfit::Step));
     let mut redo = kept.records[2].clone();
     redo.commands = vec![Command::InsertText {

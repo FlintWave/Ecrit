@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::ids::ParaId;
+use crate::ids::{ParaId, PartId};
 use crate::text::{clean_lines, is_clean};
 
 /// What a paragraph is. The kind never limits the text: a paragraph that becomes a page break keeps
@@ -91,6 +91,22 @@ impl Selection {
             cursor: at,
         }
     }
+
+    /// The same, with the document that it is in.
+    pub const fn within(self, part: PartId) -> Spot {
+        Spot {
+            part,
+            selection: self,
+        }
+    }
+}
+
+/// Where the writer is: what is selected, and in which document. Two drafts can have paragraphs with the same
+/// IDs, so the places alone do not tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub part: PartId,
+    pub selection: Selection,
 }
 
 /// Makes paragraphs from outside fit to stand in a script where some IDs are `taken`.

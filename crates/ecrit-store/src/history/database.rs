@@ -15,7 +15,9 @@ use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension, ToS
 
 use super::Fault;
 use super::folder::{Reach, are_plain, wal_of};
-use super::format::{FORMAT, Row, Stored, Unreadable, pack, pack_copy, unpack_frame, unpack_rest};
+use super::format::{
+    FORMAT, NO_PLACE, Row, Stored, Unreadable, pack, pack_copy, unpack_frame, unpack_rest,
+};
 use super::numbers::{HIGHEST, Numbers};
 use super::rows::{
     Copy, FileRow, FileState, Kept, KnownFile, Meta, Pack, SCHEMA, Sitting, is_other_value,
@@ -463,7 +465,7 @@ impl Database {
     /// next flush a power cut does not either.
     pub fn append(&mut self, stored: &Stored) -> Result<(), Fault> {
         let row = stored.to_row();
-        let fault = Fault::Misuse("An edit is of several drafts or of none, or adds a part.");
+        let fault = Fault::Misuse(NO_PLACE);
         self.append_row(&row.ok_or(fault)?)
     }
 

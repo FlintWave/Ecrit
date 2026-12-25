@@ -53,7 +53,7 @@ fn type_letters(count: usize) -> (Duration, Duration) {
         let outcome = session
             .replace_range(cursor, cursor, "e", Origin::Typing, now)
             .unwrap();
-        cursor = black_box(outcome).selection.cursor;
+        cursor = selection_of(&black_box(outcome)).cursor;
         // Now and then the writer clicks somewhere else, so the paragraph has to be found again.
         if now % 10_000 == 0 {
             session.end_step();
@@ -204,7 +204,7 @@ fn large_edits() {
     session.undo(0).unwrap();
     session.undo(0).unwrap();
 
-    let cursor = Selection::cursor(at);
+    let cursor = Selection::cursor(at).within(session.draft());
     let mut ids: Vec<ParaId> = before.paragraphs().iter().map(|para| para.id).collect();
     timed("change the type of 21,000 paragraphs", &mut || {
         session

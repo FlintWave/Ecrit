@@ -4,9 +4,9 @@
 use std::fmt;
 
 use crate::document::DocumentKind;
-use crate::fields::{FieldChange, Fields};
+use crate::fields::{FieldChange, Fields, is_own};
 use crate::ids::{ParaId, PartId, SessionId};
-use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
+use crate::paragraph::{ParaKind, Paragraph, Place, Spot};
 
 /// One change to one part of a project. Nothing else can change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +89,16 @@ impl Command {
             | Self::AddPart { part, .. } => *part,
         }
     }
+
+    /// Whether it adds a part or changes one of Écrit's own fields. Undo leaves those alone, because the writer
+    /// takes them back from the menu of the drafts.
+    pub(crate) fn is_no_step(&self) -> bool {
+        match self {
+            Self::AddPart { .. } => true,
+            Self::SetField { name, .. } => is_own(name),
+            _ => false,
+        }
+    }
 }
 
 /// Why a command was not applied. A refused command, or group of commands, changes nothing.
@@ -121,6 +131,18 @@ pub enum Refusal {
     BadName,
     /// The part is the project itself, which has fields and no paragraphs.
     NoParagraphs,
+    /// One of Écrit's own fields was to stand after one of the title page, or the other way round.
+    WrongNeighbor,
+    /// The part is no draft, so it cannot be the open one.
+    NoDraft,
+    /// The step to undo or redo also changes this draft, which is not open.
+    OtherDraft(PartId),
+    /// The edit changes two drafts. Whichever were open, the other would keep it from being undone.
+    TwoDrafts,
+    /// The edit has changes that undo leaves alone together with others.
+    NotAlone,
+    /// The edit is more work than any that is read back from a history.
+    TooMuch,
 }
 
 impl fmt::Display for Refusal {
@@ -141,6 +163,12 @@ impl fmt::Display for Refusal {
             Self::BadText => "That text contains characters that a script cannot hold.",
             Self::BadName => "A field cannot have that name.",
             Self::NoParagraphs => "The project itself has no paragraphs.",
+            Self::WrongNeighbor => "Fields of the title page and others are kept apart.",
+            Self::NoDraft => "That part is not a draft.",
+            Self::OtherDraft(_) => "That step also changed another draft. Open that one first.",
+            Self::TwoDrafts => "One edit cannot change two drafts.",
+            Self::NotAlone => "Undo leaves some of that alone, so it takes more than one edit.",
+            Self::TooMuch => "That is too much for one edit.",
         })
     }
 }
@@ -175,9 +203,12 @@ pub struct StepId {
     pub number: u64,
 }
 
-/// One edit as it was applied, whole. Applying the commands of all records in order to the script the
-/// session started with gives the script as it is now, and the records alone are enough to rebuild
+/// One edit as it was applied to one part. Applying the commands of all records in order to the project the
+/// session started with gives the project as it is now, and the records alone are enough to rebuild
 /// every undo step.
+///
+/// An edit of several parts has a record for each, one after another. They differ in `seq`, `base`, `rest` and
+/// `commands` only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub format: u16,
@@ -185,22 +216,33 @@ pub struct Record {
     pub session: SessionId,
     /// The place of this record in its session, from 0.
     pub seq: u64,
-    /// The version of the script the edit was made to. Every command makes one new version.
+    /// So many records of the same edit come after this one. It counts only with all of them.
+    pub rest: u32,
+    /// The version of the part the edit was made to. Every command makes one new version. For a part that is
+    /// added it is 0.
     pub base: u64,
     pub origin: Origin,
     pub now_ms: u64,
     /// The undo step this belongs to. A record made by undo or redo names the step it takes back or
-    /// repeats, and only its origin tells it from the step itself. An edit from outside that is not the
-    /// writer's own belongs to none.
+    /// repeats, and only its origin tells it from the step itself. Adding a part, a change to one of Écrit's own
+    /// fields, and an edit from outside that is not the writer's own belong to none.
     pub step: Option<StepId>,
+    /// The draft that was open. It decides what undo and redo reach.
+    pub open: PartId,
     /// What was selected before. For undo and redo it is where the step itself left the selection,
-    /// because nobody asks where the cursor has gone since.
-    pub before: Selection,
-    pub after: Selection,
+    /// because nobody asks where the cursor has gone since. That may be in a draft that is not open.
+    pub before: Spot,
+    pub after: Spot,
+    /// At least one, and all for the same part.
     pub commands: Vec<Command>,
 }
 
 impl Record {
+    /// The part that it changes.
+    pub fn part(&self) -> Option<PartId> {
+        self.commands.first().map(Command::part)
+    }
+
     /// For how many edits it counts where someone asks how much there is: one, and one more for about every
     /// 800 bytes that it holds. A thousand edits can be a few lines or a thousand novels.
     pub fn weight(&self) -> usize {

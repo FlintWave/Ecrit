@@ -178,6 +178,7 @@ fn one_of_everything() -> Vec<Record> {
             format: FORMAT,
             session: SESSION,
             seq: n as u64,
+            rest: 0,
             base: 1 << 50,
             origin,
             now_ms: 5,
@@ -185,12 +186,13 @@ fn one_of_everything() -> Vec<Record> {
                 session: SessionId::from_u128(n as u128),
                 number: HIGHEST,
             }),
+            open: DRAFT,
             before: if n % 2 == 0 {
-                selected
+                selected.within(DRAFT)
             } else {
-                Selection::cursor(place(3, n))
+                Selection::cursor(place(3, n)).within(DRAFT)
             },
-            after: selected,
+            after: selected.within(DRAFT),
             commands: commands[n % commands.len()..].to_vec(),
         });
     }
@@ -211,6 +213,7 @@ fn an_edit_is_written_like_this() {
         format: 1,
         session: SESSION,
         seq: 4,
+        rest: 0,
         base: 17,
         origin: Origin::Typing,
         now_ms: 5,
@@ -218,11 +221,13 @@ fn an_edit_is_written_like_this() {
             session: SESSION,
             number: 2,
         }),
+        open: DRAFT,
         before: Selection {
             anchor: place(0xa, 1),
             cursor: place(0xb, 0),
-        },
-        after: Selection::cursor(place(0xa, 2)),
+        }
+        .within(DRAFT),
+        after: Selection::cursor(place(0xa, 2)).within(DRAFT),
         commands: vec![
             Command::Join {
                 part: DRAFT,
@@ -370,6 +375,26 @@ fn a_record_that_no_core_makes_is_not_written() {
     assert_eq!(stored(1, &record).to_row(), None);
     record.commands.clear();
     assert_eq!(stored(1, &record).to_row(), None);
+}
+
+/// Only the draft that is open has a place in format 1. A column that is left out in silence would be gone for good.
+#[test]
+fn what_is_about_more_than_the_open_draft_is_not_written() {
+    let good = one_of_everything().remove(0);
+    assert!(stored(1, &good).to_row().is_some());
+    let other = PartId::from_u128(1);
+    type Spoil = fn(&mut Record, PartId);
+    let spoil: [Spoil; 4] = [
+        |record, other| record.open = other,
+        |record, other| record.before.part = other,
+        |record, other| record.after.part = other,
+        |record, _| record.rest = 1,
+    ];
+    for (n, spoil) in spoil.iter().enumerate() {
+        let mut record = good.clone();
+        spoil(&mut record, other);
+        assert_eq!(stored(1, &record).to_row(), None, "{n}");
+    }
 }
 
 #[test]

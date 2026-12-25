@@ -121,7 +121,8 @@ no writer reaches, however large the script is:
   the names of the columns, two IDs and the punctuation take that much. A pack is at least a 32nd of its lines, and an edit
   outside of a pack takes as much on the disk as it counts for. So the sum over any number of edits stays within 32 times their size.
 - **One edit** goes over the whole script at most 2,000 times. That is counted in bytes: text that is moved or passed over to find a
-  place, and 16 for every paragraph that is looked at. Up to 64,000,000,000 bytes are always allowed. *Why nobody gets there:* one step
+  place, and 16 for every paragraph that is looked at. Up to 64,000,000,000 bytes are always allowed. An undo or a redo may be twice as
+  much of both, so that whatever was done can be taken back. An edit that is more is refused already when it is made. *Why nobody gets there:* one step
   holds at most 200 changes, each of them moves the text behind it once and passes over it at most once to find its place, and undo and
   redo repeat them once. The most that a test has found is 199 times. 64,000,000,000 bytes would have kept the window busy for several
   seconds when the edit was made.
@@ -215,7 +216,8 @@ says what became of erasing that was interrupted: `finished` or `not_done`.
   or at the top, or `"remove"`.
 - **A field** has a name and a text. No two fields of a draft have the same name, and capitals (A to Z) make no difference. A name
   is one line that is not empty and has no space or tab at its start or end. A colon can only be its first character, and then
-  the field is one of Écrit's own and not on the title page.
+  the field is one of Écrit's own and not on the title page. Those stand below all others. A change to one of them has no `step`, and `after`
+  only ever names a field of the same sort, with `null` for the first of its sort.
 - **Kinds** are `scene_heading`, `action`, `character`, `dialogue`, `parenthetical`, `transition`, `lyric`, `centered`, `synopsis`,
   `note`, `page_break`, `cut_text`, `comic_page`, `comic_panel`, and `section_0` to `section_255`.
 - **Text** may hold `\n`, a line break inside the paragraph, and tabs. It holds no other control characters, no U+2028, U+2029,

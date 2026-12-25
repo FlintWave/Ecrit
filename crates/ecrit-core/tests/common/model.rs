@@ -98,8 +98,18 @@ impl Part {
             if row.is_some() {
                 return Err(Refusal::DuplicateField);
             }
+            // Écrit's own stand below all others.
+            let is_own = |name: &str| name.starts_with(':');
+            let others = self.fields.iter().filter(|field| !is_own(&field.0));
             let row = match after {
-                Some(after) => self.field(after).ok_or(Refusal::UnknownField)? + 1,
+                Some(after) => {
+                    let row = self.field(after).ok_or(Refusal::UnknownField)?;
+                    if is_own(&self.fields[row].0) != is_own(name) {
+                        return Err(Refusal::WrongNeighbor);
+                    }
+                    row + 1
+                }
+                None if is_own(name) => others.count(),
                 None => 0,
             };
             if !is_text(text) {

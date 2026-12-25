@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ecrit_core::{
     Command, Document, Field, FieldChange, Fields, Notice, Origin, Outcome, ParaId, ParaKind,
-    Paragraph, PartId, PartNotice, Place, Project, Refusal, Selection, Session,
+    Paragraph, PartId, PartNotice, Place, Project, Refusal, Selection, Session, Spot,
 };
 
 pub const DRAFT: PartId = PartId::from_u128(0xd);
@@ -95,10 +95,31 @@ fn wide(letters: &[char]) -> usize {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mirror(pub Vec<Paragraph>, pub Vec<Field>);
 
+/// The notices of an edit that changed one part and no other.
+pub fn about(part: PartId, notices: &[PartNotice]) -> Vec<Notice> {
+    let notices = notices.iter().map(|notice| match notice {
+        PartNotice::Changed { part: own, notice } if *own == part => notice.clone(),
+        other => panic!("{other:?} is not about {part}"),
+    });
+    notices.collect()
+}
+
+/// What is selected after an edit in one document.
+pub fn selection_of(outcome: &Outcome) -> Selection {
+    outcome.selection.unwrap().selection
+}
+
 impl Mirror {
     pub fn of(document: &Document) -> Self {
         let fields = document.fields().as_slice().to_vec();
         Self(plain(document.paragraphs()), fields)
+    }
+
+    /// A copy of all that undo can change. It leaves Écrit's own fields alone.
+    pub fn without_own(document: &Document) -> Self {
+        let mut copy = Self::of(document);
+        copy.1.retain(|field| !field.is_own());
+        copy
     }
 
     pub fn follow(&mut self, notices: &[Notice]) {
@@ -633,21 +654,21 @@ impl Writer {
             let record = self.session.records().last().unwrap();
             assert_eq!(outcome.version, record.base + record.commands.len() as u64);
             assert_eq!(outcome.notices.len(), record.commands.len());
-            assert_eq!(outcome.selection, record.after);
-            self.mirror.follow(&outcome.notices);
-            self.session
-                .document()
-                .check(outcome.selection.anchor)
-                .unwrap();
-            self.session
-                .document()
-                .check(outcome.selection.cursor)
-                .unwrap();
-            self.selection = outcome.selection;
+            assert_eq!(outcome.selection, Some(record.after));
+            assert_eq!((record.open, record.rest), (self.session.draft(), 0));
+            let notices = about(self.session.draft(), &outcome.notices);
+            self.mirror.follow(&notices);
+            self.session.project().check(record.after).unwrap();
+            self.selection = selection_of(outcome);
         }
         assert_eq!(self.mirror, Mirror::of(self.session.document()));
         assert_sound(self.session.document());
         result
+    }
+
+    /// What is selected, with the draft that it is in.
+    pub fn spot(&self) -> Spot {
+        self.selection.within(self.session.draft())
     }
 
     /// Replaces what is selected, as a key press or a paste does.
@@ -677,7 +698,7 @@ impl Writer {
                 ..end
             };
             let result = self.session.replace_range_from(
-                self.selection,
+                self.spot(),
                 start,
                 end,
                 "",
@@ -695,7 +716,8 @@ impl Writer {
     }
 
     pub fn runs(&mut self, commands: Vec<Command>, after: Selection) -> Result<Outcome, Refusal> {
-        let before = self.selection;
+        let before = self.spot();
+        let after = after.within(before.part);
         let result = self
             .session
             .run(commands, Origin::Menu, self.now, before, after);
@@ -713,8 +735,10 @@ impl Writer {
     }
 
     pub fn sets_field(&mut self, name: &str, change: FieldChange) -> Result<Outcome, Refusal> {
-        let before = self.selection;
-        let result = self.session.set_field(before, name, change, self.now);
+        let before = self.spot();
+        let result = self
+            .session
+            .set_field(before, before.part, name, change, self.now);
         self.take(result)
     }
 
@@ -753,7 +777,7 @@ impl Writer {
             14 if random.one_in(2) => {
                 let to = place(self.session.document(), op.c, op.b);
                 let Selection { anchor, cursor } = self.selection;
-                let before = self.selection;
+                let before = self.spot();
                 let result = self
                     .session
                     .move_range(before, anchor, cursor, to, self.now);
@@ -773,7 +797,7 @@ impl Writer {
                     });
                 }
                 let Selection { anchor, cursor } = self.selection;
-                let before = self.selection;
+                let before = self.spot();
                 let result = self.session.insert_paras(
                     before,
                     anchor,
@@ -785,7 +809,7 @@ impl Writer {
                 self.take(result)
             }
             15 if random.one_in(3) => {
-                let result = self.session.split(self.selection, end, op.kind(), self.now);
+                let result = self.session.split(self.spot(), end, op.kind(), self.now);
                 self.take(result)
             }
             15 if random.one_in(6) => {
@@ -821,7 +845,8 @@ impl Writer {
                     Err(_) => self.selection,
                 };
                 let origin = *random.pick(&ORIGINS);
-                let before = self.selection;
+                let before = self.spot();
+                let after = after.within(before.part);
                 let result = self.session.run(commands, origin, self.now, before, after);
                 self.take(result)
             }

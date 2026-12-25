@@ -80,6 +80,8 @@ type Reason = Literal[
     "unknown_field",
     "duplicate_field",
     "bad_name",
+    "wrong_neighbor",
+    "too_much",
     "not_utf8",
     "not_text",
     "too_large",

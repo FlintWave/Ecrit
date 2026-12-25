@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use common::core::Mirror;
 use common::{
     Scratch, Story, assert_holds, assert_script, filled, frame, known, read, times, write_later_row,
 };
@@ -126,7 +127,8 @@ fn a_session_goes_on_from_the_newest_stretches_as_if_it_had_never_been_closed() 
                 }
             }
             assert_eq!(start, 0);
-            assert_eq!(session.document(), story.script(n, 0));
+            let first = Mirror::without_own(story.script(n, 0));
+            assert_eq!(Mirror::without_own(session.document()), first);
             while whole.redo(0).is_ok() {
                 session.redo(0).unwrap();
             }

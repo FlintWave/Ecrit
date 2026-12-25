@@ -364,12 +364,14 @@ mod tests {
                 format: RECORD_FORMAT,
                 session,
                 seq: n,
+                rest: 0,
                 base: 2 * n,
                 origin: Origin::Typing,
                 now_ms: 0,
                 step: Some(StepId { session, number: n }),
-                before: cursor,
-                after: cursor,
+                open: DRAFT,
+                before: cursor.within(DRAFT),
+                after: cursor.within(DRAFT),
                 commands: vec![join, split],
             };
             let stored = Stored {
@@ -393,8 +395,8 @@ mod tests {
             assert_eq!(reading.document().version(), version);
             assert!(reading.go_on(&mut room, &|| false).unwrap());
             assert_eq!(reading.document().version(), version);
-            // Every command goes through the long paragraph once, and hardly anything else.
-            let work = 1_000 * version;
+            // Every edit goes through the long paragraph three times, and hardly anything else.
+            let work = 1_500 * version;
             assert!((work..=work * 5 / 4).contains(&room.work), "{}", room.work);
             let looked = Cell::new(0);
             let one = || looked.replace(looked.get() + 1) == 0;

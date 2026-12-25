@@ -222,12 +222,14 @@ fn more_edits(
             format: RECORD_FORMAT,
             session,
             seq: n,
+            rest: 0,
             base,
             origin: Origin::Paste,
             now_ms: 0,
             step: Some(StepId { session, number: n }),
-            before: cursor,
-            after: cursor,
+            open: document.part(),
+            before: cursor.within(document.part()),
+            after: cursor.within(document.part()),
             commands,
         };
         base += record.commands.len() as u64;

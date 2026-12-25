@@ -7,7 +7,8 @@ use std::sync::Mutex;
 
 use ecrit_core::undo::Labels;
 use ecrit_core::{
-    Document, Field, FieldChange, Fields, Notice, ParaId, Paragraph, PartId, Selection, Snapshot,
+    Document, Field, FieldChange, Fields, Notice, ParaId, Paragraph, PartId, PartNotice, Selection,
+    Snapshot, Spot,
 };
 use ecrit_store::history::keeper::Session as Kept;
 use pyo3::prelude::*;
@@ -48,12 +49,18 @@ struct Answer {
 }
 
 impl Answer {
-    fn new(core: &Core, outcome: ecrit_core::Outcome) -> Result<Self, Refused> {
+    fn new(
+        core: &Core,
+        outcome: ecrit_core::Outcome,
+        notices: Vec<Notice>,
+    ) -> Result<Self, Refused> {
+        let selection = outcome.selection.filter(|spot| spot.part == core.draft());
+        let Selection { anchor, cursor } = selection.expect("a place in the draft").selection;
         Ok(Self {
             version: outcome.version,
-            notices: outcome.notices,
-            anchor: WidePlace::new(core.document(), outcome.selection.anchor)?,
-            cursor: WidePlace::new(core.document(), outcome.selection.cursor)?,
+            notices,
+            anchor: WidePlace::new(core.document(), anchor)?,
+            cursor: WidePlace::new(core.document(), cursor)?,
             label: outcome.label,
         })
     }
@@ -68,6 +75,15 @@ impl Answer {
             label: self.label,
         })
     }
+}
+
+/// The notices of an edit. Python has only sessions of one draft and nothing else so far, so all are about that one.
+fn about_the_draft(core: &Core, notices: Vec<PartNotice>) -> Vec<Notice> {
+    let notices = notices.into_iter().map(|notice| match notice {
+        PartNotice::Changed { part, notice } if part == core.draft() => notice,
+        other => panic!("a change to another part than the draft: {other:?}"),
+    });
+    notices.collect()
 }
 
 /// The core, and the script as the last edit that went well left it.
@@ -163,10 +179,11 @@ impl Session {
             let small = is_small(&live.core);
             let kept = self.kept.as_ref();
             let work = move || {
-                let outcome = work(&mut live.core)?;
-                live.good.follow(live.core.document(), &outcome.notices);
+                let mut outcome = work(&mut live.core)?;
+                let notices = about_the_draft(&live.core, std::mem::take(&mut outcome.notices));
+                live.good.follow(live.core.document(), &notices);
                 kept.iter().for_each(|kept| live.hand_over(kept));
-                Answer::new(&live.core, outcome)
+                Answer::new(&live.core, outcome, notices)
             };
             if small { work() } else { py.detach(work) }
         }));
@@ -195,7 +212,7 @@ impl Session {
             |core| is_small && has_small_fields(core),
             |core| {
                 let before = selection(core, anchor, cursor)?;
-                Ok(core.set_field(before, name, change, now_ms)?)
+                Ok(core.set_field(before, before.part, name, change, now_ms)?)
             },
         )
     }
@@ -253,11 +270,12 @@ fn has_small_fields(core: &Core) -> bool {
     fields.len() <= FEW && sizes.sum::<usize>() <= SMALL
 }
 
-fn selection(core: &Core, anchor: WidePlace, cursor: WidePlace) -> Result<Selection, Refused> {
-    Ok(Selection {
+fn selection(core: &Core, anchor: WidePlace, cursor: WidePlace) -> Result<Spot, Refused> {
+    let selection = Selection {
         anchor: anchor.find(core.document())?,
         cursor: cursor.find(core.document())?,
-    })
+    };
+    Ok(selection.within(core.draft()))
 }
 
 #[pymethods]

@@ -12,12 +12,12 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Command, Document, PartId, Past, Record};
+use ecrit_core::{Document, PartId, Past, Record};
 
 use super::Fault;
 use super::erase::Erased;
 use super::folder::{Reach, now_ms};
-use super::format::Stored;
+use super::format::{NO_PLACE, Stored, has_place_for};
 use super::numbers::Numbers;
 use super::open::{Findings, Flusher, History};
 use super::rows::{Copy, KnownFile, Sitting};
@@ -449,15 +449,11 @@ impl State {
             return Err(CLOSED);
         }
         let own = &mut self.sessions[session];
-        // The format has no place for a part that is added, so that is refused here, where the app hears of it.
-        let is_own = |command: &Command| {
-            command.part() == own.draft && !matches!(command, Command::AddPart { .. })
-        };
-        if record.base != own.version
-            || record.commands.is_empty()
-            || !record.commands.iter().all(is_own)
-        {
-            let fault = Fault::Misuse("An edit does not follow the one before.");
+        let follows = record.base == own.version && record.part() == Some(own.draft);
+        // What the format has no place for is refused here, where the app hears of it.
+        if !follows || !has_place_for(record) {
+            let gap = "An edit does not follow the one before.";
+            let fault = Fault::Misuse(if has_place_for(record) { gap } else { NO_PLACE });
             self.out_of_step = Some(fault.clone());
             return Err(fault);
         }

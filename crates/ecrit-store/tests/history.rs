@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use common::core::long_script;
+use common::core::{Mirror, long_script};
 use common::{
     Life, Scratch, Story, acknowledge, assert_holds, assert_script, calm, check, flush, known,
     left_behind, names, undo_all,
@@ -533,7 +533,8 @@ fn a_script_is_recalled_as_far_as_it_is_needed() {
         assert!(recalled.start > 0);
         assert_eq!(recalled.past.document(), life.story.script(n, last));
         let undone = undo_all(&history, *draft);
-        assert_eq!(undone.document(), life.story.script(n, 0));
+        let first = Mirror::without_own(life.story.script(n, 0));
+        assert_eq!(Mirror::without_own(undone.document()), first);
         assert_eq!(history.recall(*draft, 10_000).unwrap().unwrap().start, 0);
     }
     let stranger = ecrit_core::PartId::from_u128(1);
@@ -568,12 +569,14 @@ fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life,
             format: RECORD_FORMAT,
             session,
             seq: n,
+            rest: 0,
             base: n,
             origin: Origin::Typing,
             now_ms: n,
             step: Some(StepId { session, number }),
-            before: Selection::cursor(place(end)),
-            after: Selection::cursor(place(end + 1)),
+            open: draft,
+            before: Selection::cursor(place(end)).within(draft),
+            after: Selection::cursor(place(end + 1)).within(draft),
             commands: vec![insert],
         };
         Stored {

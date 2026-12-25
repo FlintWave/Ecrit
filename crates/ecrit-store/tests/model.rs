@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::core::{Mirror, Random, Writer, small_script};
 use common::{Scratch, times};
-use ecrit_core::{Command, Origin, PartId, Past, Record, Refusal, Selection, Session, Step};
+use ecrit_core::{Command, Origin, PartId, Past, Record, Refusal, Selection, Session, Spot, Step};
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{self, Keeper, Pace, Resumed};
 
@@ -37,14 +37,7 @@ fn pace() -> Pace {
 }
 
 /// Everything that can be seen of a step, apart from the IDs, which the two sessions do not share.
-type Seen = (
-    Vec<Command>,
-    Vec<Command>,
-    Selection,
-    Selection,
-    &'static str,
-    bool,
-);
+type Seen = (Vec<Command>, Vec<Command>, Spot, Spot, &'static str, bool);
 
 fn seen(step: &Step) -> Seen {
     (
@@ -190,7 +183,7 @@ impl Draft {
         tally.deepest = tally.deepest.max(down);
         // All steps have been read now.
         self.assert_same();
-        let start = Mirror::of(self.writer.session.document());
+        let start = Mirror::without_own(self.writer.session.document());
         assert_eq!(start.0.len(), small_script().len());
         assert_eq!(start, Mirror(small_script(), vec![]));
         for _ in 0..down {

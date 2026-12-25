@@ -1,44 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A stretch of the history that is read back: a full copy of the script and the edits that followed it.
+//! A stretch of the history that is read back: a full copy of the project and the edits that followed it.
 
 use std::sync::Arc;
 
-use crate::command::{Origin, Record};
-use crate::document::{Document, ROW};
-use crate::steps::{Misfit, Steps};
+use crate::command::{Command, Origin, Record, Refusal};
+use crate::document::Document;
+use crate::ids::PartId;
+use crate::project::{Project, Unfit};
+use crate::steps::{Edit, Misfit, Side, Steps};
 
-/// One edit goes over the script this often at most, counted as [`Document::work`] does. The most that a
-/// session makes is to take back a step of typing: 200 changes, and each moves what comes after it. An edit
-/// from somebody else could keep the computer busy for days.
-const MOST_PASSES: u64 = 2_000;
-/// So much work is never too much, however short the script is. The window would have stood still for some
-/// seconds when the edit was made.
-const MOST_WORK: u64 = 64_000_000_000;
-
-/// How much work it is to go through a script once.
-fn size(document: &Document) -> u64 {
-    let rows = document.paragraphs().iter();
-    let rows = rows.map(|para| (ROW + para.text.len()) as u64);
-    rows.sum::<u64>() + document.fields().size() as u64
-}
-
-/// The script as a stretch of its history left it, with the undo steps of that stretch.
+/// The project as a stretch of its history left it, with the undo steps of that stretch.
 ///
 /// The edits are added one after another, and each is checked. That takes a while for long stretches, so
 /// it is done away from the live session, which then takes over the result.
 #[derive(Clone, Debug)]
 pub struct Past {
-    document: Document,
+    project: Project,
+    /// The draft that will be open.
+    open: PartId,
     steps: Steps,
+    /// Records of an edit of several parts whose last one has not come yet. They have done nothing so far.
+    waiting: Vec<Arc<Record>>,
 }
 
 impl Past {
-    /// Starts from a full copy. `is_first` means that nothing comes before it, or nothing that can still
-    /// be had.
+    /// Starts from a full copy of one script. `is_first` means that nothing comes before it, or nothing that can
+    /// still be had.
     pub fn new(copy: Document, is_first: bool) -> Self {
+        let open = copy.part();
+        Self::starting(Project::of(copy), open, is_first)
+    }
+
+    /// The same for a whole project. `open` is the draft that will be open when a session goes on from here. It
+    /// decides how much of the history that needs.
+    pub fn of_project(copy: Project, open: PartId, is_first: bool) -> Result<Self, Refusal> {
+        copy.check_draft(open)?;
+        Ok(Self::starting(copy, open, is_first))
+    }
+
+    fn starting(project: Project, open: PartId, is_first: bool) -> Self {
         Self {
-            steps: Steps::new(copy.version(), is_first),
-            document: copy,
+            steps: Steps::new(project.versions(), is_first),
+            project,
+            open,
+            waiting: vec![],
         }
     }
 
@@ -56,59 +61,130 @@ impl Past {
         Ok(past)
     }
 
-    /// Adds the next edit, or refuses it and stays as it was.
+    /// Adds the next record, or refuses it and stays as it was. An edit of several parts happens when its last
+    /// record is added.
     pub fn add(&mut self, record: Record) -> Result<(), Misfit> {
-        self.add_within(record, MOST_WORK)
+        self.check_record(&record)?;
+        let (is_last, record) = (record.rest == 0, Arc::new(record));
+        if is_last && self.waiting.is_empty() {
+            return self.add_edit(&[record]);
+        }
+        self.waiting.push(record);
+        if !is_last {
+            return Ok(());
+        }
+        let mut whole = std::mem::take(&mut self.waiting);
+        let added = self.add_edit(&whole);
+        if added.is_err() {
+            whole.pop();
+            self.waiting = whole;
+        }
+        added
     }
 
-    fn add_within(&mut self, record: Record, most_work: u64) -> Result<(), Misfit> {
-        if record.base != self.document.version() {
-            return Err(Misfit::Version);
+    /// Checks what can be told from the record alone and the ones that wait.
+    fn check_record(&self, record: &Record) -> Result<(), Misfit> {
+        let part = record.part().ok_or(Misfit::Empty)?;
+        if record.commands.iter().any(|command| command.part() != part) {
+            return Err(Misfit::Torn);
         }
-        if record.commands.is_empty() {
-            return Err(Misfit::Empty);
-        }
-        let is_replay = matches!(record.origin, Origin::Undo | Origin::Redo);
-        if is_replay && !self.steps.can_replay(&record) {
-            return Err(Misfit::Step);
-        }
-        let selects = |document: &Document, selection: crate::Selection| {
-            document.check(selection.anchor).is_ok() && document.check(selection.cursor).is_ok()
-        };
-        if !selects(&self.document, record.before) {
-            return Err(Misfit::Selection);
-        }
-        let begun = self.document.work();
-        let mut most = most_work;
-        let reverse = self.document.apply_each(&record.commands, |document, _| {
-            let work = document.work() - begun;
-            if work > most {
-                most = most_work.max(MOST_PASSES * size(document));
+        if let Some(last) = self.waiting.last() {
+            let goes_on = record.session == last.session
+                && Some(record.seq) == last.seq.checked_add(1)
+                && record.rest == last.rest - 1
+                && (record.origin, record.now_ms, record.step)
+                    == (last.origin, last.now_ms, last.step)
+                && (record.open, record.before, record.after)
+                    == (last.open, last.before, last.after)
+                && self.waiting.iter().all(|other| other.part() != Some(part));
+            if !goes_on {
+                return Err(Misfit::Torn);
             }
-            (work <= most).then_some(()).ok_or(Misfit::TooMuch)
-        })?;
-        if !selects(&self.document, record.after) {
-            self.document.roll_back(&reverse, record.base);
-            return Err(Misfit::Selection);
         }
-        let joins = self.steps.is_joined_by(&record);
-        let record = Arc::new(record);
-        if is_replay {
-            self.steps.replayed(record, reverse);
-        } else {
-            self.steps.wrote(record, reverse, joins);
+        let is_new = matches!(record.commands[0], Command::AddPart { .. });
+        let version = self.project.version_of(part);
+        if version.is_none() && !is_new {
+            return Err(Refusal::UnknownPart.into());
+        }
+        if record.base != version.unwrap_or_default() {
+            return Err(Misfit::Version);
         }
         Ok(())
     }
 
-    /// The script at the end of the stretch.
-    pub fn document(&self) -> &Document {
-        &self.document
+    fn add_edit(&mut self, records: &[Arc<Record>]) -> Result<(), Misfit> {
+        let commands = || records.iter().flat_map(|record| &record.commands);
+        let touched = self.project.touched(commands());
+        let first = &records[0];
+        // What belongs to no step may change any number of drafts.
+        let touched = match first.step {
+            Some(_) => touched?,
+            None => touched.unwrap_or_default(),
+        };
+        if first.step.is_some() && commands().any(Command::is_no_step) {
+            return Err(Misfit::Step);
+        }
+        if first.open != self.open {
+            self.project.check_draft(first.open)?;
+        }
+        let edit = Edit { records, touched };
+        let side = match first.origin {
+            Origin::Undo => Some(Side::Done),
+            Origin::Redo => Some(Side::Undone),
+            _ => None,
+        };
+        if side.is_some_and(|side| !self.steps.can_replay(side, edit)) {
+            return Err(Misfit::Step);
+        }
+        let last = self.steps.just_written();
+        let joins = side.is_none() && last.is_some_and(|step| first.step == Some(step.id()));
+        if joins && !last.is_some_and(|step| step.is_joined_by(first)) {
+            return Err(Misfit::Step);
+        }
+        let (before, after) = (first.before, first.after);
+        let applied = if side.is_some() {
+            self.project
+                .replay(commands(), touched, before, after, |_| {})
+        } else {
+            self.project.edit(commands(), before, after, |_| {})
+        };
+        let reverse = match applied {
+            Ok(reverse) => reverse,
+            Err(Unfit::Selection(_)) => return Err(Misfit::Selection),
+            Err(Unfit::Refused(refusal)) => return Err(refusal.into()),
+        };
+        match side {
+            Some(side) => self.steps.replayed(side, edit, reverse),
+            None => self.steps.wrote(edit, reverse, joins),
+        }
+        Ok(())
     }
 
-    /// The version of the script it starts from.
+    /// How many records at the end belong to an edit whose last one never came. Nothing of it has happened, so a
+    /// history that ends like this has to be cut off before them.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// The project at the end of the stretch.
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// The script that will be open, at the end of the stretch.
+    pub fn document(&self) -> &Document {
+        let document = self.project.document(self.open);
+        document.expect("no part is ever taken out of a project")
+    }
+
+    /// The version of that script it starts from.
     pub fn start(&self) -> u64 {
-        self.steps.start()
+        self.start_of(self.open)
+    }
+
+    /// The version of any part it starts from, which is 0 for one that was added since.
+    pub fn start_of(&self, part: PartId) -> u64 {
+        self.steps.start().get(&part).copied().unwrap_or_default()
     }
 
     /// Asks for older steps when fewer edits than this are left for undo, in place of
@@ -120,16 +196,21 @@ impl Past {
     /// Whether a session can go on from here as if it had never been closed. Otherwise the stretch before
     /// this one is needed too.
     pub fn is_settled(&self) -> bool {
-        self.steps.is_settled()
+        !self.steps.wants_older(self.open)
     }
 
     /// Adds the stretch that ends where this one starts. If it does not fit, nothing changes.
     pub fn put_before(&mut self, older: Self) -> Result<(), Misfit> {
-        if older.document.part() != self.document.part() || older.document.version() != self.start()
-        {
-            return Err(Misfit::Version);
-        }
+        older.check_ends_at(self.project.part(), &self.steps)?;
         self.steps.put_before(older.steps)
+    }
+
+    /// Whether the history after this stretch goes on with these steps.
+    fn check_ends_at(&self, project: PartId, steps: &Steps) -> Result<(), Misfit> {
+        let fits = self.project.part() == project
+            && self.waiting.is_empty()
+            && self.project.versions() == *steps.start();
+        fits.then_some(()).ok_or(Misfit::Version)
     }
 
     /// Makes do with what is known, because nothing before it can be had any more.
@@ -137,8 +218,14 @@ impl Past {
         self.steps.set_first();
     }
 
-    pub(crate) fn into_parts(self) -> (Document, Steps) {
-        (self.document, self.steps)
+    pub(crate) fn into_parts(self) -> (Project, PartId, Steps) {
+        (self.project, self.open, self.steps)
+    }
+
+    /// The steps, if they end where these begin.
+    pub(crate) fn steps_before(self, project: PartId, steps: &Steps) -> Result<Steps, Misfit> {
+        self.check_ends_at(project, steps)?;
+        Ok(self.steps)
     }
 }
 
@@ -173,12 +260,14 @@ mod tests {
             format: RECORD_FORMAT,
             session,
             seq: 0,
+            rest: 0,
             base: document.version(),
             origin: Origin::Menu,
             now_ms: 0,
             step: Some(StepId { session, number: 0 }),
-            before: Selection::cursor(at),
-            after: Selection::cursor(at),
+            open: draft,
+            before: Selection::cursor(at).within(draft),
+            after: Selection::cursor(at).within(draft),
             commands: commands.collect(),
         }
     }
@@ -199,7 +288,8 @@ mod tests {
             (1_300, 1_200_000, false),
         ] {
             let mut past = Past::new(script.clone(), true);
-            let added = past.add_within(back_and_forth(&script, times), most_work);
+            past.project.set_most(2_000, most_work);
+            let added = past.add(back_and_forth(&script, times));
             let expected = if fits { Ok(()) } else { Err(Misfit::TooMuch) };
             assert_eq!(added, expected, "{times} times");
             assert_eq!(past.document(), &script);

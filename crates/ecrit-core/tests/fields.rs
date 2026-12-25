@@ -100,8 +100,8 @@ fn a_new_field_stands_where_it_was_asked_for() {
         &with_credit,
         remove("Credit"),
     );
-    let first = [&[(":name", "Second try")], TITLE].concat();
-    check(add(":name", "Second try", None), &first, remove(":name"));
+    let first = [&[("Credit", "")], TITLE].concat();
+    check(add("Credit", "", None), &first, remove("Credit"));
     let last = [TITLE, &[("Contact", "")]].concat();
     check(
         add("Contact", "", Some("Draft date")),
@@ -252,8 +252,9 @@ fn session() -> Session {
 
 fn sets(session: &mut Session, name: &str, change: FieldChange) {
     let now = 10_000 * session.version();
-    let outcome = session.set_field(cursor(4, 2), name, change, now);
-    assert_eq!(outcome.unwrap().selection, cursor(4, 2));
+    let at = cursor(4, 2).within(DRAFT);
+    let outcome = session.set_field(at, DRAFT, name, change, now);
+    assert_eq!(outcome.unwrap().selection, Some(at));
 }
 
 #[test]
@@ -320,7 +321,56 @@ fn a_name_of_our_own_is_no_part_of_the_title_page() {
         after: None,
     };
     sets(&mut session, ":name", change);
-    assert_eq!(session.labels().undo, Some("Change Details"));
+    assert_eq!(session.labels().undo, None);
+    assert_eq!(session.records()[0].step, None);
+}
+
+/// So the way back of a title page never names a field that is changed without a step.
+#[test]
+fn our_own_fields_stand_below_the_title_page_and_apart_from_it() {
+    let own = [
+        ("Title", "Salt"),
+        (":name", "First"),
+        ("Author", "M"),
+        (":main", "yes"),
+    ];
+    let expected = [
+        ("Title", "Salt"),
+        ("Author", "M"),
+        (":name", "First"),
+        (":main", "yes"),
+    ];
+    assert_eq!(fields(&own).as_slice(), fields(&expected).as_slice());
+
+    let mut document = small().with_fields(fields(&own));
+    let mut mirror = Mirror::of(&document);
+    let mut apply = |command: Command, back: Command| {
+        let (notices, reverse) = document.apply(&command).unwrap();
+        mirror.follow(&notices);
+        assert_eq!(mirror, Mirror::of(&document), "{command:?}");
+        assert_eq!(reverse, [back]);
+        let names = document.fields().as_slice().iter();
+        names.map(|own| own.name.clone()).collect::<Vec<_>>()
+    };
+    let names = apply(add(":list", "", None), remove(":list"));
+    assert_eq!(names, ["Title", "Author", ":list", ":name", ":main"]);
+    let names = apply(add(":new", "", Some(":list")), remove(":new"));
+    assert_eq!(names[2..], [":list", ":new", ":name", ":main"]);
+    // The one above it is of the other kind, so its way back is to be the first of its own.
+    let names = apply(remove(":list"), add(":list", "", None));
+    assert_eq!(names, ["Title", "Author", ":new", ":name", ":main"]);
+    apply(remove("Title"), add("Title", "Salt", None));
+    let names = apply(remove("Author"), add("Author", "M", None));
+    assert_eq!(names, [":new", ":name", ":main"]);
+    let names = apply(add("Contact", "", None), remove("Contact"));
+    assert_eq!(names, ["Contact", ":new", ":name", ":main"]);
+
+    for command in [
+        add("Credit", "", Some(":name")),
+        add(":draft", "", Some("Contact")),
+    ] {
+        assert_eq!(document.apply(&command), Err(Refusal::WrongNeighbor));
+    }
 }
 
 /// Both hold the words that count for how much there is to keep in memory.
@@ -335,9 +385,8 @@ fn a_long_field_weighs_as_much_as_a_long_paragraph() {
         after: None,
         paras,
     };
-    session
-        .run(vec![command], Origin::Menu, 0, cursor(4, 2), cursor(4, 2))
-        .unwrap();
+    let at = cursor(4, 2).within(DRAFT);
+    session.run(vec![command], Origin::Menu, 0, at, at).unwrap();
     let [set, inserted] = session.records() else {
         panic!("two edits were made");
     };

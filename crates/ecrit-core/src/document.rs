@@ -184,9 +184,23 @@ impl Document {
 
     /// How much was gone through in this document so far, in bytes: text that was passed over on the way to a
     /// place, text that was moved to make room, and [`ROW`] for every row that was looked at. Going through the
-    /// same edits again takes about as long as it did here.
+    /// same edits again takes about as long as it did here. To take a command back is never much more work
+    /// than the command, and it is counted that way.
     pub fn work(&self) -> u64 {
         self.work.load(Ordering::Relaxed)
+    }
+
+    /// How much work it is to go through all of it once.
+    pub(crate) fn size(&self) -> u64 {
+        let rows = self.paras.iter().map(|para| (ROW + para.text.len()) as u64);
+        rows.sum::<u64>() + self.fields.size() as u64
+    }
+
+    /// Lets go of what was looked at last, so that the work of the next edit depends on nothing but the edit and
+    /// the document.
+    pub(crate) fn forget_places(&mut self) {
+        self.guess = AtomicUsize::new(0);
+        self.mark = Mutex::default();
     }
 
     fn passed(&self, bytes: usize) {
@@ -203,11 +217,17 @@ impl Document {
     /// Applies one command, or refuses it and changes nothing. Returns what changed, and the commands
     /// that take it back exactly.
     pub fn apply(&mut self, command: &Command) -> Result<(Vec<Notice>, Vec<Command>), Refusal> {
+        let (notice, reverse) = self.change(command)?;
+        Ok((vec![notice], vec![reverse]))
+    }
+
+    /// As [`Document::apply`]. Every command gives one notice and is taken back by one command.
+    pub(crate) fn change(&mut self, command: &Command) -> Result<(Notice, Command), Refusal> {
         if command.part() != self.part {
             return Err(Refusal::UnknownPart);
         }
         // Each of these checks everything first and only then changes the script.
-        let (notice, reverse) = match command {
+        let changed = match command {
             Command::InsertText { at, text, .. } => self.insert_text(*at, text),
             Command::DeleteText {
                 para, start, end, ..
@@ -230,7 +250,7 @@ impl Document {
         #[cfg(feature = "test-panic")]
         crate::test_panic::count();
         self.version += 1;
-        Ok((vec![notice], vec![reverse]))
+        Ok(changed)
     }
 
     /// Applies every command in order, or none of them. The commands returned take back the whole
@@ -239,46 +259,27 @@ impl Document {
         &mut self,
         commands: &[Command],
     ) -> Result<(Vec<Notice>, Vec<Command>), Refusal> {
-        let mut notices = Vec::with_capacity(commands.len());
-        let reverse = self.apply_each(commands, |_, told| {
-            notices.extend(told);
-            Ok::<_, Refusal>(())
-        })?;
-        Ok((notices, reverse))
-    }
-
-    /// Applies every command in order and says after each what has changed. When that is answered with an
-    /// error, or a command is refused, none of them stays applied.
-    pub(crate) fn apply_each<E: From<Refusal>>(
-        &mut self,
-        commands: &[Command],
-        mut tell: impl FnMut(&Self, Vec<Notice>) -> Result<(), E>,
-    ) -> Result<Vec<Command>, E> {
         let version = self.version;
+        let mut notices = Vec::with_capacity(commands.len());
         let mut reverse = Vec::with_capacity(commands.len());
         for command in commands {
-            let applied = self.apply(command).map_err(E::from);
-            let told = applied.and_then(|(notices, back)| {
-                reverse.extend(back.into_iter().rev());
-                tell(self, notices)
-            });
-            if let Err(error) = told {
-                reverse.reverse();
-                self.roll_back(&reverse, version);
-                return Err(error);
+            match self.change(command) {
+                Ok((notice, back)) => {
+                    notices.push(notice);
+                    reverse.push(back);
+                }
+                Err(refusal) => {
+                    for command in reverse.iter().rev() {
+                        self.change(command)
+                            .expect("the reverse of a command that was just applied always fits");
+                    }
+                    self.version = version;
+                    return Err(refusal);
+                }
             }
         }
         reverse.reverse();
-        Ok(reverse)
-    }
-
-    /// Takes back commands that were just applied, as if they had never been.
-    pub(crate) fn roll_back(&mut self, reverse: &[Command], version: u64) {
-        for command in reverse {
-            self.apply(command)
-                .expect("the reverse of a command that was just applied always fits");
-        }
-        self.version = version;
+        Ok((notices, reverse))
     }
 
     pub(crate) fn set_version(&mut self, version: u64) {
@@ -383,12 +384,14 @@ impl Document {
         if self.row(new_id).is_ok() {
             return Err(Refusal::DuplicateId);
         }
+        let text = &mut self.edit(row).text;
+        let whole = text.len();
         let new = Paragraph {
             id: new_id,
             kind: new_kind,
-            text: self.edit(row).text.split_off(before.bytes),
+            text: text.split_off(before.bytes),
         };
-        self.passed(new.text.len());
+        self.passed(whole);
         self.paras.insert(row + 1, Arc::new(new.clone()));
         Ok((
             Notice::Split {
@@ -415,7 +418,7 @@ impl Document {
         let before = Before::all_of(&kept.text);
         kept.text.push_str(&gone.text);
         let length = kept.text.len();
-        self.passed(length);
+        self.passed(self.paras.len() * ROW + length);
         Ok((
             Notice::Joined {
                 first,
@@ -496,8 +499,10 @@ impl Document {
         let after = self.id_above(row);
         // One of them may come back later with other text.
         self.mark = Mutex::default();
+        self.passed(self.paras.len() * ROW);
         let gone = self.paras.drain(row..row + ids.len());
-        let paras = gone.map(Arc::unwrap_or_clone).collect();
+        let paras: Vec<Paragraph> = gone.map(Arc::unwrap_or_clone).collect();
+        self.passed(paras.iter().map(|para| para.text.len()).sum());
         Ok((
             Notice::ParasDeleted { ids: ids.to_vec() },
             Command::InsertParas {
@@ -543,8 +548,9 @@ impl Document {
         name: &str,
         change: &FieldChange,
     ) -> Result<(Notice, Command), Refusal> {
+        let before = self.fields.size();
         let applied = self.fields.set(self.part, name, change)?;
-        self.passed(self.fields.size());
+        self.passed(before.max(self.fields.size()));
         Ok(applied)
     }
 

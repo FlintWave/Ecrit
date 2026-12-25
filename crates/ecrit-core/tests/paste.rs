@@ -27,7 +27,14 @@ fn paste_over(
         anchor: start,
         cursor: end,
     };
-    session.paste(before, start, end, text, Origin::Paste, 0)?;
+    session.paste(
+        before.within(session.draft()),
+        start,
+        end,
+        text,
+        Origin::Paste,
+        0,
+    )?;
     Ok(session)
 }
 
