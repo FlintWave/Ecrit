@@ -19,7 +19,7 @@ pub type Versions = BTreeMap<PartId, u64>;
 
 /// So many points are tried one after another, and so many documents are looked for in all. Behind that much damage
 /// everything is gone through, which finds as much and takes no longer.
-const POINTS: usize = 100;
+pub(super) const POINTS: usize = 100;
 const LOOKS: usize = 100_000;
 
 /// The whole project after an edit, ready to be written.

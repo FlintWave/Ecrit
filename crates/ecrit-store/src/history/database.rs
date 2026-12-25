@@ -1472,7 +1472,7 @@ impl From<Unreadable> for Fault {
 mod tests {
     use std::cell::Cell;
 
-    use super::super::point::Point;
+    use super::super::point::{POINTS, Point};
     use super::*;
 
     /// A sector that the disk cannot read must not keep the rest from being taken over.
@@ -1533,6 +1533,33 @@ mod tests {
         database.run(refuses, []).unwrap();
         assert!(database.put_row(&point.row).is_err());
         assert_eq!(database.has_point(0), Ok(true));
+    }
+
+    /// Only so many points that say nothing are passed over one after another. Behind more of them it is damage, and
+    /// everything is gone through once, not again for every older step.
+    #[test]
+    fn only_so_many_points_are_passed_over() {
+        let folder = Folder::new("ecrit-points");
+        let script = ecrit_core::Session::new(vec![]);
+        let point = Point::of(script.project(), script.draft(), 0, 0, None).unwrap();
+        let path = folder.0.join("history-1.db");
+        let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
+        database.put(&point).unwrap();
+        for after in 1..=POINTS as u64 {
+            let data = vec![];
+            let row = PointRow {
+                after,
+                data,
+                ..point.row.clone()
+            };
+            database.put_row(&row).unwrap();
+            let found = database.stretch(after, None);
+            if after < POINTS as u64 {
+                assert!(matches!(found, Ok(Some(_))), "{after}");
+            } else {
+                assert!(matches!(found, Err(Fault::Damaged(_))), "{after}");
+            }
+        }
     }
 
     fn shortest_row(id: u64) -> Row {
