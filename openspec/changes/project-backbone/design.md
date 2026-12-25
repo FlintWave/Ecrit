@@ -84,8 +84,15 @@ Every record names the draft that was open, so that the same steps come back aft
 
 What is there to build on: `Project::apply_all` applies commands of several parts whole or not at all and gives the way back. Every command names its part, also
 in the way back, so a `Step` can hold several parts as it is. `Session` and `UndoProvider` still work on one `Document` and have to take the `Project`. The
-selection of a step belongs to the open draft, because the project part has no places in it. A new name for a draft is a step like any other field; the app
-design says that renaming is none, and that has to be decided here.
+selection of a step belongs to the open draft, because the project part has no places in it.
+
+**Écrit's own fields are no steps.** The app design keeps making, renaming and removing drafts and choosing the main one out of undo, because each is reversed
+from the draft menu. So a change to a field whose name starts with a colon is recorded without a step, as adding a part is. It sets nothing aside, and it
+never stands in the way of a step: whatever was renamed in between, every step in reach still goes back and forth exactly. The neighbor that a field of the
+title page is put after is therefore never one of Écrit's own.
+
+**An edit that could not be read back is refused when it is made.** `Past::add` has a limit on the work of one edit. The same limit holds where an edit is made,
+with an error that says so, and before anything has changed.
 
 ### D4. An edit of several parts
 Each part gets a record of its own with the same step. All of them are applied or none, and they are written to the history in one

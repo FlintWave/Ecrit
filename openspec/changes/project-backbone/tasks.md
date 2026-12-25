@@ -7,7 +7,7 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 
 - [x] 1.1 Parts with paragraphs and fields, `set_field` and `add_part` (D1). Every existing test passes for a draft, and the random tests also run on several parts.
 - [x] 1.2 The title page as fields, read and written (D2). All sample scripts still come back byte for byte.
-- [ ] 1.3 Undo, redo and setting aside over all parts (D3), and edits of several parts (D4), against the slow model.
+- [ ] 1.3 Undo, redo and setting aside over all parts (D3), and edits of several parts (D4), against the slow model. An edit that is too much work to be read back is refused when it is made.
 
 ## 2. The history keeps the project
 
@@ -29,4 +29,6 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 - [ ] 4.1 The limits of step 1 hold with everything connected: 16 ms worst from key to screen at 120 pages.
 - [ ] 4.2 The open proofs of `history-store` (its tasks 4.2 to 4.4), run on whole projects and on the real program.
 - [ ] 4.3 An Opus agent that did not write it tries to lose a word, to make two views differ, and to make undo surprise the writer. Findings fixed.
-- [ ] 4.4 CI is green on three systems. `history-store` and this change are merged and archived, and five more parts in `BACKBONE.md` are connected. Saving stays missing until `safe-saving` and `project-folder`.
+- [ ] 4.4 The two Fountain readers agree on random texts. `tests/compare_readers.py --random` still differs on about one text in eight, for example on cut text
+  between the lines of a dialogue and on blank space beside a note in a section. Each difference is decided by D14 of the first version and the reader that is wrong is corrected.
+- [ ] 4.5 CI is green on three systems. `history-store` and this change are merged and archived, and five more parts in `BACKBONE.md` are connected. Saving stays missing until `safe-saving` and `project-folder`.
