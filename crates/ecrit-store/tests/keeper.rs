@@ -84,6 +84,27 @@ fn a_flush_is_done_when_everything_before_it_is_on_the_disk() {
     desk.close_and_check();
 }
 
+/// What is written while a flush is going on is not part of it.
+#[test]
+fn a_flush_counts_only_for_what_was_written_before_it_began() {
+    let mut desk = Desk::new("counts", 16, quick());
+    desk.writes(20);
+    desk.flush().unwrap();
+    desk.disk.flushes(Does::Hangs);
+    desk.writes(1);
+    desk.disk.is_stuck();
+    let begun = desk.standing().handed_over;
+    desk.writes(30);
+    let handed = desk.standing().handed_over;
+    desk.until("it is written", |now| now.committed == handed);
+    desk.disk.flushes(Does::WorksOnce);
+    desk.until("it is flushed", |now| now.flushed > 20);
+    assert_eq!(desk.standing().flushed, begun);
+    assert_eq!(desk.keeper.flush(SOON), Err(Fault::NoAnswer));
+    desk.disk.flushes(Does::Works);
+    desk.close_and_check();
+}
+
 /// The thread that writes, the one that flushes, or both are stuck. If handing over waited for any of them,
 /// this test would never end.
 #[test]

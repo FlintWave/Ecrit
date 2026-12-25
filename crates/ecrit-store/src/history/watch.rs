@@ -57,8 +57,7 @@ fn work(shared: &Shared, look_again: &(dyn Fn() + Send), told: &mut Told) {
     let tick = shared.pace.slow / LOOKS;
     loop {
         let mut state = shared.lock();
-        // After a long sleep no more time counts than it wanted to wait.
-        let passed = last.elapsed().min(tick * 2);
+        let passed = counted(last.elapsed(), tick);
         last = Instant::now();
         judge(&mut state, &mut ages, passed, shared.pace.slow);
         let now = Told {
@@ -95,6 +94,12 @@ fn work(shared: &Shared, look_again: &(dyn Fn() + Send), told: &mut Told) {
         state.watcher_sleeps = is_calm;
         drop(wait(&shared.watch, state, (!is_calm).then_some(tick)));
     }
+}
+
+/// How much of the time since the last look counts. While the computer slept, or while nothing was going on
+/// and nobody looked, the disk was not asked for anything.
+fn counted(elapsed: Duration, tick: Duration) -> Duration {
+    elapsed.min(tick * 2)
 }
 
 /// Finds out whether the disk still answers.
@@ -164,5 +169,35 @@ fn read(shared: &Shared, fetched: Fetched) {
         let what = "Something in it is not what was written.".to_owned();
         shared.lock().fault = Some((epoch, Fault::Damaged(what)));
         shared.work.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::folder::Reach;
+    use crate::history::waiting::Found;
+
+    const SLOW: Duration = Duration::from_secs(1);
+    const TICK: Duration = Duration::from_millis(250);
+
+    /// Something was asked of the disk, an edit is waiting, and this much time passes from look to look.
+    fn looks(passed: &[Duration]) -> bool {
+        let mut state = State::new(Reach::default(), Found::default());
+        state.handed.edit = 1;
+        state.writing = Some(1);
+        let mut ages = Ages::default();
+        for passed in passed {
+            judge(&mut state, &mut ages, counted(*passed, TICK), SLOW);
+        }
+        state.does_not_answer
+    }
+
+    /// The computer sleeps for an hour in the middle of a write that then takes no time.
+    #[test]
+    fn a_disk_is_not_called_slow_after_a_sleep() {
+        assert!(!looks(&[TICK, Duration::from_secs(3_600)]));
+        assert!(!looks(&[TICK, TICK, Duration::from_secs(3_600)]));
+        assert!(looks(&[TICK; 6]));
     }
 }

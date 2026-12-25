@@ -29,6 +29,8 @@ pub enum Does {
     /// Only the next time.
     RefusesOnce(ErrorKind),
     PanicsOnce,
+    /// It answers once and then never again.
+    WorksOnce,
 }
 
 #[derive(Debug)]
@@ -87,6 +89,10 @@ impl Disk {
                 Does::RefusesOnce(kind) => {
                     *does = Does::Works;
                     Err(kind.into())
+                }
+                Does::WorksOnce => {
+                    *does = Does::Hangs;
+                    Ok(())
                 }
                 Does::PanicsOnce => {
                     *does = Does::Works;

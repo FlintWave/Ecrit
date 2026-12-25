@@ -582,3 +582,46 @@ pub(super) fn wait<'a>(
         None => condvar.wait(state).unwrap_or_else(PoisonError::into_inner),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecrit_core::{Origin, Selection, Session};
+
+    /// The only sign for work inside SQLite that something more urgent has come up.
+    #[test]
+    fn an_edit_ends_long_work() {
+        let shared = Shared::new(
+            State::new(Reach::default(), Found::default()),
+            Pace::default(),
+        );
+        let mut session = Session::new(vec![]);
+        shared.lock().sessions.push(Own {
+            sitting: Sitting {
+                session: session.id(),
+                app: String::new(),
+                opened_ms: 0,
+                closed_ms: None,
+            },
+            draft: session.draft(),
+            version: 0,
+            starts: true,
+            written: 0,
+            copied: 0,
+            older: Older::Unasked,
+            start: 0,
+            start_version: 0,
+        });
+        let place = ecrit_core::Place {
+            para: session.document().paragraphs()[0].id,
+            at: 0,
+        };
+        let Selection { anchor, cursor } = Selection::cursor(place);
+        session
+            .replace_range(anchor, cursor, "a", Origin::Typing, 0)
+            .unwrap();
+        assert!(!shared.hurry.load(Ordering::Relaxed));
+        assert_eq!(shared.hand_over(0, &session.records()[0]), Ok(1));
+        assert!(shared.hurry.load(Ordering::Relaxed));
+    }
+}

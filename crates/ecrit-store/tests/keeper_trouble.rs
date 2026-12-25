@@ -118,6 +118,46 @@ fn without_a_keeper_a_fault_costs_an_edit() {
     );
 }
 
+/// After a failed flush nobody knows what is on the disk. So every edit since the last good one is still in
+/// memory, also those that were written, and nothing of the old file is needed for them.
+#[test]
+fn a_failed_flush_costs_nothing_even_if_the_old_file_is_unreadable() {
+    let mut desk = Desk::new("unreadable", 25, quick());
+    desk.writes(50);
+    desk.flush().unwrap();
+    desk.disk.flushes(Does::Hangs);
+    desk.writes(1);
+    desk.disk.is_stuck();
+    desk.writes(60);
+    let handed = desk.standing().handed_over;
+    desk.until("it is written", |now| now.committed == handed);
+    let path = desk.folder.path().to_owned();
+    desk.disk.between_writes(move || {
+        for name in names(&path) {
+            // While it is open on Windows, it can only be emptied.
+            let _ = std::fs::write(path.join(name), "");
+        }
+    });
+    desk.disk.flushes(Does::RefusesOnce(BROKEN));
+    desk.flush().unwrap();
+    let bell = Arc::clone(&desk.bell);
+    bell.until("everything else has come over", || {
+        desk.keeper.ask(LONG, |h| h.database().takes_over()) == Ok(Ok(None))
+    });
+    let lost = desk.keeper.found().findings.lost;
+    let flushed = desk.handed[49].0;
+    assert!(lost.last() <= Some(flushed), "{lost} of {flushed}");
+    // The edits that are left can all be undone.
+    let draft = desk.writer.session.draft();
+    let newest = desk.standing().handed_over;
+    let known = desk.keeper.ask(LONG, move |history| {
+        let recalled = history.recall(draft, 1).unwrap().unwrap();
+        recalled.start
+    });
+    assert!(known.unwrap() <= flushed && newest > flushed + 60);
+    desk.keeper.close(LONG).unwrap();
+}
+
 /// The disk stays full, or broken. Everything waits in memory, and goes on by itself.
 #[test]
 fn it_is_tried_again_until_it_works() {
