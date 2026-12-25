@@ -411,6 +411,7 @@ class History:
         or when undo that was refused with `not_yet` can go on. The call comes from a thread of the
         history. It must not wait for anything. Emitting a signal of Qt is right, and the slot runs
         on the thread of its own object. It is not called for every edit, and not while Python ends.
+        The history holds on to it until it is closed.
         """
 
     def standing(self) -> Standing: ...

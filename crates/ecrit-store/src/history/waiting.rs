@@ -235,6 +235,8 @@ pub(super) struct State {
     pub troubles: u64,
     /// How often it could not be begun again.
     pub failures: u64,
+    /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app.
+    pub out_of_step: Option<Fault>,
     /// Somebody waits, so it is tried again at once.
     pub is_urgent: bool,
     pub does_not_answer: bool,
@@ -284,6 +286,7 @@ impl State {
             last_trouble: None,
             troubles: 0,
             failures: 0,
+            out_of_step: None,
             is_urgent: false,
             does_not_answer: false,
             is_behind: false,
@@ -307,7 +310,8 @@ impl State {
     /// Why nothing is kept at the moment, if so.
     pub fn why_not(&self) -> Option<Fault> {
         let no_answer = self.does_not_answer.then_some(Fault::NoAnswer);
-        self.trouble.clone().or(no_answer)
+        let trouble = self.trouble.clone().or(no_answer);
+        trouble.or_else(|| self.out_of_step.clone())
     }
 
     /// What was handed over is written in the same order.
@@ -345,7 +349,9 @@ impl State {
             || record.commands.is_empty()
             || !record.commands.iter().all(is_own)
         {
-            return Err(Fault::Misuse("An edit does not follow the one before."));
+            let fault = Fault::Misuse("An edit does not follow the one before.");
+            self.out_of_step = Some(fault.clone());
+            return Err(fault);
         }
         own.version += record.commands.len() as u64;
         self.handed.edit += 1;

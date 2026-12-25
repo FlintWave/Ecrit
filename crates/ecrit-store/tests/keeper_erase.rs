@@ -5,7 +5,7 @@ mod common;
 
 use std::io::ErrorKind;
 
-use common::desk::{Desk, Does, LONG, quick};
+use common::desk::{Desk, Does, LONG, opens, quick};
 use common::search::found;
 use ecrit_core::{Origin, Refusal};
 use ecrit_store::history::Fault;
@@ -109,4 +109,33 @@ fn erasing_that_fails_changes_nothing() {
         desk.keeper.close(LONG).unwrap();
         assert_eq!(found(desk.folder.path(), &words), Default::default());
     }
+}
+
+/// Older steps have been read for undo, and nobody has taken them yet when they are erased.
+#[test]
+fn steps_that_were_read_before_do_not_arrive_after_erasing() {
+    let (mut desk, words) = with_a_secret("erase-older", 4);
+    let pace = Pace {
+        known: 1,
+        copy_every: 70,
+        ..quick()
+    };
+    desk.keeper.close(LONG).unwrap();
+    desk.kept = None;
+    desk.keeper = opens(&desk.folder, pace, &desk.bell).unwrap();
+    let draft = desk.writer.session.draft();
+    let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
+    let (mut session, kept) = (resumed.session, resumed.kept);
+    assert!(session.wants_older());
+    let rang = desk.bell.rang();
+    kept.want_older();
+    desk.bell.until("they arrive", || desk.bell.rang() > rang);
+    let until = desk.standing().handed_over;
+    let erased = desk.keeper.erase(until, &[], LONG).unwrap();
+    session.forget_before(erased.versions[0].1);
+    assert!(kept.take_older().is_none());
+    assert!(!session.wants_older());
+    assert_eq!(session.undo(1), Err(Refusal::Nothing));
+    desk.keeper.close(LONG).unwrap();
+    assert_eq!(found(desk.folder.path(), &words), Default::default());
 }

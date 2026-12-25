@@ -2,7 +2,8 @@
 //! The history of a project: every edit ever made, in one SQLite database. `FORMAT.md` in this crate
 //! describes what is stored, for good.
 //!
-//! [`History`](open::History) is the way in. All of it is used by one thread at a time, and
+//! The app uses the [`Keeper`](keeper::Keeper), which nobody ever has to wait for. Its threads use the rest:
+//! [`History`](open::History) is the way in. All of that is used by one thread at a time, and
 //! [`Flusher`](open::Flusher) by a second one. Neither may be the thread that the writer types on.
 //!
 //! | Takes | What |

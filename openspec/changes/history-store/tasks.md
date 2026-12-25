@@ -18,9 +18,9 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 
 ## 3. The keeper
 
-- [ ] 3.1 The two threads, `flush`, the states and the callback (D3, D4).
-- [ ] 3.2 Trouble: full disk, failed flush, disk that hangs, deleted or replaced file, second process (D5). Each with a control that shows the test can fail.
-- [ ] 3.3 The binding: a session that is kept, opening with resume, states for the page. Typing speed is as before.
+- [x] 3.1 The two threads, `flush`, the states and the callback (D3, D4).
+- [x] 3.2 Trouble: full disk, failed flush, disk that hangs, deleted or replaced file, second process (D5). Each with a control that shows the test can fail.
+- [x] 3.3 The binding: a session that is kept, opening with resume, states for the page. Typing speed is as before.
 
 ## 4. Proof
 

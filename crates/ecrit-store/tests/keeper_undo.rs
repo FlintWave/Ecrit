@@ -215,6 +215,8 @@ fn damage_that_undo_finds_is_repaired_or_told() {
             paras.map(|para| &**para).eq(&desk.first)
         };
         assert_eq!(is_at_start, !is_for_good, "{what}");
+        // Also when nothing was missing in the end, it is repaired.
+        assert_eq!(desk.standing().troubles > 0, what != "nothing", "{what}");
         let found = desk.keeper.found().findings;
         assert_eq!(
             found.lost.is_empty(),

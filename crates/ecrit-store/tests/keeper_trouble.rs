@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use common::core::small_script;
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
-use common::{Life, Story, left_behind, names, times};
+use common::{Life, Story, known, left_behind, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said};
 use ecrit_store::history::keeper::{Keeping, Pace};
 use ecrit_store::history::open::{Beginning, History};
-use ecrit_store::history::rows::Copy;
+use ecrit_store::history::rows::{Copy, FileState};
 
 const FULL: ErrorKind = ErrorKind::StorageFull;
 const BROKEN: ErrorKind = ErrorKind::Other;
@@ -196,6 +196,23 @@ fn it_is_tried_again_until_it_works() {
     }
 }
 
+/// Whoever waits for a flush does not also wait until it is time for the next attempt.
+#[test]
+fn asking_for_a_flush_tries_again_at_once() {
+    let pace = Pace {
+        retry: LONG * 10,
+        ..quick()
+    };
+    let mut desk = Desk::new("at-once", 29, pace);
+    desk.writes(10);
+    desk.disk.does(Does::Refuses(FULL));
+    desk.writes(10);
+    desk.until_not_kept(&Fault::Full);
+    desk.disk.does(Does::Works);
+    assert_eq!(desk.flush(), Ok(desk.handed.len() as u64));
+    desk.close_and_check();
+}
+
 /// The disk hangs just when a new file is begun, and the writer goes on.
 #[test]
 fn edits_that_come_while_a_new_file_is_begun_are_in_it() {
@@ -214,6 +231,107 @@ fn edits_that_come_while_a_new_file_is_begun_are_in_it() {
     assert!(desk.standing().committed < 100);
     desk.disk.does(Does::Works);
     desk.until_kept();
+    desk.close_and_check();
+}
+
+/// A flush hangs, and meanwhile another file has taken the place of that one. Whatever becomes of the
+/// flush says nothing about the new file.
+#[test]
+fn a_flush_of_a_file_that_was_given_up_does_not_count() {
+    for ends in [Does::WorksOnce, Does::RefusesOnce(BROKEN)] {
+        let mut desk = Desk::new("old-flush", 26, quick());
+        desk.writes(20);
+        desk.flush().unwrap();
+        desk.disk.flusher(Does::Hangs);
+        desk.writes(1);
+        desk.disk.is_stuck();
+        desk.writes(20);
+        desk.disk.writes(Does::RefusesOnce(BROKEN));
+        desk.writes(20);
+        desk.until("a new file is begun", |now| {
+            now.troubles == 1 && now.keeping == Keeping::Kept
+        });
+        let flushed = desk.standing().flushed;
+        assert!(flushed > 40);
+        desk.writes(20);
+        let handed = desk.standing().handed_over;
+        desk.until("it is written", |now| now.committed == handed);
+        assert_eq!(number(&desk), 2);
+        // The old flush ends, and the next one is of the new file.
+        desk.disk.flusher(ends);
+        if ends == Does::WorksOnce {
+            desk.disk.is_stuck();
+            assert_eq!(desk.standing().flushed, flushed);
+            desk.disk.flusher(Does::Works);
+        }
+        assert_eq!(desk.flush(), Ok(handed));
+        desk.until_kept();
+        assert_eq!((desk.standing().troubles, number(&desk)), (1, 2));
+        desk.close_and_check();
+    }
+}
+
+/// New files can be begun, but nothing can be added to them. That must not fill the disk with files.
+#[test]
+fn trouble_that_comes_back_waits_before_the_next_file() {
+    let retry = Duration::from_millis(100);
+    let mut desk = Desk::new("comes-back", 27, Pace { retry, ..quick() });
+    desk.writes(20);
+    desk.flush().unwrap();
+    let start = std::time::Instant::now();
+    desk.disk.in_use(Does::Refuses(BROKEN));
+    while start.elapsed() < retry * 4 {
+        desk.writes(1);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let files = number(&desk) as u128;
+    let most = start.elapsed().as_millis() / retry.as_millis() + 3;
+    assert!(files <= most, "{files} files where {most} are enough");
+    desk.disk.in_use(Does::Works);
+    desk.until_kept();
+    desk.close_and_check();
+}
+
+/// A save is about to start while there is trouble. When a flush says that this is safe, it is there, with
+/// the number that it was given, and so is the end of an earlier save.
+#[test]
+fn what_is_known_about_files_survives_trouble() {
+    let mut desk = Desk::new("files", 28, quick());
+    let draft = desk.writer.session.draft();
+    let file = |n, state| known(draft, n, state, 0, "A");
+    for n in 1..=3 {
+        desk.keeper.add_file(file(n, FileState::Started)).unwrap();
+    }
+    desk.writes(5);
+    desk.flush().unwrap();
+    desk.disk.does(Does::Refuses(FULL));
+    let keeper = desk.keeper.clone();
+    keeper.finish_file(2, file(2, FileState::Started)).unwrap();
+    assert_eq!(keeper.add_file(file(4, FileState::Started)), Ok(4));
+    desk.writes(5);
+    assert_eq!(keeper.flush(LONG), Err(Fault::Full));
+    assert_eq!(keeper.add_file(file(5, FileState::Started)), Ok(5));
+    keeper.finish_file(4, file(4, FileState::Started)).unwrap();
+    desk.disk.does(Does::Works);
+    keeper.flush(LONG).unwrap();
+    let states = move |history: &History| {
+        let files = history.database().files_of(draft, None, 9).unwrap();
+        let states = files.iter().map(|row| (row.id, row.file.state));
+        states.collect::<Vec<_>>()
+    };
+    let is = [
+        (5, FileState::Started),
+        (4, FileState::Finished),
+        (3, FileState::Started),
+        (2, FileState::Finished),
+        (1, FileState::Started),
+    ];
+    assert_eq!(keeper.ask(LONG, states), Ok(is.to_vec()));
+    let left = left_behind(desk.folder.path());
+    let opened = History::open(&Folder::new(left.path())).unwrap();
+    let history = opened.unwrap().0;
+    assert_eq!(states(&history), is, "after a crash");
+    drop(history);
     desk.close_and_check();
 }
 

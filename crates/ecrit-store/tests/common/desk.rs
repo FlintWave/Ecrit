@@ -37,6 +37,10 @@ pub enum Does {
 struct Now {
     writes: Does,
     flushes: Does,
+    /// For the thread that flushes alone, if it is not the same as for the others.
+    flusher: Option<Does>,
+    /// What is written into a file that is in use, and not into a new one.
+    in_use: Option<Does>,
     /// How many threads are waiting for an answer.
     stuck: usize,
     asked: usize,
@@ -53,6 +57,8 @@ impl Disk {
         let now = Now {
             writes: Does::Works,
             flushes: Does::Works,
+            flusher: None,
+            in_use: None,
             stuck: 0,
             asked: 0,
         };
@@ -77,11 +83,16 @@ impl Disk {
         }
         let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
         now.asked += 1;
+        let is_flusher = std::thread::current().name() == Some("history flusher");
+        let is_in_use =
+            matches!(step, Step::Commit(path) if path.extension().is_some_and(|end| end == "db"));
         loop {
-            let does = if is_flush {
-                &mut now.flushes
-            } else {
-                &mut now.writes
+            let now_does = &mut *now;
+            let does = match (&mut now_does.flusher, &mut now_does.in_use) {
+                (Some(does), _) if is_flusher => does,
+                (_, Some(does)) if is_in_use => does,
+                _ if is_flush => &mut now_does.flushes,
+                _ => &mut now_does.writes,
             };
             let answer = match *does {
                 Does::Works => Ok(()),
@@ -121,6 +132,16 @@ impl Disk {
         self.1.notify_all();
     }
 
+    pub fn flusher(&self, does: Does) {
+        self.0.lock().unwrap().flusher = Some(does);
+        self.1.notify_all();
+    }
+
+    pub fn in_use(&self, does: Does) {
+        self.0.lock().unwrap().in_use = Some(does);
+        self.1.notify_all();
+    }
+
     pub fn does(&self, does: Does) {
         self.writes(does);
         self.flushes(does);
@@ -128,8 +149,13 @@ impl Disk {
 
     /// Waits until a thread is stuck in it.
     pub fn is_stuck(&self) {
+        self.are_stuck(1);
+    }
+
+    /// Waits until so many threads are.
+    pub fn are_stuck(&self, threads: usize) {
         let mut now = self.0.lock().unwrap();
-        while now.stuck == 0 {
+        while now.stuck < threads {
             let waited = self.1.wait_timeout(now, LONG).unwrap();
             assert!(!waited.1.timed_out(), "nobody asks the disk for anything");
             now = waited.0;
