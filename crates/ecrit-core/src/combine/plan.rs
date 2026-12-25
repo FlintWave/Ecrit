@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
+use super::likeness::is_blank;
 use super::new_ids::{Taken, made_for};
 use super::order::{Row, moved_lines};
 use super::texts::change;
@@ -44,9 +45,9 @@ pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal
     for finding in &mut findings {
         finding.rename_paras(|id| ids.get(&id).copied().unwrap_or(id));
     }
-    let is_blank = |paras: &[Paragraph]| paras.iter().all(|para| para.text.is_empty());
+    let is_empty = |paras: &[Paragraph]| paras.iter().all(is_blank);
     let mut target =
-        if live_paras == combined.one || is_blank(&live_paras) && is_blank(&combined.one) {
+        if live_paras == combined.one || is_empty(&live_paras) && is_empty(&combined.one) {
             wanted
         } else {
             let how = How {

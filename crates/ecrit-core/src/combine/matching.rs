@@ -86,6 +86,17 @@ pub struct Matches {
     pub recognized: u32,
 }
 
+impl Matches {
+    /// Every paragraph is the one in the same row.
+    pub(super) fn of_the_same(count: usize) -> Self {
+        Self {
+            pairs: (0..count).map(Some).collect(),
+            recognized: 100,
+            ..Self::default()
+        }
+    }
+}
+
 /// Two scripts and what is known so far.
 pub(super) struct Pairing<'a> {
     old: Script,
@@ -818,7 +829,10 @@ impl<'a> Pairing<'a> {
         let pairs = self.to_old.iter().enumerate();
         let pairs = pairs.filter_map(|(new, old)| old.map(|old| (new, old)));
         let same_scenes: BTreeSet<_> = pairs
-            .filter(|(new, _)| self.new.says[*new].size >= SHORT_LINE)
+            .filter(|(new, _)| {
+                let says = &self.new.says[*new];
+                says.size >= SHORT_LINE || says.depth.is_some()
+            })
             .map(|(new, old)| (scene(&self.new, new), scene(&self.old, old)))
             .collect();
         let is_out_of_place = |new: &usize| {
@@ -838,9 +852,11 @@ impl<'a> Pairing<'a> {
                 return true;
             }
             let has_same_above = *new > 0 && old > 0 && self.to_old[*new - 1] == Some(old - 1);
-            // The heading of the next scene says nothing about how this one ends.
+            // The heading of the next scene says nothing about how this one ends. But the title of an act
+            // belongs to what comes below.
             let below = self.new.says.get(*new + 1);
-            let has_same_below = below.is_some_and(|below| below.depth.is_none())
+            let goes_with_next = matches!(says.kind, ParaKind::Section(_) | ParaKind::Synopsis);
+            let has_same_below = below.is_some_and(|below| goes_with_next || below.depth.is_none())
                 && self.to_old[*new + 1] == Some(old + 1);
             !has_same_above
                 && !has_same_below

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::likeness::{OTHER_VERSION, is_other_version, is_spoken};
+use super::likeness::{ONE_WORD, OTHER_VERSION, is_blank, is_other_version, is_spoken, size_of};
 use super::lines::Lines;
 use super::names::NewNames;
 use super::new_ids::{Taken, made_for};
@@ -23,13 +23,16 @@ use super::texts::{
     cut_alike, differ_in_layout, has_only_more_marks, plain, say_the_same, squeezed,
     with_both_changes,
 };
-use super::{Stop, Stopped};
+use super::{How, Stop, Stopped};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 
 /// A side was laid out anew by another program if this many of its lines differ in nothing else.
 const LEAST_LAID_OUT: usize = 8;
 const LEAST_LAID_OUT_IN_100: usize = 10;
+
+/// A line of four words is hardly the same as one in a new note by accident.
+const ENOUGH_TO_KNOW_AGAIN: u32 = 4 * ONE_WORD;
 
 /// What a side did to one line, or to several that were cut or joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +65,12 @@ pub(super) struct Standing {
     pub text: String,
 }
 
+impl Standing {
+    fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.kind != ParaKind::PageBreak
+    }
+}
+
 /// One paragraph of the combined script. A note or a repeated name that was made up is no line.
 #[derive(Clone, Debug)]
 pub(super) struct Out {
@@ -73,11 +82,12 @@ pub(super) struct Merging<'a> {
     pub old: &'a [Paragraph],
     pub sides: [&'a [Paragraph]; 2],
     pub lines: &'a Lines,
+    how: How,
     pub names: [NewNames; 2],
     is_laid_out_anew: [bool; 2],
     in_old: Vec<Shelter>,
     on: [Vec<Shelter>; 2],
-    /// The other versions that a side has in notes already.
+    /// The other versions that a side has in new notes.
     is_noted: [HashSet<String>; 2],
     /// What each line says in the combined script. `None` if it is gone.
     pub stands: Vec<Option<Standing>>,
@@ -91,7 +101,7 @@ impl<'a> Merging<'a> {
         old: &'a [Paragraph],
         sides: [&'a [Paragraph]; 2],
         lines: &'a Lines,
-        ids_are_known: bool,
+        how: How,
     ) -> Self {
         let names = [0, 1].map(|side| {
             let both = lines
@@ -102,20 +112,24 @@ impl<'a> Merging<'a> {
             NewNames::find(old, pairs)
         });
         // Whoever has the IDs of the paragraphs is the app itself, and every change was made on purpose.
-        let is_laid_out_anew =
-            [0, 1].map(|side| !ids_are_known && is_laid_out_anew(old, sides[side], lines, side));
+        let is_laid_out_anew = [0, 1]
+            .map(|side| !how.ids_are_known && is_laid_out_anew(old, sides[side], lines, side));
         let in_old: Vec<usize> = (0..old.len()).collect();
         Self {
             old,
             sides,
             lines,
+            how,
             names,
             is_laid_out_anew,
             in_old: shelters(old, &in_old),
             on: [0, 1].map(|side| shelters(sides[side], &lines.of[side])),
-            is_noted: sides.map(|paras| {
-                let notes = paras.iter().filter(|para| is_other_version(para));
-                notes.map(|note| squeezed(&note.text)).collect()
+            is_noted: [0, 1].map(|side| {
+                // One that the shared version had says nothing about this time.
+                let paras = sides[side].iter().zip(&lines.of[side]);
+                let new = paras.filter(|(_, line)| lines.all[**line].old.is_none());
+                let notes = new.filter(|(para, _)| is_other_version(para));
+                notes.map(|(note, _)| squeezed(&note.text)).collect()
             }),
             stands: vec![None; lines.all.len()],
             notes: vec![],
@@ -125,6 +139,9 @@ impl<'a> Merging<'a> {
 
     /// Whether a side has everything that is new on the other, as when the two were combined before.
     pub fn has_all_of_other(&self, side: usize) -> bool {
+        if self.old.is_empty() && self.has_every_line_of_other(side) {
+            return true;
+        }
         self.news(1 - side).all(|(line, para)| {
             let text = self.names[side].put_into(&para.text);
             let here = self.para(side, line);
@@ -133,13 +150,39 @@ impl<'a> Merging<'a> {
         })
     }
 
+    /// Whether every line of the other side is here, as often as there, or in a note. Without a shared
+    /// version nothing is ever removed, so this side is all there is to say then.
+    fn has_every_line_of_other(&self, side: usize) -> bool {
+        let shown = |side: usize| self.sides[side].iter().filter(|para| !is_blank(para));
+        let mut here: HashMap<String, Vec<&Paragraph>> = HashMap::new();
+        for para in shown(side) {
+            here.entry(plain(&para.text)).or_default().push(para);
+        }
+        let texts = shown(1 - side).map(|para| self.names[side].put_into(&para.text));
+        let missing: Vec<_> = texts
+            .filter(|text| {
+                let found = here.get_mut(&plain(text)).and_then(Vec::pop);
+                found.is_none() && !self.has_noted(side, text)
+            })
+            .collect();
+        // Somebody may have cut or joined a longer line, or put a note into it. Such lines are among those
+        // that the other side does not have.
+        let only_here: HashSet<ParaId> = here.into_values().flatten().map(|para| para.id).collect();
+        let only_here = shown(side).filter(|para| only_here.contains(&para.id));
+        let only_here = only_here.filter(|para| para.kind != ParaKind::Character);
+        let only_here: String = only_here.map(|para| squeezed(&para.text)).collect();
+        missing
+            .iter()
+            .all(|text| size_of(text) >= 3 * ONE_WORD && only_here.contains(&squeezed(text)))
+    }
+
     /// The words that a side added or changed.
     fn news(&self, side: usize) -> impl Iterator<Item = (usize, &'a Paragraph)> {
         let paras = self.sides[side].iter().zip(&self.lines.of[side]);
         paras.filter_map(move |(para, line)| {
             let old = self.old_para(*line);
             let is_same = |old: &Paragraph| say_the_same(para.kind, &old.text, &para.text);
-            let is_new = !para.text.is_empty() && !old.is_some_and(is_same);
+            let is_new = !is_blank(para) && !old.is_some_and(is_same);
             is_new.then_some((*line, para))
         })
     }
@@ -149,8 +192,11 @@ impl<'a> Merging<'a> {
     /// tell whether the first side has looked at a move. If moves are all that is different, neither side
     /// is known to be the later one.
     pub fn is_first_side_later(&self) -> bool {
+        if self.old.is_empty() && self.has_every_line_of_other(0) {
+            return true;
+        }
         let first = self.sides[0].iter().zip(&self.lines.of[0]);
-        let mut first = first.filter(|(para, _)| !para.text.is_empty());
+        let mut first = first.filter(|(para, _)| !is_blank(para));
         let has_other_words = self.lines.all.iter().any(|line| {
             let texts = [0, 1].map(|side| {
                 let text = line.at[side].map(|row| self.sides[side][row].text.as_str());
@@ -166,12 +212,20 @@ impl<'a> Merging<'a> {
                 standing.is_some_and(|now| now.kind == para.kind && now.text == para.text)
             })
             && self.stands.iter().zip(&self.lines.all).all(|(now, line)| {
-                line.at[0].is_some() || now.as_ref().is_none_or(|now| now.text.is_empty())
+                line.at[0].is_some() || now.as_ref().is_none_or(Standing::is_blank)
             })
     }
 
     /// The first side as it is.
-    pub fn first_side(&self) -> Vec<Out> {
+    pub fn first_side(&mut self) -> Vec<Out> {
+        for (stands, line) in self.stands.iter_mut().zip(&self.lines.all) {
+            let para = line.at[0].map(|row| &self.sides[0][row]);
+            *stands = para.map(|para| Standing {
+                kind: para.kind,
+                text: para.text.clone(),
+            });
+        }
+        self.told.clear();
         let paras = self.sides[0].iter().zip(&self.lines.of[0]);
         let paras = paras.map(|(para, line)| {
             let id = self.id(*line);
@@ -209,6 +263,14 @@ impl<'a> Merging<'a> {
     fn has_noted(&self, side: usize, text: &str) -> bool {
         let is_noted = &self.is_noted[side];
         !is_noted.is_empty() && is_noted.contains(&squeezed(&(OTHER_VERSION.to_owned() + text)))
+    }
+
+    /// Whether a side has a line in a note because the two were combined before. What somebody has just typed
+    /// was not. Neither is that known of a few words, which anybody may have written again.
+    fn has_taken_in(&self, side: usize, text: &str) -> bool {
+        !self.how.first_stands
+            && self.has_noted(side, text)
+            && size_of(text) >= ENOUGH_TO_KNOW_AGAIN
     }
 
     /// The kind that a line has when both sides are taken into account.
@@ -264,7 +326,10 @@ impl<'a> Merging<'a> {
             for line in &parts[side] {
                 let para = &self.para(side, *line);
                 let text = para.map_or("", |para| &para.text);
-                if !(text.is_empty() && self.is_laid_out_anew[side]) {
+                // The other side may have it in a note since the two were combined before.
+                let is_there = para.is_some_and(is_blank_line) && self.is_laid_out_anew[side]
+                    || self.has_taken_in(1 - side, text);
+                if !is_there {
                     self.stand(*line, text.to_owned());
                 }
             }
@@ -312,7 +377,8 @@ impl<'a> Merging<'a> {
         let (parts, texts) = (&group.parts[side], &group.texts[side]);
         if parts.is_empty() {
             // Other programs drop blank lines.
-            let are_blank = !group.was.is_empty() && group.was.iter().all(String::is_empty);
+            let mut olds = group.olds.iter().filter_map(|line| self.old_para(*line));
+            let are_blank = !group.olds.is_empty() && olds.all(is_blank_line);
             return if is_anew && are_blank {
                 Change::Same
             } else {
@@ -355,7 +421,7 @@ impl<'a> Merging<'a> {
                 let old = self.old_para(*line);
                 let new = self.para(side, *line);
                 old.zip(new)
-                    .is_some_and(|(old, new)| old.kind != new.kind && !old.text.is_empty())
+                    .is_some_and(|(old, new)| old.kind != new.kind && !is_blank(old))
             })
         };
         for (side, other) in [(0, 1), (1, 0)] {
@@ -445,7 +511,7 @@ impl<'a> Merging<'a> {
             }
             return;
         }
-        if let ([line], [_], [was]) = (&group.parts[0][..], &group.parts[1][..], &group.was[..])
+        if let ([line], [_]) = (&group.parts[0][..], &group.parts[1][..])
             && group.parts[0] == group.parts[1]
             && let Some(kind) = self.para(0, *line).map(|para| para.kind)
         {
@@ -455,8 +521,13 @@ impl<'a> Merging<'a> {
                     return self.stand_as_on(group, side);
                 }
             }
-            if let Some(text) = with_both_changes(kind, was, texts[0], texts[1]) {
+            if let [was] = &group.was[..]
+                && let Some(text) = with_both_changes(kind, was, texts[0], texts[1])
+            {
                 return self.stand(*line, text);
+            }
+            if group.was.is_empty() && differ_in_layout(kind, texts[0], texts[1]) {
+                return self.stand_as_on(group, 0);
             }
         }
 
@@ -472,7 +543,9 @@ impl<'a> Merging<'a> {
                 .join("\n")
         });
         // If the first side's version is in a note already, the second one was chosen before.
-        let was_chosen = self.has_noted(1, &changed[0]) && !self.has_noted(0, &changed[1]);
+        let was_chosen = !self.how.first_stands
+            && self.has_noted(1, &changed[0])
+            && !self.has_noted(0, &changed[1]);
         let side = usize::from(was_chosen);
         self.stand_as_on(group, side);
         if let Some(line) = group.parts[side].last() {
@@ -491,7 +564,7 @@ impl<'a> Merging<'a> {
         at[side].is_some()
             && at[other].is_none()
             && !self.lines.is_joined[other][line]
-            && !(self.is_laid_out_anew[other] && old.text.is_empty())
+            && !(self.is_laid_out_anew[other] && is_blank_line(old))
     }
 
     /// Where something stays in a speech or scene that the other side removed, all of that stays.
@@ -510,7 +583,7 @@ impl<'a> Merging<'a> {
             // A heading that was removed alone is not a scene that was removed. Its lines are still where
             // they were.
             for (line, (shelter, para)) in self.in_old.iter().zip(self.old).enumerate() {
-                let is_left = !para.text.is_empty()
+                let is_left = !is_blank(para)
                     && self.lines.all[line].at[1 - side].is_some()
                     && !moved_by_other[line];
                 if let Some(over) = shelter.over(level).filter(|_| is_left) {
@@ -522,7 +595,7 @@ impl<'a> Merging<'a> {
             let stays = |line: &usize| {
                 let is_there = self.stands[*line]
                     .as_ref()
-                    .is_some_and(|line| !line.text.is_empty());
+                    .is_some_and(|line| !line.is_blank());
                 is_there && self.lines.all[*line].at[1 - side].is_none()
             };
             if !lines.iter().any(stays) {
@@ -779,10 +852,15 @@ impl Group {
     }
 }
 
+/// Whether this is a blank line between paragraphs, which other programs put in and leave out. One in a
+/// speech is part of what is said.
+fn is_blank_line(para: &Paragraph) -> bool {
+    para.kind == ParaKind::Action && is_blank(para)
+}
+
 /// Whether another program went through the whole file and changed quotes, dashes, line breaks, capitals
 /// or blank lines. Somebody who changes a dash or two does that on purpose.
 fn is_laid_out_anew(old: &[Paragraph], side: &[Paragraph], lines: &Lines, number: usize) -> bool {
-    let is_blank = |para: &Paragraph| para.text.is_empty() && para.kind != ParaKind::PageBreak;
     let laid_out = lines.all.iter().filter(|line| {
         let was = line.old.map(|row| &old[row]);
         let now = line.at[number].map(|row| &side[row]);
@@ -790,7 +868,7 @@ fn is_laid_out_anew(old: &[Paragraph], side: &[Paragraph], lines: &Lines, number
             (Some(was), Some(now)) => {
                 was.text != now.text && differ_in_layout(was.kind, &was.text, &now.text)
             }
-            (Some(para), None) | (None, Some(para)) => is_blank(para),
+            (Some(para), None) | (None, Some(para)) => is_blank_line(para),
             (None, None) => false,
         }
     });

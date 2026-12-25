@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::likeness::is_blank;
 use super::merging::{Merging, Out, Told};
 use super::order::{Order, moved_lines};
 use super::script::{BLOCK, level_of};
@@ -442,7 +443,7 @@ impl Finder<'_> {
 
     fn is_blank(&self, line: usize) -> bool {
         let para = self.any_para(line);
-        para.is_none_or(|para| para.text.is_empty() && para.kind != ParaKind::PageBreak)
+        para.is_none_or(is_blank)
     }
 
     fn kinds_of(&self, line: usize, has_shared: bool, moved: &[Vec<bool>; 2]) -> Vec<(Kind, By)> {
@@ -486,9 +487,8 @@ impl Finder<'_> {
         for is_heading in [true, false] {
             let is_level = |line: &usize| {
                 let para = self.merging.old.get(*line);
-                para.is_some_and(|para| {
-                    (level_of(para) < BLOCK) == is_heading && !para.text.is_empty()
-                }) && self.merging.lines.all[*line].at.iter().all(Option::is_some)
+                para.is_some_and(|para| (level_of(para) < BLOCK) == is_heading && !is_blank(para))
+                    && self.merging.lines.all[*line].at.iter().all(Option::is_some)
             };
             let neighbors = |order: &[usize]| {
                 let order: Vec<usize> = order.iter().copied().filter(is_level).collect();
@@ -552,7 +552,7 @@ impl Finder<'_> {
                 _ => None,
             }
         };
-        let shown = self.script.iter().filter(|out| !out.para.text.is_empty());
+        let shown = self.script.iter().filter(|out| !is_blank(&out.para));
         let shown: Vec<&Out> = shown.collect();
         let mut starts: Vec<usize> = vec![];
         let mut found = vec![];
@@ -562,7 +562,12 @@ impl Finder<'_> {
             if is_new.is_none() || was_new.is_none() {
                 starts = vec![n];
             } else if is_new != was_new {
-                if let (Some(first), Some(line)) = (starts.last(), out.line) {
+                // Two scenes, or a scene below a new line, are simply where they belong.
+                let is_heading = |n: &usize| level_of(&shown[*n].para) < BLOCK;
+                let first = starts
+                    .last()
+                    .filter(|first| !is_heading(first) && !is_heading(&n));
+                if let (Some(first), Some(line)) = (first, out.line) {
                     let first = shown[*first].para.id;
                     found.push((
                         line,

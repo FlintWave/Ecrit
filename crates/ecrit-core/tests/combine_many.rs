@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What happens to a script over time: files handed around between three computers, typing that goes on
+//! while two versions are combined, and versions of which nobody knows what they share.
+//!
+//! See `edits/many.rs` for the environment variables that make these run longer.
+mod common;
+mod edits;
+
+use std::sync::atomic::AtomicBool;
+
+use common::{Random, plain};
+use ecrit_core::combine::{Version, combine, commands};
+use ecrit_core::fountain::{read, write};
+use ecrit_core::{ParaKind, Paragraph, Session};
+use edits::check::*;
+use edits::many::{for_many, judge};
+use edits::triples::{Library, Triple, combined, run, version};
+use edits::{Editor, Kinship, Script, number};
+
+/// What a computer knows of a version: how many saves of each computer it contains.
+type Counts = [u32; 3];
+
+#[derive(Clone)]
+struct Saved {
+    counts: Counts,
+    script: Version,
+}
+
+fn contains(all: &Counts, some: &Counts) -> bool {
+    all.iter().zip(some).all(|(all, some)| all >= some)
+}
+
+/// What a computer does with a file from another one, by the order in the research note.
+fn take(mine: &mut Saved, file: &Saved, history: &mut Vec<Saved>) {
+    history.push(file.clone());
+    if file.counts == mine.counts {
+        if file.script.goes_before(&mine.script) {
+            *mine = file.clone();
+        }
+        return;
+    }
+    if contains(&mine.counts, &file.counts) {
+        return;
+    }
+    if contains(&file.counts, &mine.counts) {
+        *mine = file.clone();
+        return;
+    }
+    let both = [0, 1, 2].map(|n| mine.counts[n].min(file.counts[n]));
+    let shared = history
+        .iter()
+        .filter(|saved| contains(&both, &saved.counts));
+    let shared = shared.max_by(|one, other| {
+        let sum = |saved: &Saved| saved.counts.iter().sum::<u32>();
+        let newer = sum(one)
+            .cmp(&sum(other))
+            .then(one.counts.cmp(&other.counts));
+        newer.then(
+            one.script
+                .goes_before(&other.script)
+                .cmp(&other.script.goes_before(&one.script)),
+        )
+    });
+    let shared = shared.map(|saved| &saved.script);
+    let script = combine(shared, &mine.script, &file.script, &AtomicBool::new(false)).unwrap();
+    *mine = Saved {
+        counts: [0, 1, 2].map(|n| mine.counts[n].max(file.counts[n])),
+        script: version(&script.paras, mine.script.ids_are_known),
+    };
+    history.push(mine.clone());
+}
+
+/// Everybody writes without a network. Then files are handed around in any order until all are the same.
+fn three_computers(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'static str> {
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let start = library.piece(&mut random, 20);
+    let first = Saved {
+        counts: [0; 3],
+        script: version(&start, ids_are_known),
+    };
+    let mut kinship = Kinship::default();
+    let mut computers = [first.clone(), first.clone(), first.clone()];
+    let mut histories = [vec![first.clone()], vec![first.clone()], vec![first]];
+    let mut write_on = |saved: &mut Saved, person: usize, random: &mut Random| {
+        let seed = Random(random.next());
+        let mut editor = Editor::new(&saved.script.paras, &library.materials[person], seed);
+        editor.kinship = std::mem::take(&mut kinship);
+        editor.edit(random.between(1, 5));
+        kinship = editor.kinship;
+        saved.script = version(&editor.script, ids_are_known);
+        saved.counts[person] += 1;
+    };
+    for person in 0..3 {
+        write_on(&mut computers[person], person, &mut random);
+        histories[person].push(computers[person].clone());
+    }
+    if computers.iter().any(|saved| saved.script.paras.is_empty()) {
+        return vec![];
+    }
+    let written: Vec<Script> = computers
+        .iter()
+        .map(|saved| saved.script.paras.clone())
+        .collect();
+    // In every second run somebody goes on writing between the first exchanges.
+    let writes_on = seed % 2 == 1;
+    for exchange in 0.. {
+        let shapes = [0, 1, 2].map(|n| shape(&computers[n].script.paras));
+        if exchange > 5 && shapes[0] == shapes[1] && shapes[1] == shapes[2] {
+            break;
+        }
+        if exchange == 300 {
+            return vec!["never the same"];
+        }
+        let (to, from) = (random.below(3), random.below(3));
+        if to != from {
+            let file = computers[from].clone();
+            take(&mut computers[to], &file, &mut histories[to]);
+        }
+        if writes_on && exchange < 5 && random.percent(40) {
+            write_on(&mut computers[to], to, &mut random);
+            histories[to].push(computers[to].clone());
+        }
+    }
+    let mut failed = vec![];
+    if !writes_on {
+        let sides: Vec<&[Paragraph]> = written.iter().map(Vec::as_slice).collect();
+        let bounds = Bounds::new(&start, &sides, &kinship);
+        let script = &computers[0].script.paras;
+        if !bounds.lost(script).is_empty() {
+            failed.push("lost");
+        }
+        if !bounds.doubled(script).is_empty() {
+            failed.push("doubled");
+        }
+    }
+    failed
+}
+
+#[test]
+fn three_computers_end_with_one_script() {
+    let library = Library::new();
+    let failures = for_many(300, |seed| three_computers(&library, seed, true));
+    judge(&failures, 300, &[("doubled", 14.0)]);
+    let failures = for_many(300, |seed| three_computers(&library, seed, false));
+    let lost = if number("ECRIT_ROUNDS", 1) > 9 {
+        1.0
+    } else {
+        0.0
+    };
+    judge(&failures, 300, &[("lost", lost), ("doubled", 40.0)]);
+}
+
+const TYPED: &str = " typed since";
+
+/// Somebody types while two versions are combined in the background.
+fn typing_goes_on(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'static str> {
+    let triple = Triple::with_edits(library, seed, 1, 6);
+    let [one, other] = &triple.sides;
+    let mut random = Random(seed ^ 0x7e57);
+    if one.is_empty() || other.is_empty() {
+        return vec![];
+    }
+    let combined = combined(Some(&triple.shared), one, other, ids_are_known);
+    let mut live = one.clone();
+    let is_line = |row: &usize| {
+        let para = &one[*row];
+        matches!(para.kind, ParaKind::Action | ParaKind::Dialogue) && !para.text.is_empty()
+    };
+    let Some(row) = (0..40).map(|_| random.below(one.len())).find(is_line) else {
+        return vec![];
+    };
+    live[row].text += TYPED;
+    let typed = live[row].clone();
+    let mut kinship = triple.kinship.clone();
+    if random.percent(30) {
+        let seed = Random(random.next());
+        let mut editor = Editor::new(&live, &library.materials[2], seed);
+        editor.kinship = kinship;
+        editor.edit(1);
+        kinship = editor.kinship;
+        live = editor.script;
+    }
+    if !live.contains(&typed) {
+        return vec![];
+    }
+    let mut session = Session::new(live.clone());
+    let changes = commands(&session.snapshot(), &combined).unwrap();
+    let is_changed = !changes.commands.is_empty();
+    if is_changed && !run(&mut session, changes.commands) {
+        return vec!["refused"];
+    }
+    let now = plain(session.document().paragraphs());
+    let mut failed = vec![];
+    // Somebody may have cut the line elsewhere, joined it to another, or given the character a new name.
+    if !now.iter().any(|para| para.text.contains(TYPED)) {
+        failed.push("typed words");
+    }
+    // The combined script as it would have been, with the IDs of this one.
+    let mut without_typing = Session::new(one.clone());
+    let wanted = commands(&without_typing.snapshot(), &combined)
+        .unwrap()
+        .commands;
+    if !wanted.is_empty() && !run(&mut without_typing, wanted) {
+        return vec!["refused"];
+    }
+    let wanted = plain(without_typing.document().paragraphs());
+    let bounds = Bounds::new(one, &[&live, &wanted], &kinship);
+    if !bounds.lost(&now).is_empty() {
+        failed.push("lost");
+    }
+    if is_changed {
+        session.undo(1).unwrap();
+        if plain(session.document().paragraphs()) != live {
+            failed.push("undo");
+        }
+    }
+    failed
+}
+
+#[test]
+fn what_is_typed_meanwhile_stands() {
+    let library = Library::new();
+    let failures = for_many(500, |seed| typing_goes_on(&library, seed, true));
+    judge(&failures, 500, &[]);
+    // Without IDs the test cannot tell that a word which the writer has just replaced stood in what is a new
+    // piece of the paragraph on the disk.
+    let failures = for_many(500, |seed| typing_goes_on(&library, seed, false));
+    let lost = if number("ECRIT_ROUNDS", 1) > 1 {
+        1.0
+    } else {
+        0.0
+    };
+    judge(&failures, 500, &[("lost", lost)]);
+}
+
+/// Two versions, and nobody knows what they share.
+fn nothing_shared(library: &Library, seed: u64) -> Vec<&'static str> {
+    let triple = Triple::with_edits(library, seed, 1, 6);
+    let [one, other] = &triple.sides;
+    if one.is_empty() || other.is_empty() {
+        return vec![];
+    }
+    let result = combined(None, one, other, false).paras;
+    let mut failed = vec![];
+    if combined(None, other, one, false).paras != result {
+        failed.push("swapped");
+    }
+    let missing = missing_words(&result, [one, other]);
+    if !missing.is_empty() {
+        failed.push("lost");
+    }
+    for side in [one, other] {
+        if shape(&combined(None, &result, side, false).paras) != shape(&result) {
+            failed.push("again");
+            break;
+        }
+    }
+    if shape(&combined(None, one, one, false).paras) != shape(one) {
+        failed.push("itself");
+    }
+    failed
+}
+
+#[test]
+fn without_a_shared_version_nothing_is_removed() {
+    let library = Library::new();
+    let failures = for_many(700, |seed| nothing_shared(&library, seed));
+    judge(&failures, 700, &[("again", 50.0)]);
+}
+
+/// The version that is taken for the shared one is an older one, or one that neither side has seen.
+#[test]
+fn a_wrong_shared_version_loses_nothing() {
+    let library = Library::new();
+    let check = |seed: u64| {
+        let triple = Triple::random(&library, seed);
+        let [one, other] = &triple.sides;
+        let mut random = Random(seed ^ 0x01d);
+        let seed = Random(random.next());
+        let mut editor = Editor::new(&triple.shared, &library.materials[2], seed);
+        editor.kinship = triple.kinship.clone();
+        editor.edit(random.between(1, 5));
+        let wrong = editor.script;
+        if one.is_empty() || other.is_empty() || wrong.is_empty() {
+            return vec![];
+        }
+        let mut failed = vec![];
+        for ids_are_known in [true, false] {
+            let result = combined(Some(&wrong), one, other, ids_are_known).paras;
+            if combined(Some(&wrong), other, one, ids_are_known).paras != result {
+                failed.push("swapped");
+            }
+            let bounds = Bounds::new(&wrong, &[one, other], &editor.kinship);
+            if !bounds.lost(&result).is_empty() {
+                failed.push(if ids_are_known {
+                    "lost"
+                } else {
+                    "lost by words"
+                });
+            }
+        }
+        failed
+    };
+    let failures = for_many(400, check);
+    judge(&failures, 400, &[("lost by words", 3.0)]);
+}
+
+/// Every version goes through a file: written by the real writer, and read again.
+#[test]
+fn through_files() {
+    let library = Library::new();
+    let check = |seed: u64| {
+        let triple = Triple::random(&library, seed);
+        let as_file = |paras: &[Paragraph]| {
+            let session = Session::new(paras.to_vec());
+            let file = write(&session.snapshot(), &Default::default()).file;
+            read(&file).unwrap()
+        };
+        let shared = Version::of_file(&as_file(&triple.shared));
+        let [one, other] = &triple.sides;
+        if one.is_empty() || other.is_empty() {
+            return vec![];
+        }
+        // The live script has everything that a file cannot say. The other one comes from the disk.
+        let mut session = Session::new(one.clone());
+        let live = Version::of_script(&session.snapshot(), &Default::default());
+        let other_file = Version::of_file(&as_file(other));
+        let result = combine(Some(&shared), &live, &other_file, &AtomicBool::new(false)).unwrap();
+        let mut failed = vec![];
+        let bounds = Bounds::new(&triple.shared, &[one, other], &triple.kinship);
+        if !bounds.lost(&result.paras).is_empty() {
+            failed.push("lost");
+        }
+        let changes = commands(&session.snapshot(), &result).unwrap().commands;
+        if !changes.is_empty() && !run(&mut session, changes) {
+            return vec!["refused"];
+        }
+        // What is written then is what was combined, to anybody who reads it.
+        let written = as_file(&plain(session.document().paragraphs()));
+        if rough_shape(&written.paras) != rough_shape(&as_file(&result.paras).paras) {
+            failed.push("written");
+        }
+        // Another program that only saves the file again changes nothing.
+        let live = Version::of_script(&session.snapshot(), &Default::default());
+        let same = Version::of_file(&written);
+        let again = combine(Some(&live), &live, &same, &AtomicBool::new(false)).unwrap();
+        let changes = commands(&session.snapshot(), &again).unwrap();
+        if !changes.commands.is_empty() || !changes.findings.is_empty() {
+            failed.push("saved again");
+        }
+        failed
+    };
+    let failures = for_many(300, check);
+    judge(&failures, 300, &[]);
+}

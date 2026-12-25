@@ -239,10 +239,34 @@ pub fn shape(script: &[Paragraph]) -> Vec<(ParaKind, &str)> {
 pub fn rough_shape(script: &[Paragraph]) -> Vec<(ParaKind, String)> {
     let shown = script
         .iter()
-        .filter(|para| !para.text.is_empty() || para.kind == ParaKind::PageBreak);
+        .filter(|para| !para.text.trim().is_empty() || para.kind == ParaKind::PageBreak);
     let shape = shown.map(|para| {
-        let text = para.text.replace("(CONT'D)", "");
+        let text = para.text.replace('’', "'").replace("(CONT'D)", "");
         (para.kind, words(&text).join(" "))
     });
     shape.collect()
+}
+
+/// Words of either side that stand in the script less often than there. Names over speeches do not count,
+/// and a character may have the name of the other side.
+pub fn missing_words(script: &[Paragraph], sides: [&[Paragraph]; 2]) -> Vec<String> {
+    let is_name = |para: &&Paragraph| para.kind == ParaKind::Character;
+    let there = count(script);
+    let on = sides.map(|side| count(side.iter().filter(|para| !is_name(para))));
+    let names = count(sides.into_iter().flatten().filter(is_name));
+    let has_new_name = names.keys().any(|word| is_new_name(word));
+    let words: BTreeSet<&String> = on.iter().flat_map(|count| count.keys()).collect();
+    // One note says which name stands for which other one.
+    let is_note =
+        |para: &&Paragraph| para.text.starts_with(OTHER_VERSION) && para.text.contains(" for ");
+    let replaced = count(script.iter().filter(is_note));
+    let is_missing = |word: &&String| {
+        if replaced.contains_key(*word) {
+            return false;
+        }
+        let least = get(&on[0], word).max(get(&on[1], word));
+        let is_name = has_new_name && (is_new_name(word) || names.contains_key(*word));
+        get(&there, word) < least && !is_name
+    };
+    words.into_iter().filter(is_missing).cloned().collect()
 }

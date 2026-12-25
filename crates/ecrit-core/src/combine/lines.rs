@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::likeness::{ONE_WORD, Strictness, depth_of, size_of, without_continued};
+use super::likeness::{ONE_WORD, Strictness, depth_of, is_blank, size_of, without_continued};
 use super::matching::{self, Matches};
 use super::script::{SPOKEN, level_of, shelters};
 use super::texts::{plain, squeezed};
@@ -46,8 +46,15 @@ impl Lines {
                 vec![]
             }
         };
+        let is_unchanged = |side: &[Paragraph]| {
+            let is_same =
+                |(old, new): (&Paragraph, &Paragraph)| old.kind == new.kind && old.text == new.text;
+            side.len() == old.len() && old.iter().zip(side).all(is_same)
+        };
         let find = |side: &[Paragraph]| {
-            if ids_are_known {
+            if !ids_are_known && is_unchanged(side) {
+                Ok(Matches::of_the_same(side.len()))
+            } else if ids_are_known {
                 Ok(matching::find_pieces(old, side, &given(old, side), stop))
             } else {
                 matching::find(old, side, &[], Strictness::Usual, stop)
@@ -79,12 +86,9 @@ impl Lines {
         }
 
         // What is new on both sides may be the same: pasted twice, or taken in before.
-        let is_changed = |side: usize| {
-            let is_same = |(old, new): (&Paragraph, &Paragraph)| old.text == new.text;
-            sides[side].len() != old.len() || !old.iter().zip(sides[side]).all(is_same)
-        };
+
         let mut pieces = Pieces::default();
-        if is_changed(0) && is_changed(1) {
+        if !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
             let mut known = given(sides[0], sides[1]);
             let through_old = lines
                 .all
@@ -373,7 +377,7 @@ impl<'a> MayBeSame<'a> {
             // Two new scenes with one heading are two scenes, unless they also begin the same.
             let begins = [0, 1].map(|side| {
                 let below = self.sides[side][rows[side] + 1..].iter();
-                let line = below.enumerate().find(|(_, para)| !para.text.is_empty());
+                let line = below.enumerate().find(|(_, para)| !is_blank(para));
                 line.filter(|(_, para)| depth_of(para).is_none())
                     .map(|(count, _)| rows[side] + 1 + count)
             });

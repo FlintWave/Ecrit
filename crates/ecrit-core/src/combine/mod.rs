@@ -93,6 +93,12 @@ impl Version {
         }
     }
 
+    /// Whether this version is the one to take when two contain the same saves and still differ, because
+    /// each was combined on another computer. Both computers come to the same answer.
+    pub fn goes_before(&self, other: &Self) -> bool {
+        goes_first(&self.paras, &other.paras).is_lt()
+    }
+
     /// A file that was read, about which nothing else is known.
     pub fn of_file(file: &Opened) -> Self {
         Self {
@@ -222,7 +228,7 @@ fn combine_paras(
     // If one side has all that is new on the other, the two were combined before, and what was chosen then
     // stays. If both do, nothing is new, and the one with fewer lines is the later one.
     if !how.first_stands {
-        let merging = Merging::new(old, [&sides[0], &sides[1]], &lines, how.ids_are_known);
+        let merging = Merging::new(old, [&sides[0], &sides[1]], &lines, how);
         let has_all = [0, 1].map(|side| merging.has_all_of_other(side));
         let count = |side: usize| {
             lines
@@ -239,7 +245,7 @@ fn combine_paras(
     }
 
     let sides = [&sides[0][..], &sides[1][..]];
-    let mut merging = Merging::new(old, sides, &lines, how.ids_are_known);
+    let mut merging = Merging::new(old, sides, &lines, how);
     let order = order::put_in_order(old, sides, &lines);
     merging.decide(&order, stop)?;
     let is_later = !how.first_stands && merging.is_first_side_later();

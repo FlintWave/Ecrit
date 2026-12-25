@@ -75,6 +75,11 @@ pub(super) fn is_heading(kind: ParaKind) -> bool {
     )
 }
 
+/// Whether a paragraph is only a blank line. A page break has no words either, but it is something.
+pub(super) fn is_blank(para: &Paragraph) -> bool {
+    para.text.trim().is_empty() && para.kind != ParaKind::PageBreak
+}
+
 /// What the note begins with that keeps the other version of a line.
 pub(super) const OTHER_VERSION: &str = "Other version: ";
 

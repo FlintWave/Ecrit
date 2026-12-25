@@ -305,3 +305,456 @@ fn hard_10_a_file_from_the_laptop_which_never_saw_todays_line() {
         ],
     );
 }
+
+// ---- What the real reader gives
+
+#[test]
+fn a_number_a_color_and_a_note_go_with_the_other_sides_words() {
+    check(
+        Some("INT. HALL - DAY\nA clock ticks fast in here.\nINT. CELLAR - DAY\nSomething drips."),
+        "INT. HALL - DAY #12A#\nA clock ticks fast in here. [[too loud?]]\nINT. CELLAR - DAY [[COLOR RED]]
+        Something drips.",
+        "INT. HALL - NIGHT\nA clock ticks too fast in here.\nINT. CELLAR - DAY #13#\nSomething drips.",
+        "INT. HALL - NIGHT #12A#\nA clock ticks too fast in here. [[too loud?]]
+        INT. CELLAR - DAY [[COLOR RED]] #13#\nSomething drips.",
+        &[
+            "Both changed INT. HALL - NIGHT",
+            "Both changed A clock ticks too",
+            "Both changed INT. CELLAR - DAY",
+        ],
+    );
+}
+
+#[test]
+fn a_scene_keeps_its_identity_when_it_is_only_numbered_and_moved() {
+    let old = file_version("INT. HALL\nA clock ticks.\nINT. CELLAR\nSomething drips loudly.");
+    let new = file_version(
+        "INT. CELLAR #2# [[COLOR RED]]\nSomething drips loudly.\nINT. HALL #1#\nA clock ticks.",
+    );
+    let old = Version {
+        ids_are_known: true,
+        ..old
+    };
+    let combined = go(Some(&old), &old, &new);
+    let ids = |paras: &[Paragraph]| paras.iter().map(|para| para.id).collect::<Vec<_>>();
+    let was = ids(&old.paras);
+    assert_eq!(ids(&combined.paras), [was[2], was[3], was[0], was[1]]);
+}
+
+#[test]
+fn the_other_version_survives_the_file_whatever_is_in_it() {
+    let odd = [
+        "He said [[check this]] noon, more or less.",
+        "He said ]] noon ]]] and /* that */ was [[it.",
+        "Before noon\n  \nand after BEAT: noon END_BEAT he said nothing.",
+        "~Noon~ > he said <, *noon* and _noon_ and @noon #1#.",
+        "窓の外は雨、と彼は言った。",
+    ];
+    for odd in odd {
+        let shared = "INT. KITCHEN\nHe said he would be here by noon.";
+        let here = "INT. KITCHEN\nHe said he would certainly be here long before noon, and is not.";
+        let version = |text: &str| Version {
+            paras: vec![
+                Paragraph {
+                    id: ParaId::from_u128(1),
+                    kind: ParaKind::SceneHeading,
+                    text: "INT. KITCHEN".to_owned(),
+                },
+                Paragraph {
+                    id: ParaId::from_u128(2),
+                    kind: ParaKind::Action,
+                    text: text.to_owned(),
+                },
+            ],
+            ids_are_known: true,
+            ..Version::default()
+        };
+        let line = |text: &str| text.lines().nth(1).unwrap().to_owned();
+        let versions = [line(shared), line(here), odd.to_owned()].map(|text| version(&text));
+        let [shared, one, other] = &versions;
+        let combined = go(Some(shared), one, other);
+        assert_eq!(combined.paras.len(), 3, "{odd}");
+        let note = &combined.paras[2];
+        assert_eq!(note.kind, ParaKind::Note);
+        assert!(note.text.starts_with("Other version: "));
+        let session = Session::new(combined.paras.clone());
+        let written = write(&session.snapshot(), &Default::default());
+        assert_eq!(written.stored_differently, [], "{odd}");
+        let back = read(&written.file).unwrap();
+        assert_eq!(back.paras.len(), 3, "{odd}");
+        // Next time it is known, and there is no second one.
+        let again = Version {
+            paras: back.paras,
+            ..Version::default()
+        };
+        for side in [one, other] {
+            let again = go(Some(shared), &again, side);
+            assert_eq!(again.paras.len(), 3, "{odd}: {}", short(&again.paras));
+        }
+    }
+}
+
+#[test]
+fn a_new_kind_and_new_words_go_together() {
+    let para = |number: u128, kind: ParaKind, text: &str| Paragraph {
+        id: ParaId::from_u128(number),
+        kind,
+        text: text.to_owned(),
+    };
+    let version = |kind: ParaKind, text: &str| Version {
+        paras: vec![
+            para(1, ParaKind::SceneHeading, "INT. HALL"),
+            para(2, kind, text),
+            para(3, ParaKind::Action, "Nobody moves."),
+        ],
+        ids_are_known: true,
+        ..Version::default()
+    };
+    let old = version(ParaKind::Action, "The end of the first part.");
+    let centered = version(ParaKind::Centered, "The end of the first part.");
+    let changed = version(ParaKind::Action, "The end of the second part.");
+    let section = version(ParaKind::Section(2), "The end of the first part.");
+    let gone = Version {
+        paras: vec![old.paras[0].clone(), old.paras[2].clone()],
+        ..old.clone()
+    };
+    let says = |one: &Version, other: &Version| {
+        let combined = go(Some(&old), one, other);
+        assert_eq!(combined.paras, go(Some(&old), other, one).paras);
+        let findings = told(&combined, &[&old]);
+        (combined.paras[1].clone(), findings)
+    };
+    let (line, findings) = says(&centered, &changed);
+    assert_eq!(
+        line,
+        para(2, ParaKind::Centered, "The end of the second part.")
+    );
+    assert_eq!(findings, ["Both changed The end of the"]);
+    // Two kinds: one of them stands, and that is told. No words are at stake.
+    let (line, findings) = says(&centered, &section);
+    assert!([ParaKind::Centered, ParaKind::Section(2)].contains(&line.kind));
+    assert_eq!(findings, ["two kinds: The end of the"]);
+    // A new kind is a change, so what the other side removed stays.
+    let (line, findings) = says(&centered, &gone);
+    assert_eq!(line.kind, ParaKind::Centered);
+    let kept = "Other removed, but kept: The end of the";
+    assert_eq!(findings, ["One changed The end of the", kept]);
+}
+
+#[test]
+fn a_file_that_was_only_laid_out_anew_changes_nothing() {
+    let sample = include_str!("../../../tests/scripts/screenplay.fountain");
+    let opened = read(sample.as_bytes()).unwrap();
+    let session = Session::new(opened.paras.clone());
+    let live = Version::of_script(&session.snapshot(), &opened.source);
+    assert_eq!(live.paras, opened.paras);
+    let curly = |text: &str| {
+        text.replace('\'', "’")
+            .replace("--", "—")
+            .replace("...", "…")
+    };
+    let wrapped = |text: &str| {
+        let lines = text.lines().map(|line| {
+            let place = line
+                .char_indices()
+                .filter(|(at, c)| *at > 40 && *c == ' ')
+                .map(|(at, _)| at);
+            let is_plain = line.chars().any(char::is_lowercase) && !line.contains("[[");
+            match place
+                .clone()
+                .next()
+                .filter(|_| is_plain && !line.starts_with(['.', '#', '=', '!', '>', '~']))
+            {
+                Some(at) => format!("{}\n{}", &line[..at], &line[at + 1..]),
+                None => line.to_owned(),
+            }
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    };
+    let windows = |text: &str| text.replace('\n', "\r\n");
+    let spaced = |text: &str| text.replace("\n\n", "\n\n\n\n");
+    type Way<'a> = &'a dyn Fn(&str) -> String;
+    let ways: [(&str, Way); 4] = [
+        ("quotes", &curly),
+        ("lines", &wrapped),
+        ("endings", &windows),
+        ("blank lines", &spaced),
+    ];
+    for (name, way) in ways {
+        let file = way(sample);
+        assert_ne!(file, sample, "{name}");
+        let disk = Version::of_file(&read(file.as_bytes()).unwrap());
+        let combined = go(Some(&live), &live, &disk);
+        let changes = commands(&session.snapshot(), &combined).unwrap();
+        assert_eq!(changes.commands, [], "{name}");
+        assert_eq!(changes.findings, [], "{name}");
+    }
+}
+
+#[test]
+fn a_dash_changed_on_purpose_is_a_change() {
+    check(
+        Some("INT. HALL\nThe clock -- broken -- ticks.\nNobody hears it."),
+        "INT. HALL\nThe clock -- broken -- ticks.\nNobody hears it.",
+        "INT. HALL\nThe clock — broken — ticks.\nNobody hears it.",
+        "INT. HALL\nThe clock — broken — ticks.\nNobody hears it.",
+        &["Other changed The clock — broken"],
+    );
+}
+
+#[test]
+fn the_numbers_of_comic_pages_are_no_changes() {
+    let page = |number: usize, line: &str| format!(".PAGE {number}\n.PANEL 1\n{line}");
+    let shared = [
+        page(1, "The lamp turns over the water."),
+        page(2, "Mara counts the seconds between flashes."),
+        page(3, "Nobody has been up here for years."),
+    ];
+    // A page went in front of all others, so all of them have new numbers.
+    let disk = [
+        page(1, "A gull lands on the railing."),
+        page(2, "The lamp turns over the water."),
+        page(3, "Mara counts the seconds between flashes."),
+        page(4, "Nobody has been up here for years."),
+    ];
+    let here = [
+        page(1, "The lamp turns over the water."),
+        page(2, "Mara counts the seconds between two flashes."),
+        page(3, "Nobody has been up here for years."),
+    ];
+    let wanted = disk
+        .join("\n")
+        .replace("between", "between two")
+        .replace(".PA", "PA");
+    check(
+        Some(&shared.join("\n")),
+        &here.join("\n"),
+        &disk.join("\n"),
+        &wanted,
+        &[
+            "Other added PAGE 1",
+            "Other added PANEL 1 | A gull lands on",
+            "One changed Mara counts the seconds",
+        ],
+    );
+}
+
+#[test]
+fn a_comic_page_moves_with_its_panels() {
+    let page = |number: usize, lines: [&str; 2]| {
+        format!(
+            ".PAGE {number}\n.PANEL 1\n{}\n.PANEL 2\n{}",
+            lines[0], lines[1]
+        )
+    };
+    let lamp = [
+        "The lamp turns over the dark water.",
+        "A ship answers with its horn.",
+    ];
+    let mara = [
+        "Mara counts the seconds aloud.",
+        "She writes them down in a book.",
+    ];
+    let shared = [page(1, lamp), page(2, mara)].join("\n");
+    let disk = [page(1, mara), page(2, lamp)].join("\n");
+    let here = shared.replace("aloud", "under her breath");
+    let wanted = disk
+        .replace("aloud", "under her breath")
+        .replace(".PA", "PA");
+    let old = Version {
+        ids_are_known: true,
+        ..file_version(&shared)
+    };
+    let combined = go(Some(&old), &file_version(&here), &file_version(&disk));
+    assert_eq!(short(&combined.paras), wanted);
+    let ids: Vec<ParaId> = old.paras.iter().map(|para| para.id).collect();
+    let now: Vec<ParaId> = combined.paras.iter().map(|para| para.id).collect();
+    assert_eq!(now, [&ids[5..], &ids[..5]].concat());
+}
+
+#[test]
+fn writing_without_capitals_or_spaces() {
+    // The sample has a scene in each of many languages.
+    let sample = include_str!("../../../tests/scripts/languages.fountain");
+    let read_text = |text: &str| Version::of_file(&read(text.as_bytes()).unwrap());
+    let shared = Version {
+        ids_are_known: true,
+        ..read_text(sample)
+    };
+    let scenes: Vec<&str> = sample.split("\n# ").collect();
+    assert!(scenes.len() > 8);
+    // On disk the scenes stand the other way round, and here every scene has a new line at its end.
+    let turned: Vec<&str> = scenes[..1]
+        .iter()
+        .chain(scenes[1..].iter().rev())
+        .copied()
+        .collect();
+    let disk = turned.join("\n\n# ");
+    let combined = go(Some(&shared), &shared, &read_text(&disk));
+    let ids = |paras: &[Paragraph]| {
+        let shown = paras.iter().filter(|para| !para.text.is_empty());
+        let mut ids: Vec<ParaId> = shown.map(|para| para.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        ids(&combined.paras),
+        ids(&shared.paras),
+        "every paragraph is known again"
+    );
+
+    check(
+        Some("INT. 居間 - 夜\n窓の外は雨。誰も話さない。\n猫が鳴く。"),
+        "INT. 居間 - 夜\n窓の外は大雨。誰も話さない。\n猫が鳴く。",
+        "INT. 居間 - 夜\n窓の外は雨。誰も笑わない。\n猫が鳴く。",
+        "INT. 居間 - 夜\n窓の外は大雨。誰も話さない。\n[[Other version: 窓の外は雨。誰も笑わない。]]\n猫が鳴く。",
+        &["two versions: 窓の外は大雨。誰も話さない。, Other version: 窓の外は雨。誰も笑わない。"],
+    );
+}
+
+// ---- The rules for combining, each by itself
+
+#[test]
+fn words_that_only_one_side_changed_are_taken() {
+    check(
+        Some("INT. HALL\nThe clock ticks.\nBEN: You are late again."),
+        "INT. HALL\nThe old clock ticks.\nBEN: You are late again.",
+        "INT. HALL\nThe clock ticks.\nBEN: You are never late.",
+        "INT. HALL\nThe old clock ticks.\nBEN: You are never late.",
+        &[
+            "One changed The old clock ticks.",
+            "Other changed You are never late.",
+        ],
+    );
+}
+
+#[test]
+fn a_new_name_goes_into_the_other_sides_words() {
+    check(
+        Some(
+            "INT. HALL\nANNA: Is he here yet?\nAnna looks at the clock.\nANNA: He never is, you know.",
+        ),
+        "INT. HALL\nANNA: Is he here yet?\nAnna looks at the broken clock.\nANNA: He never is, you know.",
+        "INT. HALL\nCLARA: Is he here yet?\nClara looks at the clock.\nCLARA: He never is, you know.",
+        "INT. HALL\nCLARA: Is he here yet?\nClara looks at the broken clock.\nCLARA: He never is, you know.",
+        &[
+            "Other renamed Anna to Clara, still in: ",
+            "One changed Clara looks at the",
+        ],
+    );
+}
+
+#[test]
+fn a_character_with_two_new_names_gets_one_note() {
+    check(
+        Some("INT. HALL\nANNA: Is he here yet?\nANNA: He never is, you know.\nANNA: Never ever."),
+        "INT. HALL\nCLARA: Is he here yet?\nCLARA: He never is, you know.\nCLARA: Never ever.",
+        "INT. HALL\nDORA: Is he here yet?\nDORA: He never is, you know.\nDORA: Never ever.",
+        "INT. HALL\nCLARA: Is he here yet?\n[[Other version: DORA for CLARA]]
+        CLARA: He never is, you know.\nCLARA: Never ever.",
+        &["Both renamed ANNA to CLARA, still in: "],
+    );
+}
+
+#[test]
+fn a_join_is_done_with_the_other_sides_words() {
+    check(
+        Some("INT. HALL\nThe lights go out.\nSomewhere below, a door slams."),
+        "INT. HALL\nThe lights go out. Somewhere below, a door slams.",
+        "INT. HALL\nThe lights go out.\nSomewhere above, a door slams.",
+        "INT. HALL\nThe lights go out. Somewhere above, a door slams.",
+        &[
+            "One joined The lights go out. + Somewhere below, a door",
+            "Other changed The lights go out.",
+        ],
+    );
+}
+
+#[test]
+fn a_cut_across_changed_words_is_left_out() {
+    check(
+        Some("INT. HALL\nThe lights go out all over the house and a door slams."),
+        "INT. HALL\nThe lights go out all over\nthe house and a door slams.",
+        "INT. HALL\nThe lights go out everywhere in this house and a door slams.",
+        "INT. HALL\nThe lights go out everywhere in this house and a door slams.",
+        &[
+            "One not cut: The lights go out",
+            "Other changed The lights go out",
+        ],
+    );
+}
+
+#[test]
+fn a_line_that_stays_keeps_its_name_and_its_speech() {
+    check(
+        Some("INT. HALL\nANNA: Is he here yet, or do we have to wait?\nThe clock ticks."),
+        "INT. HALL\nANNA: Is he here yet, or do we all have to wait?\nThe clock ticks.",
+        "INT. HALL\nThe clock ticks.",
+        "INT. HALL\nANNA: Is he here yet, or do we all have to wait?\nThe clock ticks.",
+        &[
+            "Other removed, but kept: ANNA | Is he here yet,",
+            "One changed Is he here yet,",
+        ],
+    );
+}
+
+#[test]
+fn new_lines_stay_in_their_scene_when_the_other_side_adds_a_scene() {
+    check(
+        Some("INT. HALL\nThe clock ticks.\nINT. CELLAR\nSomething drips."),
+        "INT. HALL\nThe clock ticks.\nA door opens slowly.\nINT. CELLAR\nSomething drips.",
+        "INT. HALL\nThe clock ticks.\nEXT. GARDEN\nRain falls on the roses.\nINT. CELLAR\nSomething drips.",
+        "INT. HALL\nThe clock ticks.\nA door opens slowly.\nEXT. GARDEN\nRain falls on the roses.
+        INT. CELLAR\nSomething drips.",
+        &[
+            "One added A door opens slowly.",
+            "Other added EXT. GARDEN | Rain falls on the",
+        ],
+    );
+}
+
+#[test]
+fn a_scene_that_was_moved_takes_new_lines_along() {
+    let hall = "INT. HALL\nThe clock ticks in the dark.";
+    let cellar = "INT. CELLAR\nSomething drips on the stairs.";
+    let attic = "INT. ATTIC\nBoxes of old letters everywhere.";
+    let new = "Somebody coughs.";
+    check(
+        Some(&[hall, cellar, attic].join("\n")),
+        &[hall, new, cellar, attic].join("\n"),
+        &[cellar, attic, hall].join("\n"),
+        &[cellar, attic, hall, new].join("\n"),
+        &[
+            "Other moved INT. HALL | The clock ticks in",
+            "One added Somebody coughs.",
+        ],
+    );
+}
+
+#[test]
+fn the_same_new_line_on_both_sides_stands_once() {
+    check(
+        Some("INT. HALL\nThe clock ticks."),
+        "INT. HALL\nThe clock ticks.\nA door opens slowly.\nBEN: Hello?",
+        "INT. HALL\nThe clock ticks.\nA door opens slowly.",
+        "INT. HALL\nThe clock ticks.\nA door opens slowly.\nBEN: Hello?",
+        &["Both added A door opens slowly.", "One added BEN | Hello?"],
+    );
+}
+
+#[test]
+fn nobody_says_the_words_of_another() {
+    // Here Anna's name was taken out, and on the disk she got a new line.
+    check(
+        Some(
+            "INT. HALL\nBEN: Where were you all night?\nThe clock ticks.\nANNA: Out with my sister, as always.",
+        ),
+        "INT. HALL\nBEN: Where were you all night?\nThe clock ticks.",
+        "INT. HALL\nBEN: Where were you all night?\nThe clock ticks.\nANNA: Out with my sister and Tom, as always.",
+        "INT. HALL\nBEN: Where were you all night?\nThe clock ticks.\nANNA: Out with my sister and Tom, as always.",
+        &[
+            "One removed, but kept: ANNA | Out with my sister",
+            "Other changed Out with my sister",
+        ],
+    );
+}

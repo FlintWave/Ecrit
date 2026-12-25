@@ -9,6 +9,7 @@
 //! A line of a speech stays in its speech, and anything else in its scene, however the other side changed
 //! those. A line that was moved takes along what only the other side put behind it.
 
+use super::likeness::is_blank;
 use super::lines::Lines;
 use super::script::{BLOCK, LEVELS, SCENE, Shelter, level_of, shelters};
 use crate::paragraph::Paragraph;
@@ -204,7 +205,7 @@ impl Row {
 pub(super) fn moved_lines(old: &[Paragraph], order: &[usize], count: usize) -> Vec<bool> {
     let weight = |line: usize| match &old[line] {
         para if level_of(para) < BLOCK => WEIGHT_OF_HEADING,
-        para if para.text.is_empty() => WEIGHT_OF_BLANK,
+        para if is_blank(para) => WEIGHT_OF_BLANK,
         _ => WEIGHT_OF_LINE,
     };
     let known: Vec<usize> = order

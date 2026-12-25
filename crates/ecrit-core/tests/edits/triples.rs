@@ -2,7 +2,7 @@
 //! Random triples: a piece of a script, and two versions of it that somebody went on working on.
 
 use ecrit_core::combine::{Combined, Version, combine};
-use ecrit_core::{ParaKind, Paragraph};
+use ecrit_core::{Command, Origin, ParaKind, Paragraph, Place, Selection, Session};
 use std::sync::atomic::AtomicBool;
 
 use super::made::made_script;
@@ -131,4 +131,22 @@ pub fn combined(
     let shared = shared.map(|shared| version(shared, ids_are_known));
     let [one, other] = [one, other].map(|paras| version(paras, ids_are_known));
     combine(shared.as_ref(), &one, &other, &AtomicBool::new(false)).unwrap()
+}
+
+/// Runs commands as the app would, with the cursor at the start.
+pub fn run(session: &mut Session, commands: Vec<Command>) -> bool {
+    let start = |session: &Session| {
+        let para = session.document().paragraphs()[0].id;
+        Selection::cursor(Place { para, at: 0 })
+    };
+    let before = start(session);
+    let mut document = session.document().clone();
+    if document.apply_all(&commands).is_err() {
+        return false;
+    }
+    let para = document.paragraphs()[0].id;
+    let after = Selection::cursor(Place { para, at: 0 });
+    session
+        .run(commands, Origin::OutsideFile, 0, before, after)
+        .is_ok()
 }

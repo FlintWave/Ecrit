@@ -8,6 +8,7 @@
 
 pub mod check;
 pub mod made;
+pub mod many;
 pub mod triples;
 
 use std::collections::{BTreeMap, HashMap};
