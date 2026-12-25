@@ -17,11 +17,12 @@
 //! Where two paragraphs are equally good, none of them is taken, or the one that keeps the order. A wrong
 //! match gives one scene the notes and the history of another, and is worse than a missed one.
 
+use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::ops::Range;
 
-use super::likeness::{Dictionary, ONE_WORD, Saying, Word, common_in_order, likeness};
+use super::likeness::{Dictionary, ONE_WORD, Saying, Strictness, Word, common_in_order, likeness};
 use super::script::{DEPTHS, Script};
 use super::{Stop, Stopped};
 use crate::paragraph::{ParaKind, Paragraph};
@@ -94,6 +95,8 @@ pub(super) struct Pairing<'a> {
     to_old: Vec<Option<usize>>,
     /// The new paragraphs whose old one was known from the start. No rule changes those.
     given: Vec<bool>,
+    /// Headings that turned out to stand over different scenes, however alike they are.
+    parted: BTreeSet<(usize, usize)>,
     split_from: Vec<Option<usize>>,
     joined_to: Vec<Option<usize>>,
     /// In percent, the least that any changed paragraph has to share.
@@ -101,33 +104,28 @@ pub(super) struct Pairing<'a> {
     stop: Stop<'a>,
 }
 
+/// Finds only what was cut or joined, where IDs have told everything else.
+pub(super) fn find_pieces(
+    old: &[impl Borrow<Paragraph>],
+    new: &[impl Borrow<Paragraph>],
+    given: &[(usize, usize)],
+    stop: Stop<'_>,
+) -> Matches {
+    let mut pairing = Pairing::new(old, new, Strictness::OnlyEqual, stop);
+    pairing.start_with(given);
+    pairing.find_pieces();
+    pairing.finish()
+}
+
 /// Finds the pairs. `given` are those that are known, as places in the old and in the new script.
 pub(super) fn find(
-    old: &[&Paragraph],
-    new: &[&Paragraph],
+    old: &[impl Borrow<Paragraph>],
+    new: &[impl Borrow<Paragraph>],
     given: &[(usize, usize)],
-    is_strict: bool,
+    how: Strictness,
     stop: Stop<'_>,
 ) -> Result<Matches, Stopped> {
-    let mut dictionary = Dictionary::default();
-    let old = Script::read(old.iter().copied(), &mut dictionary);
-    let new = Script::read(new.iter().copied(), &mut dictionary);
-    let mut pairing = Pairing {
-        to_new: vec![None; old.len()],
-        to_old: vec![None; new.len()],
-        given: vec![false; new.len()],
-        split_from: vec![None; new.len()],
-        joined_to: vec![None; old.len()],
-        least_alike: if is_strict {
-            LEAST_ALIKE_ELSEWHERE
-        } else {
-            LEAST_ALIKE
-        },
-        old,
-        new,
-        dictionary,
-        stop,
-    };
+    let mut pairing = Pairing::new(old, new, how, stop);
     pairing.start_with(given);
     pairing.apply_rules()?;
     if pairing.count_new_names_as_the_old_ones() {
@@ -137,10 +135,39 @@ pub(super) fn find(
     Ok(pairing.finish())
 }
 
-impl Pairing<'_> {
+impl<'a> Pairing<'a> {
+    fn new(
+        old: &[impl Borrow<Paragraph>],
+        new: &[impl Borrow<Paragraph>],
+        how: Strictness,
+        stop: Stop<'a>,
+    ) -> Self {
+        let mut dictionary = Dictionary::default();
+        let old = Script::read(old.iter().map(Borrow::borrow), &mut dictionary);
+        let new = Script::read(new.iter().map(Borrow::borrow), &mut dictionary);
+        Self {
+            to_new: vec![None; old.len()],
+            to_old: vec![None; new.len()],
+            given: vec![false; new.len()],
+            parted: BTreeSet::new(),
+            split_from: vec![None; new.len()],
+            joined_to: vec![None; old.len()],
+            least_alike: match how {
+                Strictness::Usual => LEAST_ALIKE,
+                Strictness::Strict => LEAST_ALIKE_ELSEWHERE,
+                Strictness::OnlyEqual => 100,
+            },
+            old,
+            new,
+            dictionary,
+            stop,
+        }
+    }
+
     fn start_with(&mut self, given: &[(usize, usize)]) {
         self.to_new.fill(None);
         self.to_old.fill(None);
+        self.parted.clear();
         for (old, new) in given {
             self.pair(*old, *new);
             self.given[*new] = true;
@@ -409,8 +436,9 @@ impl Pairing<'_> {
         for (row, old) in old.clone().enumerate() {
             for (column, new) in new.clone().enumerate() {
                 let (above, here) = (row * width + column, (row + 1) * width + column + 1);
+                let is_parted = !self.parted.is_empty() && self.parted.contains(&(old, new));
                 let (old, new) = (&self.old.says[old], &self.new.says[new]);
-                let gain = if !only_equal || old.same == new.same {
+                let gain = if !is_parted && (!only_equal || old.same == new.same) {
                     self.gain(old, new)
                 } else {
                     0
@@ -458,7 +486,7 @@ impl Pairing<'_> {
 
     fn least_alike_of(&self, old: &Saying, new: &Saying) -> u32 {
         if old.kind != new.kind {
-            return LEAST_ALIKE_IN_OTHER_KINDS;
+            return LEAST_ALIKE_IN_OTHER_KINDS.max(self.least_alike);
         }
         let shorter = old.size.min(new.size);
         let for_short = LEAST_ALIKE_IN_SHORT_LINES.iter();
@@ -472,6 +500,7 @@ impl Pairing<'_> {
 
     fn pair_lines_that_moved_and_changed(&mut self) -> Result<(), Stopped> {
         let is_long = |says: &Saying| says.size >= LEAST_WORDS_ELSEWHERE && !says.is_name();
+        let least_alike = LEAST_ALIKE_ELSEWHERE.max(self.least_alike);
         let mut lines_with: HashMap<Word, Vec<usize>> = HashMap::new();
         for (n, says) in self.old.says.iter().enumerate() {
             if self.to_new[n].is_none() && is_long(says) {
@@ -497,7 +526,7 @@ impl Pairing<'_> {
             alike.sort_unstable_by(|one, other| other.cmp(one));
             let next = alike.get(1).map_or(0, |(alike, _)| *alike);
             if let Some((best, Reverse(old))) = alike.first()
-                && *best >= LEAST_ALIKE_ELSEWHERE.max(next + LEAST_AHEAD)
+                && *best >= least_alike.max(next + LEAST_AHEAD)
             {
                 found.push((Reverse(*best), *old, n));
             }
@@ -603,6 +632,11 @@ impl Pairing<'_> {
         for new in 0..self.new.len() {
             let old = self.to_old[new].and_then(|old| self.old.name_over[old]);
             if let (Some(new_name), Some(old_name)) = (self.new.name_over[new], old) {
+                // "Yes." under another name is another line, and says nothing about the name.
+                let is_short = self.new.says[new].size < SHORT_LINE;
+                if is_short && self.are_two_people(old_name, new_name) {
+                    continue;
+                }
                 *shared.entry((new_name, old_name)).or_default() += 1 + self.new.says[new].size;
             }
         }
@@ -645,6 +679,17 @@ impl Pairing<'_> {
         }
     }
 
+    /// Whether two names are those of two characters. If neither is found in the other script, it may be one
+    /// character with a new name.
+    fn are_two_people(&self, old: usize, new: usize) -> bool {
+        let (old, new) = (&self.old.says[old], &self.new.says[new]);
+        let has = |script: &Script, same: u32| {
+            let mut names = script.says.iter().filter(|says| says.is_name());
+            names.any(|name| name.same == same)
+        };
+        old.same != new.same && (has(&self.old, new.same) || has(&self.new, old.same))
+    }
+
     /// When headings repeat, what stands under them decides.
     fn let_headings_follow_their_scene(&mut self, depth: usize) {
         // How many words the scene under a new heading shares with the scene under an old one.
@@ -668,6 +713,7 @@ impl Pairing<'_> {
         let (old_sizes, new_sizes) = (sizes(&self.old), sizes(&self.new));
 
         // A heading that stands over another scene now is another heading.
+        let mut emptied = vec![];
         for (new, new_size) in new_sizes.iter().enumerate() {
             let Some(old) = self.to_old[new] else {
                 continue;
@@ -685,14 +731,24 @@ impl Pairing<'_> {
                 *other_old == old && 2 * words > old_sizes[old]
                     || *other_new == new && 2 * words > *new_size
             });
-            if both_say_something || is_elsewhere {
+            if (both_say_something || is_elsewhere) && !self.given[new] {
                 self.unpair(new);
+                self.parted.insert((old, new));
+                if !both_say_something {
+                    emptied.push((old, new));
+                }
             }
         }
 
         let mut shared: Vec<_> = shared.into_iter().collect();
         shared.sort_unstable_by_key(|(headings, words)| (Reverse(*words), *headings));
-        for must_be_equal in [true, false] {
+        // Where only equal words count, a scene with another heading is another scene.
+        let ways: &[bool] = if self.least_alike < 100 {
+            &[true, false]
+        } else {
+            &[true]
+        };
+        for &must_be_equal in ways {
             let free = |script: &Script, to: &[Option<usize>]| -> BTreeSet<u32> {
                 let says = script.says.iter().zip(to);
                 let free = says.filter(|(says, to)| says.depth == Some(depth) && to.is_none());
@@ -723,6 +779,14 @@ impl Pairing<'_> {
                 if is_same_scene {
                     self.pair(*old, *new);
                 }
+            }
+        }
+        // If only its lines went elsewhere, and the scene they are in now has a heading of its own, it is
+        // still the same one.
+        for (old, new) in emptied {
+            if self.are_free(old, new) && self.old.says[old].same == self.new.says[new].same {
+                self.pair(old, new);
+                self.parted.remove(&(old, new));
             }
         }
     }
@@ -765,6 +829,13 @@ impl Pairing<'_> {
             if says.size >= SHORT_LINE || says.is_empty() || says.is_name() || says.depth.is_some()
             {
                 return false;
+            }
+            let names = (self.new.name_over[*new], self.old.name_over[old]);
+            if let (true, (Some(new_name), Some(old_name))) = (says.is_spoken(), names)
+                && self.to_old[new_name] != Some(old_name)
+                && self.are_two_people(old_name, new_name)
+            {
+                return true;
             }
             let has_same_above = *new > 0 && old > 0 && self.to_old[*new - 1] == Some(old - 1);
             // The heading of the next scene says nothing about how this one ends.

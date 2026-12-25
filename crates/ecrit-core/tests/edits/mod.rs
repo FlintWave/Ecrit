@@ -6,7 +6,9 @@
 //! folder with real ones, which may not be published.
 #![allow(dead_code)]
 
+pub mod check;
 pub mod made;
+pub mod triples;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -209,25 +211,36 @@ impl Edit {
     ];
 }
 
-/// For a paragraph that was cut from another, joined to another or copied: the one it belongs to.
+/// Which paragraphs were cut from one another, joined or copied.
 #[derive(Clone, Debug, Default)]
-pub struct Kinship(HashMap<ParaId, ParaId>);
+pub struct Kinship {
+    belongs_to: HashMap<ParaId, ParaId>,
+    /// Both ways round. Two people may join one line to two others.
+    links: HashMap<ParaId, Vec<ParaId>>,
+}
 
 impl Kinship {
     pub fn note(&mut self, para: ParaId, belongs_to: ParaId) {
-        self.0.insert(para, belongs_to);
+        self.belongs_to.insert(para, belongs_to);
+        self.links.entry(para).or_default().push(belongs_to);
+        self.links.entry(belongs_to).or_default().push(para);
     }
 
     pub fn of(&self, para: ParaId) -> Option<ParaId> {
-        self.0.get(&para).copied()
+        self.belongs_to.get(&para).copied()
     }
 
-    /// The paragraph that this one goes back to in the end.
-    pub fn root(&self, mut para: ParaId) -> ParaId {
-        while let Some(next) = self.of(para) {
-            para = next;
+    /// One paragraph that stands for all that have to do with each other.
+    pub fn root(&self, para: ParaId) -> ParaId {
+        let mut kin = vec![para];
+        let mut done = 0;
+        while let Some(next) = kin.get(done) {
+            let links = self.links.get(next).into_iter().flatten();
+            let new: Vec<ParaId> = links.filter(|link| !kin.contains(link)).copied().collect();
+            kin.extend(new);
+            done += 1;
         }
-        para
+        kin.into_iter().min().unwrap_or(para)
     }
 }
 
@@ -257,10 +270,13 @@ const NEW_NAMES: [[&str; 5]; 2] = [
 
 pub fn is_new_name(word: &str) -> bool {
     let word = word.to_uppercase();
-    let rest = NEW_NAMES[0]
-        .iter()
-        .filter_map(|start| word.strip_prefix(start));
-    rest.into_iter().any(|end| NEW_NAMES[1].contains(&end))
+    let several = word.strip_suffix('S').unwrap_or(&word);
+    let is_one = |word: &str| {
+        let starts = NEW_NAMES[0].iter();
+        let mut ends = starts.filter_map(|start| word.strip_prefix(start));
+        ends.any(|end| NEW_NAMES[1].contains(&end))
+    };
+    is_one(&word) || is_one(several)
 }
 
 /// Somebody at work on a script.

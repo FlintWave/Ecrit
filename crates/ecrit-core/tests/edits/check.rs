@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What has to be true of a combined script, worked out from what the editors are known to have done. It
+//! uses none of the core's own code for comparing words.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use ecrit_core::{ParaId, ParaKind, Paragraph};
+
+use super::{Kinship, is_new_name, is_spoken};
+
+pub const OTHER_VERSION: &str = "Other version:";
+
+type Count = BTreeMap<String, i32>;
+
+/// The words of a text as people see them, in small letters. "Anna's" is the word "anna".
+pub fn words(text: &str) -> Vec<String> {
+    let text = text.replace(['’', '‘'], "'").to_lowercase();
+    let words = text.split(|letter: char| !letter.is_alphanumeric() && letter != '\'');
+    let words = words.map(|word| {
+        let word = word.trim_matches('\'');
+        word.strip_suffix("'s").unwrap_or(word).to_owned()
+    });
+    words.filter(|word| !word.is_empty()).collect()
+}
+
+fn count<'a>(paras: impl IntoIterator<Item = &'a Paragraph>) -> Count {
+    let mut count = Count::new();
+    for word in paras.into_iter().flat_map(|para| words(&para.text)) {
+        *count.entry(word).or_default() += 1;
+    }
+    count
+}
+
+fn get(count: &Count, word: &str) -> i32 {
+    count.get(word).copied().unwrap_or(0)
+}
+
+/// Words that a script must have and may have, given what each side did.
+#[derive(Debug, Default)]
+pub struct Bounds {
+    least: Count,
+    most: Count,
+    names: Count,
+}
+
+impl Bounds {
+    pub fn new(shared: &[Paragraph], sides: &[&[Paragraph]], kinship: &Kinship) -> Self {
+        // Pieces count together with what they were cut from.
+        let group = |paras: &[Paragraph]| {
+            let mut groups: BTreeMap<ParaId, Count> = BTreeMap::new();
+            for para in paras.iter().filter(|p| p.kind != ParaKind::Character) {
+                let group = groups.entry(kinship.root(para.id)).or_default();
+                for word in words(&para.text) {
+                    *group.entry(word).or_default() += 1;
+                }
+            }
+            groups
+        };
+        let before = group(shared);
+        let after: Vec<_> = sides.iter().map(|side| group(side)).collect();
+        let everyone = sides.iter().copied().chain([shared]).flatten();
+        let names = count(everyone.filter(|para| para.kind == ParaKind::Character));
+
+        // The same words that more than one side added may stand once.
+        let mut added: HashMap<&str, (usize, ParaId)> = HashMap::new();
+        let mut twice: HashSet<ParaId> = HashSet::new();
+        for (n, side) in sides.iter().enumerate() {
+            for para in side.iter() {
+                let was = shared.iter().find(|old| old.id == para.id);
+                if was.is_none_or(|was| was.text != para.text) {
+                    let first = added.entry(&para.text).or_insert((n, para.id));
+                    if first.0 != n && first.1 != para.id {
+                        twice.insert(kinship.root(para.id));
+                    }
+                }
+            }
+        }
+        let mut bounds = Self {
+            names,
+            ..Self::default()
+        };
+        let ids: BTreeSet<ParaId> = before
+            .keys()
+            .chain(after.iter().flat_map(|groups| groups.keys()))
+            .copied()
+            .collect();
+        let nothing = Count::new();
+        for id in ids {
+            let was = before.get(&id).unwrap_or(&nothing);
+            let now: Vec<&Count> = after.iter().filter_map(|groups| groups.get(&id)).collect();
+            let is_everywhere = now.len() == sides.len();
+            let all: BTreeSet<&String> = was
+                .keys()
+                .chain(now.iter().flat_map(|count| count.keys()))
+                .collect();
+            for word in all {
+                let had = get(was, word);
+                let have: Vec<i32> = now.iter().map(|count| get(count, word)).collect();
+                let more = have.iter().map(|have| (have - had).max(0));
+                let less = have.iter().map(|have| (have - had).min(0));
+                let added = more.clone().max().unwrap_or(0);
+                let kept = if is_everywhere {
+                    had + less.sum::<i32>()
+                } else {
+                    0
+                };
+                let may_be_replaced = is_new_name(word) || bounds.names.contains_key(word);
+                if !twice.contains(&id) && !may_be_replaced {
+                    *bounds.least.entry(word.clone()).or_default() += kept.max(0) + added;
+                }
+                let most = have.iter().copied().max().unwrap_or(0);
+                let most = if is_everywhere { most.max(had) } else { most };
+                *bounds.most.entry(word.clone()).or_default() += most + more.sum::<i32>() - added;
+            }
+        }
+        bounds
+    }
+
+    /// Words that are not there often enough.
+    pub fn lost(&self, script: &[Paragraph]) -> Vec<String> {
+        let there = count(script);
+        let lost = self
+            .least
+            .iter()
+            .filter(|(word, least)| get(&there, word) < **least);
+        lost.map(|(word, least)| format!("{word} {least}>{}", get(&there, word)))
+            .collect()
+    }
+
+    /// Words that stand in the script more often than anybody wrote them, not counting other versions.
+    pub fn doubled(&self, script: &[Paragraph]) -> Vec<String> {
+        let shown = script.iter().filter(|para| {
+            para.kind != ParaKind::Character && !para.text.starts_with(OTHER_VERSION)
+        });
+        let there = count(shown);
+        let is_name = |word: &str| self.names.contains_key(word) || is_new_name(word);
+        let doubled = there
+            .iter()
+            .filter(|(word, there)| **there > get(&self.most, word) && !is_name(word));
+        doubled
+            .map(|(word, there)| format!("{word} {}<{there}", get(&self.most, word)))
+            .collect()
+    }
+}
+
+/// Who says each line, and which heading each longer line is under.
+fn said(script: &[Paragraph]) -> Vec<(ParaId, String, &str)> {
+    let mut name = String::new();
+    let mut said = vec![];
+    for para in script {
+        match para.kind {
+            ParaKind::Character => name = words(para.text.split(" (").next().unwrap()).join(" "),
+            kind if is_spoken(kind) => said.push((para.id, name.clone(), para.text.as_str())),
+            ParaKind::Note | ParaKind::CutText => {}
+            _ => name.clear(),
+        }
+    }
+    said
+}
+
+/// Lines that stand under a name that they had on neither side.
+pub fn under_other_names(script: &[Paragraph], sides: [&[Paragraph]; 2]) -> Vec<String> {
+    let mut before: HashMap<ParaId, Vec<String>> = HashMap::new();
+    let mut by_text: HashMap<&str, Vec<String>> = HashMap::new();
+    for (id, name, text) in sides.into_iter().flat_map(said) {
+        by_text.entry(text).or_default().push(name.clone());
+        before.entry(id).or_default().push(name);
+    }
+    let is_wrong = |(id, name, text): &(ParaId, String, &str)| {
+        let had = [before.get(id), by_text.get(text)].into_iter().flatten();
+        let mut had = had.flatten().peekable();
+        let is_new = name.split(' ').any(is_new_name);
+        had.peek().is_some() && !is_new && !had.any(|before| before == name)
+    };
+    let wrong = said(script).into_iter().filter(is_wrong);
+    wrong
+        .map(|(_, name, text)| format!("{name}: {text}"))
+        .collect()
+}
+
+/// Longer lines under a heading that they had on neither side, although that one is still there.
+pub fn under_other_headings(script: &[Paragraph], sides: [&[Paragraph]; 2]) -> Vec<String> {
+    let under = |paras: &[Paragraph]| {
+        let mut heading = None;
+        let mut under = HashMap::new();
+        for para in paras {
+            if para.kind == ParaKind::SceneHeading {
+                heading = Some(para.id);
+            } else if para.text.split(' ').count() > 3 {
+                under.insert(para.id, heading);
+            }
+        }
+        under
+    };
+    let headings = |paras: &[Paragraph]| -> HashSet<ParaId> {
+        let headings = paras.iter().filter(|p| p.kind == ParaKind::SceneHeading);
+        headings.map(|para| para.id).collect()
+    };
+    let everywhere: Vec<_> = [script, sides[0], sides[1]].map(headings).into();
+    let is_everywhere =
+        |id: &Option<ParaId>| id.is_some_and(|id| everywhere.iter().all(|all| all.contains(&id)));
+    let before = sides.map(under);
+    let now = under(script);
+    let wrong = script.iter().filter(|para| {
+        let Some(heading) = now.get(&para.id) else {
+            return false;
+        };
+        let had: Vec<_> = before.iter().filter_map(|on| on.get(&para.id)).collect();
+        !had.is_empty()
+            && is_everywhere(heading)
+            && had.iter().all(|had| *had != heading && is_everywhere(had))
+    });
+    wrong.map(|para| para.text.clone()).collect()
+}
+
+pub fn has_speech_without_name(script: &[Paragraph]) -> bool {
+    let mut is_open = false;
+    script.iter().any(|para| {
+        let is_orphan = is_spoken(para.kind) && !is_open;
+        is_open = match para.kind {
+            ParaKind::Character => true,
+            ParaKind::Note | ParaKind::CutText => is_open,
+            kind => is_spoken(kind) && is_open,
+        };
+        is_orphan
+    })
+}
+
+/// Everything that can be seen, without the IDs.
+pub fn shape(script: &[Paragraph]) -> Vec<(ParaKind, &str)> {
+    script
+        .iter()
+        .map(|para| (para.kind, para.text.as_str()))
+        .collect()
+}
+
+/// The same without what another program does to a file: quotes, dashes, spaces, capitals in headings, "(CONT'D)"
+/// and blank lines.
+pub fn rough_shape(script: &[Paragraph]) -> Vec<(ParaKind, String)> {
+    let shown = script
+        .iter()
+        .filter(|para| !para.text.is_empty() || para.kind == ParaKind::PageBreak);
+    let shape = shown.map(|para| {
+        let text = para.text.replace("(CONT'D)", "");
+        (para.kind, words(&text).join(" "))
+    });
+    shape.collect()
+}

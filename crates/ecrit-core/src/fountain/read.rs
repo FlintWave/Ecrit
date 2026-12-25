@@ -12,7 +12,7 @@ use super::rustwell::range::Range as Span;
 use super::rustwell::screenplay::{Dialogue, DialogueElement, Element};
 use super::source::{File, Kept, Space, line_ending};
 use super::spell::open_marks;
-use super::{Encoding, Opened, Source, TitlePage, Unreadable};
+use super::{Encoding, Opened, Source, TitleBlock, TitlePage, Unreadable};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::{is_foreign, without_foreign};
@@ -218,6 +218,28 @@ pub(super) fn read_lines(file: &str) -> Script {
         lines,
         hidden: view.place(hidden),
     }
+}
+
+/// The keys of a title page, each with its lines.
+pub(super) fn title_blocks(page: &str) -> Vec<TitleBlock> {
+    let view = View::new(page);
+    let src: &str = &view.text;
+    let (title, end) = parse_title(src);
+    let entries = title.map_or_else(Vec::new, |title| title.entries);
+    let line_start = |at: usize| src[..at].rfind('\n').map_or(0, |end| end + 1);
+    let starts = entries.iter().map(|entry| line_start(entry.key.span.start));
+    let ends = starts.clone().skip(1).chain([end]);
+    let blocks = entries.iter().zip(starts.zip(ends));
+    let blocks = blocks.map(|(entry, (start, end))| TitleBlock {
+        key: without_foreign(&src[entry.key.span]),
+        values: entry
+            .values
+            .iter()
+            .map(|value| without_foreign(&src[value.span]))
+            .collect(),
+        text: src[start..end].trim_end_matches('\n').to_owned(),
+    });
+    blocks.collect()
 }
 
 /// Every line of an element: its kind, whether it starts a paragraph for sure, and its range.

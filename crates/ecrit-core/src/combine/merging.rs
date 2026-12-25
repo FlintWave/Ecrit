@@ -1,0 +1,799 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Decides what every line says when two versions are combined.
+//!
+//! 1. What only one side changed is taken. Quotes, dashes and line breaks alone give way to changed words.
+//! 2. What both changed stands as the first side has it, and the other version goes into a note.
+//! 3. A name that one side replaced throughout goes into the other side's version of the same line, and
+//!    not into its new lines.
+//! 4. Where one side only cut or joined paragraphs, the same is done with the words of the other. If that
+//!    does not fit it is left out, because it holds no words.
+//! 5. What one side removed and the other changed stays, with its speech if the name was removed, and with
+//!    its scene if all of that was. A move, a new name, a cut or a join is no change.
+//! 6. No line stands under a name that it had on neither side.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::likeness::{OTHER_VERSION, is_other_version, is_spoken};
+use super::lines::Lines;
+use super::names::NewNames;
+use super::new_ids::{Taken, made_for};
+use super::order::Order;
+use super::script::{BLOCK, SPOKEN, Shelter, shelters};
+use super::texts::{
+    cut_alike, differ_in_layout, has_only_more_marks, plain, say_the_same, squeezed,
+    with_both_changes,
+};
+use super::{Stop, Stopped};
+use crate::ids::ParaId;
+use crate::paragraph::{ParaKind, Paragraph};
+
+/// A side was laid out anew by another program if this many of its lines differ in nothing else.
+const LEAST_LAID_OUT: usize = 8;
+const LEAST_LAID_OUT_IN_100: usize = 10;
+
+/// What a side did to one line, or to several that were cut or joined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Gone,
+    Same,
+    /// Some of the lines are gone, and the others are the same.
+    Less,
+    /// The words are the same, but cut or joined in another way.
+    Shape,
+    Words,
+}
+
+/// Something about a line that the writer may have to know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Told {
+    TwoVersions,
+    TwoKinds,
+    /// This side removed it.
+    Kept(usize),
+    /// This side cut or joined it, which did not fit.
+    NotCut(usize),
+    /// This side changed the words of something that was cut or joined.
+    OtherWords(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Standing {
+    pub kind: ParaKind,
+    pub text: String,
+}
+
+/// One paragraph of the combined script. A note or a repeated name that was made up is no line.
+#[derive(Clone, Debug)]
+pub(super) struct Out {
+    pub line: Option<usize>,
+    pub para: Paragraph,
+}
+
+pub(super) struct Merging<'a> {
+    pub old: &'a [Paragraph],
+    pub sides: [&'a [Paragraph]; 2],
+    pub lines: &'a Lines,
+    pub names: [NewNames; 2],
+    is_laid_out_anew: [bool; 2],
+    in_old: Vec<Shelter>,
+    on: [Vec<Shelter>; 2],
+    /// The other versions that a side has in notes already.
+    is_noted: [HashSet<String>; 2],
+    /// What each line says in the combined script. `None` if it is gone.
+    pub stands: Vec<Option<Standing>>,
+    /// Other versions, and the line that each belongs to.
+    notes: Vec<(usize, String)>,
+    pub told: Vec<(usize, Told)>,
+}
+
+impl<'a> Merging<'a> {
+    pub fn new(
+        old: &'a [Paragraph],
+        sides: [&'a [Paragraph]; 2],
+        lines: &'a Lines,
+        ids_are_known: bool,
+    ) -> Self {
+        let names = [0, 1].map(|side| {
+            let both = lines
+                .all
+                .iter()
+                .filter_map(|line| line.old.zip(line.at[side]));
+            let pairs = both.map(|(row, at)| (&old[row], &sides[side][at]));
+            NewNames::find(old, pairs)
+        });
+        // Whoever has the IDs of the paragraphs is the app itself, and every change was made on purpose.
+        let is_laid_out_anew =
+            [0, 1].map(|side| !ids_are_known && is_laid_out_anew(old, sides[side], lines, side));
+        let in_old: Vec<usize> = (0..old.len()).collect();
+        Self {
+            old,
+            sides,
+            lines,
+            names,
+            is_laid_out_anew,
+            in_old: shelters(old, &in_old),
+            on: [0, 1].map(|side| shelters(sides[side], &lines.of[side])),
+            is_noted: sides.map(|paras| {
+                let notes = paras.iter().filter(|para| is_other_version(para));
+                notes.map(|note| squeezed(&note.text)).collect()
+            }),
+            stands: vec![None; lines.all.len()],
+            notes: vec![],
+            told: vec![],
+        }
+    }
+
+    /// Whether a side has everything that is new on the other, as when the two were combined before.
+    pub fn has_all_of_other(&self, side: usize) -> bool {
+        self.news(1 - side).all(|(line, para)| {
+            let text = self.names[side].put_into(&para.text);
+            let here = self.para(side, line);
+            here.is_some_and(|here| say_the_same(para.kind, &here.text, &text))
+                || self.has_noted(side, &text)
+        })
+    }
+
+    /// The words that a side added or changed.
+    fn news(&self, side: usize) -> impl Iterator<Item = (usize, &'a Paragraph)> {
+        let paras = self.sides[side].iter().zip(&self.lines.of[side]);
+        paras.filter_map(move |(para, line)| {
+            let old = self.old_para(*line);
+            let is_same = |old: &Paragraph| say_the_same(para.kind, &old.text, &para.text);
+            let is_new = !para.text.is_empty() && !old.is_some_and(is_same);
+            is_new.then_some((*line, para))
+        })
+    }
+
+    /// Whether the second side is in the first already: all that is new there is here, and when the words
+    /// are put together nothing but the first side comes out. What was moved is no news, because nobody can
+    /// tell whether the first side has looked at a move. If moves are all that is different, neither side
+    /// is known to be the later one.
+    pub fn is_first_side_later(&self) -> bool {
+        let first = self.sides[0].iter().zip(&self.lines.of[0]);
+        let mut first = first.filter(|(para, _)| !para.text.is_empty());
+        let has_other_words = self.lines.all.iter().any(|line| {
+            let texts = [0, 1].map(|side| {
+                let text = line.at[side].map(|row| self.sides[side][row].text.as_str());
+                text.filter(|text| !text.is_empty())
+            });
+            texts[0] != texts[1]
+        });
+        has_other_words
+            && self.news(1).next().is_some()
+            && self.has_all_of_other(0)
+            && first.all(|(para, line)| {
+                let standing = self.stands[*line].as_ref();
+                standing.is_some_and(|now| now.kind == para.kind && now.text == para.text)
+            })
+            && self.stands.iter().zip(&self.lines.all).all(|(now, line)| {
+                line.at[0].is_some() || now.as_ref().is_none_or(|now| now.text.is_empty())
+            })
+    }
+
+    /// The first side as it is.
+    pub fn first_side(&self) -> Vec<Out> {
+        let paras = self.sides[0].iter().zip(&self.lines.of[0]);
+        let paras = paras.map(|(para, line)| {
+            let id = self.id(*line);
+            let (line, para) = (Some(*line), para.clone());
+            Out {
+                line,
+                para: Paragraph { id, ..para },
+            }
+        });
+        paras.collect()
+    }
+
+    /// `order` tells what was moved.
+    pub fn decide(&mut self, order: &Order, stop: Stop<'_>) -> Result<(), Stopped> {
+        for group in self.lines.groups() {
+            stop.check()?;
+            self.decide_group(&group);
+        }
+        for side in [0, 1] {
+            for level in [SPOKEN, BLOCK, 1] {
+                self.keep_together(side, level, &order.moved[1 - side]);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn para(&self, side: usize, line: usize) -> Option<&'a Paragraph> {
+        self.lines.all[line].at[side].map(|row| &self.sides[side][row])
+    }
+
+    pub fn old_para(&self, line: usize) -> Option<&'a Paragraph> {
+        self.lines.all[line].old.map(|row| &self.old[row])
+    }
+
+    fn has_noted(&self, side: usize, text: &str) -> bool {
+        let is_noted = &self.is_noted[side];
+        !is_noted.is_empty() && is_noted.contains(&squeezed(&(OTHER_VERSION.to_owned() + text)))
+    }
+
+    /// The kind that a line has when both sides are taken into account.
+    fn kind(&mut self, line: usize) -> ParaKind {
+        let old = self.old_para(line).map(|para| para.kind);
+        let kinds = [0, 1].map(|side| self.para(side, line).map(|para| para.kind));
+        match kinds {
+            [Some(first), Some(second)] if first != second => {
+                if old == Some(first) {
+                    second
+                } else {
+                    if old != Some(second) {
+                        self.told.push((line, Told::TwoKinds));
+                    }
+                    first
+                }
+            }
+            [first, second] => first.or(second).or(old).unwrap_or(ParaKind::Action),
+        }
+    }
+
+    fn stand(&mut self, line: usize, text: String) {
+        let kind = self.kind(line);
+        self.stands[line] = Some(Standing { kind, text });
+    }
+
+    fn decide_group(&mut self, group: &[usize]) {
+        // Nearly every line is the same everywhere.
+        if let [line] = *group
+            && let (Some(old), Some(first), Some(second)) =
+                (self.old_para(line), self.para(0, line), self.para(1, line))
+            && old.text == first.text
+            && old.text == second.text
+        {
+            return self.stand(line, old.text.clone());
+        }
+        let olds: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|line| self.lines.all[*line].old.is_some())
+            .collect();
+        let parts = [0, 1].map(|side| {
+            let rows = group.iter().filter_map(|line| {
+                let row = self.lines.all[*line].at[side]?;
+                Some((row, *line))
+            });
+            let mut parts: Vec<(usize, usize)> = rows.collect();
+            parts.sort_unstable();
+            parts.into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+        });
+        if olds.is_empty() && parts.iter().any(Vec::is_empty) {
+            let side = usize::from(parts[0].is_empty());
+            for line in &parts[side] {
+                let para = &self.para(side, *line);
+                let text = para.map_or("", |para| &para.text);
+                if !(text.is_empty() && self.is_laid_out_anew[side]) {
+                    self.stand(*line, text.to_owned());
+                }
+            }
+            return;
+        }
+
+        // From here on every text has the new names of both sides in it, so that a new name alone is no
+        // change. A side that left a line alone has not renamed anything there.
+        let has_new_names = [0, 1].map(|side| {
+            let is_touched = |line: &usize| {
+                let old = self.old_para(*line).map(|para| &para.text);
+                old != self.para(side, *line).map(|para| &para.text)
+            };
+            !olds.is_empty() && (parts[side].is_empty() || parts[side].iter().any(is_touched))
+        });
+        let with_names = |side: usize, text: &str| {
+            if has_new_names[side] {
+                self.names[side].put_into(text).into_owned()
+            } else {
+                text.to_owned()
+            }
+        };
+        let texts = [0, 1].map(|side| {
+            let texts = parts[side].iter().map(|line| {
+                let para = self.para(side, *line);
+                with_names(1 - side, para.map_or("", |para| &para.text))
+            });
+            texts.collect::<Vec<_>>()
+        });
+        let was = olds.iter().map(|line| {
+            let para = self.old_para(*line);
+            with_names(1, &with_names(0, para.map_or("", |para| &para.text)))
+        });
+        let group = Group {
+            was: was.collect(),
+            olds,
+            parts,
+            texts,
+        };
+        self.resolve(&group);
+    }
+
+    fn change(&self, group: &Group, side: usize) -> Change {
+        let is_anew = self.is_laid_out_anew[side];
+        let (parts, texts) = (&group.parts[side], &group.texts[side]);
+        if parts.is_empty() {
+            // Other programs drop blank lines.
+            let are_blank = !group.was.is_empty() && group.was.iter().all(String::is_empty);
+            return if is_anew && are_blank {
+                Change::Same
+            } else {
+                Change::Gone
+            };
+        }
+        let is_same = |(line, text): (&usize, &String)| {
+            let kind = self
+                .para(side, *line)
+                .map_or(ParaKind::Action, |para| para.kind);
+            group.text_before(*line).is_some_and(|was| {
+                say_the_same(kind, was, text) || is_anew && differ_in_layout(kind, was, text)
+            })
+        };
+        if parts.iter().zip(texts).all(is_same) {
+            if parts.len() == group.olds.len() {
+                Change::Same
+            } else {
+                Change::Less
+            }
+        } else if squeezed(&group.was.join(" ")) == squeezed(&texts.join(" ")) {
+            Change::Shape
+        } else {
+            Change::Words
+        }
+    }
+
+    fn resolve(&mut self, group: &Group) {
+        let changes = [0, 1].map(|side| self.change(group, side));
+        let first = [&group.olds, &group.parts[0], &group.parts[1]];
+        let first = first.into_iter().flatten().min().copied();
+        if let (true, Some(first)) = (group.olds.len().max(2) > 1 && group.is_reshaped(), first) {
+            let changed = [0, 1].into_iter();
+            let changed = changed.filter(|side| changes[*side] == Change::Words);
+            self.told
+                .extend(changed.map(|side| (first, Told::OtherWords(side))));
+        }
+        let has_new_kind = |side: usize| {
+            group.parts[side].iter().any(|line| {
+                let old = self.old_para(*line);
+                let new = self.para(side, *line);
+                old.zip(new)
+                    .is_some_and(|(old, new)| old.kind != new.kind && !old.text.is_empty())
+            })
+        };
+        for (side, other) in [(0, 1), (1, 0)] {
+            let is_changed = changes[side] == Change::Words
+                || changes[other] == Change::Gone && has_new_kind(side);
+            if is_changed && matches!(changes[other], Change::Gone | Change::Less) {
+                self.stand_as_on(group, side);
+                self.told.push((group.parts[side][0], Told::Kept(other)));
+                return;
+            }
+        }
+        match changes {
+            [Change::Same, Change::Same] => self.stand_as_before(group),
+            [Change::Same, _] => self.stand_as_on(group, 1),
+            [_, Change::Same] => self.stand_as_on(group, 0),
+            [Change::Gone, _] | [_, Change::Gone] => {}
+            [Change::Less, Change::Less] => {
+                for (line, text) in group.olds.iter().zip(&group.was) {
+                    if self.lines.all[*line].at.iter().all(Option::is_some) {
+                        self.stand(*line, text.clone());
+                    }
+                }
+            }
+            [Change::Less, _] => self.stand_as_on(group, 0),
+            [_, Change::Less] => self.stand_as_on(group, 1),
+            _ => self.join_changes(group, changes),
+        }
+    }
+
+    /// Neither side changed the words. If one laid them out in another way, that is taken.
+    fn stand_as_before(&mut self, group: &Group) {
+        for (line, was) in group.olds.iter().zip(&group.was) {
+            let texts = [0, 1].map(|side| group.text_on(side, *line));
+            let mut texts = texts.into_iter().enumerate().filter_map(|(side, text)| {
+                text.filter(|text| *text != was && !self.is_only_laid_out(side, *line, was, text))
+            });
+            let text = texts.next().unwrap_or(was);
+            self.stand(*line, text.to_owned());
+        }
+    }
+
+    pub fn is_only_laid_out(&self, side: usize, line: usize, was: &str, text: &str) -> bool {
+        let kind = self
+            .para(side, line)
+            .map_or(ParaKind::Action, |para| para.kind);
+        self.is_laid_out_anew[side] && differ_in_layout(kind, was, text)
+    }
+
+    fn stand_as_on(&mut self, group: &Group, side: usize) {
+        for (line, text) in group.parts[side].iter().zip(&group.texts[side]) {
+            let was = group.text_before(*line);
+            let was = was.filter(|was| self.is_only_laid_out(side, *line, was, text));
+            self.stand(*line, was.unwrap_or(text).to_owned());
+        }
+    }
+
+    /// Both sides changed the same line.
+    fn join_changes(&mut self, group: &Group, changes: [Change; 2]) {
+        let all = [0, 1].map(|side| squeezed(&group.texts[side].join(" ")));
+        if all[0] == all[1] {
+            // The side that cut or joined them has both changes.
+            let is_as_it_was = |side: usize| group.parts[side] == group.olds;
+            let side = usize::from(is_as_it_was(0) && !is_as_it_was(1));
+            return self.stand_as_on(group, side);
+        }
+        if let Some(side) = all.iter().position(String::is_empty) {
+            return self.stand_as_on(group, 1 - side);
+        }
+        if let Some(side) = changes.iter().position(|change| *change == Change::Shape) {
+            let other = 1 - side;
+            let pieces: Vec<&str> = group.texts[side].iter().map(String::as_str).collect();
+            let has_all = group.parts[other] == group.olds;
+            let cut = has_all
+                .then(|| {
+                    let texts = &group.texts[other];
+                    cut_alike(&group.was.join(" "), &texts.join(" "), &pieces)
+                })
+                .flatten();
+            if let Some(cut) = cut {
+                for (line, text) in group.parts[side].iter().zip(cut) {
+                    self.stand(*line, text);
+                }
+            } else {
+                self.stand_as_on(group, other);
+                let line = group.parts[other][0];
+                self.told.push((line, Told::NotCut(side)));
+            }
+            return;
+        }
+        if let ([line], [_], [was]) = (&group.parts[0][..], &group.parts[1][..], &group.was[..])
+            && group.parts[0] == group.parts[1]
+            && let Some(kind) = self.para(0, *line).map(|para| para.kind)
+        {
+            let texts = [0, 1].map(|side| group.texts[side][0].as_str());
+            for side in [0, 1] {
+                if has_only_more_marks(kind, texts[side], texts[1 - side]) {
+                    return self.stand_as_on(group, side);
+                }
+            }
+            if let Some(text) = with_both_changes(kind, was, texts[0], texts[1]) {
+                return self.stand(*line, text);
+            }
+        }
+
+        let changed = [0, 1].map(|side| {
+            let texts = group.parts[side].iter().zip(&group.texts[side]);
+            let texts = texts.filter(|(line, text)| {
+                let was = group.text_before(**line);
+                !was.is_some_and(|was| plain(was) == plain(text))
+            });
+            texts
+                .map(|(_, text)| text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        // If the first side's version is in a note already, the second one was chosen before.
+        let was_chosen = self.has_noted(1, &changed[0]) && !self.has_noted(0, &changed[1]);
+        let side = usize::from(was_chosen);
+        self.stand_as_on(group, side);
+        if let Some(line) = group.parts[side].last() {
+            self.notes.push((*line, changed[1 - side].clone()));
+            self.told.push((*line, Told::TwoVersions));
+        }
+    }
+
+    /// Whether a side has something that the other one removed.
+    fn is_gone_from_other(&self, side: usize, line: usize) -> bool {
+        let other = 1 - side;
+        let Some(old) = self.old_para(line) else {
+            return false;
+        };
+        let at = self.lines.all[line].at;
+        at[side].is_some()
+            && at[other].is_none()
+            && !self.lines.is_joined[other][line]
+            && !(self.is_laid_out_anew[other] && old.text.is_empty())
+    }
+
+    /// Where something stays in a speech or scene that the other side removed, all of that stays.
+    fn keep_together(&mut self, side: usize, level: usize, moved_by_other: &[bool]) {
+        // The lines under each name or heading of this side, with that itself.
+        let mut parts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (shelter, line) in self.on[side].iter().zip(&self.lines.of[side]) {
+            if let Some(over) = shelter
+                .over(level)
+                .filter(|over| self.is_gone_from_other(side, *over))
+            {
+                parts.entry(over).or_default().push(*line);
+            }
+        }
+        if level != SPOKEN {
+            // A heading that was removed alone is not a scene that was removed. Its lines are still where
+            // they were.
+            for (line, (shelter, para)) in self.in_old.iter().zip(self.old).enumerate() {
+                let is_left = !para.text.is_empty()
+                    && self.lines.all[line].at[1 - side].is_some()
+                    && !moved_by_other[line];
+                if let Some(over) = shelter.over(level).filter(|_| is_left) {
+                    parts.remove(&over);
+                }
+            }
+        }
+        for lines in parts.into_values() {
+            let stays = |line: &usize| {
+                let is_there = self.stands[*line]
+                    .as_ref()
+                    .is_some_and(|line| !line.text.is_empty());
+                is_there && self.lines.all[*line].at[1 - side].is_none()
+            };
+            if !lines.iter().any(stays) {
+                continue;
+            }
+            for line in lines {
+                if self.stands[line].is_none()
+                    && self.is_gone_from_other(side, line)
+                    && let Some(para) = self.para(side, line)
+                {
+                    let text = self.names[1 - side].put_into(&para.text).into_owned();
+                    self.stand(line, text);
+                }
+            }
+        }
+    }
+
+    /// By their words alone, equal lines may have been taken for each other. So they are counted. Where
+    /// neither side has fewer than there were, nobody removed any, and there are as many as on the side
+    /// with more. Otherwise there are at least as many as both sides have.
+    pub fn put_back_equal_lines(&mut self) {
+        type Count<'p> = HashMap<(ParaKind, &'p str), usize>;
+        fn add<'p>(count: &mut Count<'p>, kind: ParaKind, text: &'p str) {
+            if !text.is_empty() {
+                *count.entry((kind, text)).or_default() += 1;
+            }
+        }
+        fn get(count: &Count<'_>, para: &Paragraph) -> usize {
+            let found = count.get(&(para.kind, para.text.as_str()));
+            found.copied().unwrap_or(0)
+        }
+        let count = |paras: &'a [Paragraph]| {
+            let mut count = Count::new();
+            for para in paras {
+                add(&mut count, para.kind, &para.text);
+            }
+            count
+        };
+        let (before, on) = (count(self.old), self.sides.map(count));
+        let standing = self.stands.clone();
+        let mut there = Count::new();
+        for line in standing.iter().flatten() {
+            add(&mut there, line.kind, &line.text);
+        }
+        for (line, old) in self.old.iter().enumerate() {
+            let is_on_one = self.lines.all[line].at.iter().any(Option::is_some);
+            let is_joined = self.lines.is_joined.iter().any(|joined| joined[line]);
+            if self.stands[line].is_some() || !is_on_one || is_joined {
+                continue;
+            }
+            let (before, one, other) = (get(&before, old), get(&on[0], old), get(&on[1], old));
+            let least = if one.min(other) >= before {
+                one.max(other)
+            } else {
+                one.min(other)
+            };
+            if get(&there, old) < least {
+                add(&mut there, old.kind, &old.text);
+                self.stand(line, old.text.clone());
+            }
+        }
+    }
+
+    /// The combined script.
+    pub fn finish(&self, order: &Order) -> Vec<Out> {
+        // No new paragraph may have the ID of one that is or was in the script.
+        let mut taken: Taken = self.old.iter().map(|para| para.id).collect();
+        let mut script = self.with_names_over_speeches(order);
+        for out in &mut script {
+            if out.line.is_none_or(|line| self.old_para(line).is_none()) {
+                out.para.id = taken.give(out.para.id);
+            }
+        }
+        self.add_notes(script, &mut taken)
+    }
+
+    /// A line has the ID it had in the shared version, or that of the first side that has it.
+    pub fn id(&self, line: usize) -> ParaId {
+        let sides = [0, 1].into_iter().find_map(|side| self.para(side, line));
+        let para = self.old_para(line).or(sides);
+        para.map_or(ParaId::from_u128(0), |para| para.id)
+    }
+
+    /// The name that a line stands under on a side.
+    fn name_over(&self, side: usize, line: usize) -> Option<usize> {
+        let row = self.lines.all[line].at[side]?;
+        self.on[side][row].over(SPOKEN)
+    }
+
+    /// Whether something is said under the name in this row. A note may stand between.
+    fn is_followed_by_speech<'p>(mut below: impl Iterator<Item = &'p Paragraph>) -> bool {
+        let next = below.find(|para| !matches!(para.kind, ParaKind::Note | ParaKind::CutText));
+        next.is_some_and(|para| is_spoken(para.kind))
+    }
+
+    /// The lines that stand, in their order. A line that would come to stand under another name gets its
+    /// own above it. A name whose words are all gone is gone, too.
+    fn with_names_over_speeches(&self, order: &Order) -> Vec<Out> {
+        let lines = order.row.iter().filter_map(|line| {
+            let standing = self.stands[*line].as_ref()?;
+            let para = Paragraph {
+                id: self.id(*line),
+                kind: standing.kind,
+                text: standing.text.clone(),
+            };
+            let line = Some(*line);
+            Some(Out { line, para })
+        });
+        let lines: Vec<Out> = lines.collect();
+        let mut script: Vec<Out> = Vec::with_capacity(lines.len());
+        let mut name: Option<(usize, String)> = None;
+        for (n, out) in lines.iter().enumerate() {
+            let Some(line) = out.line else { continue };
+            let below = || lines[n + 1..].iter().map(|out| &out.para);
+            match out.para.kind {
+                ParaKind::Character => {
+                    let mut had_words = [0, 1].into_iter().filter_map(|side| {
+                        let row = self.lines.all[line].at[side]?;
+                        Some(Self::is_followed_by_speech(
+                            self.sides[side][row + 1..].iter(),
+                        ))
+                    });
+                    if !Self::is_followed_by_speech(below()) && had_words.all(|had| had) {
+                        continue;
+                    }
+                    name = Some((line, out.para.text.clone()));
+                }
+                ParaKind::Note | ParaKind::CutText => {}
+                kind if is_spoken(kind) => {
+                    let names = [0, 1].map(|side| self.name_over(side, line));
+                    let mut names = names.into_iter().flatten().peekable();
+                    let own = names.peek().copied();
+                    let text = |line: usize| {
+                        let standing = self.stands[line].as_ref().map(|name| &name.text);
+                        let side = [0, 1].into_iter().find_map(|side| self.para(side, line));
+                        standing.or(side.map(|para| &para.text))
+                    };
+                    let fits = |(open, open_text): &(usize, String)| {
+                        names.any(|name| name == *open || text(name) == Some(open_text))
+                    };
+                    if let Some(own) = own
+                        && !name.as_ref().is_some_and(fits)
+                        && let Some(text) = text(own)
+                    {
+                        let para = Paragraph {
+                            id: made_for(out.para.id, "name"),
+                            kind: ParaKind::Character,
+                            text: text.clone(),
+                        };
+                        script.push(Out { line: None, para });
+                        name = Some((own, text.clone()));
+                    }
+                }
+                _ => name = None,
+            }
+            script.push(out.clone());
+        }
+        script
+    }
+
+    /// Puts one more note below the speech or paragraph that a line is in, unless it is there already.
+    pub fn add_note_behind(&self, script: &mut Vec<Out>, line: usize, text: &str) {
+        let text = OTHER_VERSION.to_owned() + text;
+        let is_it =
+            |out: &Out| is_other_version(&out.para) && squeezed(&out.para.text) == squeezed(&text);
+        if script.iter().any(is_it) {
+            return;
+        }
+        let at = script.iter().position(|out| out.line == Some(line));
+        let below = at.map_or(0, |at| at + 1);
+        let is_spoken = |out: &&Out| is_spoken(out.para.kind);
+        let below = below + script[below..].iter().take_while(is_spoken).count();
+        let above = below.checked_sub(1).map(|above| script[above].para.id);
+        let mut taken: Taken = script.iter().map(|out| out.para.id).collect();
+        let para = Paragraph {
+            id: taken.give(made_for(above.unwrap_or(ParaId::from_u128(0)), &text)),
+            kind: ParaKind::Note,
+            text,
+        };
+        script.insert(below, Out { line: None, para });
+    }
+
+    /// Puts the other versions into notes. They stand below the speech, because one in it would part it.
+    fn add_notes(&self, script: Vec<Out>, taken: &mut Taken) -> Vec<Out> {
+        let mut is_there: HashSet<String> = script
+            .iter()
+            .filter(|out| is_other_version(&out.para))
+            .map(|out| squeezed(&out.para.text))
+            .collect();
+        let mut notes: HashMap<usize, Vec<&str>> = HashMap::new();
+        for (line, text) in &self.notes {
+            notes.entry(*line).or_default().push(text);
+        }
+        let mut done: Vec<Out> = Vec::with_capacity(script.len() + self.notes.len());
+        let mut waiting: Vec<Out> = vec![];
+        for out in script {
+            let is_spoken = is_spoken(out.para.kind);
+            if !is_spoken {
+                done.append(&mut waiting);
+            }
+            for text in out
+                .line
+                .and_then(|line| notes.get(&line))
+                .into_iter()
+                .flatten()
+            {
+                let text = OTHER_VERSION.to_owned() + text;
+                if is_there.insert(squeezed(&text)) {
+                    let para = Paragraph {
+                        id: taken.give(made_for(out.para.id, &text)),
+                        kind: ParaKind::Note,
+                        text,
+                    };
+                    waiting.push(Out { line: None, para });
+                }
+            }
+            let is_in_speech = is_spoken || out.para.kind == ParaKind::Character;
+            done.push(out);
+            if !is_in_speech {
+                done.append(&mut waiting);
+            }
+        }
+        done.append(&mut waiting);
+        done
+    }
+}
+
+/// Lines that were cut or joined, or a single one.
+struct Group {
+    /// The lines that the shared version has, and what they say there.
+    olds: Vec<usize>,
+    was: Vec<String>,
+    /// The lines that each side has, and what they say there.
+    parts: [Vec<usize>; 2],
+    texts: [Vec<String>; 2],
+}
+
+impl Group {
+    /// Whether a side cut or joined something.
+    fn is_reshaped(&self) -> bool {
+        let lines = self.parts.iter().flatten();
+        self.olds.len() > 1
+            || !self.olds.is_empty() && lines.clone().any(|line| !self.olds.contains(line))
+    }
+
+    fn text_before(&self, line: usize) -> Option<&String> {
+        let place = self.olds.iter().position(|old| *old == line);
+        place.map(|place| &self.was[place])
+    }
+
+    fn text_on(&self, side: usize, line: usize) -> Option<&String> {
+        let place = self.parts[side].iter().position(|part| *part == line);
+        place.map(|place| &self.texts[side][place])
+    }
+}
+
+/// Whether another program went through the whole file and changed quotes, dashes, line breaks, capitals
+/// or blank lines. Somebody who changes a dash or two does that on purpose.
+fn is_laid_out_anew(old: &[Paragraph], side: &[Paragraph], lines: &Lines, number: usize) -> bool {
+    let is_blank = |para: &Paragraph| para.text.is_empty() && para.kind != ParaKind::PageBreak;
+    let laid_out = lines.all.iter().filter(|line| {
+        let was = line.old.map(|row| &old[row]);
+        let now = line.at[number].map(|row| &side[row]);
+        match (was, now) {
+            (Some(was), Some(now)) => {
+                was.text != now.text && differ_in_layout(was.kind, &was.text, &now.text)
+            }
+            (Some(para), None) | (None, Some(para)) => is_blank(para),
+            (None, None) => false,
+        }
+    });
+    let count = laid_out.count();
+    count >= LEAST_LAID_OUT && count * 100 >= LEAST_LAID_OUT_IN_100 * side.len()
+}

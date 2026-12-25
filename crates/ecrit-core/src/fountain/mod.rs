@@ -132,6 +132,34 @@ pub fn write(script: &Snapshot, source: &Source) -> Written {
     write::write(script.paragraphs(), source)
 }
 
+/// A script as it would come back from its file, with the IDs that its paragraphs have.
+///
+/// A file cannot say everything that a script can: a speech without a name comes back as action, and one
+/// below another joins it. When a file is compared with the script it was written from, only what is still
+/// different then was changed by somebody. A paragraph that comes back in several pieces keeps its ID on the
+/// first one.
+pub fn as_saved(script: &Snapshot, source: &Source) -> (Vec<Paragraph>, TitlePage) {
+    write::as_saved(script.paragraphs(), source)
+}
+
+/// One key of a title page.
+#[derive(Clone, Debug)]
+pub(crate) struct TitleBlock {
+    pub key: String,
+    pub values: Vec<String>,
+    /// Its lines as they stand in the file, with `\n` for every line ending and none at the end.
+    pub text: String,
+}
+
+pub(crate) fn title_blocks(page: &TitlePage) -> Vec<TitleBlock> {
+    read::title_blocks(&page.text)
+}
+
+/// Reads a title page that stands alone.
+pub(crate) fn title_page_of(text: &str) -> TitlePage {
+    read::read_lines(text).title_page
+}
+
 /// The text of a paragraph without the notes and cut text inside it.
 pub(crate) fn without_notes(text: &str) -> Cow<'_, str> {
     if !text.contains("[[") && !text.contains("/*") {

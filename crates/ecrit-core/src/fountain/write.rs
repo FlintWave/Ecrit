@@ -8,13 +8,14 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use super::read::{Line, Script, View, is_control, is_text, read_lines};
+use super::read::{Line, Script, View, is_control, is_text, paragraphs_of, read_lines};
 use super::rustwell::parser::scanner::{breaks_note, is_blank};
 use super::source::{
     Kept, Source, ends_everything, holds_speech, is_blank_text, is_held, is_nothing,
 };
 use super::spell::{JOINER, open_marks, spell};
-use super::{Written, source::Space};
+use super::{TitlePage, Written, source::Space};
+use crate::combine::made_for;
 use crate::paragraph::{ParaKind, Paragraph};
 
 /// Ways to spell a paragraph, from the one that changes least to the one that always works.
@@ -107,18 +108,52 @@ struct Writer<'a> {
 }
 
 pub(super) fn write(script: &[Arc<Paragraph>], source: &Source) -> Written {
-    let mut writer = Writer::new(script, source, false);
-    let mut file = writer.settle();
-    if !is_text(&file) {
-        // Copied control characters do no harm among enough words. When most of the words are gone,
-        // the file would not pass for text any more, and could not be opened again.
-        writer = Writer::new(script, source, true);
-        file = writer.settle();
-    }
+    let (writer, file) = Writer::settled(script, source);
     writer.finish(file)
 }
 
+/// Writes a script and reads it again. Each paragraph has the ID of the one that was written where it
+/// stands.
+pub(super) fn as_saved(script: &[Arc<Paragraph>], source: &Source) -> (Vec<Paragraph>, TitlePage) {
+    let (writer, file) = Writer::settled(script, source);
+    let read = read_lines(&file);
+    let (mut paras, places) = paragraphs_of(read.lines);
+    let mut last = None;
+    let mut pieces = 0;
+    for (para, place) in paras.iter_mut().zip(places) {
+        let written = writer
+            .parts
+            .partition_point(|part| part.start <= place.start);
+        let written = written.saturating_sub(1);
+        let Some(part) = writer.parts.get(written) else {
+            continue;
+        };
+        if last == Some(written) {
+            pieces += 1;
+            para.id = made_for(part.para.id, &format!("piece {pieces}"));
+        } else {
+            pieces = 0;
+            para.id = part.para.id;
+        }
+        last = Some(written);
+    }
+    (paras, read.title_page)
+}
+
 impl<'a> Writer<'a> {
+    /// The finished file, and the writer that knows where everything stands in it.
+    fn settled(script: &'a [Arc<Paragraph>], source: &'a Source) -> (Self, String) {
+        let mut writer = Self::new(script, source, false);
+        let mut file = writer.settle();
+        if !is_text(&file) {
+            // Copied control characters do no harm among enough words. When most of the words are gone,
+            // the file would not pass for text any more, and could not be opened again.
+            writer = Self::new(script, source, true);
+            file = writer.settle();
+        }
+        (writer, file)
+    }
+
     fn new(script: &'a [Arc<Paragraph>], source: &'a Source, is_clean: bool) -> Self {
         let parts = script.iter().map(|para| {
             let opened = source.opened.paras.get(&para.id);

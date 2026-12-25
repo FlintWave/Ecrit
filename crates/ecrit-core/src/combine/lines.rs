@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Everything that stands in any of the versions, once. A line is one paragraph with its places in the
+//! shared version and on both sides.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::likeness::{ONE_WORD, Strictness, depth_of, size_of, without_continued};
+use super::matching::{self, Matches};
+use super::script::{SPOKEN, level_of, shelters};
+use super::texts::{plain, squeezed};
+use super::{Stop, Stopped};
+use crate::paragraph::{ParaKind, Paragraph};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Line {
+    /// Its row in the shared version. That is also its place in the list of lines.
+    pub old: Option<usize>,
+    /// Its row on each side.
+    pub at: [Option<usize>; 2],
+}
+
+pub(super) struct Lines {
+    pub all: Vec<Line>,
+    /// The line that each paragraph of a side is, in the order of that side.
+    pub of: [Vec<usize>; 2],
+    /// Lines that were cut from one another or joined to one another have the same number, that of the
+    /// first of them. Their words are looked at together.
+    pub group: Vec<usize>,
+    /// For each side, the lines of the shared version whose words it joined to another.
+    pub is_joined: [Vec<bool>; 2],
+}
+
+impl Lines {
+    /// With `ids_are_known` equal IDs tell which paragraph is which, and words only where there is no such
+    /// ID on the other side. Without it only words tell.
+    pub fn find(
+        old: &[Paragraph],
+        sides: [&[Paragraph]; 2],
+        ids_are_known: bool,
+        stop: Stop<'_>,
+    ) -> Result<Self, Stopped> {
+        let given = |one: &[Paragraph], other: &[Paragraph]| {
+            if ids_are_known {
+                pairs_by_id(one, other)
+            } else {
+                vec![]
+            }
+        };
+        let find = |side: &[Paragraph]| {
+            if ids_are_known {
+                Ok(matching::find_pieces(old, side, &given(old, side), stop))
+            } else {
+                matching::find(old, side, &[], Strictness::Usual, stop)
+            }
+        };
+        let found = [find(sides[0])?, find(sides[1])?];
+        let mut lines = Self {
+            all: (0..old.len())
+                .map(|row| Line {
+                    old: Some(row),
+                    ..Line::default()
+                })
+                .collect(),
+            of: [vec![], vec![]],
+            group: vec![],
+            is_joined: [vec![false; old.len()], vec![false; old.len()]],
+        };
+        let mut line_of = [0, 1].map(|side| found[side].pairs.clone());
+        for side in [0, 1] {
+            for (row, line) in line_of[side].iter().enumerate() {
+                if let Some(line) = line {
+                    lines.all[*line].at[side] = Some(row);
+                }
+            }
+        }
+
+        if !ids_are_known {
+            lines.find_scenes_that_both_wrote_anew(old, sides, &mut line_of);
+        }
+
+        // What is new on both sides may be the same: pasted twice, or taken in before.
+        let is_changed = |side: usize| {
+            let is_same = |(old, new): (&Paragraph, &Paragraph)| old.text == new.text;
+            sides[side].len() != old.len() || !old.iter().zip(sides[side]).all(is_same)
+        };
+        let mut pieces = Pieces::default();
+        if is_changed(0) && is_changed(1) {
+            let mut known = given(sides[0], sides[1]);
+            let through_old = lines
+                .all
+                .iter()
+                .filter_map(|line| line.at[0].zip(line.at[1]));
+            known.extend(through_old);
+            known.sort_unstable();
+            known.dedup();
+            let how = if ids_are_known {
+                Strictness::OnlyEqual
+            } else if old.is_empty() {
+                Strictness::Usual
+            } else {
+                Strictness::Strict
+            };
+            let both = matching::find(sides[0], sides[1], &known, how, stop)?;
+            let may_be_same = MayBeSame::new(sides, &found, ids_are_known, &lines.all);
+            let pairs = both.pairs.iter().enumerate();
+            let pairs = pairs.filter_map(|(second, first)| Some(((*first)?, second)));
+            let pairs =
+                pairs.filter(|(first, second)| may_be_same.check(*first, *second, &both.pairs));
+            for (first, second) in pairs {
+                lines.unify(&mut line_of, first, second);
+            }
+            for (first, second) in equal_lines(sides, &line_of) {
+                if may_be_same.check(first, second, &both.pairs) {
+                    lines.unify(&mut line_of, first, second);
+                }
+            }
+            pieces = Pieces {
+                of_first: both.splits,
+                of_second: both.joins,
+            };
+        }
+        for side in [0, 1] {
+            let line_of = line_of[side].iter().enumerate();
+            let line_of = line_of.map(|(row, line)| {
+                line.unwrap_or_else(|| {
+                    let mut line = Line::default();
+                    line.at[side] = Some(row);
+                    lines.all.push(line);
+                    lines.all.len() - 1
+                })
+            });
+            lines.of[side] = line_of.collect();
+        }
+
+        lines.group = (0..lines.all.len()).collect();
+        for side in [0, 1] {
+            lines.unite_with_changed_neighbors(old, sides[side], side);
+        }
+        for (side, found) in found.iter().enumerate() {
+            for (piece, whole) in &found.splits {
+                lines.unite(lines.of[side][*piece], *whole);
+            }
+            for (gone, whole) in &found.joins {
+                // The other side may have shown since that it is not gone.
+                if lines.all[*gone].at[side].is_none() {
+                    lines.is_joined[side][*gone] = true;
+                    lines.unite(*gone, lines.of[side][*whole]);
+                }
+            }
+        }
+        lines.unite_pieces_on_the_other_side(&pieces);
+        for line in 0..lines.all.len() {
+            lines.group[line] = lines.first_of_group(line);
+        }
+        Ok(lines)
+    }
+
+    /// Takes a paragraph of each side for the same one, if at most one of them is known to be an old one.
+    /// Where one side seemed to have removed something, it has the other's words for it.
+    fn unify(&mut self, line_of: &mut [Vec<Option<usize>>; 2], first: usize, second: usize) {
+        let line = match [line_of[0][first], line_of[1][second]] {
+            [None, None] => {
+                self.all.push(Line::default());
+                self.all.len() - 1
+            }
+            [Some(line), None] if self.all[line].at[1].is_none() => line,
+            [None, Some(line)] if self.all[line].at[0].is_none() => line,
+            _ => return,
+        };
+        self.all[line].at = [Some(first), Some(second)];
+        line_of[0][first] = Some(line);
+        line_of[1][second] = Some(line);
+    }
+
+    /// A scene of which nothing but the heading is left may be another one, so the heading is not known to
+    /// be the same. But if the other side wrote something new in that scene as well, and it still stands at
+    /// its old place under the same heading, both mean the same scene. Otherwise it would be there twice.
+    fn find_scenes_that_both_wrote_anew(
+        &mut self,
+        old: &[Paragraph],
+        sides: [&[Paragraph]; 2],
+        line_of: &mut [Vec<Option<usize>>; 2],
+    ) {
+        for (heading, para) in old.iter().enumerate() {
+            let at = self.all[heading].at;
+            if depth_of(para).is_none() || at.iter().all(Option::is_some) {
+                continue;
+            }
+            let has_news = |side: usize, row: usize| {
+                let below = sides[side].iter().zip(&line_of[side]).skip(row + 1);
+                let mut below = below.take_while(|(para, _)| depth_of(para).is_none());
+                below.any(|(para, line)| line.is_none_or(|line| old[line].text != para.text))
+            };
+            // Down from the line that stood above it, as far as everything is new.
+            let words = plain(&para.text);
+            let row_on = |side: usize| {
+                let above = (0..heading).rev().find_map(|line| self.all[line].at[side]);
+                let start = above.map_or(0, |above| above + 1);
+                let new =
+                    (start..sides[side].len()).take_while(|row| line_of[side][*row].is_none());
+                let mut new = new.filter(|row| sides[side][*row].kind == para.kind);
+                new.find(|row| plain(&sides[side][*row].text) == words)
+            };
+            let rows = [0, 1].map(|side| match at[side] {
+                Some(row) => Some(row).filter(|row| has_news(side, *row)),
+                None => row_on(side),
+            });
+            if let [Some(first), Some(second)] = rows {
+                self.all[heading].at = rows;
+                line_of[0][first] = Some(heading);
+                line_of[1][second] = Some(heading);
+            }
+        }
+    }
+
+    /// Where a line is gone, and the one before it ends with its words now, the two were joined, however
+    /// much the first one was changed.
+    fn unite_with_changed_neighbors(
+        &mut self,
+        old: &[Paragraph],
+        paras: &[Paragraph],
+        side: usize,
+    ) {
+        for (gone, para) in old.iter().enumerate() {
+            if self.all[gone].at[side].is_some() || size_of(&para.text) < 3 * ONE_WORD {
+                continue;
+            }
+            let mut above = (gone.saturating_sub(3)..gone).rev();
+            let Some(whole) = above.find(|above| old[*above].kind == para.kind) else {
+                continue;
+            };
+            let Some(row) = self.all[whole].at[side] else {
+                continue;
+            };
+            let words = squeezed(&para.text);
+            let ends_with = |text: &str| squeezed(text).ends_with(&words);
+            if ends_with(&paras[row].text) && !ends_with(&old[whole].text) {
+                self.is_joined[side][gone] = true;
+                self.unite(gone, whole);
+            }
+        }
+    }
+
+    /// One side may have joined two paragraphs after the other changed them. Then neither of them is known
+    /// to be a piece of anything old.
+    fn unite_pieces_on_the_other_side(&mut self, pieces: &Pieces) {
+        for (side, pieces) in [(1, &pieces.of_first), (0, &pieces.of_second)] {
+            for (piece, whole) in pieces {
+                let (piece, whole) = (self.of[side][*piece], self.of[1 - side][*whole]);
+                let line = self.all[piece];
+                if line.at[1 - side].is_none() && self.all[whole].at[side].is_some() {
+                    if let Some(old) = line.old {
+                        self.is_joined[1 - side][old] = true;
+                    }
+                    self.unite(piece, whole);
+                }
+            }
+        }
+    }
+
+    fn first_of_group(&self, mut line: usize) -> usize {
+        while self.group[line] != line {
+            line = self.group[line];
+        }
+        line
+    }
+
+    fn unite(&mut self, one: usize, other: usize) {
+        let (one, other) = (self.first_of_group(one), self.first_of_group(other));
+        self.group[one.max(other)] = one.min(other);
+    }
+
+    /// The groups in the order of their first lines, each with its lines in order.
+    pub fn groups(&self) -> Vec<Vec<usize>> {
+        let mut groups = vec![vec![]; self.all.len()];
+        for (line, first) in self.group.iter().enumerate() {
+            groups[*first].push(line);
+        }
+        groups.retain(|group| !group.is_empty());
+        groups
+    }
+
+    /// The same lines with the sides in the other order.
+    pub fn swap_sides(&mut self) {
+        self.all.iter_mut().for_each(|line| line.at.swap(0, 1));
+        self.of.swap(0, 1);
+        self.is_joined.swap(0, 1);
+    }
+}
+
+/// New lines of a few words that stand once on each side, and say the same.
+fn equal_lines(sides: [&[Paragraph]; 2], line_of: &[Vec<Option<usize>>; 2]) -> Vec<(usize, usize)> {
+    let mut rows: BTreeMap<String, [Vec<usize>; 2]> = BTreeMap::new();
+    for side in [0, 1] {
+        let new = line_of[side].iter().zip(sides[side]).enumerate();
+        for (row, (_, para)) in new.filter(|(_, (line, _))| line.is_none()) {
+            // Two new scenes with one heading are two scenes.
+            if depth_of(para).is_none() && size_of(&para.text) >= 4 * ONE_WORD {
+                let text = format!("{:?} {}", para.kind, plain(&para.text));
+                rows.entry(text).or_default()[side].push(row);
+            }
+        }
+    }
+    let alone = rows
+        .into_values()
+        .filter_map(|rows| match rows.each_ref().map(Vec::as_slice) {
+            [[first], [second]] => Some((*first, *second)),
+            _ => None,
+        });
+    alone.collect()
+}
+
+/// Paragraphs of one side that make up one paragraph of the other: the later ones, and the whole.
+#[derive(Default)]
+struct Pieces {
+    of_first: Vec<(usize, usize)>,
+    of_second: Vec<(usize, usize)>,
+}
+
+/// Tells whether two paragraphs that are new on both sides may be the same one. Short lines are often
+/// equal by accident: one line said by two people is two lines, and so are a new line and a piece of an
+/// old one.
+struct MayBeSame<'a> {
+    sides: [&'a [Paragraph]; 2],
+    ids_are_known: bool,
+    names: [Vec<Option<usize>>; 2],
+    /// Names of the first side, and those that the same characters have on the second.
+    other_names: HashSet<[String; 2]>,
+    /// The old paragraph that each piece was cut from.
+    cut_from: [HashMap<usize, usize>; 2],
+}
+
+/// With this many words nobody writes the same line twice by accident.
+const LONG_LINE: u32 = 6 * ONE_WORD;
+
+impl<'a> MayBeSame<'a> {
+    fn new(
+        sides: [&'a [Paragraph]; 2],
+        found: &[Matches; 2],
+        ids_are_known: bool,
+        lines: &[Line],
+    ) -> Self {
+        // A character may have another name on each side.
+        let names = lines.iter().filter_map(|line| {
+            let paras = [&sides[0][line.at[0]?], &sides[1][line.at[1]?]];
+            let is_name = paras.iter().all(|para| para.kind == ParaKind::Character);
+            is_name.then(|| paras.map(name_in))
+        });
+        Self {
+            other_names: names.filter(|names| names[0] != names[1]).collect(),
+            sides,
+            ids_are_known,
+            names: sides.map(|paras| {
+                let rows: Vec<usize> = (0..paras.len()).collect();
+                let shelters = shelters(paras, &rows).into_iter();
+                shelters.map(|shelter| shelter.over(SPOKEN)).collect()
+            }),
+            cut_from: [0, 1].map(|side| found[side].splits.iter().copied().collect()),
+        }
+    }
+
+    fn check(&self, first: usize, second: usize, pairs: &[Option<usize>]) -> bool {
+        let rows = [first, second];
+        let paras = [0, 1].map(|side| &self.sides[side][rows[side]]);
+        if self.ids_are_known && paras[0].id == paras[1].id {
+            return true;
+        }
+        let cut_from = [0, 1].map(|side| self.cut_from[side].get(&rows[side]));
+        if cut_from[0] != cut_from[1] {
+            return false;
+        }
+        if depth_of(paras[0]).is_some() {
+            // Two new scenes with one heading are two scenes, unless they also begin the same.
+            let begins = [0, 1].map(|side| {
+                let below = self.sides[side][rows[side] + 1..].iter();
+                let line = below.enumerate().find(|(_, para)| !para.text.is_empty());
+                line.filter(|(_, para)| depth_of(para).is_none())
+                    .map(|(count, _)| rows[side] + 1 + count)
+            });
+            return match begins {
+                [Some(one), Some(other)] => pairs[other] == Some(one),
+                [one, other] => one == other,
+            };
+        }
+        let is_name = paras[0].kind == ParaKind::Character;
+        if is_name || level_of(paras[0]) == SPOKEN {
+            let name = |side: usize| {
+                let name = self.names[side][rows[side]];
+                name.map_or_else(String::new, |name| name_in(&self.sides[side][name]))
+            };
+            let names = [name(0), name(1)];
+            // The character may have a new name on one side. Then the speech is the same.
+            let is_same_speech = || {
+                let below = pairs.get(second + 1).copied().flatten();
+                below == Some(first + 1) && self.check(first + 1, second + 1, pairs)
+            };
+            return names[0] == names[1]
+                || self.other_names.contains(&names)
+                || is_name && is_same_speech()
+                || !is_name && size_of(&paras[0].text) >= LONG_LINE;
+        }
+        true
+    }
+}
+
+fn name_in(para: &Paragraph) -> String {
+    plain(without_continued(&para.text))
+}
+
+fn pairs_by_id(one: &[Paragraph], other: &[Paragraph]) -> Vec<(usize, usize)> {
+    let mut rows: Vec<_> = one
+        .iter()
+        .enumerate()
+        .map(|(row, para)| (para.id, row))
+        .collect();
+    rows.sort_unstable();
+    let row_of = |para: &Paragraph| {
+        let found = rows.binary_search_by_key(&para.id, |(id, _)| *id);
+        found.ok().map(|found| rows[found].1)
+    };
+    let pairs = other
+        .iter()
+        .enumerate()
+        .filter_map(|(row, para)| Some((row_of(para)?, row)));
+    pairs.collect()
+}

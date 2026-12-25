@@ -24,6 +24,16 @@ pub(super) const ONE_WORD: u32 = 2;
 /// Longer paragraphs are compared without regard to the order of their words, which takes less time.
 const MOST_WORDS_IN_ORDER: usize = 600;
 
+/// How sure it has to be that a paragraph with other words is the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Strictness {
+    Usual,
+    /// For lines that are new on both sides, where nothing says that there is anything to find.
+    Strict,
+    /// Where IDs tell what is what, and only a paragraph that was put in again has another one.
+    OnlyEqual,
+}
+
 /// What a paragraph says.
 #[derive(Clone, Debug)]
 pub(super) struct Saying {
@@ -65,6 +75,35 @@ pub(super) fn is_heading(kind: ParaKind) -> bool {
     )
 }
 
+/// What the note begins with that keeps the other version of a line.
+pub(super) const OTHER_VERSION: &str = "Other version: ";
+
+/// Whether this is a note that an earlier combining made.
+pub(super) fn is_other_version(para: &Paragraph) -> bool {
+    let start = OTHER_VERSION.trim_end();
+    para.kind == ParaKind::Note && para.text.trim_start().starts_with(start)
+}
+
+/// How deep a heading stands: 0 for a scene or a comic page, and 1 for a panel. `None` for anything else.
+pub(super) fn depth_of(para: &Paragraph) -> Option<usize> {
+    let is_panel = |text: &str| {
+        let start = text.trim_start().get(..5);
+        start.is_some_and(|start| start.eq_ignore_ascii_case("panel"))
+            && is_numbered_heading(para.kind, text)
+    };
+    match para.kind {
+        ParaKind::ComicPanel => Some(1),
+        ParaKind::ComicPage => Some(0),
+        ParaKind::SceneHeading => Some(usize::from(is_panel(&para.text))),
+        _ => None,
+    }
+}
+
+/// Whether this is the heading of a comic page or panel with its number.
+pub(super) fn is_numbered_heading(kind: ParaKind, text: &str) -> bool {
+    is_heading(kind) && is_numbered_part(&words(&text_that_counts(kind, text)))
+}
+
 /// Gives the same number to the same word, and counts in how many paragraphs it stands.
 #[derive(Debug, Default)]
 pub(super) struct Dictionary {
@@ -75,14 +114,18 @@ pub(super) struct Dictionary {
 
 impl Dictionary {
     pub fn read(&mut self, para: &Paragraph) -> Saying {
-        let mut spelled = words(&text_that_counts(para));
+        let mut spelled = words(&text_that_counts(para.kind, &para.text));
         if spelled.is_empty() {
             // Nothing but a note, or a line like "...".
             spelled = words(&para.text);
         }
-        let mut depth = is_heading(para.kind).then_some(0);
+        if is_other_version(para) {
+            // It is like the line above it, and still never the same thing. Only an equal note is.
+            let all: String = spelled.drain(..).map(|(word, _)| word + " ").collect();
+            spelled.push((all, 0));
+        }
+        let depth = depth_of(para);
         if depth.is_some() && is_numbered_part(&spelled) {
-            depth = Some(usize::from(spelled[0].0 == "panel"));
             spelled.retain(|(word, _)| !word.starts_with(char::is_numeric));
         }
         let size = spelled.iter().map(|(_, size)| size).sum();
@@ -211,19 +254,19 @@ pub(super) fn common_in_order(one: &[Word], other: &[Word]) -> usize {
 }
 
 /// The text of a paragraph by which it is recognized.
-fn text_that_counts(para: &Paragraph) -> Cow<'_, str> {
-    match para.kind {
-        ParaKind::Note | ParaKind::CutText => Cow::Borrowed(&para.text),
+pub(super) fn text_that_counts(kind: ParaKind, text: &str) -> Cow<'_, str> {
+    match kind {
+        ParaKind::Note | ParaKind::CutText => Cow::Borrowed(text),
         kind if is_heading(kind) => {
-            let text = without_notes(&para.text);
+            let text = without_notes(text);
             let end = scene_number(&text).map_or(text.len(), |number| number.start);
             Cow::Owned(text[..end].to_owned())
         }
         ParaKind::Character => {
-            let text = without_notes(&para.text);
+            let text = without_notes(text);
             Cow::Owned(without_continued(&text).to_owned())
         }
-        _ => without_notes(&para.text),
+        _ => without_notes(text),
     }
 }
 
@@ -263,6 +306,11 @@ fn is_numbered_part(words: &[(String, u32)]) -> bool {
         && words
             .get(1)
             .is_some_and(|(word, _)| word.starts_with(char::is_numeric))
+}
+
+/// How much a text says. See [`ONE_WORD`].
+pub(super) fn size_of(text: &str) -> u32 {
+    words(text).iter().map(|(_, size)| size).sum()
 }
 
 /// The words of a text and the size of each. In a writing without spaces every two letters that stand

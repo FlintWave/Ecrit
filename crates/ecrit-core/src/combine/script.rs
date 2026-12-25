@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A script as it is compared: what each paragraph says, and which name and heading it stands under.
+//! Which name and heading each paragraph of a script stands under, and what it says.
 
-use super::likeness::{Dictionary, Saying};
+use super::likeness::{Dictionary, Saying, depth_of, is_spoken};
 use crate::paragraph::{ParaKind, Paragraph};
 
 /// How many headings a paragraph can be under at once: a comic page and one of its panels.
@@ -57,4 +57,48 @@ impl Script {
         let count = under.iter().take_while(|over| **over == Some(heading));
         heading..heading + count.count()
     }
+}
+
+/// How deep something stands in a script: a scene or a comic page, a panel, anything that stands by itself,
+/// and what is said under a name.
+pub(super) const SCENE: usize = 0;
+pub(super) const BLOCK: usize = 2;
+pub(super) const SPOKEN: usize = 3;
+pub(super) const LEVELS: usize = 4;
+
+pub(super) fn level_of(para: &Paragraph) -> usize {
+    match depth_of(para) {
+        Some(depth) => depth,
+        None if is_spoken(para.kind) => SPOKEN,
+        None => BLOCK,
+    }
+}
+
+/// For something of each level that would stand right below a paragraph, the line it would be under. A
+/// heading is under itself, and so is a name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Shelter([Option<usize>; LEVELS]);
+
+impl Shelter {
+    pub fn over(&self, level: usize) -> Option<usize> {
+        self.0[level]
+    }
+}
+
+/// `lines` names the paragraphs.
+pub(super) fn shelters(paras: &[Paragraph], lines: &[usize]) -> Vec<Shelter> {
+    let mut shelter = Shelter::default();
+    let shelters = paras.iter().zip(lines).map(|(para, line)| {
+        match para.kind {
+            ParaKind::Character => shelter.0[SPOKEN] = Some(*line),
+            ParaKind::Note | ParaKind::CutText => {}
+            kind if is_spoken(kind) => {}
+            _ => shelter.0[SPOKEN] = None,
+        }
+        if let Some(depth) = depth_of(para) {
+            shelter.0[depth + 1..SPOKEN].fill(Some(*line));
+        }
+        shelter
+    });
+    shelters.collect()
 }

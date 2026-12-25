@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::read::View;
+use super::TitlePage;
+use super::read::{View, read_lines};
 use super::rustwell::parser::scanner::holds_blank_line;
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
@@ -144,6 +145,37 @@ impl Source {
         Self {
             opened: Arc::new(file),
         }
+    }
+
+    /// The same with another title page. The space around it stays.
+    pub fn with_title_page(&self, page: &TitlePage) -> Self {
+        let old = &self.opened;
+        let was = read_lines(&old.top).title_page.text;
+        let ending = old.line_ending;
+        let text = View::new(&page.text).text.replace('\n', ending);
+        let (above, below) = match old.top.split_once(&was) {
+            Some(around) if !was.is_empty() => around,
+            _ => {
+                let mark = old.top.strip_prefix('\u{feff}').map_or("", |_| "\u{feff}");
+                (mark, &old.top[mark.len()..])
+            }
+        };
+        let below = if text.is_empty() {
+            below.trim_start_matches(['\r', '\n']).to_owned()
+        } else if was.is_empty() {
+            ending.repeat(2) + below
+        } else {
+            below.to_owned()
+        };
+        let file = File {
+            top: [above, &text, &below].concat(),
+            end: old.end.clone(),
+            has_title_page: !page.entries.is_empty(),
+            is_bare: old.is_bare,
+            line_ending: ending,
+            paras: old.paras.clone(),
+        };
+        Self::opened(file)
     }
 
     /// How a paragraph stood in the opened file, with its marks and without the space around it.
