@@ -1,0 +1,144 @@
+# Design
+
+Rules: sections 3, 4 and "History" in section 5 of the design in `first-working-version`. Sources:
+`openspec/research/2026-12-25-connecting-the-parts.md`.
+
+## How one edit travels
+
+```
+key, button, menu, scene list …
+        │  a request
+        ▼
+   Live project  ──►  core: applied whole, or refused with a reason
+        │                 └──►  history: handed over in microseconds, written by its own thread
+        ├──►  every page that shows this part: drawn in the same call
+        └──►  after the page is painted: the notices, to everyone else, in order
+                          ├──►  light listeners: scene list, labels of Undo and Redo
+                          └──►  jobs: a snapshot in, a result out, dropped if it is too old
+```
+
+## Decisions
+
+### D1. A project is a list of parts
+A **part** has a permanent ID, a type, paragraphs and fields. `DraftId` becomes `PartId`.
+
+| Type | Paragraphs | Fields |
+|---|---|---|
+| `draft` | The script | Its title page, in the order of the page, and its name |
+| `plan` | A plan document | Its name |
+| `project`, exactly one | None | What belongs to the whole project: its name, the main draft, later the color key |
+
+Every command, notice, snapshot and rule about text that exists today works for the paragraphs of any part. Scene colors, summaries and
+ideas need nothing new, because the design keeps them as text: a note in the heading, a synopsis, a line in the plan document "Ideas".
+A field is a name and one or more lines of text.
+
+New commands:
+
+| Command | Does |
+|---|---|
+| `set_field` | Sets, adds or removes a field of a part. A new one names the field it stands after |
+| `add_part` | Adds a part with its paragraphs and fields, and says which part it was copied from |
+
+Removing, combining and naming versions come with the steps that use them. Each part counts its own versions, so typing in the plan does not make the
+page numbers of a draft too old.
+
+### D2. The title page is live
+`fountain::read` gives the title page as fields, and `fountain::write` writes it from them. While no field has changed, the bytes of the file
+stay as they were. This ends the state that the title page can neither be edited nor undone.
+
+### D3. One order of undo steps, and what is in reach
+Undo is asked with the draft that is open. In reach are that draft, all plan parts and the project part.
+
+- **Undo** takes the latest step that touches something in reach. If it also touches another draft, nothing happens and the refusal names that
+  draft, so that the app can offer to go there.
+- **Redo** takes the step undone last that touches something in reach, with the same exception.
+- **A new edit sets aside** every undone step that touches something in reach, or the parts it changes. With each of them go the undone
+  steps that were made after it in any part it touches, and so on, because they build on it. Example: a scene made from an idea is undone, and before that
+  a line typed in the scene. When the plan is changed then, both are set aside. Set aside means kept and findable, as today.
+- Typing joins the step before only in the same part.
+- Adding a part is not a step. It is recorded without one.
+
+Every record names the draft that was open, so that the same steps come back after a restart.
+
+### D4. An edit of several parts
+Each part gets a record of its own with the same step. All of them are applied or none, and they are written to the history in one
+transaction, so that a crash never leaves an idea in both places or in neither.
+
+### D5. The history of a project
+- `draft` in `FORMAT.md` becomes `part`. Copies hold the type and the fields too. `records` gets the open draft.
+- **A point** is an edit after which every part is known: each has a copy there or has not changed since its last one. Reading back goes from point to
+  point, for all parts together. There is one at every opening and at least every 10,000 edits. A part that has not changed gets no new copy.
+- Rows are readable on their own, as they are now. Damage in one part never makes another part unreadable.
+- **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
+  `FORMAT.md` says so at its top.
+
+### D6. The live project in Python
+`ecrit/app/live.py` has the only object that holds the core's project. Everyone asks it for changes, and nobody else can.
+
+- It is used on the thread of the window only. A call from any other thread is refused.
+- The page keeps its methods and gets a live part in place of the session. Two pages on the same part show the same, whoever typed.
+- **Listeners** get batches: the part, the versions before and after, and the notices. A batch is delivered once the page has been painted, through
+  the event loop. Several edits before that arrive as several batches in order. Who starts to listen gets a snapshot first and nothing older.
+- **A listener on the window's thread holds up the next key while it works.** So it may take 2 ms for a batch in a script of 120 pages. The live project
+  measures each and logs the name of one that takes over 8 ms, and a test fails on it. Whatever needs longer is a job. A listener that
+  fails is logged, reported (D9) and removed. The others go on.
+
+### D7. Jobs
+`ecrit/app/jobs.py`, on a Qt thread pool of its own with two threads.
+
+- A job has a name, a snapshot, a function and a receiver. The result arrives on the thread of the window with the version it belongs to.
+- **For the screen:** a result for an older version is dropped. While one runs, only the newest request of the same name waits.
+- **To be finished,** such as saves and exports later: never dropped, and closing waits for it.
+- The function comes from the core and lets go of Python's lock. A test holds every job to that, because work in Python would slow down typing.
+- A job that fails is reported (D9). Its receiver hears of it and shows no old number as if it were new.
+- The first real job is the word count.
+
+### D8. The command table
+`ecrit/app/commands.py`: one row for each command, with a permanent name, its label, its menu, its keys, when it is available, and what it does.
+
+- The window builds its menu, buttons and keys from the table. The label of Undo names the step ("Undo Move Scene").
+- The page still handles keys itself while it has the keyboard, because that is tested with input methods. It reads undo, redo, cut, copy and paste
+  from the table and keeps only the keys that write or move the cursor.
+- Tests: no two commands share a key, no command uses an F key, every button and menu entry of the window is in the table, and each command changes
+  something in the running program. A command that is not available says why.
+
+### D9. Starting, settings, trouble, closing
+- **Start:** arguments, the check that the core is there, the log, settings, fonts, the project, the window. One function in `ecrit/app/start.py`, in this order.
+- **Settings:** one JSON file in the settings folder of the system, replaced whole. Unknown entries are kept. If it cannot be read it is set aside, and
+  the app starts with the usual settings. In use now: text size and window size.
+- **Trouble:** a mistake anywhere in the app, also in a slot of Qt or in a job, goes to a log file and into the message row. PySide only prints such mistakes
+  and goes on, which nobody would see. The log holds no words from scripts and stays on this computer.
+- **Closing:** end a composition, take no more edits, finish what has to be finished, close the history, write the settings. If the words are not safe, the
+  window stays open and says why.
+
+### D10. Which history belongs to a file
+Until `project-folder`, a project is one script file. Its history is in the app's data folder, in a folder with a random name and a small file that
+holds the place of the script. The hash of the file, which the history knows, decides:
+
+| The file | What happens |
+|---|---|
+| Has no history | A new project with this script as its draft |
+| Is as it was when last read | Goes on where the history ends |
+| Is different | Is not opened. The message says that another program changed it and that this version cannot combine the two yet. `safe-saving` replaces this row |
+
+If the history cannot be opened, the script is still opened from the file, and the message row says that nothing is being kept.
+
+### D11. The plain window
+The page in the middle. On the left the scenes of the open draft and the plan documents. Above it the title of the script. Below it the word count and how
+the history stands. A menu from the table. The parts that are shown twice, such as a heading on the page and in the list, are the point of it.
+`--typing-test` opens the same window with a sample and keeps nothing.
+
+### D12. One test through everything
+`tests/program/` starts `python -m ecrit FILE` in a process of its own, offscreen, with folders of its own for data and settings. The test puts a driver
+beside it that presses real keys. The app has no code for tests. It types in the script and in a plan document, changes the title, moves a scene in the list,
+undoes across them, and looks at every place that shows the same thing. Then the program is closed, or killed, and started again.
+Every later step makes this test longer.
+
+## Risks
+
+- **Undo with parts is easy to get subtly wrong.** A slow, simple model of D3 runs beside the real one: a million random edits, undos, redos, restarts and
+  changes of the open draft, without a difference.
+- **The history has just been repaired and is changed again.** Its tests, the model test, the hostile files and the flipped bytes all run again, and a second
+  agent attacks it again.
+- **Typing gets slower through one more layer.** The limits of step 1 stay, measured with the list, the word count and the history running.
+- **Too much at once.** Five jobs, each for a fresh agent, each ending with the program running.

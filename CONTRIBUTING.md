@@ -46,6 +46,7 @@ CI runs the same checks with the network switched off. A skipped test counts as 
 - `ecrit-core` never depends on Python, Qt, the network or the disk.
 - No Python file imports a network module.
 - The app and its core carry the same version.
+- The backbone comes first. While a part in [BACKBONE.md](BACKBONE.md) is missing, no feature is merged.
 - Nothing only pretends to work. What cannot be built yet is left out, with an open task in `openspec/`.
 
 Every night and for every pull request, CI also looks for known holes in the libraries, licenses that do not fit, secrets in

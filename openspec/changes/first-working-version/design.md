@@ -73,7 +73,8 @@ This is the shared language. Every module uses these five things and nothing els
 3. The page updates at once from the core's answer. This is the only work done during the keystroke.
 4. The command goes to the history writer, which runs on its own thread.
 5. The notice goes to everyone else: scene list, story map, page counter, word count. They catch up
-   within a frame or two, and page numbers within about 50 ms.
+   within a frame or two, and page numbers within about 50 ms. What is quick runs on the window's thread
+   after the page is painted, and is measured. Everything else is a job (`project-backbone`).
 
 ### Commands
 
@@ -763,7 +764,9 @@ Step 8 has no comics, drafts, named versions, story map or plan pages yet. Its c
 each later step is handed over. Work on step 9 can start while
 the two-week trial runs.
 
-Step 5 can run beside 3 and 4.
+Step 3 has five parts, and together they are the backbone: `history-store`, `project-backbone`,
+`combine-versions`, `safe-saving`, `project-folder`. No later step starts before every part in
+`BACKBONE.md` is connected in the running program (owner, 2026-12-24).
 
 **Step 1 is the riskiest and comes first on purpose.** Its pass mark: 10,000 random edits, with paste,
 drag, emoji and input methods, leave the page and the core identical, and no key takes over 16 ms. If
