@@ -3,8 +3,8 @@
 mod common;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use common::{
     Life, Scratch, Story, assert_holds, assert_script, calm, check, flush, known, left_behind,
@@ -12,7 +12,7 @@ use common::{
 };
 use ecrit_core::SessionId;
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::{Folder, Reach, Said};
+use ecrit_store::history::folder::{Folder, Reach, Said, Step};
 use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::{FileState, Sitting};
 
@@ -44,6 +44,42 @@ fn a_history_is_closed_and_opened_again() {
     // An empty folder is no history either.
     let empty = Scratch::new("empty");
     assert!(History::open(&Folder::new(empty.path())).unwrap().is_none());
+}
+
+/// The app is killed while the history is made. Then there is none, or a whole one.
+#[test]
+fn a_kill_at_any_step_of_beginning_leaves_none_or_a_whole_one() {
+    let mut life = Life::new("begun", Story::of(16, 1, 5));
+    let path = life.folder.path().to_owned();
+    std::fs::create_dir_all(&path).unwrap();
+    let left: Arc<Mutex<Vec<Scratch>>> = Arc::default();
+    let (own, kept) = (path.clone(), Arc::clone(&left));
+    let watch = Arc::new(move |_: &Step| {
+        kept.lock().unwrap().push(left_behind(&own));
+        Ok(())
+    });
+    life.folder = Folder::watched(&path, watch);
+    life.begin().abandon();
+    left.lock().unwrap().push(left_behind(&path));
+    let mut found = vec![];
+    for scratch in left.lock().unwrap().iter() {
+        let folder = Folder::new(scratch.path());
+        let opened = History::open(&folder).unwrap();
+        found.push(opened.is_some());
+        if let Some((history, findings)) = opened {
+            assert_eq!(findings, Findings::default());
+            assert_script(history.database(), &life.story, 0);
+        } else {
+            let scripts = [life.story.copy(0, 0, true)];
+            let beginning = Beginning {
+                scripts: &scripts,
+                ..Beginning::default()
+            };
+            History::begin(&folder, &beginning).unwrap();
+        }
+    }
+    found.dedup();
+    assert_eq!(found, [false, true]);
 }
 
 /// What a killed app leaves is opened without a word about it, except that the session was not closed.

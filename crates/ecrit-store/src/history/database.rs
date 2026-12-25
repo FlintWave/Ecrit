@@ -11,7 +11,7 @@ use std::time::Duration;
 use ecrit_core::fountain::Frame;
 use ecrit_core::{Document, DraftId, SessionId};
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, ffi, params};
 
 use super::Fault;
 use super::folder::{Reach, wal_of};
@@ -53,9 +53,13 @@ pub(super) mod about {
     pub const LOST: &str = "lost";
 }
 
-/// What SQLite reports when the disk does not give back what is on it: `SQLITE_IOERR_READ`,
-/// `SQLITE_IOERR_SHORT_READ`, `SQLITE_IOERR_DATA` and `SQLITE_IOERR_CORRUPTFS`.
-const UNREADABLE: [i32; 4] = [266, 522, 8_202, 8_458];
+/// What SQLite reports when the disk does not give back what is on it.
+const UNREADABLE: [i32; 4] = [
+    ffi::SQLITE_IOERR_READ,
+    ffi::SQLITE_IOERR_SHORT_READ,
+    ffi::SQLITE_IOERR_DATA,
+    ffi::SQLITE_IOERR_CORRUPTFS,
+];
 
 /// After so many rows about files the frame is written again, even when it is the same. Then it is found
 /// quickly, and damage to one row does not reach far.
@@ -1101,6 +1105,37 @@ impl From<Unreadable> for Fault {
         match unreadable {
             Unreadable::Newer(format) => Self::Newer(i64::from(format)),
             Unreadable::Damaged(what) => Self::Damaged(what.to_owned()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sector that the disk cannot read must not keep the rest from being taken over.
+    #[test]
+    fn what_sqlite_reports_is_told_apart() {
+        let fault = |code| Fault::from(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None));
+        for code in [
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_NOTADB,
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_IOERR_SHORT_READ,
+            ffi::SQLITE_IOERR_DATA,
+            ffi::SQLITE_IOERR_CORRUPTFS,
+        ] {
+            assert!(matches!(fault(code), Fault::Damaged(_)), "{code}");
+        }
+        assert_eq!(fault(ffi::SQLITE_FULL), Fault::Full);
+        assert_eq!(fault(ffi::SQLITE_BUSY), Fault::InUse);
+        assert_eq!(fault(ffi::SQLITE_INTERRUPT), Fault::Interrupted);
+        for code in [
+            ffi::SQLITE_IOERR_WRITE,
+            ffi::SQLITE_IOERR_FSYNC,
+            ffi::SQLITE_READONLY,
+        ] {
+            assert!(matches!(fault(code), Fault::Disk(_)), "{code}");
         }
     }
 }

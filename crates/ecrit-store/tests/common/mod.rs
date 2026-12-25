@@ -16,7 +16,7 @@ use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::{Folder, Reach};
 use ecrit_store::history::format::{Stored, pack_frame};
 use ecrit_store::history::open::{Beginning, Findings, History};
-use ecrit_store::history::rows::{Copy, FileState, KnownFile};
+use ecrit_store::history::rows::{Copy, FileState, KnownFile, Sitting};
 use ecrit_store::history::stretch::BadEdit;
 
 use self::core::{Random, Writer, small_script};
@@ -258,6 +258,9 @@ pub fn names(folder: &Path) -> Vec<String> {
     names
 }
 
+/// A session that no edit is of.
+pub const NOBODY: SessionId = SessionId::from_u128(0);
+
 /// A history of a story, written as the app writes it.
 pub struct Life {
     pub scratch: Scratch,
@@ -289,6 +292,16 @@ impl Life {
         History::begin(&self.folder, &beginning).unwrap()
     }
 
+    /// The session of a draft, which is open.
+    pub fn sitting(&self, draft: usize) -> Sitting {
+        Sitting {
+            session: *self.story.open_sessions().get(draft).unwrap_or(&NOBODY),
+            app: "0.1.0".to_owned(),
+            opened_ms: 1,
+            closed_ms: None,
+        }
+    }
+
     /// Writes the edits that are not there yet, up to one of them.
     pub fn writes(&self, history: &mut History, to: u64) {
         let database = history.database_mut();
@@ -317,7 +330,7 @@ impl Life {
             project: "cafe",
             scripts: &scripts,
             waiting: &self.story.records[waiting_from as usize - 1..],
-            sittings: &[],
+            sittings: &[self.sitting(1)],
             reach: Reach {
                 edit: last,
                 file: 0,

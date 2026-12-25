@@ -17,7 +17,7 @@ use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Step};
 use ecrit_store::history::numbers::Numbers;
 use ecrit_store::history::open::{Beginning, Findings, History, Taken};
-use ecrit_store::history::rows::{FileState, Sitting};
+use ecrit_store::history::rows::FileState;
 
 /// Three sessions in two drafts, the first two of them packed, with full copies, files and a second copy
 /// from the end of the second.
@@ -51,12 +51,7 @@ fn long_life(name: &str, seed: u64) -> (Life, History) {
             history.database_mut().put(&copy).unwrap();
         }
     }
-    let sitting = Sitting {
-        session: life.story.open_sessions()[0],
-        app: "0.1.0".to_owned(),
-        opened_ms: 1,
-        closed_ms: None,
-    };
+    let sitting = life.sitting(0);
     history.database().open_session(&sitting).unwrap();
     flush(&history);
     (life, history)
@@ -103,7 +98,9 @@ fn a_new_file_goes_on_at_once_and_the_rest_comes_over() {
         assert_holds(history.database(), &life.story);
         assert_eq!(check(&mut history), Ok(()));
         assert_eq!(names(life.folder.path()).len(), 4, "the old file is gone");
-        assert_eq!(history.database().sessions().unwrap().len(), 1);
+        // The session that was open goes on, and the one that began since comes after it.
+        let sessions = history.database().sessions().unwrap();
+        assert_eq!(sessions, [life.sitting(0), life.sitting(1)]);
         let database = history.database();
         assert_eq!(database.newest_file(), 6);
         assert!(
@@ -121,6 +118,19 @@ fn a_new_file_goes_on_at_once_and_the_rest_comes_over() {
         history.close().unwrap();
         assert_eq!(life.opens().1, Findings::default());
     }
+}
+
+/// SQLite would take a `-wal` file for one of a new history that has the same name.
+#[test]
+fn a_new_file_never_gets_a_number_that_was_used() {
+    let (life, history) = long_life("number", 23);
+    history.abandon();
+    let path = life.folder.path();
+    std::fs::copy(path.join("history-1.db-wal"), path.join("history-2.db-wal")).unwrap();
+    let mut history = life.begins_again(life.story.len()).unwrap();
+    assert_eq!(history.database().number(), 3);
+    assert_eq!(take_all(&mut history, 1_000), Taken::default());
+    assert_holds(history.database(), &life.story);
 }
 
 /// The app is killed at every step of beginning again and taking over. Whatever it leaves, nothing is
@@ -280,12 +290,7 @@ fn trouble_before_the_first_edit_loses_nothing() {
         }
         let file = known(life.story.drafts[1], 1, FileState::Finished, newest, "Salt");
         history.database_mut().add_file(&file).unwrap();
-        let sitting = Sitting {
-            session: life.story.open_sessions()[1],
-            app: "0.1.0".to_owned(),
-            opened_ms: 1,
-            closed_ms: None,
-        };
+        let sitting = life.sitting(1);
         history.database().open_session(&sitting).unwrap();
         flush(&history);
         history.abandon();
