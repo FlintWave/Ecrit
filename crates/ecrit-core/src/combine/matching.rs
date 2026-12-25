@@ -428,7 +428,7 @@ impl<'a> Pairing<'a> {
         mut old: Range<usize>,
         mut new: Range<usize>,
     ) -> Result<(), Stopped> {
-        if old.len() * new.len() > MOST_PAIRS {
+        if old.len().saturating_mul(new.len()) > MOST_PAIRS {
             let are_same =
                 |old: usize, new: usize| self.old.says[old].same == self.new.says[new].same;
             let shorter = old.len().min(new.len());
@@ -448,7 +448,7 @@ impl<'a> Pairing<'a> {
         if old.is_empty() || new.is_empty() {
             return Ok(());
         }
-        if old.len() * new.len() <= MOST_PAIRS {
+        if old.len().saturating_mul(new.len()) <= MOST_PAIRS {
             // Where nothing was alike before, nothing is now.
             let gap = [old.start, old.end, new.start, new.end];
             if self.unlike.contains(&gap) {

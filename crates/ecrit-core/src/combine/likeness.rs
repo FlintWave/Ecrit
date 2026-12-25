@@ -222,7 +222,7 @@ pub(super) fn likeness(one: &Saying, other: &Saying, least: u32) -> u32 {
             in_any_order
         };
     }
-    let common = if one.words.len() * other.words.len() <= FEW_PAIRS {
+    let common = if one.words.len().saturating_mul(other.words.len()) <= FEW_PAIRS {
         common_in_order(&one.words, &other.words)
     } else {
         common_by_bits(&one.places, &other.words)
@@ -249,7 +249,7 @@ pub(super) fn common_in_order(one: &[Word], other: &[Word]) -> usize {
     let pairs = one.iter().rev().zip(other.iter().rev());
     let end = pairs.take_while(|(a, b)| a == b).count();
     let (one, other) = (&one[..one.len() - end], &other[..other.len() - end]);
-    let between = if one.len() * other.len() <= FEW_PAIRS {
+    let between = if one.len().saturating_mul(other.len()) <= FEW_PAIRS {
         common_by_table(one, other)
     } else {
         common_by_bits(&places_of(one), other)

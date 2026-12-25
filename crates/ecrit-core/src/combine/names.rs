@@ -96,7 +96,7 @@ impl FromIterator<(String, String)> for NewNames {
 
 /// The words that stand where another one stood, between words that are still the same.
 fn replaced_words<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(&'a str, &'a str)> {
-    if old.len() * new.len() > MOST_PAIRS {
+    if old.len().saturating_mul(new.len()) > MOST_PAIRS {
         return vec![];
     }
     // How many words the rests from two places on have in common.
