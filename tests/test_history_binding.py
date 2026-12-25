@@ -104,6 +104,27 @@ def test_a_draft_goes_on_after_closing(tmp_path: Path) -> None:
     history.close()
 
 
+def test_the_title_page_goes_on_after_closing(tmp_path: Path) -> None:
+    history = History(tmp_path / "salt")
+    session = Session([(None, "action", "One")], history, [("Title", "Salt")])
+    here = (session.paragraphs()[0][0], 0)
+    session.set_field("Title", "Salt\nand Water", 1, here, here)
+    session.add_field("Author", "Mara", "Title", 2, here, here)
+    assert history.flush() == 2
+    draft = session.draft
+    history.close()
+
+    history = History(tmp_path / "salt")
+    resumed = Session.resume(history, draft)
+    assert resumed is not None
+    assert resumed.fields() == (("Title", "Salt\nand Water"), ("Author", "Mara"))
+    assert resumed.labels() == ("Change Title Page", None)
+    resumed.undo(3)
+    resumed.undo(4)
+    assert resumed.fields() == (("Title", "Salt"),)
+    history.close()
+
+
 def test_a_session_without_a_history_is_as_before() -> None:
     writer = Typist(Session())
     writer.types("a")

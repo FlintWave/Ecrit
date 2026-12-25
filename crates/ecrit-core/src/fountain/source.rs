@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::read::View;
 use super::rustwell::parser::scanner::holds_blank_line;
+use super::title::Title;
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::is_foreign;
@@ -37,7 +38,7 @@ pub(super) struct File {
     pub top: String,
     /// Everything after the last paragraph: line endings and the hidden blocks of other programs.
     pub end: String,
-    pub has_title_page: bool,
+    pub title: Title,
     /// Whether there is no paragraph at all.
     pub is_bare: bool,
     pub line_ending: &'static str,
@@ -49,7 +50,7 @@ impl Default for File {
         Self {
             top: String::new(),
             end: String::new(),
-            has_title_page: false,
+            title: Title::default(),
             is_bare: true,
             line_ending: "\n",
             paras: HashMap::new(),
@@ -109,7 +110,7 @@ pub(super) fn is_blank_text(text: &str) -> bool {
     text.chars().all(is_nothing)
 }
 
-pub(super) fn is_nothing(letter: char) -> bool {
+fn is_nothing(letter: char) -> bool {
     matches!(letter, ' ' | '\t' | '\n' | '\r') || is_foreign(letter)
 }
 

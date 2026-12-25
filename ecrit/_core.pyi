@@ -39,6 +39,11 @@ Everything else is a step of its own."""
 type Para = tuple[str, Kind, str]
 """The ID, the kind and the text of a paragraph."""
 
+type Field = tuple[str, str]
+"""The name and the text of a field, such as a key of the title page and what stands there. There
+is `\\n` between the lines of the text. No two fields have the same name, and capitals from A to Z
+make no difference. A name that starts with a colon belongs to Écrit and is on no title page."""
+
 type Notice = (
     tuple[Literal["text_inserted"], str, int, str]  # paragraph, position, text
     | tuple[Literal["text_deleted"], str, int, int]  # paragraph, start, end
@@ -50,10 +55,13 @@ type Notice = (
     ]  # after which one, the new ones
     | tuple[Literal["paras_deleted"], tuple[str, ...]]  # neighbors, from the top down
     | tuple[Literal["paras_moved"], tuple[str, ...], str | None]  # neighbors, after which one now
+    | tuple[Literal["field_set"], str, str]  # name, its text now
+    | tuple[Literal["field_added"], str | None, str, str]  # after which one, name, text
+    | tuple[Literal["field_removed"], str]  # name
 )
 """One change that has happened. Positions are those at that moment, so notices have to be followed
-in order. Where a notice says after which paragraph, `None` means at the start of the script. The
-text of a `split` stood behind the position, and has to be taken out of the first paragraph."""
+in order. Where a notice says after which paragraph or field, `None` means at the start. The text of
+a `split` stood behind the position, and has to be taken out of the first paragraph."""
 
 type Reason = Literal[
     "nothing",
@@ -69,6 +77,9 @@ type Reason = Literal[
     "duplicate_id",
     "not_neighbors",
     "would_empty",
+    "unknown_field",
+    "duplicate_field",
+    "bad_name",
     "not_utf8",
     "not_text",
     "too_large",
@@ -129,13 +140,16 @@ class Session:
         cls,
         paras: Sequence[tuple[str | None, Kind, str]] = ...,
         history: History | None = ...,
+        fields: Sequence[Field] = ...,
     ) -> Session:
         """Starts a new draft with these paragraphs, each an ID or `None` for a new one, a kind and
-        a text.
+        a text, and with these fields. A script from a file needs the `fields` of the file, or its
+        title page is gone when it is written.
 
         With no paragraphs there is one empty `action`. If two have the same ID, the later one gets
         a new one. Text is cleaned as in `replace`, except that both `\\n` and U+2028 are line
-        breaks inside the paragraph.
+        breaks inside the paragraph. Fields are taken as they are, or refused with `bad_name`,
+        `bad_text` or `duplicate_field`.
         """
 
     @staticmethod
@@ -161,6 +175,10 @@ class Session:
     def version(self) -> int: ...
     def paragraphs(self) -> list[Para]:
         """The whole script. There is always at least one paragraph."""
+
+    def fields(self) -> tuple[Field, ...]:
+        """What is known about the draft besides its paragraphs: its title page, in the order of the
+        page."""
 
     def text(self, id: str) -> str: ...
     def labels(self) -> tuple[str | None, str | None]:
@@ -289,6 +307,18 @@ class Session:
     ) -> Outcome:
         """Moves neighbors, named from the top down, to after another paragraph or to the start."""
 
+    def set_field(self, name: str, text: str, now_ms: int, anchor: Place, cursor: Place) -> Outcome:
+        """Gives a field another text. Every kind of line ending starts a new line of it, and
+        characters that nobody can see are dropped, as in `replace`. Each time is a step of its
+        own, so this is for a text that the writer has finished, and not for every letter."""
+
+    def add_field(
+        self, name: str, text: str, after: str | None, now_ms: int, anchor: Place, cursor: Place
+    ) -> Outcome:
+        """Adds a field below another one, or as the first. The name is one line without a colon,
+        and no space or tab at its start or end. Any other is refused with `bad_name`."""
+
+    def remove_field(self, name: str, now_ms: int, anchor: Place, cursor: Place) -> Outcome: ...
     def undo(self, now_ms: int) -> Outcome: ...
     def redo(self, now_ms: int) -> Outcome: ...
 
@@ -464,15 +494,17 @@ class OpenedScript:
 
     @property
     def paragraphs(self) -> tuple[Para, ...]:
-        """The script, with new IDs. Empty when the file holds none. Give this to `Session`."""
+        """The script, with new IDs. Empty when the file holds none. Give this to `Session`,
+        together with `fields`."""
 
     @property
     def source(self) -> FountainSource:
         """What to give to `write_fountain`."""
 
     @property
-    def title_page(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
-        """Every key on the title page with its values. The page itself is kept in `source`."""
+    def fields(self) -> tuple[Field, ...]:
+        """The title page: every key with its lines. A key that comes twice is one field with the
+        lines of both."""
 
 @final
 class WrittenScript:
@@ -493,7 +525,7 @@ class WrittenScript:
         lose the spaces in front of a spoken or sung line. Empty paragraphs are not named here."""
 
 def read_fountain(data: bytes) -> OpenedScript:
-    """Reads a Fountain file. Every visible character of it is in the title page or in a paragraph,
+    """Reads a Fountain file. Every visible character of it is in a field or in a paragraph,
     except marks and the hidden settings of Beat, which `source` keeps.
 
     A file that is not UTF-8 text is refused with `CoreRefusal`, and nothing is guessed at. The
@@ -501,8 +533,9 @@ def read_fountain(data: bytes) -> OpenedScript:
     """
 
 def write_fountain(session: Session, source: FountainSource) -> WrittenScript:
-    """Writes the script as it is now. `source` is that of the file it was read from. Paragraphs
-    that are as they were there are copied byte for byte.
+    """Writes the script as it is now, with its fields as the title page. `source` is that of the
+    file it was read from. Paragraphs and fields that are as they were there are copied byte for
+    byte.
 
     This never leaves out a word. It works on a session that has stopped, too, and then writes the
     script from before the edit that failed. It touches no file on disk.

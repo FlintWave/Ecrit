@@ -6,13 +6,14 @@
 
 use std::borrow::Cow;
 
+use super::rustwell::parser::parse_lines;
 use super::rustwell::parser::scanner::{LogicalLine, Segment, is_blank, scan_from};
-use super::rustwell::parser::{parse_lines, parse_title};
 use super::rustwell::range::Range as Span;
 use super::rustwell::screenplay::{Dialogue, DialogueElement, Element};
 use super::source::{File, Kept, Space, line_ending};
 use super::spell::open_marks;
-use super::{Encoding, Opened, Source, TitlePage, Unreadable};
+use super::title::Title;
+use super::{Encoding, Opened, Source, Unreadable};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::{is_foreign, without_foreign};
@@ -120,7 +121,7 @@ pub(super) struct Line {
 }
 
 pub(super) struct Script {
-    pub title_page: TitlePage,
+    pub title: Title,
     pub lines: Vec<Line>,
     /// Where the hidden block at the end starts, if there is one, and otherwise the end of the file.
     pub hidden: usize,
@@ -130,7 +131,7 @@ pub(super) struct Script {
 pub(super) fn read_lines(file: &str) -> Script {
     let view = View::new(file);
     let src: &str = &view.text;
-    let (title, start) = parse_title(src);
+    let (title, start) = Title::read(&view);
     let scanned = scan_from(src, start).lines;
     let shown = without_hidden_blocks(src, &scanned);
     let elements = parse_lines(src, &scanned);
@@ -196,25 +197,8 @@ pub(super) fn read_lines(file: &str) -> Script {
     let hidden = scanned
         .get(shown)
         .map_or(src.len(), |line| line.range.start);
-    let title_page = title.map_or_else(TitlePage::default, |title| {
-        let first = title
-            .entries
-            .first()
-            .map_or(0, |entry| entry.key.span.start);
-        let first = src[..first].rfind('\n').map_or(0, |end| end + 1);
-        let last = src[..start].strip_suffix('\n').map_or(start, str::len);
-        let entries = title.entries.iter().map(|entry| {
-            let values = entry.values.iter();
-            let values = values.map(|value| without_foreign(&src[value.span]));
-            (without_foreign(&src[entry.key.span]), values.collect())
-        });
-        TitlePage {
-            text: file[view.place(first)..view.place(last)].to_owned(),
-            entries: entries.collect(),
-        }
-    });
     Script {
-        title_page,
+        title,
         lines,
         hidden: view.place(hidden),
     }
@@ -412,14 +396,15 @@ fn open(file: &str) -> Opened {
     let source = Source::opened(File {
         top: file[..first.map_or(script.hidden, |place| place.start)].to_owned(),
         end: file[last.map_or(script.hidden, |place| place.end)..].to_owned(),
-        has_title_page: !script.title_page.entries.is_empty(),
+        title: script.title,
         is_bare: paras.is_empty(),
         line_ending: line_ending(file),
         paras: kept.collect(),
     });
+    let fields = source.opened.title.fields.clone();
     Opened {
         paras,
         source,
-        title_page: script.title_page,
+        fields,
     }
 }

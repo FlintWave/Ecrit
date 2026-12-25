@@ -107,17 +107,17 @@ impl Fields {
     }
 
     /// Changes one field of a part, or refuses to and changes nothing. Gives what changed, and the command
-    /// that takes it back exactly.
+    /// that takes it back exactly. Both spell the names as the part does.
     pub(crate) fn set(
         &mut self,
         part: PartId,
         name: &str,
         change: &FieldChange,
     ) -> Result<(Notice, Command), Refusal> {
-        let (name, back) = self.change(name, change)?;
+        let (name, done, back) = self.change(name, change)?;
         let notice = Notice::FieldSet {
             name: name.clone(),
-            change: change.clone(),
+            change: done,
         };
         let reverse = Command::SetField {
             part,
@@ -127,11 +127,12 @@ impl Fields {
         Ok((notice, reverse))
     }
 
+    /// Gives the name, what was done, and what takes it back.
     fn change(
         &mut self,
         name: &str,
         change: &FieldChange,
-    ) -> Result<(String, FieldChange), Refusal> {
+    ) -> Result<(String, FieldChange, FieldChange), Refusal> {
         match change {
             FieldChange::Set(text) => {
                 let row = self.row(name)?;
@@ -143,7 +144,7 @@ impl Fields {
                 }
                 let field = &mut Arc::make_mut(&mut self.0)[row];
                 let old = std::mem::replace(&mut field.text, text.clone());
-                Ok((field.name.clone(), FieldChange::Set(old)))
+                Ok((field.name.clone(), change.clone(), FieldChange::Set(old)))
             }
             FieldChange::Add { text, after } => {
                 if !is_name(name) {
@@ -152,10 +153,8 @@ impl Fields {
                 if self.row(name).is_ok() {
                     return Err(Refusal::DuplicateField);
                 }
-                let row = match after {
-                    Some(above) => self.row(above)? + 1,
-                    None => 0,
-                };
+                let above = after.as_deref().map(|above| self.row(above));
+                let above = above.transpose()?;
                 if !is_clean(text) {
                     return Err(Refusal::BadText);
                 }
@@ -163,14 +162,19 @@ impl Fields {
                     name: name.to_owned(),
                     text: text.clone(),
                 };
-                Arc::make_mut(&mut self.0).insert(row, field);
-                Ok((name.to_owned(), FieldChange::Remove))
+                let done = FieldChange::Add {
+                    text: text.clone(),
+                    after: above.map(|row| self.0[row].name.clone()),
+                };
+                Arc::make_mut(&mut self.0).insert(above.map_or(0, |row| row + 1), field);
+                Ok((name.to_owned(), done, FieldChange::Remove))
             }
             FieldChange::Remove => {
                 let row = self.row(name)?;
                 let above = row.checked_sub(1).map(|above| self.0[above].name.clone());
                 let Field { name, text } = Arc::make_mut(&mut self.0).remove(row);
-                Ok((name, FieldChange::Add { text, after: above }))
+                let back = FieldChange::Add { text, after: above };
+                Ok((name, FieldChange::Remove, back))
             }
         }
     }

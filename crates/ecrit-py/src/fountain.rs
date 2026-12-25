@@ -7,7 +7,7 @@ use ecrit_core::fountain::{Opened, Source, Unreadable, Written, read, write};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
-use crate::convert::{Refused, para_out, tuple};
+use crate::convert::{Refused, fields_out, para_out, tuple};
 use crate::session::{Session, said};
 
 /// How a script was spelled in a file.
@@ -31,7 +31,7 @@ impl FountainSource {
 pub struct OpenedScript {
     paragraphs: Py<PyTuple>,
     source: Py<FountainSource>,
-    title_page: Py<PyTuple>,
+    fields: Py<PyTuple>,
 }
 
 /// A script on its way to a file.
@@ -61,16 +61,12 @@ pub fn read_fountain(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Open
     let Opened {
         paras,
         source,
-        title_page,
+        fields,
     } = detached(py, || read(data))?;
-    let entries = title_page.entries.iter();
-    let title_page = tuple(py, entries, |(key, values)| {
-        (key, PyTuple::new(py, values)?).into_pyobject(py)
-    })?;
     Ok(OpenedScript {
         paragraphs: tuple(py, paras.iter(), |para| para_out(py, para))?.unbind(),
         source: Py::new(py, FountainSource { source })?,
-        title_page: title_page.unbind(),
+        fields: fields_out(py, &fields)?.unbind(),
     })
 }
 

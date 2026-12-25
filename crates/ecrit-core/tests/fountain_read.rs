@@ -4,6 +4,7 @@
 mod common;
 mod fountain;
 
+use ecrit_core::Field;
 use ecrit_core::ParaKind::{self, *};
 use ecrit_core::fountain::{Encoding, Unreadable, read};
 use fountain::*;
@@ -75,7 +76,7 @@ fn the_samples_are_read_as_written_down_by_hand() {
                 .iter()
                 .map(entry)
                 .collect();
-            assert_eq!(opened.title_page.entries, title, "in {name:?}");
+            assert_eq!(opened.fields.as_slice(), as_fields(&title), "in {name:?}");
         }
     }
     assert!(compared >= 48, "only {compared} samples were found");
@@ -649,6 +650,25 @@ fn sections_and_synopses() {
 
 // Title pages.
 
+/// The fields that the keys of a title page make. One that comes twice is one field.
+fn as_fields(entries: &[(String, Vec<String>)]) -> Vec<Field> {
+    let mut found: Vec<(String, Vec<String>)> = vec![];
+    for (key, values) in entries {
+        match found
+            .iter_mut()
+            .find(|(name, _)| key.eq_ignore_ascii_case(name))
+        {
+            Some((_, own)) => own.extend(values.clone()),
+            None => found.push((key.clone(), values.clone())),
+        }
+    }
+    let fields = found.into_iter().map(|(name, values)| Field {
+        name,
+        text: values.join("\n"),
+    });
+    fields.collect()
+}
+
 #[track_caller]
 fn title(file: &str, entries: &[(&str, &[&str])], paras: &[(ParaKind, &str)]) {
     let opened = open(file);
@@ -657,7 +677,7 @@ fn title(file: &str, entries: &[(&str, &[&str])], paras: &[(ParaKind, &str)]) {
         ((*key).to_owned(), values.collect::<Vec<_>>())
     };
     let entries: Vec<_> = entries.iter().map(entry).collect();
-    assert_eq!(opened.title_page.entries, entries);
+    assert_eq!(opened.fields.as_slice(), as_fields(&entries));
     check(file, paras);
 }
 
@@ -742,11 +762,10 @@ fn a_title_page_ends_at_the_first_blank_line() {
         &[("Notes", &["[[ x"])],
         &[(Action, "A. ]]")],
     );
-    assert_eq!(
-        open("\r\n\u{feff}Title: x\r\n\ty\r\n\r\nA.")
-            .title_page
-            .text,
-        "\u{feff}Title: x\r\n\ty"
+    title(
+        "\r\n\u{feff}Title: x\r\n\ty\r\n\r\nA.",
+        &[("Title", &["x", "y"])],
+        &[(Action, "A.")],
     );
 }
 

@@ -15,9 +15,9 @@ from collections.abc import Callable
 from itertools import zip_longest
 from pathlib import Path
 
-from second_reader import read as read_second
+import second_reader
 
-type Read = tuple[list[tuple[str, str]], list[tuple[str, list[str]]]]
+type Read = tuple[list[tuple[str, str]], list[tuple[str, str]]]
 
 REFUSED = "refused"
 
@@ -26,10 +26,20 @@ def read_rust(data: bytes) -> Read:
     """The Rust reader. The only place that knows what `read_fountain` gives back."""
     from ecrit._core import read_fountain
 
-    # A guess, until the type is fixed: `paragraphs` as (id, kind, text), `title_page` as pairs.
     opened = read_fountain(data)
     paragraphs = [(kind, text) for _, kind, text in opened.paragraphs]
-    return paragraphs, [(key, list(values)) for key, values in opened.title_page]
+    return paragraphs, list(opened.fields)
+
+
+def read_second(data: bytes) -> Read:
+    """The second reader, which gives every key as it comes. In the core a key that comes twice is
+    one field with the lines of both."""
+    paragraphs, entries = second_reader.read(data)
+    fields: dict[str, tuple[str, list[str]]] = {}
+    for key, values in entries:
+        fields.setdefault(key.lower(), (key, []))[1].extend(values)
+    lines = [(name, "\n".join(values)) for name, values in fields.values()]
+    return paragraphs, [(name, text.replace("\u2028", "\n")) for name, text in lines]
 
 
 def outcome(reader: Callable[[bytes], Read], data: bytes) -> Read | str:
@@ -185,6 +195,10 @@ TITLE = [
     "title: low",
     " Credit: x",
     "PANEL 1: Wide.",
+    "\u2060",
+    "    \u2060  held \u2060",
+    "\u2060Place: Sea",
+    "Title:\u2060 ",
 ]
 ODD = ["\x00", "\x0c", "\x0b", "\x1a", "\ufeff", "\u200b", "\x85", "\u2029"]
 

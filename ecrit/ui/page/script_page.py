@@ -269,7 +269,7 @@ class ScriptPage(QTextEdit):
             log.exception("An answer of the core could not be drawn. The page is drawn anew.")
             self._start_over(outcome.anchor, outcome.cursor)
         self._remember()
-        if outcome.label is not None:
+        if outcome.label is not None and drawing.row is not None:
             self._show_row(drawing.row)
         self.changed.emit()
 

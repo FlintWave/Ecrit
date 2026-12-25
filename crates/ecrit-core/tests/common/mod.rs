@@ -712,6 +712,12 @@ impl Writer {
         self.take(result)
     }
 
+    pub fn sets_field(&mut self, name: &str, change: FieldChange) -> Result<Outcome, Refusal> {
+        let before = self.selection;
+        let result = self.session.set_field(before, name, change, self.now);
+        self.take(result)
+    }
+
     /// Does one random thing that writers do, which may be refused.
     pub fn anything(&mut self, random: &mut Random) -> Result<Outcome, Refusal> {
         const ORIGINS: [Origin; 5] = [
@@ -802,9 +808,7 @@ impl Writer {
                 let Command::SetField { name, change, .. } = command else {
                     unreachable!("a field command");
                 };
-                let before = self.selection;
-                let result = self.session.set_field(before, &name, change, self.now);
-                self.take(result)
+                self.sets_field(&name, change)
             }
             _ => {
                 let commands = vec![op.command(self.session.document())];

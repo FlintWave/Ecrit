@@ -223,19 +223,19 @@ def run(script: int | Path) -> int:
     The file is read once, and nothing is ever written to it."""
     if isinstance(script, Path):
         try:
-            paras = read_fountain(read_file(script)).paragraphs
+            opened = read_fountain(read_file(script))
         except OSError as error:
             print(f"{script} cannot be opened: {error.strerror}.", file=sys.stderr)
             return 1
         except CoreRefusal as refusal:
             print(f"{script} cannot be opened. {refusal}", file=sys.stderr)
             return 1
-        name = script.name
+        session, name = Session(opened.paragraphs, fields=opened.fields), script.name
     else:
-        paras, name = sample_script(script), None
+        session, name = Session(sample_script(script)), None
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationDisplayName("Écrit")
-    window = TypingTest(Session(paras), name)
+    window = TypingTest(session, name)
     window.resize(1000, 900)
     window.show()
     window.page.setFocus()

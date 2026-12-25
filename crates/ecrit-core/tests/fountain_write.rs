@@ -19,7 +19,7 @@ impl Desk {
     fn open(file: &str) -> Self {
         let opened = open(file);
         Self {
-            session: Session::new(opened.paras),
+            session: desk(&opened),
             source: opened.source,
         }
     }
@@ -151,7 +151,7 @@ fn one_edit_changes_the_bytes_of_one_paragraph() {
                 continue;
             }
             let mut desk = Desk {
-                session: Session::new(opened.paras.clone()),
+                session: desk(&opened),
                 source: opened.source.clone(),
             };
             let middle = para.text.chars().count().div_ceil(2);

@@ -56,7 +56,7 @@ UNSEEN = re.compile(
     "[\x00-\x08\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\u200b\u202a-\u202e\ufdd0\ufdd1\ufeff]"
 )
 # Unseen too, but it is taken out later: between the two characters of a mark, as in "[\u2060[", it
-# keeps them from being one.
+# keeps them from being one. In a title page it holds blank space: D2 of `project-backbone`.
 JOINER = "\u2060"
 
 # D13: the whole inside of a block of Beat's settings. With anything else in it, it is ordinary.
@@ -123,16 +123,25 @@ def to_lines(data: bytes) -> list[str]:
     return lines
 
 
+def title_value(text: str) -> list[str]:
+    """What a line of the title page has, if anything. Spaces and tabs at the edges mean nothing,
+    unless they stand inside of a joiner."""
+    text = text.strip(" \t")
+    held = text.removeprefix(JOINER).removesuffix(JOINER)
+    return [held.replace(JOINER, "")] if text else []
+
+
 def title_page(lines: list[str]) -> tuple[list[tuple[str, list[str]]], int]:
     """The keys and values, and the number of lines they take up."""
     start = 0
-    while start < len(lines) and lines[start].strip(" \t") == "":
+    while start < len(lines) and lines[start].replace(JOINER, "").strip(" \t") == "":
         start += 1
     if start == len(lines):
         return [], 0
     # D14: keys start in the first column, in any case.
     key, colon, _ = lines[start].replace(JOINER, "").partition(":")
-    if not colon or key.lower() not in TITLE_KEYS:
+    is_said = lines[start].startswith(JOINER) and not key.startswith((" ", "\t")) and key != ""
+    if not colon or (not is_said and key.lower() not in TITLE_KEYS):
         return [], 0
 
     entries: list[tuple[str, list[str]]] = []
@@ -141,13 +150,12 @@ def title_page(lines: list[str]) -> tuple[list[tuple[str, list[str]]], int]:
     while end < len(lines) and lines[end].strip(" \t") != "":
         line = lines[end].replace(JOINER, "")
         indented = line.startswith(("\t", "   "))
-        key, colon, value = line.partition(":")
+        key, colon, _ = line.partition(":")
         if colon and not indented and not line.startswith(" "):
-            value = value.strip(" \t")
-            entries.append((key, [value] if value else []))
+            entries.append((key, title_value(lines[end].partition(":")[2])))
         else:
             # D14: a line without a key continues the value above, indented or not.
-            entries[-1][1].append(line.strip(" \t"))
+            entries[-1][1].extend(title_value(lines[end]))
         end += 1
     return entries, end
 

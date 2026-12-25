@@ -6,14 +6,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 use ecrit_core::undo::Labels;
-use ecrit_core::{Document, Notice, ParaId, Paragraph, Selection, Snapshot};
+use ecrit_core::{
+    Document, Field, FieldChange, Fields, Notice, ParaId, Paragraph, PartId, Selection, Snapshot,
+};
 use ecrit_store::history::keeper::Session as Kept;
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyList, PyString, PyTuple};
 
 use crate::convert::{
-    Id, Kind, Refused, Source, WidePlace, notice_out, para_out, place_out, text_in, text_out, tuple,
+    Id, Kind, Refused, Source, WidePlace, fields_out, notice_out, para_out, place_out, text_in,
+    text_out, tuple,
 };
 use crate::history::History;
 
@@ -173,6 +176,29 @@ impl Session {
             Err(panic) => Err(Refused::Stopped(Some(said(&*panic))).raise(py)),
         }
     }
+
+    fn change_field(
+        &self,
+        py: Python<'_>,
+        name: &Bound<'_, PyString>,
+        change: FieldChange,
+        now_ms: u64,
+        (anchor, cursor): (WidePlace, WidePlace),
+    ) -> PyResult<Outcome> {
+        let name = text_in(name)?;
+        let is_small = match &change {
+            FieldChange::Set(text) | FieldChange::Add { text, .. } => text.len() <= SMALL,
+            FieldChange::Remove => true,
+        };
+        self.edit(
+            py,
+            |core| is_small && has_small_fields(core),
+            |core| {
+                let before = selection(core, anchor, cursor)?;
+                Ok(core.set_field(before, name, change, now_ms)?)
+            },
+        )
+    }
 }
 
 /// What a panic said.
@@ -207,6 +233,26 @@ fn paras_in(paras: &[GivenPara<'_>]) -> PyResult<Vec<Paragraph>> {
     paras.collect()
 }
 
+type GivenField<'py> = (Bound<'py, PyString>, Bound<'py, PyString>);
+
+fn fields_in(py: Python<'_>, fields: &[GivenField<'_>]) -> PyResult<Fields> {
+    let fields = fields.iter().map(|(name, text)| {
+        Ok(Field {
+            name: text_in(name)?.to_owned(),
+            text: text_in(text)?.to_owned(),
+        })
+    });
+    let fields = Fields::new(fields.collect::<PyResult<_>>()?);
+    fields.map_err(|refusal| Refused::from(refusal).raise(py))
+}
+
+/// Whether there are so few fields that changing one is over in no time.
+fn has_small_fields(core: &Core) -> bool {
+    let fields = core.document().fields().as_slice();
+    let sizes = fields.iter().map(|own| own.name.len() + own.text.len());
+    fields.len() <= FEW && sizes.sum::<usize>() <= SMALL
+}
+
 fn selection(core: &Core, anchor: WidePlace, cursor: WidePlace) -> Result<Selection, Refused> {
     Ok(Selection {
         anchor: anchor.find(core.document())?,
@@ -218,14 +264,19 @@ fn selection(core: &Core, anchor: WidePlace, cursor: WidePlace) -> Result<Select
 #[allow(clippy::too_many_arguments)]
 impl Session {
     #[new]
-    #[pyo3(signature = (paras = vec![], history = None))]
+    #[pyo3(signature = (paras = vec![], history = None, fields = vec![]))]
     fn new(
         py: Python<'_>,
         paras: Vec<GivenPara<'_>>,
         history: Option<&Bound<'_, History>>,
+        fields: Vec<GivenField<'_>>,
     ) -> PyResult<Self> {
         let paras = paras_in(&paras)?;
-        let live = py.detach(|| Live::new(Core::new(paras)));
+        let fields = fields_in(py, &fields)?;
+        let live = py.detach(|| {
+            let draft = Document::new(PartId::random(), paras).with_fields(fields);
+            Live::new(Core::of(draft))
+        });
         let kept = history.map(|history| history.get().begin(py, &live.core));
         Ok(Self {
             live: Mutex::new(live),
@@ -272,6 +323,10 @@ impl Session {
             list.append(para_out(py, para)?)?;
         }
         Ok(list)
+    }
+
+    fn fields<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        fields_out(py, self.snapshot(py).fields())
     }
 
     fn text(&self, py: Python<'_>, id: Id) -> PyResult<String> {
@@ -449,6 +504,48 @@ impl Session {
                 Ok(core.move_paras(before, &ids, after.map(|id| id.0), now_ms)?)
             },
         )
+    }
+
+    fn set_field(
+        &self,
+        py: Python<'_>,
+        name: &Bound<'_, PyString>,
+        text: &Bound<'_, PyString>,
+        now_ms: u64,
+        anchor: WidePlace,
+        cursor: WidePlace,
+    ) -> PyResult<Outcome> {
+        let change = FieldChange::Set(text_in(text)?.to_owned());
+        self.change_field(py, name, change, now_ms, (anchor, cursor))
+    }
+
+    fn add_field(
+        &self,
+        py: Python<'_>,
+        name: &Bound<'_, PyString>,
+        text: &Bound<'_, PyString>,
+        after: Option<&Bound<'_, PyString>>,
+        now_ms: u64,
+        anchor: WidePlace,
+        cursor: WidePlace,
+    ) -> PyResult<Outcome> {
+        let after = after.map(|after| Ok::<_, PyErr>(text_in(after)?.to_owned()));
+        let change = FieldChange::Add {
+            text: text_in(text)?.to_owned(),
+            after: after.transpose()?,
+        };
+        self.change_field(py, name, change, now_ms, (anchor, cursor))
+    }
+
+    fn remove_field(
+        &self,
+        py: Python<'_>,
+        name: &Bound<'_, PyString>,
+        now_ms: u64,
+        anchor: WidePlace,
+        cursor: WidePlace,
+    ) -> PyResult<Outcome> {
+        self.change_field(py, name, FieldChange::Remove, now_ms, (anchor, cursor))
     }
 
     fn undo(&self, py: Python<'_>, now_ms: u64) -> PyResult<Outcome> {

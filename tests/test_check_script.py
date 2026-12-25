@@ -204,8 +204,8 @@ def test_the_longest_action_is_the_one_edited(tmp_path: Path, capsys, monkeypatc
     real = module.Session
 
     class Spy:
-        def __init__(self, paras) -> None:
-            self.session = real(paras)
+        def __init__(self, paras, fields) -> None:
+            self.session = real(paras, fields=fields)
 
         def __getattr__(self, name):
             if name == "replace":

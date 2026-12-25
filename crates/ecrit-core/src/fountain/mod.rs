@@ -12,6 +12,7 @@ mod read;
 mod rustwell;
 mod source;
 mod spell;
+mod title;
 mod write;
 
 use std::fmt;
@@ -20,7 +21,9 @@ pub(crate) use paste::as_script;
 
 pub use source::{Frame, Source};
 
-use crate::ids::ParaId;
+use crate::document::Document;
+use crate::fields::Fields;
+use crate::ids::{ParaId, PartId};
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::snapshot::Snapshot;
 
@@ -30,16 +33,15 @@ pub struct Opened {
     /// The paragraphs, with new IDs. There are none when the file holds no script.
     pub paras: Vec<Paragraph>,
     pub source: Source,
-    pub title_page: TitlePage,
+    /// The title page: every key with its lines, in order. A key that comes twice is one field.
+    pub fields: Fields,
 }
 
-/// The lines at the top that name the script and its authors.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TitlePage {
-    /// The lines as they stand in the file. Empty when there is no title page.
-    pub text: String,
-    /// Every key and its values, in order.
-    pub entries: Vec<(String, Vec<String>)>,
+impl Opened {
+    /// The draft that is in the file. It has the title page, which [`write()`] would otherwise take away.
+    pub fn draft(&self, part: PartId) -> Document {
+        Document::new(part, self.paras.clone()).with_fields(self.fields.clone())
+    }
 }
 
 /// What an old file is probably written in.
@@ -111,9 +113,9 @@ pub struct Written {
 
 /// Reads a file. A file that is not UTF-8 text is refused, and nothing in it is guessed at.
 ///
-/// Everything that can be seen in the file is in the title page or in one paragraph, except the marks
-/// that only say what a line is, and the settings that Beat hides at the end of its files. Those marks,
-/// the title page, the settings and the blank space between paragraphs are in [`Opened::source`].
+/// Everything that can be seen in the file is in a field or in one paragraph, except the marks that only
+/// say what a line is, and the settings that Beat hides at the end of its files. Those marks, the
+/// settings and the blank space between paragraphs are in [`Opened::source`].
 pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
     read::read(file)
 }
@@ -124,9 +126,12 @@ pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
 /// it if the paragraph above is still the same. Every other one is spelled plainly, and gets a mark if it
 /// would be read as something else. What is written has been read again.
 ///
+/// The title page is written from the fields of the script, apart from those of our own. A field that is
+/// as it was in the file is copied, too, and all of them come back as they are.
+///
 /// This never fails and never leaves out a word, and no word of a note or cut text is ever written where
 /// it would be printed. Where Fountain cannot say what a paragraph is, its words are stored as something
 /// else, and [`Written::stored_differently`] names it.
 pub fn write(script: &Snapshot, source: &Source) -> Written {
-    write::write(script.paragraphs(), source)
+    write::write(script, source)
 }

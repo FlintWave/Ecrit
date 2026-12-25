@@ -195,8 +195,15 @@ fn capitals_do_not_make_another_field() {
     assert_eq!(told, [Notice::FieldSet { name, change }]);
     assert_eq!(back, [set("Title", "Salt")]);
     let after = add("Contact", "x", Some("title"));
-    document.apply(&after).unwrap();
+    let (told, _) = document.apply(&after).unwrap();
     assert_eq!(document.fields().as_slice()[1], field("Contact", "x"));
+    // Whoever follows the notices looks for the neighbor by the name it has.
+    let change = FieldChange::Add {
+        text: "x".to_owned(),
+        after: Some("Title".to_owned()),
+    };
+    let name = "Contact".to_owned();
+    assert_eq!(told, [Notice::FieldSet { name, change }]);
 }
 
 #[test]

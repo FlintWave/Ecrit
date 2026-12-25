@@ -44,6 +44,8 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
 - **Synopses** are one line each.
 - **The title page** starts with a known key, may have blank lines above it and ends at the first blank line. A line without a key
   goes on with the value above. Notes and cut text mean nothing in it, so that a mark there cannot reach into the script (D8, D14).
+  A word joiner (U+2060) holds what would mean nothing: an empty line, blank space at the edge of a value, and as the first key one
+  that is not known (`openspec/changes/project-backbone/design.md`, D2).
 
 Tests of its own that were changed for this: unclosed cut text, cut text inside notes, `!` below action, two synopses in a row,
 and a line with only a tab in a speech.

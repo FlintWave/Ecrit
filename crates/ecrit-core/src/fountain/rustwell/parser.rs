@@ -14,6 +14,7 @@ use super::screenplay::Screenplay;
 use super::screenplay::SourceRange;
 use super::screenplay::Span;
 use super::screenplay::{TitleEntry, TitlePage};
+use crate::fountain::spell::JOINER;
 use crate::text::is_foreign;
 use scanner::LogicalLine;
 use scanner::Scan;
@@ -72,12 +73,36 @@ fn title_key(line: &str) -> Option<(&str, &str)> {
     starts_line.then_some((key, value))
 }
 
+/// Whether a title page can start with this line. Its key is a known one, or a word joiner before it says
+/// that it is one.
+pub fn starts_title_page(line: &str) -> bool {
+    let is_known = |key: &str| {
+        let key = key.trim_matches(|letter| is_blank(letter) || is_foreign(letter));
+        TITLE_KEYS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(key))
+    };
+    let mut before = line.chars().take_while(|letter| is_foreign(*letter));
+    title_key(line).is_some_and(|(key, _)| before.any(|letter| letter == JOINER) || is_known(key))
+}
+
+/// The value in a line of a title page, or in what stands behind the key. Blank space around it means
+/// nothing, unless it stands inside of a word joiner.
+fn title_value(text: &str) -> Option<&str> {
+    let means_nothing = |letter: char| is_blank(letter) || is_foreign(letter) && letter != JOINER;
+    let text = text.trim_matches(means_nothing);
+    let inside = text.strip_prefix(JOINER).unwrap_or(text);
+    let inside = inside.strip_suffix(JOINER).unwrap_or(inside);
+    (!text.is_empty()).then_some(inside)
+}
+
 /// Parses the title page, if `src` starts with one, and gives the offset where the line after it
 /// starts.
 ///
 /// Only blank lines may stand before it, its first line has a known key, and it ends at the first
-/// blank line. A line without a key continues the value above. Notes and boneyards mean nothing here,
-/// so that one opened on the title page cannot reach into the script.
+/// blank line. A line without a key continues the value above. A word joiner alone in a line holds it,
+/// so that a value can have an empty line. Notes and boneyards mean nothing here, so that one opened on
+/// the title page cannot reach into the script.
 pub fn parse_title(src: &str) -> (Option<TitlePage>, usize) {
     let mut entries: Vec<TitleEntry> = Vec::new();
     let mut end = 0;
@@ -92,34 +117,32 @@ pub fn parse_title(src: &str) -> (Option<TitlePage>, usize) {
     for line in src.split('\n') {
         let next = start + line.len() + 1;
         start = next;
-        let trimmed = line.trim_matches(skip);
-        if trimmed.is_empty() {
-            if entries.is_empty() {
+        if entries.is_empty() {
+            if line.trim_matches(skip).is_empty() {
                 continue;
             }
-            break;
+            if !starts_title_page(line) {
+                return (None, 0);
+            }
         }
+        let Some(whole) = title_value(line) else {
+            break;
+        };
         let value = match title_key(line) {
             Some((key, value)) => {
                 let key = key.trim_matches(skip);
-                let is_known = TITLE_KEYS
-                    .iter()
-                    .any(|known| known.eq_ignore_ascii_case(key));
-                if entries.is_empty() && !is_known {
-                    return (None, 0);
-                }
                 entries.push(TitleEntry {
                     key: Span::new(key.to_string(), range_of(key)),
                     values: Vec::new(),
                 });
-                value.trim_matches(skip)
+                title_value(value)
             }
-            None => trimmed,
+            None => Some(whole),
         };
         let Some(entry) = entries.last_mut() else {
             return (None, 0);
         };
-        if !value.is_empty() {
+        if let Some(value) = value {
             let value = Span::new(RichString::from(value), range_of(value));
             entry.values.push(value);
         }

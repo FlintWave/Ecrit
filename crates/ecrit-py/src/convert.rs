@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 use ecrit_core::fountain::Unreadable;
 use ecrit_core::{
-    Document, FieldChange, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal,
+    Document, FieldChange, Fields, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -238,6 +238,12 @@ pub fn tuple<'py, T>(
 ) -> PyResult<Bound<'py, PyTuple>> {
     let items = items.map(convert).collect::<PyResult<Vec<_>>>()?;
     PyTuple::new(py, items)
+}
+
+/// The fields of a part, each as its name and its text.
+pub fn fields_out<'py>(py: Python<'py>, fields: &Fields) -> PyResult<Bound<'py, PyTuple>> {
+    let fields = fields.as_slice().iter();
+    tuple(py, fields, |own| (&own.name, &own.text).into_pyobject(py))
 }
 
 /// A notice as a tuple that starts with its name.

@@ -161,6 +161,22 @@ def test_a_new_width_leaves_no_layout_for_later(open_page) -> None:
     assert finished - resized < resized - start
 
 
+def test_undoing_a_change_of_the_title_page_leaves_the_page_where_it_is(open_page) -> None:
+    writer = open_page(*(f"Line {n}" for n in range(300)))
+    writer.place(200, 3)
+    bar = writer.page.verticalScrollBar()
+    before = bar.value()
+    assert before > 0
+    here = (writer.ids[200], 3)
+    outcome = writer.session.add_field("Title", "Salt", None, 0, here, here)
+    writer.page.apply(outcome)
+    for do, fields in [(writer.page.undo, ()), (writer.page.redo, (("Title", "Salt"),))]:
+        do()
+        assert writer.session.fields() == fields
+        assert bar.value() == before
+        writer.check()
+
+
 def test_a_page_without_a_script_ignores_the_keyboard(qtbot) -> None:
     page = ScriptPage()
     qtbot.addWidget(page)

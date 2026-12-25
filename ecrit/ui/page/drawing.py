@@ -31,9 +31,8 @@ class Drawing:
         self._places = places
         self._look = look
         self._pen = QTextCursor(places.document)
-        self._last_row: int | None = None
-        self.row = 0
-        """Where the last change was."""
+        self.row: int | None = None
+        """Where the last change was. `None` while nothing on the page has changed."""
 
     def __enter__(self) -> Drawing:
         self._pen.beginEditBlock()
@@ -78,6 +77,8 @@ class Drawing:
                     ]
                     self.drop(row, len(paras))
                     self.put(0 if after is None else self._places.row(after) + 1, moved)
+                case (("field_set" | "field_added" | "field_removed"), *_):
+                    pass  # The page shows the script. The title page is not on it.
                 case _:
                     raise ValueError(f"The page does not know the notice {notice[0]!r}.")
 
@@ -155,8 +156,8 @@ class Drawing:
 
     def _go(self, row: int) -> QTextBlock:
         """The block in a row, about to be changed."""
-        if self._last_row is not None and abs(row - self._last_row) > FAR:
+        if self.row is not None and abs(row - self.row) > FAR:
             self._pen.endEditBlock()
             self._pen.beginEditBlock()
-        self._last_row = self.row = row
+        self.row = row
         return self._places.block(row)
