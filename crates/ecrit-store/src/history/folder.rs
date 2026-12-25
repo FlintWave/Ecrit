@@ -234,20 +234,23 @@ impl Folder {
         self.rename_aside(number, self.free_name(number, OTHER), has_own_wal)
     }
 
-    /// What was set aside turns out to be of another history. Its `-wal` file is not its own, and stays alone.
-    pub(super) fn is_other_after_all(&self, aside: &SetAside) -> io::Result<()> {
-        self.rename_if_there(&aside.path, &self.free_name(aside.number, OTHER))?;
-        self.flush_names()
+    /// What was set aside turns out to be of another history. If its `-wal` file is not its own, that stays alone.
+    pub(super) fn is_other_after_all(&self, aside: &SetAside, has_own_wal: bool) -> io::Result<()> {
+        let to = self.free_name(aside.number, OTHER);
+        self.rename_with(&aside.path, to, has_own_wal).map(|_| ())
     }
 
     fn rename_aside(&self, number: u32, to: PathBuf, with_wal: bool) -> io::Result<PathBuf> {
-        let from = self.history(number);
+        self.rename_with(&self.history(number), to, with_wal)
+    }
+
+    fn rename_with(&self, from: &Path, to: PathBuf, with_wal: bool) -> io::Result<PathBuf> {
         if with_wal {
-            self.rename_if_there(&wal_of(&from), &wal_of(&to))?;
+            self.rename_if_there(&wal_of(from), &wal_of(&to))?;
         }
-        if let Err(error) = self.rename_if_there(&from, &to) {
+        if let Err(error) = self.rename_if_there(from, &to) {
             // They belong together, also when something else holds on to one of them.
-            self.rename_if_there(&wal_of(&to), &wal_of(&from))?;
+            self.rename_if_there(&wal_of(&to), &wal_of(from))?;
             return Err(error);
         }
         self.flush_names()?;

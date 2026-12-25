@@ -310,8 +310,16 @@ impl AllHeld {
         })
     }
 
+    /// Whether something else than ours has a number of ours. Without one of ours with this number nobody can tell.
+    fn is_of_another(&self, number: u32, path: &Path) -> bool {
+        let own = self.all.iter().filter(|held| !held.is_second_copy);
+        let mut own = own.filter(|held| held.number == number).peekable();
+        own.peek().is_some() && !own.any(|held| held.is_known_at(path))
+    }
+
     /// Somebody can put another history in the place of one of these right before that is set aside. Then it has a name
-    /// as if it were ours, and our `-wal` file. It gets a name that says what it is, and nothing is taken from it.
+    /// as if it were ours, and our `-wal` file if there is one. It gets a name that says what it is. Otherwise it would
+    /// come before our older ones, and what is in them would not be taken over because it says something else.
     pub fn part_from_others(&self, folder: &Folder) -> Result<(), Fault> {
         if self.all.is_empty() || !folder.path().exists() {
             return Ok(());
@@ -319,8 +327,29 @@ impl AllHeld {
         for aside in folder.list()?.set_aside {
             let mut own = self.all.iter().filter(|held| held.number == aside.number);
             let has_wal = std::fs::metadata(wal_of(&aside.path)).is_ok_and(|wal| wal.len() > 0);
-            if has_wal && own.any(|held| held.has_left_wal_at(&aside.path)) {
-                folder.is_other_after_all(&aside)?;
+            let is_wal_ours = has_wal && own.any(|held| held.has_left_wal_at(&aside.path));
+            if is_wal_ours || (!aside.is_other && self.is_of_another(aside.number, &aside.path)) {
+                folder.is_other_after_all(&aside, !is_wal_ours)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for one that the disk refused to set aside when the new history was begun, which has a higher number
+    /// than all of these. Before that, ours have to be in the folder again: see [`AllHeld::write_missing`].
+    pub fn set_others_aside(&self, folder: &Folder) -> Result<(), Fault> {
+        if self.all.is_empty() {
+            return Ok(());
+        }
+        for number in folder.list()?.histories {
+            let path = folder.history(number);
+            if !self.is_of_another(number, &path) {
+                continue;
+            }
+            let looked = Database::look_at_remains(&path, number);
+            if !matches!(looked, Err(Fault::Newer(_) | Fault::InUse)) {
+                drop(looked);
+                folder.set_other_aside(number, !self.has_left_wal(folder, number))?;
             }
         }
         Ok(())
@@ -595,6 +624,58 @@ mod tests {
             .collect();
         let (ours, others) = (vec![test.edit.clone()], vec![other.edit.clone()]);
         assert_eq!(edits, [(false, ours), (true, others)]);
+    }
+
+    /// What was set aside under a number of ours is ours if it says the same, whoever has put it there. Otherwise it is
+    /// of somebody else, with the `-wal` file beside it. Nothing is said of a number that none of ours has.
+    #[test]
+    fn only_what_says_something_else_is_of_another() {
+        let (test, other) = (Test::new("says-same"), Test::new("says-other"));
+        for (from, number, is_other) in [(&test, 1, false), (&other, 1, true), (&other, 2, false)] {
+            let there = test.folder.name_aside(number);
+            fs::copy(from.file(), &there).unwrap();
+            fs::copy(wal_of(&from.file()), wal_of(&there)).unwrap();
+            test.held.part_from_others(&test.folder).unwrap();
+            let listing = test.folder.list().unwrap();
+            let [aside] = &listing.set_aside[..] else {
+                panic!("{listing:?}");
+            };
+            assert_eq!((aside.number, aside.is_other), (number, is_other));
+            assert_eq!((listing.remains, listing.alone), (vec![], vec![]));
+            // The edit is in the `-wal` file.
+            let database = Database::look_at_remains(&aside.path, 1).unwrap();
+            let rows = database.all_rows().unwrap();
+            assert_eq!(rows, std::slice::from_ref(&from.edit));
+            drop(database);
+            test.folder.remove_database(&aside.path).unwrap();
+        }
+    }
+
+    /// The disk may refuse to set aside what somebody has put in the place of ours. Then it still has the name of one
+    /// that is used, and nothing is taken from it either. What another app has open stays where it is.
+    #[test]
+    fn another_in_the_place_of_ours_is_set_aside_later() {
+        let (mut test, other) = (Test::new("in-place"), Test::new("other-in-place"));
+        for path in [test.file(), wal_of(&test.file())] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::copy(other.file(), test.file()).unwrap();
+        fs::copy(wal_of(&other.file()), wal_of(&test.file())).unwrap();
+        let owner = Database::open(&test.file(), 1).unwrap();
+        test.held.write_missing(&test.folder).unwrap();
+        test.held.set_others_aside(&test.folder).unwrap();
+        assert_eq!(test.folder.list().unwrap().histories, [1]);
+        drop(owner);
+
+        test.held.set_others_aside(&test.folder).unwrap();
+        let listing = test.folder.list().unwrap();
+        assert_eq!(listing.histories, Vec::<u32>::new());
+        let edits = listing.set_aside.iter().map(|aside| {
+            let database = Database::look_at_remains(&aside.path, 1).unwrap();
+            (aside.is_other, database.all_rows().unwrap())
+        });
+        let (ours, others) = (vec![test.edit.clone()], vec![other.edit.clone()]);
+        assert_eq!(edits.collect::<Vec<_>>(), [(false, ours), (true, others)]);
     }
 
     /// Nobody can keep anything any more as long as it is tried.

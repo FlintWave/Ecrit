@@ -135,22 +135,27 @@ fn another_history_in_the_folder_takes_nothing_away() {
 
 /// The file could not be used any more, and a new one is just being written, or its old edits are about to come over.
 /// At that moment somebody puts another history there: in the place of the old one, or with a higher number, which
-/// would come first. Its edits are not taken for ours.
+/// would come first. Its edits are not taken for ours. That also holds if the new file is given up before anything has
+/// come over, because the old one was deleted: then nothing is beside the other history that tells whose place it has,
+/// and it is newer than a file of ours that is still needed. The disk may even refuse to set it aside at first.
 #[test]
 fn another_history_can_come_while_a_new_file_is_begun() {
     if cfg!(windows) {
         return;
     }
-    for (moment, number, length) in [
-        ("history-51.db.new", 1, 90),
-        ("history-51.db.new", 1, 340),
-        ("history-51.db.new", 7, 90),
-        ("history-51.db", 1, 90),
-        ("history-51.db", 7, 90),
-        ("coming over", 7, 90),
-        ("coming over", 7, 340),
+    for (moment, number, length, is_refused) in [
+        ("history-51.db.new", 1, 90, false),
+        ("history-51.db.new", 1, 340, false),
+        ("history-51.db.new", 7, 90, false),
+        ("history-51.db", 1, 90, false),
+        ("history-51.db", 7, 90, false),
+        ("coming over", 7, 90, false),
+        ("coming over", 7, 340, false),
+        ("history-52.db.new", 51, 90, false),
+        ("history-52.db.new", 51, 340, false),
+        ("history-52.db.new", 51, 90, true),
     ] {
-        let what = format!("history-{number}.db with {length} edits, {moment}");
+        let what = format!("history-{number}.db with {length} edits, {moment}, {is_refused}");
         let pace = Pace {
             look: LONG,
             ..quick()
@@ -166,14 +171,35 @@ fn another_history_can_come_while_a_new_file_is_begun() {
         let before = "set-aside-20260101T000000Z-other-history-50.db";
         std::fs::copy(other.folder.history(1), desk.folder.path().join(before)).unwrap();
         let (from, folder) = (other.folder.history(1), desk.folder.path().to_owned());
-        let mut is_done = false;
+        let (mut is_done, mut is_deleted, mut refuses) = (false, false, is_refused);
+        let disk = Arc::clone(&desk.disk);
         desk.disk.before_each(Some(Box::new(move |step| {
             let own = Folder::new(&folder);
-            let is_now = match step {
-                // A new file is in its place, and the old one has just been set aside.
-                Step::FlushNames if moment == "coming over" => {
-                    own.history(51).exists() && !own.history(1).exists()
+            // A new file is in its place, and the old one has just been set aside.
+            let is_begun = matches!(step, Step::FlushNames)
+                && own.history(51).exists()
+                && !own.history(1).exists();
+            if is_begun && number == 51 && !is_deleted {
+                is_deleted = true;
+                let old = aside(&folder).into_iter();
+                for old in old.filter(|old| !old.ends_with(before)) {
+                    std::fs::remove_file(wal_of(&old)).unwrap();
+                    std::fs::remove_file(old).unwrap();
                 }
+                if is_refused {
+                    disk.once_more(Does::RefusesOnce(FULL));
+                }
+            }
+            let is_set_aside = |from: &Path| {
+                let names = ["history-51.db-wal", "history-51.db"];
+                names.iter().any(|name| from.ends_with(name))
+            };
+            if matches!(step, Step::Rename(from, _) if refuses && is_set_aside(from)) {
+                refuses = false;
+                disk.writes(Does::RefusesOnce(FULL));
+            }
+            let is_now = match step {
+                Step::FlushNames if moment == "coming over" => is_begun,
                 Step::Commit(path) | Step::Rename(_, path) => path.ends_with(moment),
                 _ => false,
             };

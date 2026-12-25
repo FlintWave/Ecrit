@@ -899,6 +899,7 @@ impl Writer {
     fn save(&mut self) {
         self.shared.asks_the_disk();
         let saved = self.write_missing();
+        let saved = saved.and_then(|()| self.held.set_others_aside(&self.folder));
         let saved = saved.and_then(|()| self.held.remove_left_wals(&self.folder));
         let is_gone = !self.held.are_in(&self.folder);
         let is_at_once = matches!(&saved, Err(fault) if self.is_tried_at_once(fault));
