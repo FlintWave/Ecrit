@@ -172,10 +172,11 @@ impl<'a> Merging<'a> {
         let only_here: HashSet<ParaId> = here.into_values().flatten().map(|para| para.id).collect();
         let only_here = shown(side).filter(|para| only_here.contains(&para.id));
         let only_here = only_here.filter(|para| para.kind != ParaKind::Character);
-        let only_here: String = only_here.map(|para| squeezed(&para.text)).collect();
-        missing
-            .iter()
-            .all(|text| size_of(text) >= 3 * ONE_WORD && only_here.contains(&squeezed(text)))
+        let only_here: Vec<String> = only_here.map(|para| plain(&para.text)).collect();
+        let only_here = format!(" {} ", only_here.join(" "));
+        missing.iter().all(|text| {
+            size_of(text) >= 3 * ONE_WORD && only_here.contains(&format!(" {} ", plain(text)))
+        })
     }
 
     /// The words that a side added or changed.

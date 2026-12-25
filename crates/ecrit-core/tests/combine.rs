@@ -1361,3 +1361,19 @@ fn a_heading_that_was_put_elsewhere_in_its_scene_has_not_taken_the_scene_along()
     let ids = [4, 5].map(ParaId::from_u128);
     assert_eq!(moved.as_deref(), Some(&ids[..]));
 }
+
+#[test]
+fn a_part_of_a_word_is_another_word() {
+    // Without a shared version one side may have all of the other. This one only seems to.
+    let one = file_version("INT. HALL\nShe goes down the stairs careful");
+    let other =
+        file_version("INT. HALL\nShe goes down the stairs carefully. [[slowly?]]\nA door slams.");
+    let combined = short(&go(None, &one, &other).paras);
+    assert!(combined.contains("the stairs careful]]"), "{combined}");
+    assert!(combined.contains("the stairs carefully."), "{combined}");
+    // Here it really has all of it, cut in two and with a note.
+    let one = file_version("INT. HALL\nThe lights go out. Below, a door slams.");
+    let other = file_version("INT. HALL\nThe lights go out.\nBelow, a door slams. [[loud]]\nRain.");
+    let combined = go(None, &one, &other).paras;
+    assert_eq!(short(&combined), short(&other.paras));
+}
