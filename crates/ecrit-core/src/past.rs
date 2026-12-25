@@ -303,5 +303,14 @@ mod tests {
             let version = if fits { 2 * times as u64 } else { 0 };
             assert_eq!(past.document().version(), version);
         }
+        // One that is taken in without its step may be an undo, which may be twice as much.
+        for (times, fits) in [(1_900, true), (2_100, false)] {
+            let mut project = Project::of(script.clone());
+            project.set_most(2_000, 0);
+            let taken = project.take_in(&[Arc::new(back_and_forth(&script, times))]);
+            let expected = if fits { Ok(()) } else { Err(Misfit::TooMuch) };
+            assert_eq!(taken, expected, "{times} times");
+            assert_eq!(project.document(script.part()), Some(&script));
+        }
     }
 }

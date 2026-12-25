@@ -2,13 +2,15 @@
 //! A whole project: a list of parts that only commands can change.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use crate::command::{Command, Refusal};
+use crate::command::{Command, Record, Refusal};
 use crate::document::{Document, DocumentKind, ROW};
 use crate::fields::Fields;
 use crate::ids::PartId;
 use crate::notice::{Notice, PartNotice};
 use crate::paragraph::{Selection, Spot};
+use crate::steps::Misfit;
 
 /// The drafts and plan documents of a project, and the project itself.
 ///
@@ -238,8 +240,8 @@ impl Project {
         Ok(touched)
     }
 
-    /// The version of every part.
-    pub(crate) fn versions(&self) -> BTreeMap<PartId, u64> {
+    /// The version of every part, with that of the project itself.
+    pub fn versions(&self) -> BTreeMap<PartId, u64> {
         let documents = self.documents.values();
         let documents = documents.map(|own| (own.part(), own.version()));
         documents.chain([(self.part, self.version)]).collect()
@@ -382,6 +384,26 @@ impl Project {
         Ok(reverse)
     }
 
+    /// Applies the records of one edit that was made before, all of them or none. This is for whoever does not ask what
+    /// was selected and which step it was, as when others are missing that it goes back to. It may be as much work as
+    /// an undo.
+    pub fn take_in(&mut self, edit: &[Arc<Record>]) -> Result<(), Misfit> {
+        let mut parts = BTreeSet::new();
+        for record in edit {
+            let part = record.part().ok_or(Misfit::Empty)?;
+            let is_of_it = |command: &Command| command.part() == part;
+            if !record.commands.iter().all(is_of_it) || !parts.insert(part) {
+                return Err(Misfit::Torn);
+            }
+            if record.base != self.version_of(part).unwrap_or_default() {
+                return Err(Misfit::Version);
+            }
+        }
+        let commands = edit.iter().flat_map(|record| &record.commands);
+        let taken = self.edit_within(self.most.twice(), commands, None, None, |_| {});
+        taken.map(|_| ()).map_err(|unfit| unfit.refusal().into())
+    }
+
     /// Applies the commands that take a step back or repeat it. Its selections have to exist where the step has
     /// changed something, because everything done there since was taken back before. Elsewhere they may be gone.
     pub(crate) fn replay<'a>(
@@ -444,7 +466,8 @@ impl Project {
         self.document(part).map_or(0, Document::size)
     }
 
-    pub(crate) fn version_of(&self, part: PartId) -> Option<u64> {
+    /// The version of a part. `None` if there is no such part.
+    pub fn version_of(&self, part: PartId) -> Option<u64> {
         if part == self.part {
             return Some(self.version);
         }

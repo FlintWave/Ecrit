@@ -3,12 +3,13 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use common::*;
 use ecrit_core::undo::Labels;
 use ecrit_core::{
     Command, Document, FieldChange, Misfit, Origin, ParaId, ParaKind, PartId, Past, Project,
-    Record, Refusal, Selection, Session, Spot,
+    Record, Refusal, Selection, Session, Spot, StepId,
 };
 
 const OTHER: PartId = PartId::from_u128(0xe);
@@ -780,6 +781,70 @@ fn a_piece_of_an_edit_does_nothing() {
     let newer = |n: usize| Past::of_project(read(n).project().clone(), DRAFT, false).unwrap();
     assert_eq!(newer(1).put_before(read(2)), Err(Misfit::Version));
     newer(1).put_before(read(1)).unwrap();
+}
+
+/// When others are missing, what is left of a history can still be told by its commands and versions.
+#[test]
+fn an_edit_can_be_taken_in_without_its_step_and_what_was_selected() {
+    let film = busy_film();
+    let start = self::film().project().clone();
+    let mut edits: Vec<Vec<Arc<Record>>> = vec![vec![]];
+    for record in film.records() {
+        let last = edits.len() - 1;
+        edits[last].push(Arc::clone(record));
+        if record.rest == 0 {
+            edits.push(vec![]);
+        }
+    }
+    assert_eq!(edits.pop(), Some(vec![]));
+    let mut project = start.clone();
+    for edit in &mut edits {
+        // Nobody has made these steps, and there is no such place.
+        for record in edit.iter_mut() {
+            let record = Arc::make_mut(record);
+            record.step = record.step.map(|step| StepId { number: 99, ..step });
+            (record.before, record.after) = (at(OTHER, 99, 9), at(PLAN, 98, 9));
+        }
+        project.take_in(edit).unwrap();
+    }
+    assert_eq!(project, *film.project());
+    assert_eq!(project.versions(), film.project().versions());
+    for part in [PROJECT, DRAFT, PLAN] {
+        assert_eq!(project.version_of(part), Some(project.versions()[&part]));
+    }
+    assert_eq!(project.version_of(PartId::from_u128(1)), None);
+
+    // The second edit changes two parts. All of it happens or nothing.
+    let mut before = start;
+    before.take_in(&edits[0]).unwrap();
+    let refused = |spoil: &dyn Fn(&mut Vec<Arc<Record>>), misfit| {
+        let mut edit = edits[1].clone();
+        assert_eq!(edit.len(), 2);
+        spoil(&mut edit);
+        let mut now = before.clone();
+        assert_eq!(now.take_in(&edit), Err(misfit));
+        assert_eq!((&now, now.versions()), (&before, before.versions()));
+    };
+    refused(
+        &|edit| Arc::make_mut(&mut edit[1]).base += 1,
+        Misfit::Version,
+    );
+    refused(
+        &|edit| Arc::make_mut(&mut edit[1]).commands.clear(),
+        Misfit::Empty,
+    );
+    refused(&|edit| edit[1] = Arc::clone(&edit[0]), Misfit::Torn);
+    let foreign = |edit: &mut Vec<Arc<Record>>| {
+        let command = edit[0].commands[0].clone();
+        Arc::make_mut(&mut edit[1]).commands.push(command);
+    };
+    refused(&foreign, Misfit::Torn);
+    let unknown = |edit: &mut Vec<Arc<Record>>| {
+        let part = edit[1].part().unwrap();
+        let remove = sets(part, "Author", FieldChange::Remove);
+        Arc::make_mut(&mut edit[1]).commands.push(remove);
+    };
+    refused(&unknown, Misfit::Refused(Refusal::UnknownField));
 }
 
 /// What no session makes is not read back either.
