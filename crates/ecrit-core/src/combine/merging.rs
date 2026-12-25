@@ -725,6 +725,27 @@ impl<'a> Merging<'a> {
         ways.map(|name| plain(without_continued(&name))).collect()
     }
 
+    /// What a name says, to put it over one more line. Somebody may have joined its speech to it, or made
+    /// another kind of paragraph of it.
+    fn name_alone(&self, line: usize) -> String {
+        let is_name = |kind| kind == ParaKind::Character;
+        let standing = self.stands[line].as_ref().filter(|line| is_name(line.kind));
+        let mut sides = [0, 1].into_iter().filter_map(|side| self.para(side, line));
+        let on_side = sides.find(|para| is_name(para.kind)).map(|para| &para.text);
+        let text = standing.map(|line| &line.text).or(on_side);
+        let text = text.map_or("", String::as_str);
+        let old = self.old_para(line).filter(|para| is_name(para.kind));
+        let old = old.map(|para| {
+            let first = self.names[0].put_into(&para.text);
+            self.names[1].put_into(&first).into_owned()
+        });
+        let has_speech = |old: &String| {
+            let rest = text.strip_prefix(old.as_str()).map(str::trim_start);
+            rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('('))
+        };
+        old.filter(has_speech).unwrap_or_else(|| text.to_owned())
+    }
+
     /// The lines that stand, in their order. A line that would come to stand under another name gets its
     /// own above it. A name whose words are all gone is gone, too, unless somebody wrote something into it,
     /// such as the speech itself.
@@ -778,25 +799,19 @@ impl<'a> Merging<'a> {
                     let names = [0, 1].map(|side| self.name_over(side, line));
                     let mut names = names.into_iter().flatten().peekable();
                     let own = names.peek().copied();
-                    let text = |line: usize| {
-                        let standing = self.stands[line].as_ref().map(|name| &name.text);
-                        let side = [0, 1].into_iter().find_map(|side| self.para(side, line));
-                        standing.or(side.map(|para| &para.text))
-                    };
                     let fits = |(open, open_text): &(usize, String)| {
-                        names.any(|name| name == *open || text(name) == Some(open_text))
+                        names.any(|name| name == *open || self.name_alone(name) == *open_text)
                     };
                     if let Some(own) = own
                         && !name.as_ref().is_some_and(fits)
-                        && let Some(text) = text(own)
                     {
                         let para = Paragraph {
                             id: made_for(out.para.id, "name"),
                             kind: ParaKind::Character,
-                            text: text.clone(),
+                            text: self.name_alone(own),
                         };
+                        name = Some((own, para.text.clone()));
                         script.push(Out { line: None, para });
-                        name = Some((own, text.clone()));
                     }
                 }
                 _ => name = None,

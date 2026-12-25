@@ -1069,6 +1069,16 @@ fn a_speech_that_was_joined_to_its_name_is_not_dropped_with_it() {
     let combined = go(Some(&old), &one, &other);
     let wanted = "INT. HALL\nVICTOR You can't get rid of Sparky.";
     assert_eq!(short(&combined.paras).replace(": ", ""), wanted);
+
+    // Where the name is needed once more, it comes without the speech.
+    let cat = (5, ParaKind::Dialogue, "Or of the cat.");
+    let rain = (6, ParaKind::Action, "Rain.");
+    let old = script(&[hall, name, speech, cat]);
+    let one = script(&[hall, joined, cat]);
+    let other = script(&[hall, name, speech, rain, name, cat]);
+    let combined = go(Some(&old), &one, &other);
+    let wanted = "INT. HALL\nVICTOR You can't get rid of Sparky.\nRain.\nVICTOR: Or of the cat.";
+    assert_eq!(short(&combined.paras), wanted);
 }
 
 #[test]
