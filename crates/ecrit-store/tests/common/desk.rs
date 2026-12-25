@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Someone who writes while the history is kept, on a disk that does what a test wants.
+
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use ecrit_core::{Paragraph, Record};
+use ecrit_store::history::Fault;
+use ecrit_store::history::folder::{Folder, Step};
+use ecrit_store::history::format::Stored;
+use ecrit_store::history::keeper::{Keeper, Keeping, Pace, Session, Standing};
+use ecrit_store::history::open::History;
+
+use super::core::{Random, Writer, small_script};
+use super::{Scratch, undo_all};
+
+/// Long enough for the slowest machine. Only a test that fails waits for it.
+pub const LONG: Duration = Duration::from_secs(60);
+
+/// What the disk does when it is asked for something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    Works,
+    /// Nothing comes back until it does something else.
+    Hangs,
+    Refuses(ErrorKind),
+    /// Only the next time.
+    RefusesOnce(ErrorKind),
+    PanicsOnce,
+}
+
+#[derive(Debug)]
+struct Now {
+    writes: Does,
+    flushes: Does,
+    /// How many threads are waiting for an answer.
+    stuck: usize,
+    asked: usize,
+}
+
+/// A disk between the history and the real one.
+pub struct Disk(Mutex<Now>, Condvar);
+
+impl Disk {
+    pub fn new() -> Arc<Self> {
+        let now = Now {
+            writes: Does::Works,
+            flushes: Does::Works,
+            stuck: 0,
+            asked: 0,
+        };
+        Arc::new(Self(Mutex::new(now), Condvar::new()))
+    }
+
+    pub fn folder(self: &Arc<Self>, path: &std::path::Path) -> Folder {
+        let disk = Arc::clone(self);
+        Folder::watched(path, Arc::new(move |step| disk.asked(step)))
+    }
+
+    fn asked(&self, step: &Step) -> io::Result<()> {
+        let is_flush = matches!(step, Step::Flush(_) | Step::FlushNames);
+        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        now.asked += 1;
+        loop {
+            let does = if is_flush {
+                &mut now.flushes
+            } else {
+                &mut now.writes
+            };
+            let answer = match *does {
+                Does::Works => Ok(()),
+                Does::Refuses(kind) => Err(kind.into()),
+                Does::RefusesOnce(kind) => {
+                    *does = Does::Works;
+                    Err(kind.into())
+                }
+                Does::PanicsOnce => {
+                    *does = Does::Works;
+                    panic!("a test asked for this");
+                }
+                Does::Hangs => {
+                    now.stuck += 1;
+                    self.1.notify_all();
+                    now = self.1.wait(now).unwrap_or_else(|e| e.into_inner());
+                    now.stuck -= 1;
+                    continue;
+                }
+            };
+            self.1.notify_all();
+            return answer;
+        }
+    }
+
+    pub fn writes(&self, does: Does) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).writes = does;
+        self.1.notify_all();
+    }
+
+    pub fn flushes(&self, does: Does) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).flushes = does;
+        self.1.notify_all();
+    }
+
+    pub fn does(&self, does: Does) {
+        self.writes(does);
+        self.flushes(does);
+    }
+
+    /// Waits until a thread is stuck in it.
+    pub fn is_stuck(&self) {
+        let mut now = self.0.lock().unwrap();
+        while now.stuck == 0 {
+            let waited = self.1.wait_timeout(now, LONG).unwrap();
+            assert!(!waited.1.timed_out(), "nobody asks the disk for anything");
+            now = waited.0;
+        }
+    }
+}
+
+/// Rings when the keeper says to look again.
+#[derive(Default)]
+pub struct Bell(Mutex<usize>, Condvar);
+
+impl Bell {
+    pub fn ring(&self) {
+        *self.0.lock().unwrap() += 1;
+        self.1.notify_all();
+    }
+
+    pub fn rang(&self) -> usize {
+        *self.0.lock().unwrap()
+    }
+
+    /// Waits until something is so, and looks whenever it rings.
+    #[track_caller]
+    pub fn until(&self, what: &str, mut is_so: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !is_so() {
+            assert!(start.elapsed() < LONG, "never: {what}");
+            let rang = self.0.lock().unwrap();
+            // Not everything rings.
+            drop(self.1.wait_timeout(rang, Duration::from_millis(2)).unwrap());
+        }
+    }
+}
+
+/// Everything happens soon, except that the disk may take its time.
+pub fn quick() -> Pace {
+    Pace {
+        flush: Duration::from_millis(2),
+        slow: LONG,
+        retry: Duration::from_millis(5),
+        look: Duration::from_millis(5),
+        quiet: Duration::from_millis(5),
+        ..Pace::default()
+    }
+}
+
+/// As [`quick`], and the disk is soon called slow.
+pub fn impatient() -> Pace {
+    Pace {
+        slow: Duration::from_millis(40),
+        ..quick()
+    }
+}
+
+pub struct Desk {
+    pub scratch: Scratch,
+    pub disk: Arc<Disk>,
+    pub folder: Folder,
+    pub bell: Arc<Bell>,
+    pub keeper: Keeper,
+    pub writer: Writer,
+    pub kept: Option<Session>,
+    pub random: Random,
+    pub first: Vec<Paragraph>,
+    /// Every edit that was handed over, with its number.
+    pub handed: Vec<(u64, Arc<Record>)>,
+}
+
+pub fn opens(folder: &Folder, pace: Pace, bell: &Arc<Bell>) -> Result<Keeper, Fault> {
+    let bell = Arc::clone(bell);
+    Keeper::open(folder, "cafe", "0.1.0", pace, move || bell.ring())
+}
+
+impl Desk {
+    pub fn new(name: &str, seed: u64, pace: Pace) -> Self {
+        Self::with(name, seed, pace, small_script())
+    }
+
+    pub fn with(name: &str, seed: u64, pace: Pace, first: Vec<Paragraph>) -> Self {
+        let scratch = Scratch::new(name);
+        let disk = Disk::new();
+        let folder = disk.folder(&scratch.path().join("projects/salt"));
+        let bell = Arc::new(Bell::default());
+        let keeper = opens(&folder, pace, &bell).unwrap();
+        let writer = Writer::new(first.clone());
+        let kept = Some(keeper.begin(&writer.session).unwrap());
+        Self {
+            scratch,
+            disk,
+            folder,
+            bell,
+            keeper,
+            writer,
+            kept,
+            random: Random(seed),
+            first,
+            handed: vec![],
+        }
+    }
+
+    /// Hands over what was written since the last time.
+    pub fn hand_over(&mut self) {
+        let kept = self.kept.as_ref().unwrap();
+        let session = self.writer.session.id();
+        let own = |(_, record): &&(u64, Arc<Record>)| record.session == session;
+        let last = self.handed.iter().rev().find(own);
+        let next = last.map_or(0, |(_, record)| record.seq as usize + 1);
+        for record in &self.writer.session.records()[next..] {
+            let number = kept.hand_over(record).unwrap();
+            self.handed.push((number, Arc::clone(record)));
+        }
+    }
+
+    /// Writes about so many edits, undo and redo among them.
+    pub fn writes(&mut self, edits: usize) {
+        let wanted = self.handed.len() + edits;
+        while self.handed.len() < wanted {
+            let _ = match self.random.below(8) {
+                0 => self.writer.undo(),
+                1 => self.writer.redo(),
+                _ => self.writer.anything(&mut self.random),
+            };
+            self.hand_over();
+        }
+    }
+
+    pub fn standing(&self) -> Standing {
+        self.keeper.standing()
+    }
+
+    #[track_caller]
+    pub fn until(&self, what: &str, mut is_so: impl FnMut(&Standing) -> bool) {
+        let mut last = None;
+        let start = Instant::now();
+        self.bell.until(what, || {
+            let standing = self.keeper.standing();
+            let done = is_so(&standing);
+            if start.elapsed() > LONG / 2 && last.as_ref() != Some(&standing) {
+                eprintln!("{what}: {standing:?}");
+                last = Some(standing);
+            }
+            done
+        });
+    }
+
+    #[track_caller]
+    pub fn until_kept(&self) {
+        self.until("it is kept again", |now| {
+            now.keeping == Keeping::Kept && now.flushed == now.handed_over
+        });
+    }
+
+    #[track_caller]
+    pub fn until_not_kept(&self, why: &Fault) {
+        self.until("trouble is told", |now| {
+            now.keeping == Keeping::NotKept(why.clone())
+        });
+    }
+
+    pub fn flush(&self) -> Result<u64, Fault> {
+        self.keeper.flush(LONG)
+    }
+
+    /// Closes everything, and looks whether every edit is there.
+    #[track_caller]
+    pub fn close_and_check(self) {
+        self.keeper.close(LONG).unwrap();
+        assert_eq!(
+            self.problems(self.scratch.path().join("projects/salt")),
+            Vec::<String>::new()
+        );
+    }
+
+    /// What is wrong with the history in a folder, compared with what was handed over.
+    pub fn problems(&self, folder: PathBuf) -> Vec<String> {
+        let opened = History::open(&Folder::new(&folder)).unwrap();
+        let Some((history, findings)) = opened else {
+            return vec!["There is no history.".to_owned()];
+        };
+        let mut problems = vec![];
+        if findings != Default::default() {
+            problems.push(format!("Found on opening: {findings:?}"));
+        }
+        let rows = history.database().all_rows().unwrap();
+        for (number, record) in &self.handed {
+            let row = rows.iter().find(|row| row.id == *number);
+            let is_same = row.is_some_and(|row| {
+                let stored = Stored::from_row(row).unwrap();
+                let read = stored.record;
+                let (now_ms, record) = (read.now_ms, Record::clone(record));
+                *read == Record { now_ms, ..record }
+            });
+            if !is_same {
+                problems.push(format!("Edit {number} is missing or not the same."));
+            }
+        }
+        if rows.len() != self.handed.len() {
+            problems.push(format!(
+                "{} edits in place of {}.",
+                rows.len(),
+                self.handed.len()
+            ));
+        }
+        let draft = self.writer.session.draft();
+        match history.recall(draft, 10) {
+            Ok(Some(recalled)) => {
+                if recalled.past.document() != self.writer.session.document() {
+                    problems.push("The script is another one.".to_owned());
+                }
+                if problems.is_empty() {
+                    let undone = undo_all(&history, draft);
+                    let first: Vec<&Paragraph> = self.first.iter().collect();
+                    let paras = undone.document().paragraphs().iter();
+                    if paras.map(|para| &**para).ne(first) {
+                        problems.push("Undo does not reach the start.".to_owned());
+                    }
+                }
+            }
+            other => problems.push(format!("No script: {other:?}")),
+        }
+        problems
+    }
+}

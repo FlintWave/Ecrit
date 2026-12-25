@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The thread that watches the other two. It never touches the disk, so it is there when they are not: it
+//! sees when the disk does not answer, tells the app that something has changed, and goes through what was
+//! read for undo.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::{Duration, Instant};
+
+use super::Fault;
+use super::folder::now_ms;
+use super::rows::Copy;
+use super::waiting::{At, Fetched, Life, Older, Shared, State, Wish, wait};
+use super::writer::said;
+
+/// While something is going on, it looks so many times in the time that the disk has.
+const LOOKS: u32 = 4;
+/// When there are too many edits in memory, this part of them makes room at once.
+const ROOM: usize = 20;
+
+/// How long the other threads have been at the same thing, by the looks of this one. A clock would go on
+/// while the computer sleeps, and then every disk seems to hang when it wakes up.
+#[derive(Default)]
+struct Ages {
+    writing: (Option<u64>, Duration),
+    flushing: (Option<u64>, Duration),
+    /// What was handed over at some look, and how long it has not been written since.
+    waiting: (At, Duration),
+}
+
+/// Lets something be older, or begins anew if it is something else.
+fn grow(age: &mut (Option<u64>, Duration), now: Option<u64>, by: Duration) -> Duration {
+    let is_same = age.0 == now && now.is_some();
+    *age = (now, if is_same { age.1 + by } else { Duration::ZERO });
+    age.1
+}
+
+/// What the app was told last.
+#[derive(Clone, Default, PartialEq)]
+struct Told {
+    trouble: Option<Fault>,
+    is_behind: bool,
+    troubles: u64,
+    news: u64,
+}
+
+/// `look_again` is only ever called from here, without any lock. It may take its time: nothing but this
+/// thread waits for it.
+pub(super) fn run(shared: &Shared, look_again: &(dyn Fn() + Send)) {
+    let mut told = Told::default();
+    let mut ages = Ages::default();
+    let mut last = Instant::now();
+    let tick = shared.pace.slow / LOOKS;
+    loop {
+        let mut state = shared.lock();
+        // After a long sleep no more time counts than it wanted to wait.
+        let passed = last.elapsed().min(tick * 2);
+        last = Instant::now();
+        judge(&mut state, &mut ages, passed, shared.pace.slow);
+        let now = Told {
+            trouble: state.why_not(),
+            is_behind: state.is_behind,
+            troubles: state.troubles,
+            news: state.news,
+        };
+        match state.life {
+            Life::Over => return,
+            // Nobody is there any more who could look.
+            Life::Dropped => told = now.clone(),
+            _ => {}
+        }
+        if now != told {
+            drop(state);
+            // Whatever goes wrong in there is not the business of the history.
+            let _ = catch_unwind(AssertUnwindSafe(look_again));
+            told = now;
+            continue;
+        }
+        if state.edits.len() > shared.pace.most {
+            let last = state.before + (state.edits.len() / ROOM).max(1) as u64;
+            drop(state);
+            shared.let_go(last);
+            continue;
+        }
+        if let Some(fetched) = state.stretches.pop_front() {
+            drop(state);
+            read(shared, fetched);
+            continue;
+        }
+        let is_busy = state.writing.is_some() || state.flushing.is_some();
+        let is_calm = !is_busy && state.is_all_written();
+        state.watcher_sleeps = is_calm;
+        drop(wait(&shared.watch, state, (!is_calm).then_some(tick)));
+    }
+}
+
+/// Finds out whether the disk still answers.
+fn judge(state: &mut State, ages: &mut Ages, passed: Duration, slow: Duration) {
+    let writing = grow(&mut ages.writing, state.writing, passed);
+    let flushing = grow(&mut ages.flushing, state.flushing, passed);
+    if state.committed.reaches(ages.waiting.0) {
+        ages.waiting = (state.handed, Duration::ZERO);
+    } else {
+        ages.waiting.1 += passed;
+    }
+    state.is_behind = ages.waiting.1 >= slow;
+    // Long work that nobody waits for is no trouble.
+    let does_not_answer = flushing >= slow || (writing >= slow && state.is_behind);
+    if does_not_answer && !state.does_not_answer && state.trouble.is_none() {
+        state.troubles += 1;
+        state.last_trouble = Some(Fault::NoAnswer);
+    }
+    state.does_not_answer = does_not_answer;
+}
+
+/// Goes through a stretch that was fetched, and hands on what somebody wished for.
+fn read(shared: &Shared, fetched: Fetched) {
+    let Fetched {
+        wish,
+        stretch,
+        epoch,
+    } = fetched;
+    let (after, mut is_damaged) = (stretch.copy_after(), stretch.is_damaged());
+    let to = stretch.to();
+    let read = catch_unwind(AssertUnwindSafe(|| stretch.read()));
+    let read = match read {
+        Ok(Ok((past, None))) => Ok(past),
+        Ok(Ok((_, Some(bad)))) => Err(Fault::Damaged(format!("Edit {} is not good.", bad.id))),
+        Ok(Err(unreadable)) => Err(unreadable.into()),
+        Err(panic) => Err(Fault::Panicked(said(&*panic))),
+    };
+    match (wish, read) {
+        (Wish::Older(session), Ok(past)) => {
+            let mut state = shared.lock();
+            let own = &mut state.sessions[session];
+            if past.document().version() == own.start_version {
+                (own.start, own.start_version) = (after, past.start());
+                own.older = Older::Arrived(Box::new(Ok(past)));
+                state.news += 1;
+            } else {
+                drop(state);
+                let what = "Edits are missing before the ones that are known.".to_owned();
+                is_damaged |= shared.cannot_read(session, Fault::Damaged(what)).is_err();
+            }
+        }
+        (Wish::Older(session), Err(fault)) => {
+            is_damaged = shared.cannot_read(session, fault).is_err();
+        }
+        (Wish::Copy(_), Ok(past)) => {
+            if let Ok(copy) = Copy::of(past.document(), to, now_ms(), false) {
+                shared.lock().copies.push(copy);
+                shared.work.notify_one();
+            }
+        }
+        (Wish::Copy(_), Err(_)) => {}
+    }
+    if is_damaged {
+        let what = "Something in it is not what was written.".to_owned();
+        shared.lock().fault = Some((epoch, Fault::Damaged(what)));
+        shared.work.notify_one();
+    }
+}

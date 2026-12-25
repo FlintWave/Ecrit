@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The threads that keep the history while someone writes: nothing that was handed over is lost, and the
+//! writer never waits.
+mod common;
+
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
+use common::{known, left_behind, names};
+use ecrit_store::history::Fault;
+use ecrit_store::history::folder::{Folder, Reach, Said};
+use ecrit_store::history::keeper::{Chore, Keeping};
+use ecrit_store::history::open::Findings;
+use ecrit_store::history::rows::FileState;
+
+const SOON: Duration = Duration::from_millis(20);
+
+#[test]
+fn everything_that_was_handed_over_is_there_afterwards() {
+    let mut desk = Desk::new("keeps", 1, quick());
+    assert!(desk.keeper.found().is_new && !desk.keeper.found().has_crashed);
+    desk.writes(700);
+    let standing = desk.standing();
+    assert_eq!(standing.handed_over, 700);
+    assert_eq!(desk.flush(), Ok(700));
+    desk.until_kept();
+    assert_eq!(desk.standing().troubles, 0);
+    assert_eq!(desk.keeper.close(LONG), Ok(vec![]));
+    let path = desk.folder.path().to_owned();
+    assert_eq!(names(&path), ["flushed", "history-1.db", "second-copy.db"]);
+    // The session is packed, and was not a crash.
+    let history = ecrit_store::history::open::History::open(&Folder::new(&path));
+    let (history, findings) = history.unwrap().unwrap();
+    assert_eq!(findings, Findings::default());
+    assert_eq!(history.database().packed(), Ok(700));
+    assert_eq!(history.database().ended_in_crash(), Ok(false));
+    drop(history);
+    assert_eq!(desk.problems(path), Vec::<String>::new());
+}
+
+/// What a killed app leaves is all that was committed, and that is told.
+#[test]
+fn what_is_committed_survives_a_crash() {
+    let mut desk = Desk::new("crash", 2, quick());
+    for _ in 0..10 {
+        desk.writes(30);
+        let handed = desk.standing().handed_over;
+        desk.until("it is written", |now| now.committed == handed);
+        // The disk stops, so that the files stay as they are while they are copied.
+        desk.flush().unwrap();
+        let left = left_behind(desk.folder.path());
+        assert_eq!(desk.problems(left.path().to_owned()), Vec::<String>::new());
+    }
+    desk.close_and_check();
+}
+
+/// `Ok` means that it was flushed since. The disk here notes when that was.
+#[test]
+fn a_flush_is_done_when_everything_before_it_is_on_the_disk() {
+    let mut desk = Desk::new("flush", 3, quick());
+    for _ in 0..20 {
+        desk.writes(7);
+        let last = desk.flush().unwrap();
+        assert_eq!(last, desk.handed.len() as u64);
+        assert!(desk.standing().flushed >= last);
+        let Said::Flushed(1, reach) = desk.folder.read_mark().unwrap() else {
+            panic!("nothing is remembered");
+        };
+        assert!(reach.edit >= last);
+    }
+    desk.disk.flushes(Does::Hangs);
+    desk.writes(5);
+    desk.disk.is_stuck();
+    assert_eq!(desk.keeper.flush(SOON), Err(Fault::NoAnswer));
+    let standing = desk.standing();
+    // Another flush cannot make up for that one, but writing goes on.
+    let handed = standing.handed_over;
+    desk.until("it is written", |now| now.committed == handed);
+    assert!(desk.standing().flushed < handed);
+    desk.disk.flushes(Does::Works);
+    assert_eq!(desk.flush(), Ok(handed));
+    desk.close_and_check();
+}
+
+/// The thread that writes, the one that flushes, or both are stuck. If handing over waited for any of them,
+/// this test would never end.
+#[test]
+fn handing_over_does_not_wait_for_a_disk_that_hangs() {
+    for (n, stuck) in ["writes", "flushes", "both"].into_iter().enumerate() {
+        let mut desk = Desk::new("hangs", 4 + n as u64, impatient());
+        desk.writes(20);
+        desk.flush().unwrap();
+        match stuck {
+            "writes" => desk.disk.writes(Does::Hangs),
+            "flushes" => desk.disk.flushes(Does::Hangs),
+            _ => desk.disk.does(Does::Hangs),
+        }
+        desk.writes(1);
+        desk.disk.is_stuck();
+        desk.writes(3_000);
+        assert_eq!(desk.standing().handed_over, 3_021, "{stuck}");
+        assert!(desk.standing().flushed <= 20, "{stuck}");
+        desk.until_not_kept(&Fault::NoAnswer);
+        assert_eq!(desk.standing().troubles, 1, "{stuck}");
+        desk.disk.does(Does::Works);
+        desk.until_kept();
+        assert_eq!(desk.standing().troubles, 1, "{stuck}");
+        assert_eq!(desk.standing().last_trouble, Some(Fault::NoAnswer));
+        desk.close_and_check();
+    }
+}
+
+/// The control for the test above: whoever does wait for the disk gets nowhere until it answers.
+#[test]
+fn what_waits_for_a_disk_that_hangs_is_stuck() {
+    let desk = Desk::new("waits", 8, quick());
+    desk.flush().unwrap();
+    desk.disk.does(Does::Hangs);
+    let keeper = desk.keeper.clone();
+    let draft = desk.writer.session.draft();
+    let file = known(draft, 1, FileState::Started, 0, "A");
+    keeper.add_file(file).unwrap();
+    let (done, is_done) = mpsc::channel();
+    let waits = std::thread::spawn(move || {
+        let flushed = keeper.flush(LONG);
+        done.send(()).unwrap();
+        flushed
+    });
+    desk.disk.is_stuck();
+    assert!(is_done.recv_timeout(SOON).is_err());
+    desk.disk.does(Does::Works);
+    assert_eq!(waits.join().unwrap(), Ok(0));
+}
+
+#[test]
+fn a_second_draft_is_kept_in_the_same_history() {
+    let mut desk = Desk::new("drafts", 9, quick());
+    let mut other = common::core::Writer::new(common::core::long_script(40));
+    desk.writes(20);
+    let kept = desk.keeper.begin(&other.session).unwrap();
+    let again = desk.keeper.begin(&other.session);
+    assert!(matches!(again, Err(Fault::Misuse(_))));
+    let mut handed = 0;
+    for round in 0..60 {
+        desk.writes(3);
+        let _ = other.anything(&mut desk.random);
+        for record in &other.session.records()[handed..] {
+            let number = kept.hand_over(record).unwrap();
+            desk.handed.push((number, Arc::clone(record)));
+        }
+        handed = other.session.records().len();
+        if round == 30 {
+            desk.flush().unwrap();
+        }
+    }
+    // An edit of the other draft, or one that was handed over before, does not belong here.
+    let own = desk.kept.as_ref().unwrap();
+    for record in &other.session.records()[handed - 1..] {
+        assert!(matches!(own.hand_over(record), Err(Fault::Misuse(_))));
+        assert!(matches!(kept.hand_over(record), Err(Fault::Misuse(_))));
+    }
+    drop(kept);
+    // It is over now, so it can be opened again.
+    let resumed = desk.keeper.resume(other.session.draft(), LONG);
+    let resumed = resumed.unwrap().unwrap();
+    assert_eq!(resumed.session.document(), other.session.document());
+    assert!(!resumed.is_older);
+    desk.close_and_check();
+}
+
+/// Closing and opening again and again is as if nobody had ever closed anything.
+#[test]
+fn a_session_goes_on_where_the_last_one_ended() {
+    let mut desk = Desk::new("goes-on", 10, quick());
+    for round in 0..6 {
+        desk.writes(80);
+        let draft = desk.writer.session.draft();
+        if round % 2 == 0 {
+            desk.keeper.close(LONG).unwrap();
+        } else {
+            // The threads end by themselves when nobody is there any more.
+            let nobody = opens(&desk.folder, quick(), &desk.bell);
+            assert_eq!(nobody.err(), Some(Fault::InUse));
+            desk.kept = None;
+        }
+        let bell = Arc::clone(&desk.bell);
+        let path = desk.folder.path().to_owned();
+        let old = std::mem::replace(&mut desk.keeper, Desk::new("other", 1, quick()).keeper);
+        drop((desk.kept.take(), old));
+        let mut opened = None;
+        bell.until("it can be opened again", || {
+            opened = opens(&desk.disk.folder(&path), quick(), &bell).ok();
+            opened.is_some()
+        });
+        desk.keeper = opened.unwrap();
+        let found = desk.keeper.found();
+        assert_eq!(found, Default::default(), "round {round}");
+        let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
+        assert_eq!(resumed.session.labels(), desk.writer.session.labels());
+        assert_eq!(resumed.session.document(), desk.writer.session.document());
+        desk.writer.session = resumed.session;
+        desk.kept = Some(resumed.kept);
+    }
+    desk.writes(20);
+    desk.close_and_check();
+}
+
+/// The app looks when it is told to, and is not told about every key.
+#[test]
+fn the_app_is_not_called_while_all_is_well() {
+    let mut desk = Desk::new("calm", 11, quick());
+    for _ in 0..50 {
+        desk.writes(10);
+        desk.flush().unwrap();
+    }
+    assert_eq!(desk.bell.rang(), 0);
+    desk.close_and_check();
+}
+
+/// What is known about script files goes the same way as the edits.
+#[test]
+fn files_are_safe_when_a_flush_says_so() {
+    let mut desk = Desk::new("files", 12, quick());
+    let draft = desk.writer.session.draft();
+    for n in 1..=5 {
+        desk.writes(4);
+        let after = desk.standing().handed_over;
+        let file = known(draft, n, FileState::Started, after, "A");
+        let number = desk.keeper.add_file(file.clone()).unwrap();
+        assert_eq!(number, u64::from(n));
+        desk.flush().unwrap();
+        let reach = Reach {
+            edit: after,
+            file: number,
+        };
+        assert_eq!(desk.folder.read_mark().unwrap(), Said::Flushed(1, reach));
+        desk.keeper.finish_file(number, file).unwrap();
+    }
+    let hash = [3; 32];
+    let found = desk.keeper.ask(LONG, move |history| {
+        let database = history.database();
+        let row = database.files_with_hash(&hash)?.remove(0);
+        let mut stretch = database.script_in(&row.file)?.unwrap();
+        while database.fetch(&mut stretch, 100)? {}
+        let frame = database.frame_of(draft, row.id)?.unwrap().0;
+        Ok::<_, Fault>((row, stretch.read()?.0, frame))
+    });
+    let (row, past, frame) = found.unwrap().unwrap();
+    assert_eq!((row.id, row.file.state), (3, FileState::Finished));
+    assert_eq!(row.file.after, 12);
+    let version = desk.handed[..12]
+        .iter()
+        .map(|(_, r)| r.commands.len())
+        .sum::<usize>();
+    assert_eq!(past.document().version(), version as u64);
+    assert_eq!(frame, common::frame("A"));
+    let without = known(draft, 1, FileState::Started, 0, "A");
+    let without = ecrit_store::history::rows::KnownFile {
+        frame: None,
+        ..without
+    };
+    assert!(matches!(
+        desk.keeper.add_file(without.clone()),
+        Err(Fault::Misuse(_))
+    ));
+    assert!(matches!(
+        desk.keeper.finish_file(99, without),
+        Err(Fault::Misuse(_))
+    ));
+    desk.close_and_check();
+}
+
+/// Someone who asks something wrong gets an answer, and the history goes on.
+#[test]
+fn a_question_that_panics_does_no_harm() {
+    let mut desk = Desk::new("question", 13, quick());
+    desk.writes(5);
+    let asked = desk.keeper.ask(LONG, |_| panic!("a test asked for this"));
+    assert!(
+        matches!(asked, Err::<(), _>(Fault::Panicked(_))),
+        "{asked:?}"
+    );
+    desk.writes(5);
+    assert_eq!(desk.keeper.ask(LONG, |h| h.database().newest()), Ok(10));
+    assert_eq!(desk.standing().troubles, 0);
+    desk.close_and_check();
+}
+
+#[test]
+fn closing_does_not_wait_longer_than_it_may() {
+    // The disk hangs before the edits are safe. Nothing is closed, and it goes on.
+    let mut desk = Desk::new("close", 14, quick());
+    desk.writes(10);
+    desk.flush().unwrap();
+    desk.disk.does(Does::Hangs);
+    desk.writes(10);
+    assert_eq!(desk.keeper.close(SOON), Err(Fault::NoAnswer));
+    desk.disk.does(Does::Works);
+    desk.writes(10);
+    desk.until_kept();
+
+    // It hangs afterwards. The edits are safe, and it is told what is left to do.
+    desk.disk.writes(Does::Hangs);
+    let left = desk.keeper.close(SOON).unwrap();
+    let all = [
+        Chore::EndSessions,
+        Chore::Pack,
+        Chore::SecondCopy,
+        Chore::CloseFile,
+    ];
+    assert_eq!(left, all);
+    let late = desk.kept.as_ref().unwrap().hand_over(&desk.handed[0].1);
+    assert_eq!(late, Err(Fault::Misuse("The history is closed.")));
+    assert!(matches!(
+        desk.standing().keeping,
+        Keeping::NotKept(Fault::Misuse(_))
+    ));
+    let copy = left_behind(desk.folder.path());
+    assert_eq!(desk.problems(copy.path().to_owned()), Vec::<String>::new());
+    desk.disk.writes(Does::Works);
+    // Without time only what is quick is done.
+    let keeper = desk.keeper.clone();
+    let left = Ok(vec![Chore::Pack, Chore::SecondCopy]);
+    desk.bell
+        .until("it is closed", || keeper.close(LONG) == left);
+    desk.close_and_check();
+}
+
+/// Nobody closes anything, and the disk hangs. Dropping everything does not wait.
+#[test]
+fn dropping_does_not_wait() {
+    let disk: Arc<Disk>;
+    let (path, bell);
+    {
+        let mut desk = Desk::new("dropped", 15, quick());
+        desk.writes(10);
+        desk.disk.does(Does::Hangs);
+        desk.writes(10);
+        desk.disk.is_stuck();
+        disk = Arc::clone(&desk.disk);
+        bell = Arc::clone(&desk.bell);
+        path = desk.folder.path().to_owned();
+        std::mem::forget(std::mem::replace(
+            &mut desk.scratch,
+            common::Scratch::new("x"),
+        ));
+    }
+    disk.does(Does::Works);
+    let folder = Folder::new(&path);
+    bell.until("the threads have ended", || {
+        opens(&folder, quick(), &bell).is_ok()
+    });
+    std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+}

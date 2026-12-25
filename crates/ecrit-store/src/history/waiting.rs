@@ -1,0 +1,565 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the threads of the [`Keeper`](super::keeper::Keeper) share: the edits that are not on the disk yet,
+//! and how things stand.
+//!
+//! There are two locks. That of [`State`] is only ever held for a few moves in memory. So the thread that
+//! the writer types on can take it, whatever the disk does. That of [`Scripts`] is held a little longer, and
+//! the thread of the writer takes it only when a session begins. Whoever needs both takes that one first.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use ecrit_core::{Document, DraftId, Past, Record};
+
+use super::Fault;
+use super::folder::{Reach, now_ms};
+use super::format::Stored;
+use super::open::{Findings, Flusher, History};
+use super::rows::{Copy, KnownFile, Sitting};
+use super::stretch::Stretch;
+
+/// So many edits are looked at while the lock is held. It takes a few microseconds.
+const HANDFUL: usize = 200;
+
+/// How long things take and how much there may be of them. Tests use other values than the app.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// What is written is flushed at most this often, unless someone asks.
+    pub flush: Duration,
+    /// Longer than this the disk must not take for anything.
+    pub slow: Duration,
+    /// After trouble that does not go away it is tried again this often.
+    pub retry: Duration,
+    /// How often to look whether the file is still where it was.
+    pub look: Duration,
+    /// Long work that nobody waits for begins after nothing was written for so long.
+    pub quiet: Duration,
+    /// A full copy of a draft is made after so many of its edits.
+    pub copy_every: u64,
+    /// So many edits go into one pack.
+    pub pack: u64,
+    /// So many edits may wait in memory.
+    pub most: usize,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            flush: Duration::from_millis(500),
+            slow: Duration::from_secs(1),
+            retry: Duration::from_secs(3),
+            look: Duration::from_secs(3),
+            quiet: Duration::from_secs(3),
+            copy_every: 10_000,
+            pack: 1_000,
+            most: 200_000,
+        }
+    }
+}
+
+/// How far something has come: the number of the last edit, and how many notes there were.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct At {
+    pub edit: u64,
+    pub notes: u64,
+}
+
+impl At {
+    pub fn reaches(self, goal: Self) -> bool {
+        self.edit >= goal.edit && self.notes >= goal.notes
+    }
+}
+
+/// Something that is to be written besides the edits.
+#[derive(Clone, Debug)]
+pub(super) enum What {
+    /// A session has begun, the one with this place in the list.
+    Opened(usize),
+    Closed(usize),
+    /// Something happened to a script file, which has this number.
+    File(u64, Arc<KnownFile>),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Note {
+    /// It comes right after the edit with this number.
+    pub after: u64,
+    pub what: What,
+}
+
+/// What the writing thread does next for what was handed over.
+#[derive(Debug)]
+pub(super) enum Job {
+    Edits(Vec<Stored>),
+    Note(Note),
+    /// Edits before the next one had to make room.
+    Gap,
+    Nothing,
+}
+
+/// Where the older steps of a session are.
+#[derive(Debug, Default)]
+pub(super) enum Older {
+    #[default]
+    Unasked,
+    Asked {
+        /// The history was repaired for this already.
+        is_repaired: bool,
+    },
+    Reading {
+        is_repaired: bool,
+    },
+    Arrived(Box<Result<Past, Fault>>),
+}
+
+/// A session that is kept.
+#[derive(Debug)]
+pub(super) struct Own {
+    pub sitting: Sitting,
+    pub draft: DraftId,
+    /// The version of the script that its next edit is made to.
+    pub version: u64,
+    /// Nothing before its first script leads to that.
+    pub starts: bool,
+    /// How many of its edits are written, and how many were when the script was last copied.
+    pub written: u64,
+    pub copied: u64,
+    pub older: Older,
+    /// The last edit before the known part of the history, and the version of the script after it.
+    pub start: u64,
+    pub start_version: u64,
+}
+
+/// What a stretch of the history is read for.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Wish {
+    /// Undo in the session with this place in the list is getting close to what is known.
+    Older(usize),
+    /// A draft gets a new full copy, so that it opens quickly.
+    Copy(DraftId),
+}
+
+/// A stretch that has been taken out of the file and is still to be gone through.
+#[derive(Debug)]
+pub(super) struct Fetched {
+    pub wish: Wish,
+    pub stretch: Stretch,
+    /// Of which file it is.
+    pub epoch: u64,
+}
+
+pub(super) type Request = Box<dyn FnOnce(&mut History) + Send>;
+
+/// What still has to be done when a history is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chore {
+    /// Writing down that the sessions have ended. If this is missing it looks like a crash.
+    EndSessions,
+    Pack,
+    SecondCopy,
+    /// Putting everything into one file.
+    CloseFile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Life {
+    Going,
+    /// All edits are safe. The rest has until then.
+    Closing(Instant),
+    /// Nobody is there any more who could hand something over.
+    Dropped,
+    Over,
+}
+
+/// What was found when the history was opened, and what came to light since.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// There was no history before.
+    pub is_new: bool,
+    /// The app has not closed the history the last time.
+    pub has_crashed: bool,
+    pub findings: Findings,
+}
+
+pub(super) struct State {
+    /// The edits that are not known to be on the disk, without a gap. Not only those that are not written:
+    /// after a failed flush nobody knows what became of the last ones that were.
+    pub edits: VecDeque<Stored>,
+    /// The number of the edit before the first of them.
+    pub before: u64,
+    /// The notes that are not known to be on the disk.
+    pub notes: VecDeque<Note>,
+    pub handed: At,
+    pub committed: At,
+    pub flushed: At,
+    /// What the file has said about itself after the last commit.
+    pub reach: Reach,
+    pub sessions: Vec<Own>,
+    pub next_file: u64,
+    pub requests: VecDeque<Request>,
+
+    pub flusher: Option<Flusher>,
+    /// The thread that flushes has one in its hands, of this file or of an earlier one.
+    pub is_flusher_out: bool,
+    /// Goes up whenever another file is used, or none.
+    pub epoch: u64,
+    /// Somebody waits until this is flushed.
+    pub wanted: At,
+    /// What another thread has found out about the file of an epoch.
+    pub fault: Option<(u64, Fault)>,
+
+    /// Something is being asked of the disk right now. Every time gets another number.
+    pub writing: Option<u64>,
+    pub flushing: Option<u64>,
+    pub asked: u64,
+
+    /// Why nothing is kept at the moment.
+    pub trouble: Option<Fault>,
+    pub last_trouble: Option<Fault>,
+    pub troubles: u64,
+    /// How often it could not be begun again.
+    pub failures: u64,
+    /// Somebody waits, so it is tried again at once.
+    pub is_urgent: bool,
+    pub does_not_answer: bool,
+    pub is_behind: bool,
+    /// Something is still to come over from an earlier file, and whether that has just failed.
+    pub takes_over: bool,
+    pub takes_over_later: bool,
+
+    pub stretches: VecDeque<Fetched>,
+    pub copies: Vec<Copy>,
+    pub found: Found,
+    /// Goes up with everything that the app may want to look at.
+    pub news: u64,
+    pub life: Life,
+    pub undone: Vec<Chore>,
+    pub writer_sleeps: bool,
+    pub watcher_sleeps: bool,
+}
+
+impl State {
+    pub fn new(newest: Reach, found: Found) -> Self {
+        let at = At {
+            edit: newest.edit,
+            notes: 0,
+        };
+        Self {
+            edits: VecDeque::new(),
+            before: newest.edit,
+            notes: VecDeque::new(),
+            handed: at,
+            committed: at,
+            flushed: at,
+            reach: newest,
+            sessions: vec![],
+            next_file: newest.file + 1,
+            requests: VecDeque::new(),
+            flusher: None,
+            is_flusher_out: false,
+            epoch: 0,
+            wanted: At::default(),
+            fault: None,
+            writing: None,
+            flushing: None,
+            asked: 0,
+            trouble: None,
+            last_trouble: None,
+            troubles: 0,
+            failures: 0,
+            is_urgent: false,
+            does_not_answer: false,
+            is_behind: false,
+            takes_over: false,
+            takes_over_later: false,
+            stretches: VecDeque::new(),
+            copies: vec![],
+            found,
+            news: 0,
+            life: Life::Going,
+            undone: vec![],
+            writer_sleeps: false,
+            watcher_sleeps: false,
+        }
+    }
+
+    pub fn is_all_written(&self) -> bool {
+        self.committed.reaches(self.handed)
+    }
+
+    /// Why nothing is kept at the moment, if so.
+    pub fn why_not(&self) -> Option<Fault> {
+        let no_answer = self.does_not_answer.then_some(Fault::NoAnswer);
+        self.trouble.clone().or(no_answer)
+    }
+
+    /// What was handed over is written in the same order.
+    pub fn next_job(&self) -> Job {
+        let from = self.committed.edit;
+        let done = (self.committed.notes - self.flushed.notes) as usize;
+        let note = self.notes.get(done);
+        let until = note.map_or(self.handed.edit, |note| note.after);
+        if from < self.before {
+            return Job::Gap;
+        }
+        if until <= from {
+            return note.map_or(Job::Nothing, |note| Job::Note(note.clone()));
+        }
+        let first = (from - self.before) as usize;
+        let count = HANDFUL.min((until - from) as usize);
+        let edits = self.edits.range(first..first + count);
+        Job::Edits(edits.cloned().collect())
+    }
+
+    pub fn add_note(&mut self, what: What) {
+        let after = self.handed.edit;
+        self.notes.push_back(Note { after, what });
+        self.handed.notes += 1;
+    }
+
+    /// Takes one more edit of a session.
+    pub fn add(&mut self, session: usize, at_ms: i64, record: &Arc<Record>) -> Result<u64, Fault> {
+        if matches!(self.life, Life::Closing(_) | Life::Over) {
+            return Err(Fault::Misuse("The history is closed."));
+        }
+        let own = &mut self.sessions[session];
+        let is_own = |command: &ecrit_core::Command| command.draft() == own.draft;
+        if record.base != own.version
+            || record.commands.is_empty()
+            || !record.commands.iter().all(is_own)
+        {
+            return Err(Fault::Misuse("An edit does not follow the one before."));
+        }
+        own.version += record.commands.len() as u64;
+        self.handed.edit += 1;
+        self.edits.push_back(Stored {
+            id: self.handed.edit,
+            at_ms,
+            record: Arc::clone(record),
+        });
+        Ok(self.handed.edit)
+    }
+
+    /// Ends a session, unless it has ended.
+    pub fn end_session(&mut self, session: usize) {
+        let closed_ms = &mut self.sessions[session].sitting.closed_ms;
+        if closed_ms.is_none() {
+            *closed_ms = Some(now_ms());
+            self.add_note(What::Closed(session));
+        }
+    }
+
+    pub fn count_written(&mut self, edits: &[Stored]) {
+        for stored in edits {
+            let session = stored.record.session;
+            let own = self.sessions.iter_mut().rev();
+            let mut own = own.filter(|own| own.sitting.session == session);
+            own.next().iter_mut().for_each(|own| own.written += 1);
+        }
+    }
+
+    /// Another file is used from now on, or none. The thread that flushes may still have the old one in its
+    /// hands.
+    pub fn take_flusher(&mut self) -> Option<Flusher> {
+        self.epoch += 1;
+        self.flusher.take()
+    }
+
+    /// Notes that the disk is asked for something, for the thread that watches.
+    pub fn ask(&mut self) -> Option<u64> {
+        self.asked += 1;
+        Some(self.asked)
+    }
+}
+
+/// The scripts of the open sessions as they were before the first edit in memory. A full copy is made from
+/// them and from the edits, and never from the session: that belongs to the writer.
+#[derive(Debug, Default)]
+pub(super) struct Scripts(pub Vec<(usize, Document)>);
+
+impl Scripts {
+    fn apply(&mut self, stored: &Stored) {
+        for (_, script) in &mut self.0 {
+            apply(script, stored);
+        }
+    }
+}
+
+/// Applies an edit if it is of this script and follows from it.
+pub(super) fn apply(script: &mut Document, stored: &Stored) {
+    let record = &stored.record;
+    if script.version() == record.base && record.commands[0].draft() == script.draft() {
+        // It was applied to the same script before, so it cannot be refused.
+        let _ = script.apply_all(&record.commands);
+    }
+}
+
+pub(super) struct Shared {
+    state: Mutex<State>,
+    scripts: Mutex<Scripts>,
+    /// Wakes the thread that writes.
+    pub work: Condvar,
+    /// Wakes the thread that flushes.
+    pub flush: Condvar,
+    /// Wakes the thread that watches the other two.
+    pub watch: Condvar,
+    /// Wakes everyone who waits for something to be done.
+    pub done: Condvar,
+    /// Long work in the database ends when this is set.
+    pub hurry: Arc<AtomicBool>,
+    pub pace: Pace,
+    process: u32,
+}
+
+impl Shared {
+    pub fn new(state: State, pace: Pace) -> Self {
+        Self {
+            state: Mutex::new(state),
+            scripts: Mutex::default(),
+            work: Condvar::new(),
+            flush: Condvar::new(),
+            watch: Condvar::new(),
+            done: Condvar::new(),
+            hurry: Arc::default(),
+            pace,
+            process: std::process::id(),
+        }
+    }
+
+    /// Nothing under this lock can be left half done by a panic, so one does no harm.
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn scripts(&self) -> MutexGuard<'_, Scripts> {
+        self.scripts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A process that was forked off has none of the threads, and the locks may be held for good there.
+    pub fn check_process(&self) -> Result<(), Fault> {
+        if self.process == std::process::id() {
+            Ok(())
+        } else {
+            Err(Fault::Misuse(
+                "This is a copy of the app without its threads.",
+            ))
+        }
+    }
+
+    pub fn wake_writer(&self, mut state: MutexGuard<'_, State>) {
+        let sleeps = std::mem::take(&mut state.writer_sleeps);
+        drop(state);
+        if sleeps {
+            self.work.notify_one();
+        }
+    }
+
+    /// Wakes everyone, after something has changed that several may wait for.
+    pub fn wake_all(&self) {
+        for condvar in [&self.work, &self.flush, &self.watch, &self.done] {
+            condvar.notify_all();
+        }
+    }
+
+    /// The thread that writes is about to ask the disk for something.
+    pub fn asks_the_disk(&self) {
+        let mut state = self.lock();
+        state.writing = state.ask();
+        self.wake_watcher(state);
+    }
+
+    pub fn wake_watcher(&self, mut state: MutexGuard<'_, State>) {
+        let sleeps = std::mem::take(&mut state.watcher_sleeps);
+        drop(state);
+        if sleeps {
+            self.watch.notify_one();
+        }
+    }
+
+    /// The older steps of a session cannot be read. If they are damaged, the history is repaired first,
+    /// which may bring them back, and the fault says so. Otherwise undo ends there.
+    pub fn cannot_read(&self, session: usize, fault: Fault) -> Result<(), Fault> {
+        let mut state = self.lock();
+        let older = &mut state.sessions[session].older;
+        let is_repaired = !matches!(older, Older::Reading { is_repaired: false });
+        if matches!(fault, Fault::Damaged(_)) && !is_repaired {
+            *older = Older::Asked { is_repaired: true };
+            return Err(fault);
+        }
+        *older = Older::Arrived(Box::new(Err(fault)));
+        state.news += 1;
+        drop(state);
+        self.watch.notify_one();
+        Ok(())
+    }
+
+    pub fn hand_over(&self, session: usize, record: &Arc<Record>) -> Result<u64, Fault> {
+        self.check_process()?;
+        let at_ms = now_ms();
+        let mut state = self.lock();
+        let number = state.add(session, at_ms, record)?;
+        self.hurry.store(true, Ordering::Relaxed);
+        self.wake_writer(state);
+        Ok(number)
+    }
+
+    /// The edits in memory up to one with this number. The lock of the scripts says that none of them goes
+    /// away meanwhile.
+    pub fn edits_until(&self, _: &MutexGuard<'_, Scripts>, last: u64) -> Vec<Stored> {
+        let mut edits: Vec<Stored> = vec![];
+        loop {
+            let state = self.lock();
+            let left = (last - state.before) as usize - edits.len();
+            let next = state.edits.range(edits.len()..).take(left.min(HANDFUL));
+            let before = edits.len();
+            // Room for all of them is made without the lock.
+            if edits.capacity() < before + left {
+                drop(state);
+                edits.reserve_exact(left);
+                continue;
+            }
+            edits.extend(next.cloned());
+            if left <= HANDFUL {
+                return edits;
+            }
+        }
+    }
+
+    /// Lets go of the edits up to one with this number, because they are on the disk or because there are
+    /// too many of them. The scripts take them in.
+    pub fn let_go(&self, last: u64) {
+        let mut scripts = self.scripts();
+        loop {
+            let mut state = self.lock();
+            let count = HANDFUL.min(last.saturating_sub(state.before) as usize);
+            let edits: Vec<Stored> = state.edits.drain(..count).collect();
+            state.before += count as u64;
+            if count == 0 {
+                // The script of a session that has ended is needed until its last edit is safe.
+                let is_over = |n: &usize| state.sessions[*n].sitting.closed_ms.is_some();
+                let is_done = state.edits.is_empty();
+                scripts.0.retain(|(n, _)| !(is_done && is_over(n)));
+                return;
+            }
+            drop(state);
+            edits.iter().for_each(|stored| scripts.apply(stored));
+        }
+    }
+}
+
+/// Waits, for some time or until someone calls.
+pub(super) fn wait<'a>(
+    condvar: &Condvar,
+    state: MutexGuard<'a, State>,
+    most: Option<Duration>,
+) -> MutexGuard<'a, State> {
+    match most {
+        Some(most) => {
+            let waited = condvar.wait_timeout(state, most);
+            waited.unwrap_or_else(PoisonError::into_inner).0
+        }
+        None => condvar.wait(state).unwrap_or_else(PoisonError::into_inner),
+    }
+}

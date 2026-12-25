@@ -1,0 +1,798 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The thread that writes. It is the only one that uses the database, and does everything with it: first
+//! what was handed over, then what somebody waits for, and then whatever is good for the history.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, MutexGuard};
+use std::time::{Duration, Instant};
+
+use ecrit_core::{Document, DraftId, SessionId};
+
+use super::Fault;
+use super::check::Check;
+use super::folder::{Folder, Reach, Step, now_ms};
+use super::format::Stored;
+use super::open::{Beginning, History};
+use super::rows::{Copy, KnownFile};
+use super::stretch::Stretch;
+use super::waiting::{
+    At, Chore, Fetched, Job, Life, Older, Request, Shared, State, What, Wish, apply, wait,
+};
+
+/// So many edits come over from an earlier file at a time, or are fetched for undo. It takes some
+/// milliseconds, and then the edits that were handed over meanwhile come first.
+const PORTION: u64 = 1_000;
+/// So many bytes of the file are looked through at a time.
+const BYTES: usize = 1 << 20;
+/// A draft that is not open gets a new full copy when so many edits were written since its last one. It
+/// takes some milliseconds to pass over fewer.
+const FAR: u64 = 1_000;
+/// So often it is tried to save what is in a deleted file, before that is given up.
+const RESCUES: u32 = 3;
+/// After trouble the work that nobody waits for rests, longer each time, so that it does not cause the
+/// next.
+const REST: Duration = Duration::from_secs(5);
+const LONGEST_REST: Duration = Duration::from_secs(300);
+
+pub(super) struct Writer {
+    shared: Arc<Shared>,
+    folder: Folder,
+    project: String,
+    /// Nothing while there is trouble.
+    history: Option<History>,
+    /// A file that was deleted while it was open, and how often it was tried to save what is in it.
+    gone: Option<(History, u32)>,
+    /// When the file in use was begun because of trouble.
+    begun: Option<Instant>,
+    retry_at: Instant,
+    look_at: Instant,
+    last_write: Instant,
+    rest_until: Instant,
+    rest: Duration,
+    reading: Option<(Wish, Stretch)>,
+    /// The drafts that may need a new full copy.
+    stale: Vec<DraftId>,
+    packs: bool,
+    check: Option<Check>,
+    checks_structure: bool,
+    copies: bool,
+}
+
+/// What the thread does next.
+enum Next {
+    Write(Job),
+    Trouble(Fault),
+    Begin,
+    Answer(Request),
+    Look,
+    TakeOver,
+    Put(Copy),
+    /// The script of the session with this place in the list.
+    CopyScript(usize),
+    Fetch,
+    Find(Wish),
+    Pack,
+    Check,
+    CheckStructure,
+    SecondCopy,
+    Close(Instant),
+    End,
+}
+
+impl Writer {
+    pub fn new(shared: Arc<Shared>, history: History, project: &str) -> Result<Self, Fault> {
+        let now = Instant::now();
+        let database = history.database();
+        let writer = Self {
+            folder: history.folder().clone(),
+            project: project.to_owned(),
+            gone: None,
+            begun: None,
+            retry_at: now,
+            look_at: now + shared.pace.look,
+            last_write: now,
+            rest_until: now,
+            rest: REST,
+            reading: None,
+            stale: database.drafts()?,
+            packs: true,
+            check: Some(database.start_check()),
+            checks_structure: true,
+            copies: false,
+            history: Some(history),
+            shared,
+        };
+        writer.use_file()?;
+        Ok(writer)
+    }
+
+    pub fn run(mut self) {
+        while let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.work())) {
+            self.trouble(Fault::Panicked(said(&*panic)));
+        }
+    }
+
+    fn work(&mut self) {
+        loop {
+            let next = self.next();
+            let done = match next {
+                Next::End => return self.end(),
+                Next::Close(by) => return self.close(by),
+                Next::Trouble(fault) => Err(fault),
+                Next::Begin => {
+                    self.begin_again();
+                    Ok(())
+                }
+                Next::Write(job) => self.write(job),
+                Next::Answer(request) => {
+                    self.answer(request);
+                    Ok(())
+                }
+                chore => self.do_chore(chore),
+            };
+            if let Err(fault) = done {
+                self.trouble(fault);
+            }
+        }
+    }
+
+    /// Waits until there is something to do, and says what comes first.
+    fn next(&mut self) -> Next {
+        let shared = Arc::clone(&self.shared);
+        let mut state = shared.lock();
+        loop {
+            let now = Instant::now();
+            if let Some((epoch, fault)) = state.fault.take()
+                && epoch == state.epoch
+            {
+                return Next::Trouble(fault);
+            }
+            let until = if self.history.is_some() {
+                match self.next_with_file(&mut state, now) {
+                    Ok(next) => return next,
+                    Err(until) => until,
+                }
+            } else if matches!(state.life, Life::Closing(_)) {
+                return Next::End;
+            } else if state.is_urgent || self.retry_at <= now {
+                state.is_urgent = false;
+                return Next::Begin;
+            } else if state.life == Life::Dropped {
+                return Next::End;
+            } else {
+                // Whoever asks for something from the file learns that there is none.
+                let requests = std::mem::take(&mut state.requests);
+                if !requests.is_empty() {
+                    drop(state);
+                    drop(requests);
+                    state = shared.lock();
+                    continue;
+                }
+                self.retry_at
+            };
+            state.writer_sleeps = true;
+            state = wait(
+                &shared.work,
+                state,
+                Some(until.saturating_duration_since(now)),
+            );
+            state.writer_sleeps = false;
+        }
+    }
+
+    /// What comes first while there is a file to write to, or until when nothing does.
+    fn next_with_file(&mut self, state: &mut State, now: Instant) -> Result<Next, Instant> {
+        match state.next_job() {
+            Job::Nothing => {}
+            job => return Ok(Next::Write(job)),
+        }
+        if let Life::Closing(by) = state.life {
+            return Ok(Next::Close(by));
+        }
+        if state.life == Life::Dropped {
+            return Ok(Next::End);
+        }
+        if let Some(request) = state.requests.pop_front() {
+            return Ok(Next::Answer(request));
+        }
+        if self.look_at <= now {
+            return Ok(Next::Look);
+        }
+        if now < self.rest_until {
+            return Err(self.look_at.min(self.rest_until));
+        }
+        if let Some(chore) = self.next_chore(state) {
+            return Ok(chore);
+        }
+        let calm = self.last_write + self.shared.pace.quiet;
+        if !self.checks_structure && !self.copies {
+            return Err(self.look_at);
+        }
+        if now < calm {
+            return Err(self.look_at.min(calm));
+        }
+        // From here on every edit that is handed over sets this again.
+        self.shared.hurry.store(false, Ordering::Relaxed);
+        Ok(if self.checks_structure {
+            Next::CheckStructure
+        } else {
+            Next::SecondCopy
+        })
+    }
+
+    /// The next small piece of work that nobody waits for.
+    fn next_chore(&mut self, state: &mut State) -> Option<Next> {
+        if state.takes_over {
+            return Some(Next::TakeOver);
+        }
+        if let Some(copy) = state.copies.pop() {
+            return Some(Next::Put(copy));
+        }
+        let every = self.shared.pace.copy_every;
+        let mut sessions = state.sessions.iter();
+        if let Some(n) = sessions.position(|own| own.written - own.copied >= every) {
+            return Some(Next::CopyScript(n));
+        }
+        if self.reading.is_some() {
+            return Some(Next::Fetch);
+        }
+        for (n, own) in state.sessions.iter_mut().enumerate() {
+            if let Older::Asked { is_repaired } = own.older {
+                own.older = Older::Reading { is_repaired };
+                return Some(Next::Find(Wish::Older(n)));
+            }
+        }
+        while let Some(draft) = self.stale.pop() {
+            if state.sessions.iter().all(|own| own.draft != draft) {
+                return Some(Next::Find(Wish::Copy(draft)));
+            }
+        }
+        if self.packs {
+            return Some(Next::Pack);
+        }
+        self.check.is_some().then_some(Next::Check)
+    }
+
+    /// Does something with the file, while it can be seen how long that takes.
+    fn on_disk<T>(
+        &mut self,
+        work: impl FnOnce(&mut History) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let history = self.history.as_mut();
+        let history = history.ok_or(Fault::Misuse("There is no file."))?;
+        self.shared.asks_the_disk();
+        let done = work(history);
+        self.shared.lock().writing = None;
+        done
+    }
+
+    /// Writes some of what was handed over.
+    fn write(&mut self, job: Job) -> Result<(), Fault> {
+        let mut at = self.shared.lock().committed;
+        match job {
+            Job::Nothing => return Ok(()),
+            Job::Gap => return Err(Fault::TooMany),
+            Job::Edits(edits) => {
+                at.edit += edits.len() as u64;
+                self.on_disk(|history| write_edits(history, &edits))?;
+                self.shared.lock().count_written(&edits);
+            }
+            Job::Note(note) => {
+                at.notes += 1;
+                self.write_note(note.what)?;
+            }
+        }
+        self.last_write = Instant::now();
+        self.is_written(at);
+        Ok(())
+    }
+
+    fn is_written(&self, at: At) {
+        let Some(history) = &self.history else {
+            return;
+        };
+        let mut state = self.shared.lock();
+        state.committed = at;
+        state.reach = history.database().reach();
+        drop(state);
+        self.shared.flush.notify_one();
+    }
+
+    fn write_note(&mut self, what: What) -> Result<(), Fault> {
+        match what {
+            What::Opened(session) => {
+                let (sitting, starts) = {
+                    let own = &self.shared.lock().sessions[session];
+                    (own.sitting.clone(), own.starts)
+                };
+                let copy = self.copy_script(session, starts)?;
+                self.on_disk(|history| {
+                    about_to_write(history)?;
+                    history.database_mut().at_once(|database| {
+                        database.open_session(&sitting)?;
+                        copy.iter().try_for_each(|copy| database.put(copy))
+                    })
+                })
+            }
+            What::Closed(session) => {
+                let sitting = self.shared.lock().sessions[session].sitting.clone();
+                let at_ms = sitting.closed_ms.unwrap_or_else(now_ms);
+                (self.packs, self.copies) = (true, true);
+                self.on_disk(|history| {
+                    about_to_write(history)?;
+                    let closed = history.database().close_session(sitting.session, at_ms);
+                    closed.map(|_| ())
+                })
+            }
+            What::File(number, file) => self.on_disk(|history| {
+                about_to_write(history)?;
+                history.database_mut().put_file(number, &file)
+            }),
+        }
+    }
+
+    /// A full copy of the script of a session after the last edit that is written.
+    fn copy_script(&self, session: usize, starts: bool) -> Result<Option<Copy>, Fault> {
+        let after = {
+            let mut state = self.shared.lock();
+            let own = &mut state.sessions[session];
+            own.copied = own.written;
+            state.committed.edit
+        };
+        let scripts = self.shared.scripts();
+        let script = scripts.0.iter().find(|(n, _)| *n == session);
+        let Some(mut script) = script.map(|(_, script)| script.clone()) else {
+            return Ok(None);
+        };
+        let edits = self.shared.edits_until(&scripts, after);
+        drop(scripts);
+        edits.iter().for_each(|stored| apply(&mut script, stored));
+        Copy::of(&script, after, now_ms(), starts).map(Some)
+    }
+
+    fn answer(&mut self, request: Request) {
+        // What somebody else does with the history is no reason to give up the file.
+        let answered = catch_unwind(AssertUnwindSafe(|| {
+            self.on_disk(|history| {
+                request(history);
+                Ok(())
+            })
+        }));
+        if answered.is_err() {
+            self.shared.lock().writing = None;
+        }
+    }
+
+    fn do_chore(&mut self, chore: Next) -> Result<(), Fault> {
+        let is_second_copy = matches!(chore, Next::SecondCopy);
+        let done = match chore {
+            Next::Look => return self.look(),
+            Next::TakeOver => self.take_over(),
+            Next::Put(copy) => self.on_disk(|history| history.database_mut().put(&copy)),
+            Next::CopyScript(session) => self.renew_copy(session),
+            Next::Find(wish) => self.find(wish),
+            Next::Fetch => self.fetch(),
+            Next::Pack => self.pack(),
+            Next::Check => self.look_through(),
+            Next::CheckStructure => {
+                let hurry = Arc::clone(&self.shared.hurry);
+                self.on_disk(|history| history.database_mut().check_structure(&hurry))
+                    .map(|()| self.checks_structure = false)
+            }
+            Next::SecondCopy => self.second_copy(),
+            _ => Ok(()),
+        };
+        match done {
+            Ok(()) => {
+                self.rest = REST;
+                Ok(())
+            }
+            Err(Fault::Interrupted) => {
+                self.last_write = Instant::now();
+                Ok(())
+            }
+            // That was another file. This one is as good as before.
+            Err(Fault::Full | Fault::Disk(_)) if is_second_copy => {
+                self.takes_a_rest();
+                Ok(())
+            }
+            Err(fault) => {
+                self.takes_a_rest();
+                Err(fault)
+            }
+        }
+    }
+
+    fn takes_a_rest(&mut self) {
+        self.rest_until = Instant::now() + self.rest;
+        self.rest = (self.rest * 2).min(LONGEST_REST);
+    }
+
+    fn look(&mut self) -> Result<(), Fault> {
+        self.look_at = Instant::now() + self.shared.pace.look;
+        let is_in_place = self.on_disk(|history| Ok(history.is_in_place()))?;
+        is_in_place.then_some(()).ok_or(Fault::Gone)
+    }
+
+    fn take_over(&mut self) -> Result<(), Fault> {
+        let taken = self.on_disk(|history| history.take_over_some(PORTION));
+        let mut state = self.shared.lock();
+        state.takes_over_later = taken.is_err();
+        state.takes_over = !matches!(taken, Ok(None));
+        if let Ok(Some(taken)) = &taken {
+            let findings = &mut state.found.findings;
+            for (first, last) in taken.lost.runs() {
+                findings.lost.add(*first, *last);
+            }
+            findings.lost_files += taken.lost_files;
+            if !taken.lost.is_empty() || taken.lost_files > 0 {
+                state.news += 1;
+            }
+        } else if taken.is_ok() && state.found.findings.unfinished.take().is_some() {
+            state.news += 1;
+        }
+        drop(state);
+        self.shared.wake_all();
+        taken.map(|_| ())
+    }
+
+    fn renew_copy(&mut self, session: usize) -> Result<(), Fault> {
+        let Some(copy) = self.copy_script(session, false)? else {
+            return Ok(());
+        };
+        self.on_disk(|history| history.database_mut().put(&copy))
+    }
+
+    fn pack(&mut self) -> Result<(), Fault> {
+        let open = self.open_sessions();
+        let most = self.shared.pace.pack;
+        self.packs = self.on_disk(|history| history.database_mut().pack_some(&open, most))?;
+        Ok(())
+    }
+
+    fn open_sessions(&self) -> Vec<SessionId> {
+        let state = self.shared.lock();
+        let open = state.sessions.iter().map(|own| &own.sitting);
+        let open = open.filter(|sitting| sitting.closed_ms.is_none());
+        open.map(|sitting| sitting.session).collect()
+    }
+
+    fn look_through(&mut self) -> Result<(), Fault> {
+        let Some(mut check) = self.check.take() else {
+            return Ok(());
+        };
+        if self.on_disk(|history| history.database().check_some(&mut check, BYTES))? {
+            self.check = Some(check);
+        }
+        Ok(())
+    }
+
+    fn second_copy(&mut self) -> Result<(), Fault> {
+        let hurry = Arc::clone(&self.shared.hurry);
+        self.on_disk(|history| history.second_copy(&hurry))?;
+        self.copies = false;
+        Ok(())
+    }
+
+    /// Finds the stretch that somebody wishes for.
+    fn find(&mut self, wish: Wish) -> Result<(), Fault> {
+        let found = match wish {
+            Wish::Older(session) => {
+                let (draft, start) = {
+                    let own = &self.shared.lock().sessions[session];
+                    (own.draft, own.start)
+                };
+                self.on_disk(|history| history.database().older(draft, start))
+            }
+            Wish::Copy(draft) => self.on_disk(|history| {
+                let newest = history.database().newest();
+                let stretch = history.database().stretch(draft, newest)?;
+                Ok(stretch.filter(|stretch| newest - stretch.copy_after() > FAR))
+            }),
+        };
+        match (found, wish) {
+            (Ok(Some(stretch)), _) => self.reading = Some((wish, stretch)),
+            (Ok(None), Wish::Copy(_)) => {}
+            (Ok(None), Wish::Older(session)) => {
+                let gone = Fault::Damaged("The edits before are gone.".to_owned());
+                return self.shared.cannot_read(session, gone);
+            }
+            (Err(fault @ (Fault::Damaged(_) | Fault::Newer(_))), Wish::Older(session)) => {
+                return self.shared.cannot_read(session, fault);
+            }
+            (Err(fault), _) => return Err(fault),
+        }
+        Ok(())
+    }
+
+    /// Takes the next portion of a stretch out of the file. Going through it is the work of another thread.
+    fn fetch(&mut self) -> Result<(), Fault> {
+        let Some((wish, mut stretch)) = self.reading.take() else {
+            return Ok(());
+        };
+        if self.on_disk(|history| history.database().fetch(&mut stretch, PORTION))? {
+            self.reading = Some((wish, stretch));
+            return Ok(());
+        }
+        let mut state = self.shared.lock();
+        let epoch = state.epoch;
+        state.stretches.push_back(Fetched {
+            wish,
+            stretch,
+            epoch,
+        });
+        drop(state);
+        self.shared.watch.notify_one();
+        Ok(())
+    }
+
+    /// Gives the file to the thread that flushes.
+    fn use_file(&self) -> Result<(), Fault> {
+        let Some(history) = &self.history else {
+            return Ok(());
+        };
+        let flusher = history.flusher()?;
+        let takes_over = history.database().takes_over()?.is_some();
+        let mut state = self.shared.lock();
+        let old = state.take_flusher();
+        state.flusher = Some(flusher);
+        state.takes_over = takes_over;
+        drop(state);
+        drop(old);
+        Ok(())
+    }
+
+    /// Takes it back, which can last as long as the disk is busy with it.
+    fn take_back_file(&self) {
+        let mut state = self.shared.lock();
+        let old = state.take_flusher();
+        while state.is_flusher_out {
+            state = wait(&self.shared.done, state, None);
+        }
+        drop(state);
+        drop(old);
+    }
+
+    /// Gives up the file. A new one is begun at once, unless that was done just now.
+    fn trouble(&mut self, fault: Fault) {
+        let now = Instant::now();
+        let retry = self.shared.pace.retry;
+        let is_soon = self.begun.is_some_and(|begun| now < begun + retry);
+        self.retry_at = if is_soon { now + retry } else { now };
+        self.reading = None;
+        self.check = None;
+        self.checks_structure = false;
+        let history = self.history.take();
+        let mut state = self.shared.lock();
+        let flusher = state.take_flusher();
+        let requests = std::mem::take(&mut state.requests);
+        for own in &mut state.sessions {
+            if let Older::Reading { is_repaired } = own.older {
+                own.older = Older::Asked { is_repaired };
+            }
+        }
+        state.writing = None;
+        if state.trouble.is_none() && !is_soon {
+            state.troubles += 1;
+        }
+        state.failures += u64::from(is_soon);
+        state.last_trouble = Some(fault.clone());
+        state.trouble = Some(fault.clone());
+        drop(state);
+        self.shared.wake_all();
+        drop((flusher, requests));
+        let Some(history) = history else {
+            return;
+        };
+        if fault == Fault::Gone {
+            self.gone = Some((history, 0));
+        } else {
+            self.shared.asks_the_disk();
+            // After a panic it may not even let itself be closed.
+            let _ = catch_unwind(AssertUnwindSafe(|| history.abandon()));
+            self.shared.lock().writing = None;
+        }
+    }
+
+    fn begin_again(&mut self) {
+        self.shared.asks_the_disk();
+        let begun = self.rescue().and_then(|()| self.begin_from_memory());
+        self.shared.lock().writing = None;
+        let begun = begun.and_then(|(history, at, files)| {
+            self.history = Some(history);
+            self.use_file()?;
+            Ok((at, files))
+        });
+        match begun {
+            Ok((at, files)) => self.go_on(at, files),
+            Err(fault) => {
+                self.history = None;
+                self.retry_at = Instant::now() + self.shared.pace.retry;
+                let mut state = self.shared.lock();
+                state.failures += 1;
+                state.last_trouble = Some(fault.clone());
+                state.trouble = Some(fault);
+            }
+        }
+        self.shared.wake_all();
+    }
+
+    /// Saves what is in a file that was deleted while it was open.
+    fn rescue(&mut self) -> Result<(), Fault> {
+        let Some((history, tried)) = &mut self.gone else {
+            return Ok(());
+        };
+        match history.rescue() {
+            // Without room nothing else can be begun either.
+            Err(Fault::Full) => return Err(Fault::Full),
+            Err(fault @ Fault::Disk(_)) if *tried + 1 < RESCUES => {
+                *tried += 1;
+                return Err(fault);
+            }
+            _ => {}
+        }
+        if let Some((history, _)) = self.gone.take() {
+            history.abandon();
+        }
+        Ok(())
+    }
+
+    /// Begins a new file from the scripts and from all edits that are in memory. Also says how far that goes
+    /// and what is known about script files that is still to be written.
+    fn begin_from_memory(&self) -> Result<(History, At, Files), Fault> {
+        let scripts = self.shared.scripts();
+        let (at, before, sittings, files, next_file) = {
+            let state = self.shared.lock();
+            let sittings: Vec<_> = state.sessions.iter().map(|s| s.sitting.clone()).collect();
+            let files: Files = state.notes.iter().filter_map(file_in).collect();
+            (state.handed, state.before, sittings, files, state.next_file)
+        };
+        let waiting = self.shared.edits_until(&scripts, at.edit);
+        let old: Vec<Document> = scripts.0.iter().map(|(_, script)| script.clone()).collect();
+        drop(scripts);
+        let mut copies = vec![];
+        let mut now = old.clone();
+        for stored in &waiting {
+            now.iter_mut().for_each(|script| apply(script, stored));
+        }
+        for (old, now) in old.iter().zip(&now) {
+            // If nothing can be read of the old file, the edits here still lead from one to the other.
+            if old.version() != now.version() {
+                copies.push(Copy::of(old, before, now_ms(), true)?);
+            }
+            copies.push(Copy::of(now, at.edit, now_ms(), true)?);
+        }
+        let first_file = files.iter().map(|(number, _)| *number).min();
+        let beginning = Beginning {
+            project: &self.project,
+            scripts: &copies,
+            waiting: &waiting,
+            sittings: &sittings,
+            reach: Reach {
+                edit: at.edit,
+                file: first_file.unwrap_or(next_file) - 1,
+            },
+        };
+        let history = History::begin_again(&self.folder, &beginning)?;
+        Ok((history, at, files))
+    }
+
+    /// The new file is there, with everything up to a point. What was known about script files comes next.
+    fn go_on(&mut self, at: At, files: Files) {
+        let now = Instant::now();
+        (self.begun, self.look_at) = (Some(now), now + self.shared.pace.look);
+        self.packs = true;
+        let written = self.on_disk(|history| {
+            let database = history.database_mut();
+            let mut files = files.iter();
+            files.try_for_each(|(number, file)| database.put_file(*number, file))
+        });
+        if let Err(fault) = written {
+            return self.trouble(fault);
+        }
+        self.is_written(at);
+        let mut state = self.shared.lock();
+        state.trouble = None;
+        state.flushed.edit = at.edit;
+        if files.is_empty() {
+            let done = (at.notes - state.flushed.notes) as usize;
+            state.notes.drain(..done);
+            state.flushed.notes = at.notes;
+        }
+        for own in &mut state.sessions {
+            own.copied = own.written;
+        }
+        drop(state);
+        self.shared.let_go(at.edit);
+    }
+
+    /// Nobody can hand over anything any more, and everything is written.
+    fn end(&mut self) {
+        self.take_back_file();
+        if let Some(history) = self.history.take() {
+            let _ = history.close();
+        }
+        self.is_over();
+    }
+
+    /// The edits are safe. What is good for the next time is done as far as there is time for it.
+    fn close(&mut self, by: Instant) {
+        let is_done = |chore, writer: &Self| {
+            writer
+                .shared
+                .lock()
+                .undone
+                .retain(|undone| *undone != chore);
+        };
+        is_done(Chore::EndSessions, self);
+        self.packs = true;
+        let mut packed = Ok(());
+        while packed.is_ok() && self.packs && Instant::now() < by {
+            packed = self.pack();
+        }
+        if !self.packs {
+            is_done(Chore::Pack, self);
+        }
+        if packed.is_ok() && self.has_time(by) && self.second_copy().is_ok() {
+            is_done(Chore::SecondCopy, self);
+        }
+        self.take_back_file();
+        if let Some(history) = self.history.take() {
+            // After a fault the file is left as it is. All edits are on the disk already.
+            if packed.is_err() {
+                history.abandon();
+            } else if history.close().is_ok() {
+                is_done(Chore::CloseFile, self);
+            }
+        }
+        self.is_over();
+    }
+
+    /// Whether long work can still begin. It ends when whoever waits runs out of time.
+    fn has_time(&self, by: Instant) -> bool {
+        let _state: MutexGuard<'_, State> = self.shared.lock();
+        self.shared.hurry.store(false, Ordering::Relaxed);
+        Instant::now() < by
+    }
+
+    fn is_over(&self) {
+        let mut state = self.shared.lock();
+        state.life = Life::Over;
+        let requests = std::mem::take(&mut state.requests);
+        drop(state);
+        drop(requests);
+        self.shared.wake_all();
+    }
+}
+
+type Files = Vec<(u64, Arc<KnownFile>)>;
+
+fn file_in(note: &super::waiting::Note) -> Option<(u64, Arc<KnownFile>)> {
+    match &note.what {
+        What::File(number, file) => Some((*number, Arc::clone(file))),
+        _ => None,
+    }
+}
+
+fn write_edits(history: &mut History, edits: &[Stored]) -> Result<(), Fault> {
+    about_to_write(history)?;
+    let database = history.database_mut();
+    match edits {
+        [edit] => database.append(edit),
+        // Several have piled up. Written as one they are all there sooner than one by one.
+        _ => database.at_once(|database| edits.iter().try_for_each(|e| database.append(e))),
+    }
+}
+
+fn about_to_write(history: &History) -> Result<(), Fault> {
+    let path = || Step::Commit(history.database().path().to_owned());
+    Ok(history.folder().about_to(path)?)
+}
+
+/// What a panic said.
+pub(super) fn said(panic: &(dyn std::any::Any + Send)) -> String {
+    let fixed = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
+    let made = || panic.downcast_ref::<String>().cloned();
+    fixed.or_else(made).unwrap_or_default()
+}

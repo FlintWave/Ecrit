@@ -28,13 +28,18 @@ use std::fmt;
 pub mod check;
 pub mod database;
 pub mod erase;
+mod flushing;
 pub mod folder;
 pub mod format;
+pub mod keeper;
 pub mod numbers;
 pub mod open;
 pub mod rows;
 pub mod stretch;
 mod take_over;
+mod waiting;
+mod watch;
+mod writer;
 
 /// Why the history could not do something.
 #[derive(Clone, Debug, PartialEq, Eq)]

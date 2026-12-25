@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Keeps the history of a project while someone writes. Whoever hands over an edit never waits: it is in
+//! memory then, and stays there until it is on the disk.
+//!
+//! Three threads do the rest. One writes and is the only one that uses the [`History`]. One flushes. One
+//! never touches the disk, and tells the app when the other two get stuck. When something goes wrong with
+//! the file, a new one is begun from memory, again and again until it works.
+//!
+//! In this order: [`Keeper::open`], then [`Keeper::resume`] or [`Keeper::begin`] for every draft that is
+//! opened, [`Session::hand_over`] after every edit, and [`Keeper::close`].
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ecrit_core::{DraftId, Past, Record};
+
+use super::Fault;
+use super::folder::{Folder, now_ms};
+use super::open::{Beginning, Findings, History, Recalled};
+use super::rows::{FileState, KnownFile, Sitting};
+pub use super::waiting::{Chore, Found, Pace};
+use super::waiting::{Life, Older, Own, Shared, State, What, wait};
+use super::writer::Writer;
+use super::{flushing, watch};
+
+/// So many edits are there to undo at least when a draft is opened.
+const LEAST: usize = 10_000;
+
+/// Whether the history is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Keeping {
+    Kept,
+    /// The disk works, but edits have been waiting for it for more than a second.
+    Behind,
+    /// Edits are only in memory, and this is why. It goes on by itself as soon as that is possible.
+    NotKept(Fault),
+}
+
+/// How things stand at a moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub keeping: Keeping,
+    /// The number of the last edit that was handed over, that a crash of the app does not lose any more, and
+    /// that a power cut does not lose either.
+    pub handed_over: u64,
+    pub committed: u64,
+    pub flushed: u64,
+    /// How often there was trouble, also when it is over by now, and what it was the last time.
+    pub troubles: u64,
+    pub last_trouble: Option<Fault>,
+}
+
+/// The history of a project, kept by threads of its own.
+///
+/// When this and every session are dropped, the threads write what they have and end. Nobody waits for that.
+#[derive(Clone)]
+pub struct Keeper(Arc<Handle>);
+
+struct Handle {
+    shared: Arc<Shared>,
+    app: String,
+}
+
+/// A session that is kept. It is over when this is dropped.
+pub struct Session {
+    keeper: Keeper,
+    /// Its place in the list.
+    number: usize,
+}
+
+/// A draft that goes on where its history ends.
+pub struct Resumed {
+    pub session: ecrit_core::Session,
+    pub kept: Session,
+    /// The last edits could not be read, so the script is an earlier one.
+    pub is_older: bool,
+}
+
+impl std::fmt::Debug for Keeper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Keeper").field(&self.standing()).finish()
+    }
+}
+
+impl Keeper {
+    /// Opens the history in a folder, or begins one. `app` is the version of Écrit. This reads from the
+    /// disk, and after damage it can take seconds.
+    ///
+    /// `look_again` is called whenever [`Keeper::standing`], [`Keeper::found`] or [`Session::take_older`]
+    /// have something new, from a thread of the keeper.
+    pub fn open(
+        folder: &Folder,
+        project: &str,
+        app: &str,
+        pace: Pace,
+        look_again: impl Fn() + Send + 'static,
+    ) -> Result<Self, Fault> {
+        let opened = History::open(folder)?;
+        let is_new = opened.is_none();
+        let (history, findings) = match opened {
+            Some(opened) => opened,
+            None => {
+                let beginning = Beginning {
+                    project,
+                    ..Beginning::default()
+                };
+                (History::begin(folder, &beginning)?, Findings::default())
+            }
+        };
+        let found = Found {
+            is_new,
+            has_crashed: history.database().ended_in_crash()?,
+            findings,
+        };
+        let shared = Arc::new(Shared::new(
+            State::new(history.database().reach(), found),
+            pace,
+        ));
+        let writer = Writer::new(Arc::clone(&shared), history, project)?;
+        // If one of them cannot be had, this is dropped, and with it the others end.
+        let keeper = Self(Arc::new(Handle {
+            shared: Arc::clone(&shared),
+            app: app.to_owned(),
+        }));
+        let thread = |name: &str| thread::Builder::new().name(name.to_owned());
+        thread("history writer").spawn(move || writer.run())?;
+        let own = Arc::clone(&shared);
+        thread("history flusher").spawn(move || flushing::run(&own))?;
+        thread("history watcher").spawn(move || watch::run(&shared, &look_again))?;
+        Ok(keeper)
+    }
+
+    fn shared(&self) -> &Shared {
+        &self.0.shared
+    }
+
+    /// Keeps a session from now on whose draft the history does not know. Never waits for the disk.
+    pub fn begin(&self, session: &ecrit_core::Session) -> Result<Session, Fault> {
+        self.keep(session, true, 0)
+    }
+
+    /// Goes on with a draft where its history ends. `None` if it is not known.
+    ///
+    /// If something on the way is damaged, the history is repaired first. That can take seconds.
+    pub fn resume(&self, draft: DraftId, limit: Duration) -> Result<Option<Resumed>, Fault> {
+        let by = Instant::now() + limit;
+        let Some(recalled) = self.recall(draft, by)? else {
+            return Ok(None);
+        };
+        let (is_older, start) = (recalled.bad.is_some(), recalled.start);
+        let session = ecrit_core::Session::resume(recalled.past);
+        let kept = self.keep(&session, is_older, start)?;
+        Ok(Some(Resumed {
+            session,
+            kept,
+            is_older,
+        }))
+    }
+
+    fn recall(&self, draft: DraftId, by: Instant) -> Result<Option<Recalled>, Fault> {
+        // An earlier session of the draft may still have edits in memory.
+        self.flush_until(by)?;
+        let mut is_repaired = false;
+        loop {
+            self.wait_until_settled(by)?;
+            let recalled = self.ask_until(by, move |history| history.recall(draft, LEAST))?;
+            let is_whole = match &recalled {
+                Ok(Some(recalled)) => recalled.bad.is_none() && !recalled.is_damaged,
+                Ok(None) => true,
+                Err(fault) => !matches!(fault, Fault::Damaged(_)),
+            };
+            if is_whole || is_repaired {
+                return recalled;
+            }
+            self.repair();
+            is_repaired = true;
+        }
+    }
+
+    /// Has the writer begin a new file and take over what can be read.
+    fn repair(&self) {
+        let mut state = self.shared().lock();
+        let what = "Something in it is not what was written.".to_owned();
+        state.fault = Some((state.epoch, Fault::Damaged(what)));
+        self.shared().wake_writer(state);
+    }
+
+    /// Waits until there is no trouble and nothing left to take over, or until that does not work.
+    fn wait_until_settled(&self, by: Instant) -> Result<(), Fault> {
+        let shared = self.shared();
+        let mut state = shared.lock();
+        let failures = state.failures;
+        while state.fault.is_some() || state.trouble.is_some() || state.takes_over {
+            if let Some(fault) = state.trouble.clone().filter(|_| state.failures > failures) {
+                return Err(fault);
+            }
+            if state.trouble.is_none() && state.takes_over_later {
+                break;
+            }
+            let left = by.checked_duration_since(Instant::now());
+            let left = left.ok_or(Fault::NoAnswer)?;
+            state = wait(&shared.done, state, Some(left));
+        }
+        Ok(())
+    }
+
+    fn keep(
+        &self,
+        session: &ecrit_core::Session,
+        starts: bool,
+        start: u64,
+    ) -> Result<Session, Fault> {
+        let shared = self.shared();
+        shared.check_process()?;
+        let script = session.document().clone();
+        let mut scripts = shared.scripts();
+        let mut state = shared.lock();
+        if state.life != Life::Going {
+            return Err(Fault::Misuse("The history is closed."));
+        }
+        let mut open = state.sessions.iter();
+        if open.any(|own| own.draft == script.draft() && own.sitting.closed_ms.is_none()) {
+            return Err(Fault::Misuse("That draft is open already."));
+        }
+        let number = state.sessions.len();
+        state.sessions.push(Own {
+            sitting: Sitting {
+                session: session.id(),
+                app: self.0.app.clone(),
+                opened_ms: now_ms(),
+                closed_ms: None,
+            },
+            draft: script.draft(),
+            version: script.version(),
+            starts,
+            written: 0,
+            copied: 0,
+            older: Older::Unasked,
+            start,
+            start_version: session.start(),
+        });
+        state.add_note(What::Opened(number));
+        scripts.0.push((number, script));
+        shared.wake_writer(state);
+        Ok(Session {
+            keeper: self.clone(),
+            number,
+        })
+    }
+
+    pub fn standing(&self) -> Standing {
+        if let Err(fault) = self.shared().check_process() {
+            return Standing {
+                keeping: Keeping::NotKept(fault.clone()),
+                handed_over: 0,
+                committed: 0,
+                flushed: 0,
+                troubles: 1,
+                last_trouble: Some(fault),
+            };
+        }
+        let state = self.shared().lock();
+        let keeping = match state.why_not() {
+            Some(fault) => Keeping::NotKept(fault),
+            None if matches!(state.life, Life::Closing(_) | Life::Over) => {
+                Keeping::NotKept(Fault::Misuse("The history is closed."))
+            }
+            None if state.is_behind => Keeping::Behind,
+            None => Keeping::Kept,
+        };
+        Standing {
+            keeping,
+            handed_over: state.handed.edit,
+            committed: state.committed.edit,
+            flushed: state.flushed.edit,
+            troubles: state.troubles,
+            last_trouble: state.last_trouble.clone(),
+        }
+    }
+
+    pub fn found(&self) -> Found {
+        self.shared().lock().found.clone()
+    }
+
+    /// Remembers something that happened to a script file, and gives the number of that. It is safe when a
+    /// later [`Keeper::flush`] says so. Never waits for the disk. The frame has to come along.
+    pub fn add_file(&self, file: KnownFile) -> Result<u64, Fault> {
+        if file.draft.is_none() || file.frame.is_none() {
+            return Err(Fault::Misuse("A file comes with its draft and its frame."));
+        }
+        self.shared().check_process()?;
+        let mut state = self.shared().lock();
+        let number = state.next_file;
+        state.next_file += 1;
+        state.add_note(What::File(number, Arc::new(file)));
+        self.shared().wake_writer(state);
+        Ok(number)
+    }
+
+    /// Says that a save is finished that was added under this number as [`FileState::Started`].
+    pub fn finish_file(&self, number: u64, file: KnownFile) -> Result<(), Fault> {
+        self.shared().check_process()?;
+        let mut state = self.shared().lock();
+        if number >= state.next_file || file.frame.is_none() {
+            return Err(Fault::Misuse("There is no such file."));
+        }
+        let state_now = FileState::Finished;
+        let file = KnownFile {
+            state: state_now,
+            ..file
+        };
+        state.add_note(What::File(number, Arc::new(file)));
+        self.shared().wake_writer(state);
+        Ok(())
+    }
+
+    /// Puts everything on the disk that was handed over before, and returns the number of the last edit. When
+    /// this is `Ok`, a power cut loses none of it.
+    ///
+    /// Otherwise the fault says why not, and all of it is still in memory. While there is trouble, this
+    /// makes the keeper try again at once, but only waits for one attempt.
+    pub fn flush(&self, limit: Duration) -> Result<u64, Fault> {
+        self.flush_until(Instant::now() + limit)
+    }
+
+    fn flush_until(&self, by: Instant) -> Result<u64, Fault> {
+        let shared = self.shared();
+        shared.check_process()?;
+        let mut state = shared.lock();
+        let (goal, failures) = (state.handed, state.failures);
+        state.wanted.edit = state.wanted.edit.max(goal.edit);
+        state.wanted.notes = state.wanted.notes.max(goal.notes);
+        state.is_urgent = state.trouble.is_some();
+        shared.wake_all();
+        while !state.flushed.reaches(goal) {
+            if state.life == Life::Over {
+                return Err(Fault::Misuse("The history is closed."));
+            }
+            if let Some(fault) = state.trouble.clone().filter(|_| state.failures > failures) {
+                return Err(fault);
+            }
+            let Some(left) = by.checked_duration_since(Instant::now()) else {
+                return Err(state.why_not().unwrap_or(Fault::NoAnswer));
+            };
+            state = wait(&shared.done, state, Some(left));
+        }
+        Ok(goal.edit)
+    }
+
+    /// Reads something from the history, on the thread that has it, after everything that was handed over
+    /// before. Others wait meanwhile, but never the writer. It is not for changing anything.
+    ///
+    /// While there is trouble there is nothing to read from, and the fault says so.
+    pub fn ask<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        question: impl FnOnce(&History) -> T + Send + 'static,
+    ) -> Result<T, Fault> {
+        self.ask_until(Instant::now() + limit, question)
+    }
+
+    fn ask_until<T: Send + 'static>(
+        &self,
+        by: Instant,
+        question: impl FnOnce(&History) -> T + Send + 'static,
+    ) -> Result<T, Fault> {
+        let shared = self.shared();
+        shared.check_process()?;
+        let (answer, answered) = mpsc::sync_channel(1);
+        let mut state = shared.lock();
+        if state.life == Life::Over {
+            return Err(Fault::Misuse("The history is closed."));
+        }
+        state.requests.push_back(Box::new(move |history| {
+            // Nobody may be waiting any more.
+            let _ = answer.send(question(history));
+        }));
+        shared.hurry.store(true, Ordering::Relaxed);
+        shared.wake_writer(state);
+        let left = by.saturating_duration_since(Instant::now());
+        match answered.recv_timeout(left) {
+            Ok(answer) => Ok(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(self.shared().lock().why_not().unwrap_or(Fault::NoAnswer))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let stopped = || Fault::Panicked("A question was not answered.".to_owned());
+                Err(self.shared().lock().why_not().unwrap_or_else(stopped))
+            }
+        }
+    }
+
+    /// Closes the history. Every edit is put on the disk first. If that does not work in time, the fault says
+    /// why, nothing is closed, and the keeper goes on.
+    ///
+    /// Then the sessions are ended, edits are packed and the second copy is made, as far as there is time.
+    /// What is left of that comes back. None of it is needed: the next opening makes up for it.
+    pub fn close(&self, limit: Duration) -> Result<Vec<Chore>, Fault> {
+        let by = Instant::now() + limit;
+        let shared = self.shared();
+        shared.check_process()?;
+        let mut state = shared.lock();
+        // Someone may go on writing meanwhile.
+        while state.life == Life::Going && !state.flushed.reaches(state.handed) {
+            drop(state);
+            self.flush_until(by)?;
+            state = shared.lock();
+        }
+        if state.life == Life::Going {
+            (0..state.sessions.len()).for_each(|n| state.end_session(n));
+            state.undone = vec![
+                Chore::EndSessions,
+                Chore::Pack,
+                Chore::SecondCopy,
+                Chore::CloseFile,
+            ];
+            state.life = Life::Closing(by);
+            shared.hurry.store(true, Ordering::Relaxed);
+            shared.work.notify_one();
+        }
+        while state.life != Life::Over {
+            let Some(left) = by.checked_duration_since(Instant::now()) else {
+                // What takes long ends now, and the rest is done without anybody waiting for it.
+                shared.hurry.store(true, Ordering::Relaxed);
+                break;
+            };
+            state = wait(&shared.done, state, Some(left));
+        }
+        Ok(state.undone.clone())
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // Where there are no threads, nobody can be told, and the lock may be held for good.
+        if self.shared.check_process().is_err() {
+            return;
+        }
+        let mut state = self.shared.lock();
+        if state.life == Life::Going {
+            state.life = Life::Dropped;
+            state.is_urgent = true;
+            self.shared.hurry.store(true, Ordering::Relaxed);
+        }
+        drop(state);
+        self.shared.wake_all();
+    }
+}
+
+impl Session {
+    /// Keeps one more edit of this session, and gives its number. It takes some microseconds, whatever the
+    /// disk does.
+    ///
+    /// Every edit has to be handed over, in order. One that does not follow from the one before is refused.
+    pub fn hand_over(&self, record: &Arc<Record>) -> Result<u64, Fault> {
+        self.keeper.shared().hand_over(self.number, record)
+    }
+
+    pub fn keeper(&self) -> &Keeper {
+        &self.keeper
+    }
+
+    /// Has older steps read, for a session that [`wants_older`](ecrit_core::Session::wants_older). Never
+    /// waits. Asking again does no harm.
+    pub fn want_older(&self) {
+        let shared = self.keeper.shared();
+        if shared.check_process().is_err() {
+            return;
+        }
+        let mut state = shared.lock();
+        let older = &mut state.sessions[self.number].older;
+        if matches!(older, Older::Unasked) {
+            *older = Older::Asked { is_repaired: false };
+            shared.wake_writer(state);
+        }
+    }
+
+    /// The older steps, if they have arrived, for [`add_older`](ecrit_core::Session::add_older). After a
+    /// fault there are no more, and undo ends with the steps that are known.
+    pub fn take_older(&self) -> Option<Result<Past, Fault>> {
+        let shared = self.keeper.shared();
+        shared.check_process().ok()?;
+        let mut state = shared.lock();
+        let older = &mut state.sessions[self.number].older;
+        match std::mem::take(older) {
+            Older::Arrived(past) => Some(*past),
+            other => {
+                *older = other;
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let shared = self.keeper.shared();
+        if shared.check_process().is_err() {
+            return;
+        }
+        let mut state = shared.lock();
+        if state.life == Life::Going {
+            state.end_session(self.number);
+            shared.wake_writer(state);
+        }
+    }
+}
