@@ -11,7 +11,7 @@ format number. Fields that a reader does not know are ignored.
 2. Open it with any SQLite. In `copies`, find the row of the draft with the highest `after_id` that is not above the edit you want.
    Its `data`, unpacked with `zstd -d`, is the script at that point.
 3. Apply the edits of that draft with higher numbers, in the order of their numbers. They are in `records`, and older ones in
-   `packs`.
+   `packs`. The `base` of each has to be the version reached so far. If it is not, an edit of this draft is missing before it.
 
 ## The folder
 
@@ -108,7 +108,7 @@ The last line has its line feed too. The text is UTF-8, so `é` counts as two by
 | `project` | The ID of the project, or nothing |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
 | `follows` | The number of the file whose place it took, or nothing |
-| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy |
+| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed |
 | `clears` | Only after erasing, and only until it is done: the number of the file that was begun then. All files with lower numbers, and a second copy of one, still hold what was erased. They are to be removed, and nothing is taken from them any more |
 | `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing after the first full copy means damage |
 
