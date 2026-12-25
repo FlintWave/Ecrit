@@ -36,6 +36,7 @@ pub mod format;
 pub mod keeper;
 pub mod numbers;
 pub mod open;
+mod place;
 pub mod rows;
 pub mod stretch;
 mod take_over;

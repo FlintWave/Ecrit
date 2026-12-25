@@ -3,7 +3,7 @@
 //! what was found when it was opened.
 
 use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ pub use super::findings::{Erasing, Findings};
 use super::folder::{Folder, Listing, Mark, Reach, Said, Step, is_plain, wal_of};
 use super::format::Stored;
 use super::numbers::Numbers;
+use super::place::Place;
 use super::rows::{Copy, Sitting};
 use super::stretch::{BadEdit, Room, Stretch};
 use super::take_over::TakingOver;
@@ -35,8 +36,7 @@ const SETTLING: Duration = Duration::from_secs(10);
 pub struct History {
     pub(super) folder: Folder,
     pub(super) database: Database,
-    /// The files as they were when they were opened.
-    opened: [Option<Identity>; 2],
+    place: Place,
     pub(super) taking_over: Option<TakingOver>,
 }
 
@@ -200,12 +200,11 @@ impl History {
     }
 
     pub(super) fn with(folder: &Folder, database: Database) -> Self {
-        let path = database.path();
-        let opened = [identity(path), identity(&wal_of(path))];
+        let place = Place::of(database.path());
         Self {
             folder: folder.clone(),
             database,
-            opened,
+            place,
             taking_over: None,
         }
     }
@@ -417,15 +416,14 @@ impl History {
             wal,
             number: self.database.number(),
             mark: self.folder.open_mark()?,
-            path: self.database.path().to_owned(),
-            opened: self.opened,
+            place: self.place.clone(),
         })
     }
 
     /// Whether the files are still where they were opened. If someone has deleted or replaced them,
     /// everything seems to go on, and nothing of it would be there afterwards.
     pub fn is_in_place(&self) -> bool {
-        is_in_place(self.database.path(), self.opened)
+        self.place.is_the_same()
     }
 
     /// Writes all of a file once more that was deleted or replaced while it was open, as one that was set
@@ -686,14 +684,13 @@ pub struct Flusher {
     wal: File,
     number: u32,
     mark: Mark,
-    path: PathBuf,
-    opened: [Option<Identity>; 2],
+    place: Place,
 }
 
 impl Flusher {
     /// As [`History::is_in_place`]. What was flushed into a file that is deleted is gone all the same.
     pub fn is_in_place(&self) -> bool {
-        is_in_place(&self.path, self.opened)
+        self.place.is_the_same()
     }
 
     /// Puts everything on the disk that was written before this was called. It takes as long as the disk
@@ -716,28 +713,4 @@ impl Flusher {
         self.remember(reach)?;
         Ok(self.mark.flush()?)
     }
-}
-
-fn is_in_place(path: &Path, opened: [Option<Identity>; 2]) -> bool {
-    [identity(path), identity(&wal_of(path))] == opened
-}
-
-/// What tells one file from another, whatever it is called.
-#[cfg(unix)]
-type Identity = (u64, u64);
-
-#[cfg(unix)]
-fn identity(path: &Path) -> Option<Identity> {
-    use std::os::unix::fs::MetadataExt;
-    let file = fs::metadata(path).ok()?;
-    Some((file.dev(), file.ino()))
-}
-
-/// Windows does not let anyone delete or replace a file that SQLite has open.
-#[cfg(not(unix))]
-type Identity = ();
-
-#[cfg(not(unix))]
-fn identity(path: &Path) -> Option<Identity> {
-    path.exists().then_some(())
 }

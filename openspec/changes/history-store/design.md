@@ -85,6 +85,9 @@ old one is not mixed with it.
 Trouble that comes back within a few seconds waits as long before the next attempt, so that a disk that fails again and again is not
 filled with new files. The full copies come from scripts that the keeper keeps for itself, never from a live session, which may have
 stopped halfway. A mistake in one of the threads is trouble like any other. In a process that was forked off nothing is kept.
+A file is known by its number. On a network share that can change while the file is open. So when both files have other numbers, it counts
+whether what is written into the open `-wal` file is also in the one at that path. That was only tested with numbers that were noted
+wrongly, not on a share.
 
 ### D6. Opening
 In the order of the research note: settings, tables, newest number, newest copy, records after it with their checksums, then packing
