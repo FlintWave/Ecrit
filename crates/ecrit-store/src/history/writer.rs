@@ -227,7 +227,7 @@ impl Writer {
             } else if state.is_urgent || self.retry_at <= now {
                 state.is_urgent = false;
                 return Next::Begin;
-            } else if state.life == Life::Dropped && !state.is_gone {
+            } else if state.life == Life::Dropped && !state.is_gone && state.is_on_disk() {
                 return Next::End;
             } else {
                 // Whoever asks for something from the file learns that there is none.
@@ -1029,33 +1029,38 @@ impl Writer {
 
     /// Nobody can hand over anything any more, and everything is written.
     fn end(&mut self) -> Result<(), Fault> {
-        self.close_file(true)?;
+        // Nobody can be told any more that something is not on the disk, so it is tried until it is.
+        if let Some(fault) = self.close_file(true)?
+            && !self.shared.lock().is_on_disk()
+        {
+            return Err(fault);
+        }
         self.is_over();
         Ok(())
     }
 
-    /// Closes the file, or gives it up if it is not good, and says whether everything is in one file now.
+    /// Closes the file, or gives it up if it is not good, and says why closing it was refused.
     ///
     /// [`Fault::Gone`] says that the next opening would not find everything. Then nothing is over yet.
-    fn close_file(&mut self, is_good: bool) -> Result<bool, Fault> {
+    fn close_file(&mut self, is_good: bool) -> Result<Option<Fault>, Fault> {
         self.take_back_file();
         let history = self.history.as_ref();
         // Closing removes the `-wal` file by its name, whoever has put that there.
         if history.is_some_and(|history| !history.is_in_place()) {
             return Err(Fault::Gone);
         }
-        let mut is_closed = false;
+        let mut refused = None;
         if let Some(history) = self.history.take() {
             // Somebody may delete it while it is being closed.
             self.held.add(history.database().number(), history.hold());
             if is_good {
-                is_closed = history.close().is_ok();
+                refused = history.close().err();
             } else {
                 history.abandon();
             }
         }
         let are_found = self.held.are_found(&self.folder);
-        are_found.then_some(is_closed).ok_or(Fault::Gone)
+        are_found.then_some(refused).ok_or(Fault::Gone)
     }
 
     /// The edits are safe. What is good for the next time is done as far as there is time for it.
@@ -1105,7 +1110,8 @@ impl Writer {
             let _ = self.on_disk(|history| history.database_mut().set_found(&found));
         }
         // After a fault the file is left as it is. All edits are on the disk already.
-        if self.close_file(packed.is_ok())? {
+        let is_good = packed.is_ok();
+        if self.close_file(is_good)?.is_none() && is_good {
             is_done(Chore::CloseFile, self);
         }
         self.is_over();

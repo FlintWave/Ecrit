@@ -895,16 +895,20 @@ fn closing_says_when_there_is_no_time_to_save_files_that_are_gone() {
 
 /// Whether SQLite keeps other processes out of the history that is used. It would not notice if that ended: a
 /// process loses its locks on a file as soon as it closes that file anywhere.
+///
+/// The list of locks is read in pieces, and can leave out one that is held while others come and go. So this looks
+/// more than once. A lock that is lost does not come back.
 #[cfg(target_os = "linux")]
 fn is_locked(folder: &Folder) -> bool {
     use std::os::unix::fs::MetadataExt;
     let path = folder.history(folder.list().unwrap().histories[0]);
     let file = format!(":{} ", std::fs::metadata(path).unwrap().ino());
     let own = format!(" {} ", std::process::id());
-    let locks = std::fs::read_to_string("/proc/locks").unwrap();
-    locks
-        .lines()
-        .any(|lock| lock.contains(&file) && lock.contains(&own))
+    (0..50).any(|_| {
+        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        let mut locks = locks.lines();
+        locks.any(|lock| lock.contains(&file) && lock.contains(&own))
+    })
 }
 
 /// The files that are held for saving them are closed before the same history is opened again.
@@ -1033,6 +1037,55 @@ fn files_that_are_gone_are_saved_when_the_keeper_is_dropped() {
             let problems = desk.problems(desk.folder.path().to_owned());
             assert_eq!(problems, Vec::<String>::new(), "{what}, {refused}");
         }
+    }
+}
+
+/// The disk is full, and the app lets go of the history without closing it. What is only in memory by then is kept as
+/// soon as there is room.
+#[test]
+fn what_is_only_in_memory_is_kept_after_the_keeper_is_dropped() {
+    for (n, what) in ["writing", "flushing", "closing"].into_iter().enumerate() {
+        let pace = Pace {
+            retry: quick().retry,
+            flush: if what == "closing" {
+                LONG
+            } else {
+                quick().flush
+            },
+            ..patient()
+        };
+        let mut desk = Desk::new("dropped-full", 96 + n as u64, pace);
+        desk.writes(60);
+        desk.flush().unwrap();
+        match what {
+            "writing" => desk.disk.writes(Does::Refuses(FULL)),
+            _ => desk.disk.flushes(Does::Refuses(FULL)),
+        }
+        desk.writes(60);
+        if what == "closing" {
+            // Nothing is flushed by itself so soon, so nobody knows about the disk yet.
+            desk.until("they are written", |now| now.committed == now.handed_over);
+        } else {
+            assert_eq!(desk.flush(), Err(Fault::Full), "{what}");
+        }
+        desk.kept = None;
+        let other = Desk::new("another", 1, quick()).keeper;
+        drop(std::mem::replace(&mut desk.keeper, other));
+
+        // There is no room for a while. It does not keep the computer busy.
+        let before = desk.disk.asked_so_far();
+        std::thread::sleep(Duration::from_millis(50));
+        let asked = desk.disk.asked_so_far() - before;
+        assert!(asked < 100, "{what}: {asked}");
+        desk.disk.does(Does::Works);
+        let bell = Arc::clone(&desk.bell);
+        bell.until("the threads have ended", || Arc::strong_count(&bell) == 2);
+        // Not only in the file, but also on the disk after a power cut.
+        let (last, said) = (desk.handed.len() as u64, desk.folder.read_mark());
+        let is_flushed = matches!(said, Ok(Said::Flushed(_, reach)) if reach.edit == last);
+        assert!(is_flushed, "{what}: {said:?}");
+        let problems = desk.problems(desk.folder.path().to_owned());
+        assert_eq!(problems, Vec::<String>::new(), "{what}");
     }
 }
 

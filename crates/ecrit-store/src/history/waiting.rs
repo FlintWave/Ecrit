@@ -439,6 +439,11 @@ impl State {
     }
 
     /// Nothing can be handed over any more, and nothing asked for.
+    /// Whether everything that was handed over would be there after a power cut.
+    pub fn is_on_disk(&self) -> bool {
+        self.flushed.reaches(self.handed)
+    }
+
     pub fn is_closed(&self) -> bool {
         matches!(self.life, Life::Closing(_) | Life::Over)
     }
