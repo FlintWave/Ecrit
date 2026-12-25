@@ -14,8 +14,9 @@ use super::source::{
     Kept, Source, ends_everything, holds_speech, is_blank_text, is_held, is_nothing,
 };
 use super::spell::{JOINER, open_marks, spell};
-use super::{Saved, Written, source::Space};
+use super::{Reshaped, Saved, Written, source::Space};
 use crate::combine::made_for;
+use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 
 /// Ways to spell a paragraph, from the one that changes least to the one that always works.
@@ -124,7 +125,8 @@ pub(super) fn as_saved(script: &[Arc<Paragraph>], source: &Source) -> Saved {
         let above = parts.partition_point(|part| part.start <= place.start);
         above.checked_sub(1)
     };
-    let (mut joined, mut cut) = (vec![], vec![]);
+    // The parts that each paragraph is made of, and with it those that share one of them.
+    let mut reshaped: Vec<(std::ops::Range<usize>, Vec<ParaId>)> = vec![];
     let mut last: Option<usize> = None;
     let mut pieces = 0;
     for (para, place) in paras.iter_mut().zip(&places) {
@@ -135,7 +137,6 @@ pub(super) fn as_saved(script: &[Arc<Paragraph>], source: &Source) -> Saved {
         if last == Some(written) {
             pieces += 1;
             para.id = made_for(id, &format!("piece {pieces}"));
-            cut.push((para.id, id));
         } else {
             pieces = 0;
             para.id = id;
@@ -144,13 +145,29 @@ pub(super) fn as_saved(script: &[Arc<Paragraph>], source: &Source) -> Saved {
         // What was written further down in the same paragraph has become a part of it.
         let inside = parts[written + 1..].iter();
         let inside = inside.take_while(|part| part.start < place.end);
-        joined.extend(inside.map(|part| (part.para.id, para.id)));
+        let end = written + 1 + inside.count();
+        match reshaped
+            .last_mut()
+            .filter(|(parts, _)| parts.contains(&written))
+        {
+            Some((parts, ids)) => {
+                parts.end = parts.end.max(end);
+                ids.push(para.id);
+            }
+            None => reshaped.push((written..end, vec![para.id])),
+        }
     }
+    let reshaped = reshaped
+        .into_iter()
+        .filter(|(parts, ids)| parts.len() > 1 || ids.len() > 1);
+    let reshaped = reshaped.map(|(range, in_file)| Reshaped {
+        in_script: parts[range].iter().map(|part| part.para.id).collect(),
+        in_file,
+    });
     Saved {
         paras,
         title_page: read.title_page,
-        joined,
-        cut,
+        reshaped: reshaped.collect(),
     }
 }
 

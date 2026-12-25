@@ -138,12 +138,17 @@ pub struct Saved {
     /// With the IDs that the paragraphs have in the script.
     pub paras: Vec<Paragraph>,
     pub title_page: TitlePage,
-    /// Paragraphs of the script that are further lines of another one in the file, and that one. Several
-    /// paragraphs of a speech become one like this.
-    pub joined: Vec<(ParaId, ParaId)>,
-    /// The other way round: further paragraphs of the file that are one with another in the script, as when a
-    /// transition has two lines. These IDs follow from that of the one.
-    pub cut: Vec<(ParaId, ParaId)>,
+    /// Paragraphs that begin and end elsewhere in the file.
+    pub reshaped: Vec<Reshaped>,
+}
+
+/// Some neighbors in the script, and the paragraphs that they are in the file. Several of a speech become
+/// one, and a transition with two lines becomes two. Those that are new in the file have IDs that follow from
+/// the one they were cut from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reshaped {
+    pub in_script: Vec<ParaId>,
+    pub in_file: Vec<ParaId>,
 }
 
 /// Gives a script as it would come back from its file.

@@ -63,14 +63,15 @@ impl Bounds {
         let everyone = sides.iter().copied().chain([shared]).flatten();
         let names = count(everyone.filter(|para| para.kind == ParaKind::Character));
 
-        // The same words that more than one side added may stand once.
-        let mut added: HashMap<&str, (usize, ParaId)> = HashMap::new();
+        // The same words that more than one side added may stand once, also if somebody put a note to them.
+        let mut added: HashMap<Vec<String>, (usize, ParaId)> = HashMap::new();
         let mut twice: HashSet<ParaId> = HashSet::new();
         for (n, side) in sides.iter().enumerate() {
             for para in side.iter() {
                 let was = shared.iter().find(|old| old.id == para.id);
                 if was.is_none_or(|was| was.text != para.text) {
-                    let first = added.entry(&para.text).or_insert((n, para.id));
+                    let text = para.text.split(['[', '/']).next().unwrap_or("");
+                    let first = added.entry(words(text)).or_insert((n, para.id));
                     if first.0 != n && first.1 != para.id {
                         twice.insert(kinship.root(para.id));
                     }

@@ -32,7 +32,7 @@ pub use matching::Matches;
 pub(crate) use new_ids::made_for;
 pub use plan::{Changes, commands};
 
-use crate::fountain::{self, Opened, Source, TitlePage};
+use crate::fountain::{self, Opened, Reshaped, Source, TitlePage};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::snapshot::Snapshot;
@@ -86,10 +86,8 @@ pub struct Version {
 #[derive(Clone, Debug, Default)]
 pub struct LiveScript {
     pub paras: Vec<Paragraph>,
-    /// See [`fountain::Saved::joined`].
-    pub joined: Vec<(ParaId, ParaId)>,
-    /// See [`fountain::Saved::cut`].
-    pub cut: Vec<(ParaId, ParaId)>,
+    /// See [`fountain::Saved::reshaped`].
+    pub reshaped: Vec<Reshaped>,
 }
 
 impl Version {
@@ -105,8 +103,7 @@ impl Version {
         } else {
             LiveScript {
                 paras,
-                joined: saved.joined,
-                cut: saved.cut,
+                reshaped: saved.reshaped,
             }
         };
         Self {

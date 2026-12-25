@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use super::likeness::{is_numbered_heading, text_that_counts};
+use crate::fountain::without_notes;
 use crate::paragraph::ParaKind;
 
 /// A text without what other programs do to it: curly quotes, dashes, spaces and line breaks.
@@ -135,26 +136,30 @@ pub(super) fn with_both_changes(
     (counts(&text) == counts(worded)).then_some(text)
 }
 
-/// Cuts a changed text at the places where `pieces` cut the old one. `None` if the change goes across
-/// such a place, or if a piece would have other words than it had, or none.
+/// Cuts a changed text at the places where `pieces` cut the old one. `None` if they are not all of the old
+/// one, if the change goes across such a place, if a piece would have other words than it had, or none, or if
+/// a note would be cut in two.
 pub(super) fn cut_alike(old: &str, new: &str, pieces: &[&str]) -> Option<Vec<String>> {
     let (changed, now) = change(old, new);
     let mut cut = vec![];
     let (mut at, mut start) = (0, 0);
-    let (_, first) = pieces.split_last()?;
+    let (last, first) = pieces.split_last()?;
     for piece in first {
         let is_letter = |letter: &char| !letter.is_whitespace();
         let count = piece.chars().filter(is_letter).count();
         let letters = old[at..].char_indices();
         let mut letters = letters.filter(|(_, letter)| is_letter(letter));
-        let (last, letter) = letters.nth(count.checked_sub(1)?)?;
-        let end = at + last + letter.len_utf8();
+        let (end, letter) = letters.nth(count.checked_sub(1)?)?;
+        let end = at + end + letter.len_utf8();
         if squeezed(&old[at..end]) != squeezed(piece) {
             return None;
         }
         at = end;
-        let place = if at <= changed.start {
-            at
+        // What was added right at the end of a piece, or of its last line, belongs to it.
+        let is_at_change = at == changed.start && !changed.is_empty();
+        let line_end = now.find('\n').filter(|_| old[at..].starts_with('\n'));
+        let place = if at < changed.start || is_at_change {
+            at + line_end.filter(|_| is_at_change).unwrap_or(0)
         } else if at >= changed.end {
             at - changed.len() + now.len()
         } else {
@@ -167,6 +172,9 @@ pub(super) fn cut_alike(old: &str, new: &str, pieces: &[&str]) -> Option<Vec<Str
         cut.push(new.get(start..place)?);
         start = place;
     }
+    if squeezed(&old[at..]) != squeezed(last) {
+        return None;
+    }
     cut.push(&new[start..]);
     // Only the spaces where it was cut are gone. The indent of the first piece is the writer's.
     let last = cut.len() - 1;
@@ -177,7 +185,13 @@ pub(super) fn cut_alike(old: &str, new: &str, pieces: &[&str]) -> Option<Vec<Str
     });
     let cut: Vec<String> = cut.collect();
     let has_words = |piece: &String| !piece.trim().is_empty();
-    cut.iter().all(has_words).then_some(cut)
+    // A note that is cut in two can be seen, or hides what follows.
+    let shown: String = cut
+        .iter()
+        .map(|piece| squeezed(&without_notes(piece)))
+        .collect();
+    let is_sound = cut.iter().all(has_words) && shown == squeezed(&without_notes(new));
+    is_sound.then_some(cut)
 }
 
 /// Cuts a text into words and what stands between them, letter for letter.
@@ -294,7 +308,8 @@ mod tests {
         let across = "The lights go on somewhere below, a door slams.";
         assert_eq!(cut_alike(old, across, &pieces), None);
         let run_on = "The lights go out.side. Somewhere below, a door slams.";
-        assert_eq!(cut_alike(old, run_on, &pieces), None);
+        let wanted = ["The lights go out.side.", "Somewhere below, a door slams."];
+        assert_eq!(cut_alike(old, run_on, &pieces).unwrap(), wanted);
         let with_dash = ["one—two", "three"];
         assert_eq!(
             cut_alike("one--two three", "one--two four", &with_dash),
@@ -306,6 +321,13 @@ mod tests {
             ["  a", "c"]
         );
         assert_eq!(cut_alike("  a", "  a b ", &["  a"]).unwrap(), ["  a b "]);
+        let added = cut_alike("One.\nTwo.", "One. [[a]]\nTwo.", &["One.", "Two."]);
+        assert_eq!(added.unwrap(), ["One. [[a]]", "Two."]);
+        let added = cut_alike("One.\nTwo.", "One. [[a]]\nThree.", &["One.", "Two."]);
+        assert_eq!(added.unwrap(), ["One. [[a]]", "Three."]);
+        let in_note = cut_alike("One.\nTwo.", "One. [[a\nb]] Three.", &["One.", "Two."]);
+        assert_eq!(in_note, None);
+        assert_eq!(cut_alike("a b c", "a b d", &["a", "b"]), None);
         assert_eq!(cut_alike("é ü", "é", &["é", "ü"]), None);
         assert_eq!(cut_alike("a", "b", &["", "a"]), None);
     }

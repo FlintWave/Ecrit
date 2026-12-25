@@ -442,6 +442,22 @@ fn a_new_kind_and_new_words_go_together() {
 }
 
 #[test]
+fn a_note_on_one_side_does_not_hide_what_is_said_on_the_other() {
+    let version = |text: &str| Version::of_file(&read(text.as_bytes()).unwrap());
+    let shared = "RONNA\nPin me.\n\nShe leans down to let Claire pin the holly in a crown around her hair.\n";
+    // One made a speech of the action, and the other a note.
+    let one = version(&shared.replace("me.\n\n", "me.\n"));
+    let note = shared.replace("She", "[[She").replace("hair.", "hair.]]");
+    let other =
+        version(&(note + "\nClaire laughs, and so does everybody else around the table.\n"));
+    let combined = go(Some(&version(shared)), &one, &other).paras;
+    let kinds: Vec<_> = combined.iter().map(|para| para.kind).collect();
+    let wanted = [ParaKind::Character, ParaKind::Dialogue, ParaKind::Action];
+    assert_eq!(kinds, wanted);
+    assert!(combined[1].text.starts_with("Pin me.\nShe leans down"));
+}
+
+#[test]
 fn a_file_that_was_only_laid_out_anew_changes_nothing() {
     let sample = include_str!("../../../tests/scripts/screenplay.fountain");
     let opened = read(sample.as_bytes()).unwrap();
@@ -1026,6 +1042,78 @@ fn a_script_is_compared_as_its_file_will_be_read() {
     let combined = go(Some(&live), &live, &on_disk);
     let changes = commands(&session.snapshot(), &combined).unwrap();
     assert_eq!((changes.commands, changes.findings), (vec![], vec![]));
+}
+
+#[test]
+fn cut_text_in_the_second_paragraph_of_a_speech_is_not_lost() {
+    let script = [
+        (ParaKind::Character, "BAXTER"),
+        (ParaKind::Dialogue, "Whatever you say"),
+        (
+            ParaKind::Dialogue,
+            "pal. Just will me your car.\n/* or not */",
+        ),
+    ];
+    let script = script
+        .iter()
+        .zip(1..)
+        .map(|((kind, text), number)| Paragraph {
+            id: ParaId::from_u128(number),
+            kind: *kind,
+            text: (*text).to_owned(),
+        });
+    // In the file the first two lines are one speech, and the cut text stands by itself.
+    let session = Session::new(script.collect());
+    let live = Version::of_script(&session.snapshot(), &Default::default());
+    assert_eq!(live.paras.len(), 3);
+    let disk = "BAXTER\nWhatever you say pal. Just will me your car!\n/* or not */\n";
+    let disk = Version::of_file(&read(disk.as_bytes()).unwrap());
+    let combined = go(Some(&live), &live, &disk);
+    let changes = commands(&session.snapshot(), &combined).unwrap();
+    let mut document = session.document().clone();
+    document.apply_all(&changes.commands).unwrap();
+    let now = plain(document.paragraphs());
+    let texts: Vec<&str> = now.iter().map(|para| para.text.as_str()).collect();
+    let wanted = [
+        "BAXTER",
+        "Whatever you say pal. Just will me your car!",
+        " or not ",
+    ];
+    assert_eq!(texts, wanted);
+    assert_eq!(now[2].kind, ParaKind::CutText);
+}
+
+#[test]
+fn action_that_somebody_made_a_speech_is_one() {
+    let version = |paras: &[(u128, ParaKind, &str)]| Version {
+        paras: paras
+            .iter()
+            .map(|(number, kind, text)| Paragraph {
+                id: ParaId::from_u128(*number),
+                kind: *kind,
+                text: (*text).to_owned(),
+            })
+            .collect(),
+        ids_are_known: true,
+        ..Version::default()
+    };
+    // The file cannot say that this is a comic page, so the script is not what its file says.
+    let page = (1, ParaKind::ComicPage, "PAGE 1");
+    let (name, speech) = (
+        (2, ParaKind::Character, "CHARLIE"),
+        (3, ParaKind::Dialogue, "Up?"),
+    );
+    let paras = [page, (4, ParaKind::Action, "And out."), name, speech];
+    let session = Session::new(version(&paras).paras);
+    let live = Version::of_script(&session.snapshot(), &Default::default());
+    let page = (1, ParaKind::SceneHeading, "PAGE 1");
+    let disk = version(&[page, name, speech, (4, ParaKind::Dialogue, "And out.")]);
+    let changes = commands(&session.snapshot(), &go(Some(&live), &live, &disk)).unwrap();
+    let mut document = session.document().clone();
+    document.apply_all(&changes.commands).unwrap();
+    let kinds: Vec<_> = document.paragraphs().iter().map(|para| para.kind).collect();
+    let speech = [ParaKind::Character, ParaKind::Dialogue, ParaKind::Dialogue];
+    assert_eq!(kinds, [&[ParaKind::ComicPage][..], &speech].concat());
 }
 
 #[test]

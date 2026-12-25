@@ -287,27 +287,38 @@ impl<'a> Merging<'a> {
             && size_of(text) >= ENOUGH_TO_KNOW_AGAIN
     }
 
-    /// The kind that a line has when both sides are taken into account.
-    fn kind(&mut self, line: usize) -> ParaKind {
+    /// The kind that a line has when both sides are taken into account. `side` is the one whose words stand.
+    fn kind(&mut self, line: usize, side: usize) -> ParaKind {
         let old = self.old_para(line).map(|para| para.kind);
-        let kinds = [0, 1].map(|side| self.para(side, line).map(|para| para.kind));
-        match kinds {
-            [Some(first), Some(second)] if first != second => {
-                if old == Some(first) {
-                    second
-                } else {
-                    if old != Some(second) {
-                        self.told.push((line, Told::TwoKinds));
-                    }
-                    first
-                }
-            }
-            [first, second] => first.or(second).or(old).unwrap_or(ParaKind::Action),
+        let on = |side: usize| self.para(side, line).map(|para| para.kind);
+        let (Some(own), Some(other)) = (on(side), on(1 - side)) else {
+            return on(side)
+                .or(on(1 - side))
+                .or(old)
+                .unwrap_or(ParaKind::Action);
+        };
+        if own == other || old == Some(other) {
+            return own;
+        }
+        if old == Some(own) {
+            return other;
+        }
+        self.told.push((line, Told::TwoKinds));
+        // Words are not hidden because of one side alone.
+        let is_hidden = matches!(own, ParaKind::Note | ParaKind::CutText);
+        if is_hidden && !self.how.first_stands {
+            other
+        } else {
+            own
         }
     }
 
     fn stand(&mut self, line: usize, text: String) {
-        let kind = self.kind(line);
+        self.stand_from(0, line, text);
+    }
+
+    fn stand_from(&mut self, side: usize, line: usize, text: String) {
+        let kind = self.kind(line, side);
         self.stands[line] = Some(Standing { kind, text });
     }
 
@@ -528,7 +539,7 @@ impl<'a> Merging<'a> {
         for (line, text) in group.parts[side].iter().zip(&group.texts[side]) {
             let was = group.text_before(*line);
             let was = was.filter(|was| self.is_only_laid_out(side, *line, was, text));
-            self.stand(*line, was.unwrap_or(text).to_owned());
+            self.stand_from(side, *line, was.unwrap_or(text).to_owned());
         }
     }
 

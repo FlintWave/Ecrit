@@ -15,7 +15,7 @@ use ecrit_core::{Origin, ParaKind, Paragraph, Place, Selection, Session};
 use edits::check::*;
 use edits::many::{for_many, judge};
 use edits::triples::{Library, Triple, combined, run, version};
-use edits::{Editor, Kinship, Script, number};
+use edits::{Editor, Kinship, Script, is_new_name, number};
 
 /// What a computer knows of a version: how many saves of each computer it contains.
 type Counts = [u32; 3];
@@ -142,12 +142,7 @@ fn three_computers_end_with_one_script() {
     let failures = for_many(200, |seed| three_computers(&library, seed, true));
     judge(&failures, 200, &[("doubled", 14.0)]);
     let failures = for_many(200, |seed| three_computers(&library, seed, false));
-    let lost = if number("ECRIT_ROUNDS", 1) > 9 {
-        1.0
-    } else {
-        0.0
-    };
-    judge(&failures, 200, &[("lost", lost), ("doubled", 40.0)]);
+    judge(&failures, 200, &[("lost", rarely()), ("doubled", 40.0)]);
 }
 
 const TYPED: &str = " typed since";
@@ -250,6 +245,15 @@ fn what_is_typed_meanwhile_stands() {
     }
 }
 
+/// How often of 1,000 something may happen that nobody can decide. The few that CI runs have none.
+fn rarely() -> f64 {
+    if number("ECRIT_ROUNDS", 1) > 9 {
+        0.3
+    } else {
+        0.0
+    }
+}
+
 /// Two versions, and nobody knows what they share.
 fn nothing_shared(library: &Library, seed: u64) -> Vec<&'static str> {
     let triple = Triple::with_edits(library, seed, 1, 6);
@@ -308,7 +312,22 @@ fn a_wrong_shared_version_loses_nothing() {
                 failed.push("swapped");
             }
             let bounds = Bounds::new(&wrong, &[one, other], &editor.kinship);
-            if !bounds.lost(&result).is_empty() {
+            // Where the wrong version has a new name, the old one looks like a word that both added. A name
+            // alone is no change, so it goes with a line that one of them removed.
+            let mut lost = bounds.lost(&result);
+            let has_word = |script: &[Paragraph], word: &str| {
+                script
+                    .iter()
+                    .any(|para| words(&para.text).iter().any(|other| other == word))
+            };
+            let has_new_name = wrong
+                .iter()
+                .any(|para| words(&para.text).iter().any(|word| is_new_name(word)));
+            lost.retain(|lost| {
+                let word = lost.split(' ').next().unwrap_or("");
+                !has_new_name || has_word(&wrong, word) || !has_word(&triple.shared, word)
+            });
+            if !lost.is_empty() {
                 failed.push(if ids_are_known {
                     "lost"
                 } else {
@@ -319,13 +338,8 @@ fn a_wrong_shared_version_loses_nothing() {
         failed
     };
     let failures = for_many(250, check);
-    // The wrong version may have a new name for somebody, and then the old one looks like a word that was added.
-    let lost = if number("ECRIT_ROUNDS", 1) > 9 {
-        0.5
-    } else {
-        0.0
-    };
-    judge(&failures, 250, &[("lost", lost), ("lost by words", 3.0)]);
+    // One of two equal lines went, and the other side wrote the second one again.
+    judge(&failures, 250, &[("lost by words", rarely())]);
 }
 
 /// Puts things into a script that a file cannot say, as they come about in the app: several paragraphs in one
@@ -418,8 +432,20 @@ fn through_files() {
             failed.push("lost in the script");
         }
         // What is written then is what was combined, to anybody who reads it.
-        let written = as_file(&plain(session.document().paragraphs()));
-        if rough_shape(&written.paras) != rough_shape(&as_file(&result.paras).paras) {
+        let now = plain(session.document().paragraphs());
+        let written = as_file(&now);
+        // A panel of two lines is action in a file. If they are one line now, the file can say that it is a
+        // panel, and does.
+        let is_panel = |text: &String| {
+            let mut panels = now.iter().filter(|para| para.kind == ParaKind::ComicPanel);
+            panels.any(|para| words(&para.text).join(" ") == *text)
+        };
+        let shape = |paras: &[Paragraph]| {
+            let mut shape = rough_shape(paras);
+            shape.retain(|(_, text)| !is_panel(text));
+            shape
+        };
+        if shape(&written.paras) != shape(&as_file(&result.paras).paras) {
             failed.push("written");
         }
         // Another program that only saves the file again changes nothing.
@@ -434,12 +460,6 @@ fn through_files() {
     };
     let failures = for_many(200, check);
     // See `combine_random.rs` for a line that somebody wrote again in the same words.
-    let lost = if number("ECRIT_ROUNDS", 1) > 9 {
-        0.5
-    } else {
-        0.0
-    };
-    // Something odd may stand next to something else now, and be read as a part of it.
-    let seldom = ["lost", "lost in the script", "written"].map(|name| (name, lost));
+    let seldom = ["lost", "lost in the script"].map(|name| (name, rarely()));
     judge(&failures, 200, &seldom);
 }

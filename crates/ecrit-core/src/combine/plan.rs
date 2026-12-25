@@ -11,6 +11,7 @@ use super::order::{Row, moved_lines};
 use super::texts::{change, cut_alike};
 use super::{Combined, Finding, How, LiveScript, Stop, combine_paras};
 use crate::command::{Command, Refusal};
+use crate::fountain::Reshaped;
 use crate::ids::{DraftId, ParaId};
 use crate::paragraph::{ParaKind, Paragraph, Place};
 use crate::snapshot::Snapshot;
@@ -265,70 +266,57 @@ fn in_terms_of_script(combined: &Combined, wanted: Vec<Paragraph>) -> Vec<Paragr
         rows.map(|(para, row)| (para.id, row)).collect()
     };
     let (in_file, in_script) = (by_id(&combined.one), by_id(&live.paras));
-    let mut pieces: HashMap<ParaId, Vec<&Paragraph>> = HashMap::new();
-    for (piece, whole) in &live.joined {
-        let piece = in_script.get(piece).map(|row| &live.paras[*row]);
-        pieces.entry(*whole).or_default().extend(piece);
-    }
-    // What the file cut stays whole in the script, if all of it is still there as it was.
-    let mut cut_off: HashMap<ParaId, Vec<ParaId>> = HashMap::new();
-    for (piece, whole) in &live.cut {
-        cut_off.entry(*whole).or_default().push(*piece);
-    }
-    let is_as_it_was = |para: &Paragraph| {
-        let was = in_file.get(&para.id).map(|row| &combined.one[*row]);
-        was == Some(para)
-    };
+    let was = |para: &Paragraph| in_file.get(&para.id).map(|row| &combined.one[*row]);
+    let start = |id: &ParaId| in_script.get(id).map(|row| &live.paras[*row]);
+    let reshaped = live.reshaped.iter().map(|part| (part.in_file[0], part));
+    let reshaped: HashMap<ParaId, &Reshaped> = reshaped.collect();
+    // Of what the file cut, nothing can be said about single pieces.
+    let cut = live.reshaped.iter().filter(|part| part.in_file.len() > 1);
+    let pieces: HashSet<&ParaId> = cut.flat_map(|part| &part.in_file).collect();
+    let kinds: HashMap<ParaId, ParaKind> = wanted.iter().map(|para| (para.id, para.kind)).collect();
     let mut script = Vec::with_capacity(wanted.len());
     let mut wanted = std::collections::VecDeque::from(wanted);
     while let Some(mut para) = wanted.pop_front() {
-        if let Some(pieces) = cut_off.get(&para.id) {
-            let below = wanted.iter().take(pieces.len());
-            let are_there = below.clone().map(|para| &para.id).eq(pieces);
-            if are_there && is_as_it_was(&para) && below.clone().all(is_as_it_was) {
-                wanted.drain(..pieces.len());
-            } else {
-                script.push(para);
+        let part = reshaped.get(&para.id);
+        if let Some(part) = part {
+            let below = wanted.iter().take(part.in_file.len() - 1);
+            let is_as_it_was = |para: &Paragraph| was(para) == Some(para);
+            if below.clone().map(|para| &para.id).eq(&part.in_file[1..])
+                && is_as_it_was(&para)
+                && below.clone().all(is_as_it_was)
+            {
+                wanted.drain(..part.in_file.len() - 1);
+                script.extend(part.in_script.iter().filter_map(start).cloned());
                 continue;
             }
         }
-        let was = in_file.get(&para.id).map(|row| &combined.one[*row]);
-        let start = in_script.get(&para.id).map(|row| &live.paras[*row]);
-        let (Some(was), Some(start)) = (was, start) else {
+        let known = was(&para).zip(start(&para.id));
+        let Some((was, first)) = known.filter(|_| !pieces.contains(&para.id)) else {
             script.push(para);
             continue;
         };
         let has_same_kind = para.kind == was.kind;
-        if has_same_kind {
-            para.kind = start.kind;
-        }
-        let pieces = pieces.get(&para.id).map_or(&[][..], Vec::as_slice);
-        let texts: Vec<&str> = [start]
-            .iter()
-            .chain(pieces)
-            .map(|part| part.text.as_str())
-            .collect();
-        let is_same = para.text == was.text;
-        let cut = if is_same {
-            Some(texts.iter().map(|text| (*text).to_owned()).collect())
-        } else if pieces.is_empty() {
-            None
+        let kind = |start: &Paragraph| if has_same_kind { start.kind } else { para.kind };
+        let starts = part.map(|part| part.in_script.iter().filter_map(start).collect());
+        let starts: Vec<&Paragraph> = starts.unwrap_or_else(|| vec![first]);
+        let texts: Vec<&str> = starts.iter().map(|start| start.text.as_str()).collect();
+        let texts = if para.text == was.text {
+            Some(texts.into_iter().map(str::to_owned).collect())
+        } else if starts.len() == 1 {
+            Some(vec![para.text.clone()])
         } else {
             cut_alike(&was.text, &para.text, &texts)
         };
-        let Some(mut cut) = cut else {
+        if let Some(texts) = texts {
+            script.extend(starts.iter().zip(texts).map(|(start, text)| Paragraph {
+                id: start.id,
+                kind: kind(start),
+                text,
+            }));
+        } else {
+            para.kind = kind(first);
             script.push(para);
-            continue;
-        };
-        let rest = cut.split_off(1);
-        para.text = cut.remove(0);
-        let kind = para.kind;
-        script.push(para);
-        script.extend(pieces.iter().zip(rest).map(|(piece, text)| Paragraph {
-            id: piece.id,
-            kind: if has_same_kind { piece.kind } else { kind },
-            text,
-        }));
+        }
     }
     let mut script = with_what_the_file_left_out(&combined.one, live, script);
     // A speech without a name is action in the file. If one from outside stands right above it now, it would
@@ -336,11 +324,10 @@ fn in_terms_of_script(combined: &Combined, wanted: Vec<Paragraph>) -> Vec<Paragr
     let was_in_speech = lines_in_speeches(&live.paras);
     let is_in_speech = lines_in_speeches(&script);
     for para in &mut script {
-        let was = in_file.get(&para.id).map(|row| combined.one[*row].kind);
-        let was = was.filter(|was| is_spoken(para.kind) && !is_spoken(*was));
+        let in_file = kinds.get(&para.id).filter(|kind| !is_spoken(**kind));
         let is_new_there = is_in_speech.contains(&para.id) && !was_in_speech.contains(&para.id);
-        if let Some(was) = was.filter(|_| is_new_there) {
-            para.kind = was;
+        if let Some(kind) = in_file.filter(|_| is_new_there) {
+            para.kind = *kind;
         }
     }
     script
@@ -370,7 +357,7 @@ fn with_what_the_file_left_out(
     let known: HashSet<ParaId> = in_file
         .iter()
         .map(|para| para.id)
-        .chain(live.joined.iter().map(|(piece, _)| *piece))
+        .chain(live.reshaped.iter().flat_map(|part| part.in_script.clone()))
         .collect();
     let there: HashSet<ParaId> = script.iter().map(|para| para.id).collect();
     let mut left_out: HashMap<Option<ParaId>, Vec<Paragraph>> = HashMap::new();

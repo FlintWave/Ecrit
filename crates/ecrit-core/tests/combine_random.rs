@@ -203,16 +203,8 @@ fn triples_with_ids() {
     let library = Library::new();
     let failures = for_many(500, |seed| check_triple(&library, seed, true));
     let seldom = [
-        // The test counts words. If both put the same note into a line and one took a word out that is also in
-        // the note, it takes that for a loss.
-        (
-            "lost",
-            if number("ECRIT_ROUNDS", 1) < 15 {
-                0.0
-            } else {
-                0.05
-            },
-        ),
+        // A line whose name one side replaced throughout, and that the other gave to somebody else.
+        ("name", 0.05),
         ("again", 6.0),
         ("again-moved", 16.0),
         ("doubled", 8.0),
