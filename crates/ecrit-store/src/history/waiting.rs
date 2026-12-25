@@ -211,6 +211,9 @@ pub(super) struct State {
     pub handed: At,
     pub committed: At,
     pub flushed: At,
+    /// How far the file was flushed before it was opened, until all that was in it then is flushed too. A
+    /// killed app leaves edits that only the system has, and a power cut would lose them.
+    pub was_flushed: Option<u64>,
     /// What the file has said about itself after the last commit.
     pub reach: Reach,
     pub sessions: Vec<Own>,
@@ -279,6 +282,7 @@ impl State {
             handed: at,
             committed: at,
             flushed: at,
+            was_flushed: None,
             reach: newest,
             sessions: vec![],
             next_file: newest.file + 1,
@@ -318,6 +322,11 @@ impl State {
 
     pub fn is_all_written(&self) -> bool {
         self.committed.reaches(self.handed)
+    }
+
+    /// Whether everything up to a point is on the disk, with all that was in the file before.
+    pub fn is_safe(&self, goal: At) -> bool {
+        self.flushed.reaches(goal) && self.was_flushed.is_none()
     }
 
     /// Why nothing is kept at the moment, if so.

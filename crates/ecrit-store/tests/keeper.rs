@@ -89,6 +89,46 @@ fn a_flush_is_done_when_everything_before_it_is_on_the_disk() {
     desk.close_and_check();
 }
 
+/// An app that was killed leaves edits that only the system has. A power cut soon after the next opening would
+/// lose them, so they are not called safe before they are flushed too.
+#[test]
+fn what_a_killed_app_left_is_flushed_before_it_is_called_safe() {
+    let mut desk = Desk::new("reopened", 3, quick());
+    desk.writes(50);
+    desk.flush().unwrap();
+    desk.disk.flusher(Does::Hangs);
+    desk.writes(50);
+    desk.until("it is written", |now| now.committed == 100);
+    let killed = || left_behind(desk.folder.path());
+
+    let (left, disk) = (killed(), Disk::new());
+    disk.flusher(Does::Hangs);
+    let keeper = opens(&disk.folder(left.path()), quick(), &desk.bell).unwrap();
+    assert_eq!(keeper.flush(SOON), Err(Fault::NoAnswer));
+    assert_eq!(keeper.close(SOON), Err(Fault::NoAnswer));
+    let standing = keeper.standing();
+    assert_eq!((standing.committed, standing.flushed), (100, 50));
+    disk.flusher(Does::Works);
+    assert_eq!(keeper.flush(LONG), Ok(100));
+    assert_eq!(keeper.standing().flushed, 100);
+
+    // When that flush fails, they are only safe once they are in another file.
+    let (left, disk) = (killed(), Disk::new());
+    disk.flusher(Does::RefusesOnce(std::io::ErrorKind::Other));
+    let keeper = opens(&disk.folder(left.path()), quick(), &desk.bell).unwrap();
+    desk.bell
+        .until("it is flushed", || keeper.flush(LONG).is_ok());
+    assert_eq!(keeper.standing().troubles, 1);
+    assert_eq!(
+        names(left.path()),
+        ["flushed", "history-2.db", "history-2.db-wal"]
+    );
+    keeper.close(LONG).unwrap();
+    assert_eq!(desk.problems(left.path().to_owned()), Vec::<String>::new());
+    desk.disk.flusher(Does::Works);
+    desk.close_and_check();
+}
+
 /// What is written while a flush is going on is not part of it.
 #[test]
 fn a_flush_counts_only_for_what_was_written_before_it_began() {

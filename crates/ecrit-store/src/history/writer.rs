@@ -469,7 +469,11 @@ impl Writer {
         };
         // All of it is on the disk now, so nothing of before stays in memory either.
         self.shared.let_go(at);
-        self.shared.lock().flushed.edit = at;
+        {
+            let mut state = self.shared.lock();
+            state.flushed.edit = at;
+            state.was_flushed = None;
+        }
         self.shared.wake_all();
         Ok(erased)
     }

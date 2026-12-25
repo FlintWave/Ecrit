@@ -19,10 +19,10 @@ use ecrit_core::{DraftId, Past, Record};
 
 use super::Fault;
 use super::erase::Erased;
-use super::folder::{Folder, now_ms};
+use super::folder::{Folder, Said, now_ms};
 use super::open::{Beginning, Findings, History, Recalled};
 use super::rows::{FileState, KnownFile, Sitting};
-use super::waiting::{CLOSED, Erase, Life, Older, Own, Shared, State, What, wait};
+use super::waiting::{At, CLOSED, Erase, Life, Older, Own, Shared, State, What, wait};
 pub use super::waiting::{Chore, Found, Pace};
 use super::writer::Writer;
 use super::{flushing, watch};
@@ -42,7 +42,8 @@ pub enum Keeping {
 pub struct Standing {
     pub keeping: Keeping,
     /// The number of the last edit that was handed over, that a crash of the app does not lose any more, and
-    /// that a power cut does not lose either.
+    /// that a power cut does not lose either. After a crash, the last one lags behind until all that was left
+    /// is flushed.
     pub handed_over: u64,
     pub committed: u64,
     pub flushed: u64,
@@ -96,6 +97,10 @@ impl Keeper {
         pace: Pace,
         look_again: impl Fn() + Send + 'static,
     ) -> Result<Self, Fault> {
+        let marked = match folder.read_mark() {
+            Ok(Said::Flushed(_, reach)) => reach.edit,
+            _ => 0,
+        };
         let opened = History::open(folder)?;
         let is_new = opened.is_none();
         let (history, findings) = match opened {
@@ -114,10 +119,15 @@ impl Keeper {
             has_crashed,
             findings,
         };
-        let shared = Arc::new(Shared::new(
-            State::new(history.database().reach(), found),
-            pace,
-        ));
+        let newest = history.database().reach();
+        let mut state = State::new(newest, found);
+        if !is_new {
+            // Of what is still in an earlier file nobody knows.
+            let is_all_here = state.found.findings.unfinished.is_none();
+            let marked = if is_all_here { marked } else { 0 };
+            state.was_flushed = Some(marked.min(newest.edit));
+        }
+        let shared = Arc::new(Shared::new(state, pace));
         let writer = Writer::new(Arc::clone(&shared), history, project, drafts)?;
         // If one of them cannot be had, this is dropped, and with it the others end.
         let keeper = Self(Arc::new(Handle {
@@ -176,7 +186,7 @@ impl Keeper {
 
     fn recall(&self, draft: DraftId, by: Instant) -> Result<Option<Recalled>, Fault> {
         // An earlier session of the draft may still have edits in memory.
-        self.flush_until(by)?;
+        self.flush_until(by, |state, goal| state.flushed.reaches(goal))?;
         let least = self.shared().pace.known;
         let question = move |history: &History| {
             let recalled = history.recall(draft, least);
@@ -334,7 +344,7 @@ impl Keeper {
             keeping,
             handed_over: state.handed.edit,
             committed: state.committed.edit,
-            flushed: state.flushed.edit,
+            flushed: state.was_flushed.unwrap_or(state.flushed.edit),
             troubles: state.troubles,
             last_trouble: state.last_trouble.clone(),
         }
@@ -377,7 +387,7 @@ impl Keeper {
     }
 
     /// Puts everything on the disk that was handed over before, and returns the number of the last edit. When
-    /// this is `Ok`, a power cut loses none of it.
+    /// this is `Ok`, a power cut loses none of it, and nothing of what was there when the history was opened.
     ///
     /// Otherwise the fault says why not, and all of it is still in memory. While there is trouble, this
     /// makes the keeper try again at once, but only waits for one attempt.
@@ -391,13 +401,14 @@ impl Keeper {
         if let Some(refused) = self.shared().lock().refuses() {
             return Err(refused);
         }
-        let flushed = self.flush_until(Instant::now() + limit)?;
+        let flushed = self.flush_until(Instant::now() + limit, State::is_safe)?;
         let mut state = self.shared().lock();
         let has_dropped = std::mem::take(&mut state.has_dropped);
         (!has_dropped).then_some(flushed).ok_or(Fault::TooMany)
     }
 
-    fn flush_until(&self, by: Instant) -> Result<u64, Fault> {
+    /// Has everything flushed that was handed over, until that is so.
+    fn flush_until(&self, by: Instant, is_so: impl Fn(&State, At) -> bool) -> Result<u64, Fault> {
         let shared = self.shared();
         shared.check_process()?;
         let mut state = shared.lock();
@@ -406,7 +417,7 @@ impl Keeper {
         state.wanted.notes = state.wanted.notes.max(goal.notes);
         state.is_urgent = state.trouble.is_some();
         shared.wake_all();
-        while !state.flushed.reaches(goal) {
+        while !is_so(&state, goal) {
             if state.life == Life::Over {
                 return Err(CLOSED);
             }
@@ -480,7 +491,7 @@ impl Keeper {
     pub fn erase(&self, until: u64, forget: &[DraftId], limit: Duration) -> Result<Erased, Fault> {
         let by = Instant::now() + limit;
         // None of those edits may be in memory any more. If there is trouble, they would come back.
-        self.flush_until(by)?;
+        self.flush_until(by, |state, goal| state.flushed.reaches(goal))?;
         let (answer, answered) = mpsc::sync_channel(1);
         let shared = self.shared();
         let mut state = shared.lock();
@@ -513,9 +524,9 @@ impl Keeper {
         shared.check_process()?;
         let mut state = shared.lock();
         // Someone may go on writing meanwhile.
-        while state.life == Life::Going && !state.flushed.reaches(state.handed) {
+        while state.life == Life::Going && !state.is_safe(state.handed) {
             drop(state);
-            self.flush_until(by)?;
+            self.flush_until(by, State::is_safe)?;
             state = shared.lock();
         }
         if state.life == Life::Going {

@@ -39,6 +39,8 @@ struct Task {
     /// Everything up to here was written before, and is on the disk afterwards.
     at: At,
     reach: Reach,
+    /// Nothing is still to come over from an earlier file.
+    is_whole: bool,
 }
 
 /// Waits until something is to be flushed. `None` when the history is closed.
@@ -49,8 +51,12 @@ fn next(shared: &Shared, last: Option<Instant>) -> Option<Task> {
             return None;
         }
         let left = last.map(|last| shared.pace.flush.saturating_sub(last.elapsed()));
-        let left = left.filter(|left| !left.is_zero() && !is_wanted(&state));
-        let is_new = !state.flushed.reaches(state.committed) && state.flusher.is_some();
+        // What was there on opening may never have been flushed. While some of it is in an earlier file, a
+        // flush of this one says nothing about that.
+        let is_old = state.was_flushed.is_some() && !state.takes_over;
+        let left = left.filter(|left| !left.is_zero() && !is_old && !is_wanted(&state));
+        let is_new = is_old || !state.flushed.reaches(state.committed);
+        let is_new = is_new && state.flusher.is_some();
         if is_new && left.is_none() {
             break;
         }
@@ -64,6 +70,7 @@ fn next(shared: &Shared, last: Option<Instant>) -> Option<Task> {
         epoch: state.epoch,
         at: state.committed,
         reach: state.reach,
+        is_whole: !state.takes_over,
     };
     shared.wake_watcher(state);
     Some(task)
@@ -101,6 +108,9 @@ fn finish(shared: &Shared, task: Task, done: Result<(), Fault>) {
             let notes = (task.at.notes - state.flushed.notes) as usize;
             state.notes.drain(..notes);
             state.flushed = task.at;
+            if task.is_whole {
+                state.was_flushed = None;
+            }
         }
         Err(fault) => {
             old = Some(task.flusher);
