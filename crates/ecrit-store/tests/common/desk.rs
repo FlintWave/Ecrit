@@ -137,6 +137,17 @@ impl Disk {
         self.1.notify_all();
     }
 
+    /// Lets the thread that flushes have one answer, and waits until it asks for the next.
+    pub fn answers_flusher_once(&self) {
+        self.flusher(Does::WorksOnce);
+        let mut now = self.0.lock().unwrap();
+        while now.flusher != Some(Does::Hangs) || now.stuck == 0 {
+            let waited = self.1.wait_timeout(now, LONG).unwrap();
+            assert!(!waited.1.timed_out(), "nothing is flushed");
+            now = waited.0;
+        }
+    }
+
     pub fn in_use(&self, does: Does) {
         self.0.lock().unwrap().in_use = Some(does);
         self.1.notify_all();

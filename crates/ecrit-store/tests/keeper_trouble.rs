@@ -208,6 +208,8 @@ fn asking_for_a_flush_tries_again_at_once() {
     desk.disk.does(Does::Refuses(FULL));
     desk.writes(10);
     desk.until_not_kept(&Fault::Full);
+    // Now it has been tried in vain, and it is long until the next time.
+    assert_eq!(desk.flush(), Err(Fault::Full));
     desk.disk.does(Does::Works);
     assert_eq!(desk.flush(), Ok(desk.handed.len() as u64));
     desk.close_and_check();
@@ -258,13 +260,16 @@ fn a_flush_of_a_file_that_was_given_up_does_not_count() {
         desk.until("it is written", |now| now.committed == handed);
         assert_eq!(number(&desk), 2);
         // The old flush ends, and the next one is of the new file.
-        desk.disk.flusher(ends);
         if ends == Does::WorksOnce {
-            desk.disk.is_stuck();
+            desk.disk.answers_flusher_once();
             assert_eq!(desk.standing().flushed, flushed);
             desk.disk.flusher(Does::Works);
+        } else {
+            desk.disk.flusher(ends);
         }
         assert_eq!(desk.flush(), Ok(handed));
+        // Whatever the writing thread has heard of, it has dealt with when it answers.
+        desk.keeper.ask(LONG, |_| {}).unwrap();
         desk.until_kept();
         assert_eq!((desk.standing().troubles, number(&desk)), (1, 2));
         desk.close_and_check();
