@@ -318,6 +318,16 @@ fn typing_goes_on_only_in_the_same_part_and_with_the_same_draft_open() {
     assert!(!types(&mut film, PLAN, 1, 1));
     assert!(!types(&mut film, DRAFT, 1, 2));
     assert_eq!(film.steps().len(), 3);
+    // Nor does it when the letter comes into this part while the cursor is in the other.
+    let letter = Command::InsertText {
+        part: DRAFT,
+        at: place(1, 2),
+        text: "a".to_owned(),
+    };
+    let spot = at(PLAN, 1, 2);
+    let typed = film.run(vec![letter], Origin::Typing, 3, spot, spot);
+    typed.unwrap();
+    assert_eq!(film.steps().len(), 4);
 }
 
 /// An edit of anything with the cursor in the open draft.
@@ -839,6 +849,76 @@ fn a_history_with_wrong_steps_is_refused() {
     assert_eq!(past.add(undo.clone()), Err(Misfit::Step));
     undo.open = DRAFT;
     past.add(undo).unwrap();
+    // Nor of one that changed the plan and another draft than the open one.
+    let mut film = self::film();
+    film.open_draft(OTHER).unwrap();
+    runs(&mut film, vec![insert(PLAN, "1 "), insert(OTHER, "1 ")]);
+    film.undo(0).unwrap();
+    let mut past = Past::of_project(start.project().clone(), DRAFT, true).unwrap();
+    let mut undo: Vec<Record> = film.records().iter().map(|r| Record::clone(r)).collect();
+    for record in undo.drain(..2) {
+        past.add(record).unwrap();
+    }
+    let mut wrong = past.clone();
+    let from_the_draft = undo.iter().map(|record| Record {
+        open: DRAFT,
+        ..record.clone()
+    });
+    let added = from_the_draft.map(|record| wrong.add(record));
+    assert_eq!(added.last(), Some(Err(Misfit::Step)));
+    undo.into_iter()
+        .for_each(|record| past.add(record).unwrap());
+    // Typing goes on only with the same draft open.
+    let mut film = self::film();
+    types(&mut film, PLAN, 0, 0);
+    assert!(types(&mut film, PLAN, 1, 1));
+    let mut past = Past::of_project(start.project().clone(), DRAFT, true).unwrap();
+    let [first, second] = [0, 1].map(|n| Record::clone(&film.records()[n]));
+    past.add(first).unwrap();
+    let wrong = Record {
+        open: OTHER,
+        ..second.clone()
+    };
+    assert_eq!(past.add(wrong), Err(Misfit::Step));
+    past.add(second).unwrap();
+}
+
+/// What comes before a stretch may be lost. An undo in it tells the whole of its step all the same, part by part.
+#[test]
+fn a_step_that_only_its_undo_tells_of_can_be_redone() {
+    let mut film = film();
+    let commands = vec![
+        insert(PLAN, "1 "),
+        insert(DRAFT, "2 "),
+        adds(PROJECT, "Genre", "Drama", None),
+    ];
+    runs(&mut film, commands);
+    let after = film.project().clone();
+    film.undo(0).unwrap();
+    let mut past = Past::of_project(after.clone(), DRAFT, false).unwrap();
+    for record in &film.records()[3..] {
+        past.add(Record::clone(record)).unwrap();
+    }
+    let mut same = Session::resume(past);
+    assert!(same.wants_older());
+    same.give_up_older();
+    let told = |film: &Session| -> Vec<(Option<PartId>, u32, Vec<Command>)> {
+        let steps = film.steps();
+        let records = steps[0].records().iter();
+        records
+            .map(|record| (record.part(), record.rest, record.commands.clone()))
+            .collect()
+    };
+    assert_eq!(told(&same), told(&film));
+    // Once it is given up, it stays so.
+    let mut older = Past::of_project(self::film().project().clone(), DRAFT, true).unwrap();
+    for record in &film.records()[..3] {
+        older.add(Record::clone(record)).unwrap();
+    }
+    assert_eq!(same.add_older(older), Err(Misfit::Version));
+    assert_eq!(same.steps().len(), 1);
+    same.redo(0).unwrap();
+    assert_eq!(same.project(), &after);
 }
 
 /// Everything before a point is let go in every part, and what is left still goes back and forth.

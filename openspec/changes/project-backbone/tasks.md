@@ -7,7 +7,7 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 
 - [x] 1.1 Parts with paragraphs and fields, `set_field` and `add_part` (D1). Every existing test passes for a draft, and the random tests also run on several parts.
 - [x] 1.2 The title page as fields, read and written (D2). All sample scripts still come back byte for byte.
-- [ ] 1.3 Undo, redo and setting aside over all parts (D3), and edits of several parts (D4), against the slow model. An edit that is too much work to be read back is refused when it is made.
+- [x] 1.3 Undo, redo and setting aside over all parts (D3), and edits of several parts (D4), against the slow model. An edit that is too much work to be read back is refused when it is made.
 
 ## 2. The history keeps the project
 

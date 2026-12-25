@@ -52,6 +52,7 @@ Settled while building:
 - A name is one line without a colon and without blank space at its ends. No two fields of a part have the same name, and capitals from A to Z make no
   difference, because the keys of a title page do not tell them apart.
 - Names that start with a colon, such as `:name`, are Écrit's own. No title page can have them, and they are never written to the file.
+  They stand below all other fields, and neither sort can name one of the other as its neighbor.
 - A part that is added has version 1. It may only be a copy of a document that is in the project, and it keeps the IDs of the paragraphs it was copied with.
   Adding has no way back.
 
@@ -83,8 +84,7 @@ Undo is asked with the draft that is open. In reach are that draft, all plan par
 Every record names the draft that was open, so that the same steps come back after a restart.
 
 What is there to build on: `Project::apply_all` applies commands of several parts whole or not at all and gives the way back. Every command names its part, also
-in the way back, so a `Step` can hold several parts as it is. `Session` and `UndoProvider` still work on one `Document` and have to take the `Project`. The
-selection of a step belongs to the open draft, because the project part has no places in it.
+in the way back, so a `Step` can hold several parts as it is.
 
 **Écrit's own fields are no steps.** The app design keeps making, renaming and removing drafts and choosing the main one out of undo, because each is reversed
 from the draft menu. So a change to a field whose name starts with a colon is recorded without a step, as adding a part is. It sets nothing aside, and it
@@ -94,9 +94,22 @@ title page is put after is therefore never one of Écrit's own.
 **An edit that could not be read back is refused when it is made.** `Past::add` has a limit on the work of one edit. The same limit holds where an edit is made,
 with an error that says so, and before anything has changed.
 
+Settled while building:
+
+- **The latest step** is the one that was done last, and doing it again with Redo counts. So Undo right after Redo takes back what Redo brought.
+- **A step changes one draft at most.** One that changed two could be undone from neither, so it is refused when it is made. What is no step may change any
+  number of drafts, but it cannot be in one edit with something that is a step.
+- **A selection says which document it is in**, because the writer may stand in a plan document. Undo and redo give it back when that document is in reach
+  and the place exists. Otherwise the cursor stays where it is.
+- **Steps are kept in lanes:** one for all plan documents and the project itself, one for each draft. A step that changes both kinds is in two. So undo
+  looks at the end of two lists, however much was written in other drafts.
+- **Undo and redo may be twice as much work as an edit**, both when they are made and when they are read back, so that whatever was done can be taken back.
+- **When the past is erased** up to some point, a step that was undone and has lost an edit cannot be redone. It is set aside with what builds on it.
+
 ### D4. An edit of several parts
 Each part gets a record of its own with the same step. All of them are applied or none, and they are written to the history in one
-transaction, so that a crash never leaves an idea in both places or in neither.
+transaction, so that a crash never leaves an idea in both places or in neither. Each record says how many of the same edit are still to come. `Past` does
+nothing with them until the last one is there, and says how many are waiting. If the last one never comes, the history ends before the first of them.
 
 ### D5. The history of a project
 - `draft` in `FORMAT.md` becomes `part`. Copies hold the type and the fields too. `records` gets the open draft.
@@ -105,6 +118,13 @@ transaction, so that a crash never leaves an idea in both places or in neither.
 - Rows are readable on their own, as they are now. Damage in one part never makes another part unreadable.
 - `set_field` is kept already, and copies hold the type and the fields. `add_part` has no form yet, so the history refuses it with an error. The
   project part has no copy yet. `Project::restore` puts a project together from its parts.
+- `records` also gets how many records of the same edit are still to come, and which documents the two selections are in. Until then the history takes
+  only edits of the open draft with the selection in it, and refuses everything else with an error.
+- Going on from a history needs more than the last edits. Undo and redo of the draft that is open reach back to when it was last written in, and that can be
+  long ago. `wants_older` is asked again whenever another draft is opened.
+- Stretches fit together when the versions of all parts are the same at the seam. The open draft may have been added after the copy a stretch starts from, so
+  `Past` starts with any draft and is told at the end which one is open.
+- Until the project part is stored, a history of one draft makes a project around it whose ID follows from that of the draft.
 - **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
   `FORMAT.md` says so at its top.
 

@@ -136,7 +136,6 @@ impl UndoLog {
         let part = last.part();
         change.now_ms.saturating_sub(last.now_ms) < PAUSE_MS
             && step.way_back().len() + change.commands.len() <= MOST_CHANGES
-            && change.open == last.open
             && change.before.part == last.after.part
             && (selected.anchor == stopped_at || selected.cursor == stopped_at)
             && change.commands.iter().all(|own| Some(own.part()) == part)

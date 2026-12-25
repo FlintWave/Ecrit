@@ -8,8 +8,8 @@ mod common;
 use common::*;
 
 use crate::{
-    Command, Document, Misfit, Origin, PartId, Past, Place, Project, Record, Refusal, Selection,
-    Session, Spot,
+    Command, Document, Misfit, Origin, ParaId, ParaKind, PartId, Past, Place, Project, Record,
+    Refusal, Selection, Session, Spot,
 };
 
 const PLAN: PartId = PartId::from_u128(0x91a);
@@ -168,6 +168,30 @@ fn all_parts_of_an_edit_count_from_its_start() {
     let size = session.project().document(PLAN).unwrap().size();
     let work = work(&session) - start;
     assert!(work > 2 * size, "{work} bytes in a part of {size}");
+    session.undo(0).unwrap();
+    session.redo(0).unwrap();
+}
+
+/// Whoever goes down the script finds every paragraph right below the last one. Undo starts with the lowest, so it goes
+/// down and up again. An edit that is only just allowed can be taken back all the same.
+#[test]
+fn undo_may_be_more_work_than_the_edit() {
+    let makes = |work: u64| {
+        let mut session = Session::of_project(project(0, work), DRAFT).unwrap();
+        let paras = session.document().paragraphs();
+        let ids: Vec<ParaId> = paras.iter().map(|para| para.id).collect();
+        let before = Selection::cursor(Place {
+            para: ids[0],
+            at: 0,
+        })
+        .within(DRAFT);
+        let made = session.change_kind(before, &ids, ParaKind::Lyric, 0);
+        made.map(|_| session)
+    };
+    let least = (0..10_000).find(|work| makes(*work).is_ok());
+    let least = least.expect("an edit of a few hundred bytes");
+    assert_eq!(makes(least - 1).err(), Some(Refusal::TooMuch));
+    let mut session = makes(least).unwrap();
     session.undo(0).unwrap();
     session.redo(0).unwrap();
 }
