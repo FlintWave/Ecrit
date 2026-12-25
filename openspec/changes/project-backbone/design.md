@@ -174,14 +174,22 @@ of which anything can be read. `resume` goes on with the draft that was open las
 **Reading back what is damaged** is another way, in `salvage.rs`, and is only taken when the first one does not come through. It starts from the last point of which
 everything can be read, or from nothing, and goes over all that can be read after it in order:
 
-- An edit that is damaged, missing or does not fit ends the parts that it changes. So does an edit of several parts of which one record is missing: none of them is
-  applied. Later edits of a part that has ended are not applied either. All other parts go on, also where a later edit changes them together with one that has ended:
-  its records are all there, so whatever was written in the good parts comes back, and the one that has ended is older than they are in any case. (First it was
-  written here that such an edit ends the good parts too. That would have thrown away words that can be read.)
+- An edit that is damaged, missing or does not fit ends the part that it changes. Later edits of a part that has ended are not applied. All other parts go on.
+- **An edit of several parts** is applied in each part whose record can be read and fits, also when the record of another part is missing or that part has ended.
+  So a damaged line of a plan document does not cost what was written in the draft afterwards. If such an edit was applied in only some of its parts, every part
+  from which it took text is named too, because those words may have arrived nowhere. (First it was written here that a missing record ends all parts of
+  the edit. A review found that this cost a draft up to 10,000 edits, and that a paragraph that was moved could be gone from both parts with only one of them named.)
+- **So that this hardly ever happens,** the project is noted as a point right after each edit that changes several parts, in the same transaction. What was moved is
+  then in the copies of both parts, and two things have to be damaged before it is missing. Such edits are rare: typing never makes one.
 - A point that can be read says exactly what the project was. A document that is not at the version it lists comes back from its copy. If there is none that can be
   read, the document stays as it is, and is named.
 - At a point that `starts` only the copies count that were made there. A document from before it can have the same version and other words. So a document whose copy
-  is missing there is named as older, even though it may be the same.
+  is missing there is named as older, even though it may be the same. For the same reason a copy counts for a later point only if it was made at the last point
+  that `starts` or after it.
+- What is found is written in the same transaction as the point that makes it permanent. Otherwise nobody would hear of it if the app is killed between the two.
+- What nobody can understand while repairing, such as a point of a later format, is passed over and stays in the old file. A repair that fails at the same place
+  again does not begin another file: it stops, keeps all files, and says so.
+- A note about a lost copy says which part it was of. A file that names another project than ours in `meta.project` is another's, whatever its number is.
 - A copy whose point cannot be read counts for its own document.
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.
   Both are told to whoever resumes, and stay in `found` until the app has shown them.

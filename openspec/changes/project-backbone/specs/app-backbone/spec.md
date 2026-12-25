@@ -35,7 +35,8 @@ cannot be read.
 
 #### Scenario: Half an edit
 - **WHEN** an edit changed several parts, and what it did to one of them is missing after a crash or damage
-- **THEN** none of it is applied, and it is told like other lost edits
+- **THEN** every other part has what was written in it, before and afterwards, and the edit is told like other lost edits
+- **AND** every part from which that edit took text is named, unless the words are in another part
 
 #### Scenario: Many drafts
 - **WHEN** the writer types in one of 30 drafts
