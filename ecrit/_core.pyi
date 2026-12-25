@@ -422,8 +422,9 @@ class History:
     def flush(self, limit_ms: int = ...) -> int:
         """Puts every edit on the disk that was made before, and returns the number of the last one.
         No power cut loses them after that. Otherwise it is a `HistoryFault`. After trouble with the
-        disk the edits are still in memory, and it can be asked again. Edits that were made after the
-        history was closed, or that had to make room because too many were waiting, are not kept."""
+        disk the edits are still in memory, and it can be asked again. Edits that were made after
+        the history was closed, or that had to make room because too many were waiting, are not
+        kept."""
 
     def close(self, limit_ms: int = ...) -> tuple[str, ...]:
         """Ends all sessions and closes the history. Edits that are made later are not kept.
