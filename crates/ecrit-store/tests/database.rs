@@ -683,6 +683,24 @@ fn damage_costs_only_what_cannot_be_had_without_it() {
     }
 }
 
+/// What lies before a new beginning does not lead to it, even if it looks as if it did.
+#[test]
+fn nothing_is_older_than_a_new_beginning() {
+    let folder = Scratch::new("beginning");
+    let story = Story::of(9, 1, 60);
+    let mut database = filled(&folder, &story);
+    database.put(&story.copy(0, 20, false)).unwrap();
+    database.put(&story.copy(0, 40, true)).unwrap();
+    let draft = story.drafts[0];
+    assert!(database.older(draft, 40).unwrap().is_none());
+    assert_eq!(database.older(draft, 20).unwrap().unwrap().copy_after(), 0);
+    assert!(database.older(draft, 0).unwrap().is_none());
+    let (past, _) = read(&database, draft, 60);
+    assert!(!Session::resume(past).wants_older());
+    let (past, _) = read(&database, draft, 30);
+    assert!(Session::resume(past).wants_older());
+}
+
 #[test]
 fn a_damaged_copy_is_passed_over() {
     for change in [

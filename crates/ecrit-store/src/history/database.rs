@@ -625,12 +625,7 @@ impl Database {
                 Ok(None)
             };
         };
-        let query = "SELECT EXISTS(SELECT 1 FROM copies WHERE after_id < ?1 AND draft = ?2)";
-        let mut query = self.conn.prepare_cached(query)?;
-        let values = params![number_out(copy.after)?, draft.to_string()];
-        let has_older: bool = query.query_row(values, |row| row.get(0))?;
-        let is_first = copy.starts || !has_older;
-        Ok(Some(Stretch::new(copy, is_first, to, damaged_copies)))
+        Ok(Some(Stretch::new(copy, to, damaged_copies)))
     }
 
     /// What comes before a full copy: the stretch that leads to it. `None` if the history begins there.
@@ -826,7 +821,7 @@ impl Database {
             starts: true,
             data: script.clone(),
         };
-        Ok(Some(Stretch::new(copy, true, file.after, 0)))
+        Ok(Some(Stretch::new(copy, file.after, 0)))
     }
 
     /// Turns a save that was started into one that is finished. Says whether there was such a save.

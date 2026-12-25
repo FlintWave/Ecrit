@@ -9,7 +9,8 @@ Measured settings, schema and faults: `openspec/research/2026-12-24-sqlite-histo
 |---|---|
 | `ecrit-core` | `Record.step` becomes optional. `Session::resume` starts a session from a full copy and the records after it |
 | `ecrit-store/src/history/format.rs` | Records and full copies as documented JSON, format 1 |
-| `.../history/database.rs` | The database: open, append, read, pack, check, repair, erase. Used by one thread at a time |
+| `.../history/database.rs`, `rows.rs`, `stretch.rs`, `check.rs` | One database file: append, read back in parts, pack, check. Used by one thread at a time |
+| `.../history/folder.rs`, `open.rs`, `take_over.rs`, `erase.rs` | The folder of a history: opening, what is flushed, trouble, the second copy, erasing |
 | `.../history/keeper.rs` | The threads: one writes, one flushes. Takes edits without waiting and says how things stand |
 | `ecrit-py` | `Session.keep(history)`. Edits go from the core to the keeper without passing through Python |
 
@@ -25,7 +26,8 @@ the caller decides what to do. The path comes from the caller; the crate knows n
 The tables of the research note, with the draft added to records and copies:
 - `records`: one row for each edit with format, session, number in the session, time of day, version it was made to, origin,
   step, draft, the edit as JSON, and a checksum over the row
-- `packs`: closed sessions, packed with zstd
+- `packs`: closed sessions, packed with zstd in frames of 100 edits, so that damage costs only those. Larger frames do not pack
+  better
 - `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes
 - `files`: every script file the app has written, read or combined: draft, SHA-256, size, time of day, what happened to it (`started`,
   `finished`, `read`, `combined`), the number of the last edit it contains, room for the save counts of other computers, and a full
@@ -34,7 +36,8 @@ The tables of the research note, with the draft added to records and copies:
   or `NULL` when it is the same as in the row before it of that draft. `safe-saving` and `project-folder` need it to know which
   version a file on the disk is
 - `sessions`: session, version of Écrit, when it was opened and closed. Not closed means a crash
-- `meta`: format and project ID
+- `meta`: format and project ID, why the file was begun and which one it follows, what is still to be taken over or removed, and the
+  edits that are lost for good. Any other number that is missing means damage
 
 `draft` may be `NULL`: plan documents, ideas and the color key (step 12) will share the one order of undo steps, in rows with a format
 number of their own. Rows of different formats can stand in one file.
@@ -58,14 +61,16 @@ callback, never through the typing path.
 
 ### D5. When it goes wrong
 After any failed write or flush the file is not used any more: it is set aside under a name with the date, and a new one is started
-from a full copy of the script and the edits that are still in memory. If that fails too, the keeper tries again every few
+from a full copy of the script and the edits that are still in memory. What is in the old one comes over in small portions, the newest
+first, and what is damaged there comes from the second copy. The old file goes when nothing of it was lost. If that fails too, the keeper tries again every few
 seconds. Edits stay in memory until they are committed. At most 200,000 wait there, then the oldest make room for a full copy.
 The keeper looks every few seconds whether the path still leads to the file it has open.
 
 ### D6. Opening
 In the order of the research note: settings, tables, newest number, newest copy, records after it with their checksums, then packing
-of closed sessions, and `quick_check` when nothing else is to do. Beside the database a small file holds the highest number that
-was flushed. If the database ends before it, the caller is told how many edits are missing. A damaged database is set aside,
+of closed sessions, and `quick_check` when nothing else is to do. Beside the database a small file holds the highest numbers of
+edits and of rows about files that were flushed. If the database ends before them, the caller is told how many are missing. If that file
+is missing or damaged, the caller is told that nobody knows. A damaged database is set aside,
 what can be read from it and from the second copy goes into a new one, and the caller is told.
 
 ### D7. Undo after reopening
@@ -85,13 +90,14 @@ The core counts a clock that only goes forward. The store adds the time of day. 
 the row number.
 
 ### D10. The second copy
-Made with `VACUUM INTO` under a temporary name when a session closes, flushed, and then renamed.
+Made with `VACUUM INTO` under a temporary name when a session closes, looked through, flushed, and then renamed. Without looking
+through it, a byte that has changed unnoticed would get into both copies.
 
 ### D11. Erasing
 As in the research note: a new numbered file without what is erased, flushed, before the old one, its `-wal`, the second copy and all
 files set aside are removed. What was erased cannot be undone to any more, also not in the open session. If the power goes out
 half-way, the next opening finishes the work or finds the old file whole, and says which. The caller learns which files could
-not be removed.
+not be removed, and the new file remembers that some are left, so that every opening tries again.
 
 ## Risks
 

@@ -10,11 +10,11 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 
 ## 2. The database
 
-- [ ] 2.1 The crate, its pinned dependencies, licenses in the package, and the boundary test.
-- [ ] 2.2 Format 1 (D2): JSON both ways for every command, kind, origin and selection, with property tests, a description in `crates/ecrit-store/FORMAT.md`, and a stored sample that is read in a test for good.
-- [ ] 2.3 Open, append, copies, packs, files, reading back in parts, checksums, the mark for the last flushed edit (D1, D2, D6, D10). The script after any stored edit, and of any stored file, can be read back with its IDs.
-- [ ] 2.4 Damage: each case of section 5 of the research note, and what can still be read (D5, D6).
-- [ ] 2.5 Erasing (D11), with a search in every file and inside packed data, and with a kill at every step of it.
+- [x] 2.1 The crate, its pinned dependencies, licenses in the package, and the boundary test.
+- [x] 2.2 Format 1 (D2): JSON both ways for every command, kind, origin and selection, with property tests, a description in `crates/ecrit-store/FORMAT.md`, and a stored sample that is read in a test for good.
+- [x] 2.3 Open, append, copies, packs, files, reading back in parts, checksums, the mark for the last flushed edit (D1, D2, D6, D10). The script after any stored edit, and of any stored file, can be read back with its IDs.
+- [x] 2.4 Damage: each case of section 5 of the research note, and what can still be read (D5, D6).
+- [x] 2.5 Erasing (D11), with a search in every file and inside packed data, and with a kill at every step of it.
 
 ## 3. The keeper
 

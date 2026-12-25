@@ -115,7 +115,13 @@ impl History {
             let what = "The file is gone.".to_owned();
             return Self::rebuild(folder, what).map(Some);
         };
-        match Database::open(&folder.history(number), number) {
+        let path = folder.history(number);
+        let mut opened = Database::open(&path, number);
+        // SQLite cannot even read a file in this mode that may not be written.
+        if matches!(opened, Err(Fault::Disk(_))) && make_writable(&path) {
+            opened = Database::open(&path, number);
+        }
+        match opened {
             Ok(database) => Self::settle(folder, database, &listing, said).map(Some),
             Err(Fault::Damaged(what)) => Self::rebuild(folder, what).map(Some),
             Err(fault) => Err(fault),
@@ -533,6 +539,29 @@ fn make_folder(path: &Path) -> Result<(), Fault> {
 fn make_private(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Lets the owner write a file again that has become read-only, as one from a backup may be. Says whether
+/// that has changed anything.
+#[cfg(unix)]
+fn make_writable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(path).map(|file| file.permissions().mode());
+    mode.is_ok_and(|mode| {
+        let writable = fs::Permissions::from_mode(mode | 0o600);
+        mode & 0o600 != 0o600 && fs::set_permissions(path, writable).is_ok()
+    })
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
+fn make_writable(path: &Path) -> bool {
+    let permissions = fs::metadata(path).map(|file| file.permissions());
+    permissions.is_ok_and(|mut permissions| {
+        let was_readonly = permissions.readonly();
+        permissions.set_readonly(false);
+        was_readonly && fs::set_permissions(path, permissions).is_ok()
+    })
 }
 
 /// On Windows the folder belongs to the owner of the one above it.

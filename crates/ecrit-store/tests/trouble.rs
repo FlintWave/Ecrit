@@ -455,6 +455,9 @@ fn assert_beginnings(path: &Path, story: &Story, lost: &Numbers, what: &str) {
         let mut query = conn.prepare(query).unwrap();
         let copies = query.query_map([draft.to_string()], |row| Ok((row.get(0)?, row.get(1)?)));
         let copies: Vec<(i64, bool)> = copies.unwrap().map(Result::unwrap).collect();
+        if let Some((after, starts)) = copies.first() {
+            assert!(starts, "{what}: nothing leads to the copy after {after}");
+        }
         for pair in copies.windows(2) {
             let (from, to) = (pair[0].0 as u64, pair[1].0 as u64);
             let mut between = story
@@ -681,13 +684,12 @@ fn edits_without_their_full_copy_are_taken_over() {
     for after in [70, 71, 140, 200, life.story.len()] {
         assert_script(history.database(), &life.story, after);
     }
-    assert!(
-        history
-            .database()
-            .stretch(life.story.drafts[0], 69)
-            .unwrap()
-            .is_none()
-    );
+    for draft in &life.story.drafts {
+        assert!(history.database().stretch(*draft, 69).unwrap().is_none());
+        // The first copy that is left is where the history begins now.
+        let (past, _) = read(history.database(), *draft, 80);
+        assert!(!ecrit_core::Session::resume(past).wants_older());
+    }
     assert_eq!(check(&mut history), Ok(()));
 }
 

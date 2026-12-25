@@ -427,3 +427,68 @@ fn only_the_owner_can_look_into_the_folder() {
         .mode();
     assert_eq!(mode & 0o777, 0o700);
 }
+
+const HELD: &str = "ECRIT_HOLDS_HISTORY";
+
+/// Not a test of its own: the second process of the one below. It writes until it is killed.
+#[test]
+fn a_process_that_holds_a_history() {
+    let Some(path) = std::env::var_os(HELD) else {
+        return;
+    };
+    let life = Life::new("held", Story::of(14, 1, 200));
+    let life = Life {
+        folder: Folder::new(Path::new(&path)),
+        ..life
+    };
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    flush(&history);
+    println!("newest {}", life.story.len());
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn another_process_is_kept_out_and_leaves_everything_when_it_is_killed() {
+    let scratch = Scratch::new("process");
+    let folder = Folder::new(&scratch.path().join("salt"));
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_process_that_holds_a_history", "--nocapture"])
+        .env(HELD, folder.path())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let said = std::io::BufReader::new(other.stdout.take().unwrap());
+    let newest = std::io::BufRead::lines(said).find_map(|line| {
+        let line = line.unwrap();
+        line.split_once("newest ")?.1.parse::<u64>().ok()
+    });
+    let refused = History::open(&folder).map(|_| ());
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert_eq!(refused, Err(Fault::InUse));
+    let (mut history, findings) = History::open(&folder).unwrap().unwrap();
+    assert_eq!(findings, Findings::default());
+    assert_eq!(Some(history.database().newest()), newest);
+    assert_eq!(check(&mut history), Ok(()));
+}
+
+/// A file from a backup may have become read-only.
+#[test]
+fn a_file_that_may_not_be_written_is_opened_all_the_same() {
+    let mut life = Life::new("read-only", Story::of(15, 1, 60));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    let path = life.folder.history(1);
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    let (mut history, findings) = life.opens();
+    assert_eq!(findings, Findings::default());
+    assert_holds(history.database(), &life.story);
+    life.story.goes_on(10);
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    assert_holds(life.opens().0.database(), &life.story);
+}

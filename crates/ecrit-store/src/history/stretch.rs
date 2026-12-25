@@ -12,8 +12,7 @@ use super::rows::{Copy, Pack};
 #[derive(Debug)]
 pub struct Stretch {
     copy: Copy,
-    /// Nothing leads to the copy.
-    is_first: bool,
+
     /// The number of the last edit that belongs to it.
     to: u64,
     /// The number of the next edit to fetch.
@@ -34,9 +33,8 @@ pub struct BadEdit {
 }
 
 impl Stretch {
-    pub(super) fn new(copy: Copy, is_first: bool, to: u64, damaged_copies: usize) -> Self {
+    pub(super) fn new(copy: Copy, to: u64, damaged_copies: usize) -> Self {
         Self {
-            is_first,
             to: to.max(copy.after),
             next: copy.after + 1,
             copy,
@@ -158,7 +156,7 @@ impl Stretch {
             reading.pass(&self.there, self.to + 1, self.to);
             bad = reading.missing.map(|id| BadEdit { id, misfit: None });
         }
-        if self.is_first {
+        if self.copy.starts {
             past.set_first();
         }
         Ok((past, bad))

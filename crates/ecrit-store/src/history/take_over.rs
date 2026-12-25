@@ -10,7 +10,7 @@ use ecrit_core::DraftId;
 use super::Fault;
 use super::database::{Database, about, forgive_damage};
 use super::folder::{Folder, Reach};
-use super::format::{Row, Unreadable, unpack_copy};
+use super::format::{Row, unpack_copy};
 use super::numbers::Numbers;
 use super::open::History;
 use super::rows::{Copy, FileRow, Pack, Sitting};
@@ -407,40 +407,36 @@ impl History {
 }
 
 /// The full copies of which it has to be found out whether the edits before them lead to them: where a
-/// history began anew because of the trouble, and behind every gap.
+/// history began anew because of the trouble, behind every gap, and where the one before is lost.
 fn doubtful_copies(database: &Database) -> Result<Vec<(DraftId, u64)>, Fault> {
-    let copies = database.beginnings()?;
-    let pairs = copies.windows(2).filter(|pair| pair[0].0 == pair[1].0);
     let lost = database.lost();
     let is_gap = |from: u64, to: u64| lost.missing(from, to).count() < to + 1 - from;
-    let doubtful = pairs.filter(|pair| pair[1].2 || is_gap(pair[0].1 + 1, pair[1].1));
-    Ok(doubtful.map(|pair| (pair[1].0, pair[1].1)).collect())
+    let mut doubtful = vec![];
+    let mut before = None;
+    for (draft, after, starts) in database.beginnings()? {
+        let older = before
+            .replace((draft, after))
+            .filter(|(own, _)| *own == draft);
+        let is_doubtful = match older {
+            Some((_, older)) => starts || is_gap(older + 1, after),
+            None => !starts,
+        };
+        if is_doubtful {
+            doubtful.push((draft, after));
+        }
+    }
+    Ok(doubtful)
 }
 
 /// Finds out whether the edits before a full copy lead to it, and writes that down.
 fn settle_copy(database: &mut Database, draft: DraftId, after: u64) -> Result<(), Fault> {
     let copy = database.copy_at(draft, after)?;
-    let Some(before) = after.checked_sub(1) else {
-        return Ok(());
-    };
-    let Some(stretch) = database.stretch(draft, before)? else {
-        return Ok(());
-    };
-    let mut stretch = stretch.up_to(after);
-    while database.fetch(&mut stretch, 5_000)? {}
-    let document = match unpack_copy(&copy.data) {
-        Err(Unreadable::Newer(_)) => return Ok(()),
-        document => document?,
-    };
-    // It is the same script and as many commands have led to it. Then nothing is missing, whatever numbers
-    // are.
-    let leads_to_it = match stretch.read() {
-        Ok((past, _)) => {
-            let last = past.document();
-            last == &document && last.version() == document.version()
-        }
-        Err(Unreadable::Newer(_)) => return Ok(()),
-        Err(Unreadable::Damaged(_)) => false,
+    let leads_to_it = match leads_to(database, draft, &copy) {
+        // Whatever an app of a later version has written there, it knows better.
+        Err(Fault::Newer(_)) => return Ok(()),
+        // Nobody could go on from there.
+        Err(Fault::Damaged(_)) => false,
+        leads_to_it => leads_to_it?,
     };
     if copy.starts == leads_to_it {
         database.put(&Copy {
@@ -449,4 +445,20 @@ fn settle_copy(database: &mut Database, draft: DraftId, after: u64) -> Result<()
         })?;
     }
     Ok(())
+}
+
+fn leads_to(database: &Database, draft: DraftId, copy: &Copy) -> Result<bool, Fault> {
+    let before = copy.after.checked_sub(1);
+    let stretch = before.map(|before| database.stretch(draft, before));
+    let Some(stretch) = stretch.transpose()?.flatten() else {
+        return Ok(false);
+    };
+    let mut stretch = stretch.up_to(copy.after);
+    while database.fetch(&mut stretch, 5_000)? {}
+    let document = unpack_copy(&copy.data)?;
+    let (past, _) = stretch.read()?;
+    // It is the same script and as many commands have led to it. Then nothing is missing, whatever numbers
+    // are.
+    let last = past.document();
+    Ok(last == &document && last.version() == document.version())
 }

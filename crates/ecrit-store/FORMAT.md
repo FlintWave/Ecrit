@@ -22,7 +22,7 @@ format number. Fields that a reader does not know are ignored.
 | `second-copy.db` | A copy from when the project was last closed |
 | `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault, with the time in UTC when that was found. It may have a `-wal` file too. It is removed when all of its edits have been taken over, and kept if some could not be read |
 | `flushed` | How far the history was flushed to the disk |
-| `*.new`, `*.new-wal`, `*.new-journal` | The rest of something that was interrupted. It can be deleted |
+| `*.new`, `*.new-wal`, `*.new-journal` | The rest of something that was interrupted, such as `history-4.db.erasing.new`. It can be deleted |
 
 While Écrit has a project open, no other program can read its history.
 
