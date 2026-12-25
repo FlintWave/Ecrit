@@ -21,7 +21,7 @@ use super::numbers::Numbers;
 use super::place::Place;
 use super::rows::{Copy, Sitting};
 use super::stretch::{BadEdit, Room, Stretch};
-use super::take_over::{SecondCopy, TakingOver, is_of_another};
+use super::take_over::{Led, SecondCopy, TakingOver, is_of_another};
 
 /// Looking through a file goes on in portions of this many bytes.
 const PORTION: usize = 1 << 20;
@@ -58,6 +58,9 @@ pub struct Beginning<'a> {
     pub reach: Reach,
     /// After trouble: the new file gets a higher number than this, also when there is no old file any more that has it.
     pub above: u32,
+    /// After trouble: the numbers of all files that are ours, if that is known. Any other history that stands there
+    /// was put there by somebody.
+    pub own: Option<&'a [u32]>,
     /// After trouble: what the app has not shown yet. The old file is not asked for it, because the app may have
     /// shown it since.
     pub found: Findings,
@@ -179,7 +182,7 @@ impl History {
                     findings.left.push(path.clone());
                 }
             }
-            match history.set_others_aside() {
+            match history.set_others_aside(None) {
                 Err(Fault::Damaged(what)) => return history.rebuild_later(what, findings),
                 aside => others.extend(aside?),
             }
@@ -300,10 +303,12 @@ impl History {
     ) -> Result<Self, Fault> {
         make_folder(folder.path())?;
         let listing = folder.list()?;
-        let aside = listing.set_aside.first().map(|aside| aside.number);
-        let newest = listing.histories.first().copied();
-        let follows = newest.or(aside);
-        if let Some(old) = newest {
+        let mut aside = listing.set_aside.iter().filter(|aside| !aside.is_other);
+        let aside = || aside.next().map(|aside| aside.number);
+        // The last one of ours may be gone from the folder, and somebody may put it back.
+        let own = beginning.own.and_then(|own| own.iter().copied().max());
+        let follows = own.or(listing.histories.first().copied()).or_else(aside);
+        if let Some(&old) = listing.histories.first() {
             // Trouble is no reason to touch a file of a newer app, or one that another process has open.
             let looked = Database::look_at_remains(&folder.history(old), old);
             if let Err(fault @ (Fault::Newer(_) | Fault::InUse)) = looked {
@@ -320,7 +325,7 @@ impl History {
             keeps.add(0, u64::from(number) - 1);
         }
         let history = Self::make(folder, number, Made::Trouble, follows, beginning, &keeps)?;
-        history.set_others_aside()?;
+        history.set_others_aside(beginning.own)?;
         Ok(history)
     }
 
@@ -366,15 +371,25 @@ impl History {
     /// When everything has come over, only those are still there that have to stay, and there is only one with each
     /// number. All others are of somebody else, or were left behind when they were removed. Their new names are
     /// returned.
-    fn set_others_aside(&self) -> Result<Vec<PathBuf>, Fault> {
+    fn set_others_aside(&self, own: Option<&[u32]>) -> Result<Vec<PathBuf>, Fault> {
         let is_done = self.database.takes_over()?.is_none();
         let keeps = self.database.numbers_in(about::KEEPS)?;
         let listing = self.folder.list().unwrap_or_default();
         let aside: Vec<u32> = listing.set_aside.iter().map(|a| a.number).collect();
-        let older = listing.histories.into_iter();
+        let is_older = |number: &u32| *number < self.database.number();
+        let older: Vec<u32> = listing.histories.iter().copied().filter(is_older).collect();
+        if older.is_empty() {
+            return Ok(vec![]);
+        }
+        let led = Led::to(&self.folder, &listing, &self.database);
+        let is_other =
+            |number| own.map_or_else(|| led.is_other(number), |own| !own.contains(&number));
         let mut others = vec![];
-        for number in older.filter(|number| *number < self.database.number()) {
-            if aside.contains(&number) || is_done && !keeps.holds(u64::from(number)) {
+        for number in older {
+            let is_ours = !aside.contains(&number)
+                && !is_other(number)
+                && (!is_done || keeps.holds(u64::from(number)));
+            if !is_ours {
                 others.extend(self.folder.set_other_aside(number, true));
             } else {
                 let _ = self.folder.set_aside(number);
@@ -675,7 +690,15 @@ fn finish_files(folder: &Folder, listing: &Listing) -> Result<(), Fault> {
         // It was written at once, so all of it is there or nothing.
         let takes_over = look(&new, number)?.and_then(|new| new.takes_over().ok()?);
         if takes_over.is_some() {
-            folder.put_in_place(&new, &path)?;
+            // All of it may still be in the `-wal` file. Closing brings it into the database.
+            match Database::open(&new, number).and_then(Database::close) {
+                // Without room it is left where it is, and the one before is used.
+                Err(Fault::Damaged(_) | Fault::Full) => {}
+                closed => {
+                    closed?;
+                    folder.put_in_place(&new, &path)?;
+                }
+            }
         }
     }
     Ok(())

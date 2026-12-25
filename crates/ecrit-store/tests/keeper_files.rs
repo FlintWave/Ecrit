@@ -12,7 +12,7 @@ use common::core::Mirror;
 use common::desk::{Desk, Does, LONG, opens, quick};
 use common::{Life, Scratch, Story, acknowledge, assert_holds, calm, flush, left_behind, names};
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::{Folder, wal_of};
+use ecrit_store::history::folder::{Folder, Step, wal_of};
 use ecrit_store::history::format::Row;
 use ecrit_store::history::keeper::{Keeping, Pace};
 use ecrit_store::history::open::{Findings, History};
@@ -130,6 +130,75 @@ fn another_history_in_the_folder_takes_nothing_away() {
             assert_eq!(closed, Ok(vec![]), "{what}");
             both_are_there(&desk, &other, &what);
         }
+    }
+}
+
+/// The file could not be used any more, and a new one is just being written, or its old edits are about to come over.
+/// At that moment somebody puts another history there: in the place of the old one, or with a higher number, which
+/// would come first. Its edits are not taken for ours.
+#[test]
+fn another_history_can_come_while_a_new_file_is_begun() {
+    if cfg!(windows) {
+        return;
+    }
+    for (moment, number, length) in [
+        ("history-51.db.new", 1, 90),
+        ("history-51.db.new", 1, 340),
+        ("history-51.db.new", 7, 90),
+        ("history-51.db", 1, 90),
+        ("history-51.db", 7, 90),
+        ("coming over", 7, 90),
+        ("coming over", 7, 340),
+    ] {
+        let what = format!("history-{number}.db with {length} edits, {moment}");
+        let pace = Pace {
+            look: LONG,
+            ..quick()
+        };
+        let mut desk = Desk::new("own", 65, pace);
+        desk.writes(300);
+        desk.flush().unwrap();
+        let mut other = Desk::new("other", 66, quick());
+        other.writes(length);
+        other.kept = None;
+        other.keeper.close(LONG).unwrap();
+        // There was one before, so that the new file gets a much higher number than the old one.
+        let before = "set-aside-20260101T000000Z-other-history-50.db";
+        std::fs::copy(other.folder.history(1), desk.folder.path().join(before)).unwrap();
+        let (from, folder) = (other.folder.history(1), desk.folder.path().to_owned());
+        let mut is_done = false;
+        desk.disk.before_each(Some(Box::new(move |step| {
+            let own = Folder::new(&folder);
+            let is_now = match step {
+                // A new file is in its place, and the old one has just been set aside.
+                Step::FlushNames if moment == "coming over" => {
+                    own.history(51).exists() && !own.history(1).exists()
+                }
+                Step::Commit(path) | Step::Rename(_, path) => path.ends_with(moment),
+                _ => false,
+            };
+            if is_now && !is_done {
+                is_done = true;
+                let new = folder.join("new");
+                std::fs::copy(&from, &new).unwrap();
+                std::fs::rename(new, own.history(number)).unwrap();
+            }
+        })));
+        // Nothing in the new file has a number that is in the old one too.
+        desk.disk.in_use(Does::RefusesOnce(BROKEN));
+        desk.writes(1);
+        desk.until("it is noticed", |now| now.troubles > 0);
+        desk.until_kept();
+        desk.writes(20);
+        desk.flush().unwrap();
+        desk.kept = None;
+        let mut closed = desk.keeper.close(LONG);
+        if closed == Err(Fault::Gone) {
+            closed = desk.keeper.close(LONG);
+        }
+        assert_eq!(closed, Ok(vec![]), "{what}");
+        println!("{what}");
+        both_are_there(&desk, &other, &what);
     }
 }
 
@@ -534,6 +603,7 @@ fn new_edits_are_on_the_disk_when_there_is_no_room_for_the_old_file() {
         let mut desk = Desk::new("no-room", 92, quick());
         desk.writes(300);
         desk.flush().unwrap();
+        let trash = left_behind(desk.folder.path());
         desk.disk.once_more(Does::Refuses(FULL));
         removes(desk.folder.path(), |_| true);
         desk.until_not_kept(&Fault::Full);
@@ -552,6 +622,15 @@ fn new_edits_are_on_the_disk_when_there_is_no_room_for_the_old_file() {
         let first = rows[0].id;
         assert!(first <= 301 && rows.len() as u64 == desk.handed.len() as u64 + 1 - first);
         assert_eq!(found.lost.runs(), [(1, first - 1)]);
+
+        // If the app is killed then, somebody can still take the old file out of the trash. It is known as ours.
+        let restored = left_behind(desk.folder.path());
+        for name in names(trash.path()) {
+            if name.starts_with("history-1.db") {
+                std::fs::copy(trash.path().join(&name), restored.path().join(&name)).unwrap();
+            }
+        }
+        assert_eq!(desk.problems(restored.path().to_owned()), [""; 0]);
 
         // The file that is used now can be asked.
         let newest = desk.keeper.ask(LONG, |history| history.database().newest());

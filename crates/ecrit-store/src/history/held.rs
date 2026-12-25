@@ -124,10 +124,14 @@ impl Held {
 
     /// Whether the `-wal` file of these is still where they were, without their database.
     fn has_left_wal(&self, folder: &Folder) -> bool {
-        let path = folder.history(self.number);
+        self.has_left_wal_at(&folder.history(self.number))
+    }
+
+    /// Whether the `-wal` file of these stands beside a path where their database is not.
+    fn has_left_wal_at(&self, path: &Path) -> bool {
         let files = self.files();
-        let is_own = files.wal.is_some() && files.has_wal_at(&wal_of(&path));
-        is_own && !self.is_second_copy && !is_at(&files.database, &path)
+        let is_own = files.wal.is_some() && files.has_wal_at(&wal_of(path));
+        is_own && !self.is_second_copy && !is_at(&files.database, path)
     }
 
     /// Writes all of it into the folder as a history that was set aside, and holds that from now on.
@@ -197,6 +201,8 @@ pub(super) struct AllHeld {
     /// The number of the history that was given up last. On Windows nothing is held, and this is all that tells
     /// it from another one that somebody has put there.
     last: Option<u32>,
+    /// The numbers of all that are ours, also of those that could not be held.
+    numbers: Vec<u32>,
     /// Why some of them could not be read any more, until somebody asks.
     given_up: Option<Fault>,
 }
@@ -205,6 +211,7 @@ impl AllHeld {
     /// Adds the history with this number, which was used until now.
     pub fn add(&mut self, number: u32, held: Option<Held>) {
         self.last = Some(number);
+        self.numbers.push(number);
         self.hold(held);
     }
 
@@ -225,12 +232,16 @@ impl AllHeld {
         self.add_second_copy(folder);
         let listing = folder.list().unwrap_or_default();
         let histories = listing.histories.iter().filter(|number| **number < below);
-        let histories = histories.map(|number| (*number, folder.history(*number)));
+        let histories = histories.map(|number| (*number, folder.history(*number), false));
         let aside = listing.set_aside.iter();
-        let mut old: Vec<_> = aside.map(|a| (a.number, a.path.clone())).collect();
+        let aside = aside.map(|aside| (aside.number, aside.path.clone(), aside.is_other));
+        let mut old: Vec<_> = aside.collect();
         old.extend(histories);
         old.sort();
-        for (number, path) in old {
+        for (number, path, is_other) in old {
+            if !is_other {
+                self.numbers.push(number);
+            }
             self.hold(Held::of(&path, number).ok().flatten());
         }
     }
@@ -247,6 +258,12 @@ impl AllHeld {
 
     pub fn clear(&mut self) {
         self.all.clear();
+        self.numbers.clear();
+    }
+
+    /// The numbers of all files of ours that something may still have to come over from.
+    pub fn numbers(&self) -> Vec<u32> {
+        self.numbers.iter().copied().chain(self.last).collect()
     }
 
     /// Why something was given up since this was asked the last time.
@@ -291,6 +308,22 @@ impl AllHeld {
             listing.histories.first().is_none_or(is_newest)
                 && self.all.iter().all(|held| held.is_in(folder, &listing))
         })
+    }
+
+    /// Somebody can put another history in the place of one of these right before that is set aside. Then it has a name
+    /// as if it were ours, and our `-wal` file. It gets a name that says what it is, and nothing is taken from it.
+    pub fn part_from_others(&self, folder: &Folder) -> Result<(), Fault> {
+        if self.all.is_empty() || !folder.path().exists() {
+            return Ok(());
+        }
+        for aside in folder.list()?.set_aside {
+            let mut own = self.all.iter().filter(|held| held.number == aside.number);
+            let has_wal = std::fs::metadata(wal_of(&aside.path)).is_ok_and(|wal| wal.len() > 0);
+            if has_wal && own.any(|held| held.has_left_wal_at(&aside.path)) {
+                folder.is_other_after_all(&aside)?;
+            }
+        }
+        Ok(())
     }
 
     /// Writes those once more that are not in the folder. One that cannot be written does not hold up the others,
@@ -356,8 +389,17 @@ impl AllHeld {
     pub fn remove_left_wals(&self, folder: &Folder) -> Result<(), Fault> {
         let listing = folder.list()?;
         for held in &self.all {
-            if held.has_left_wal(folder) && held.is_in(folder, &listing) {
+            if !held.is_in(folder, &listing) {
+                continue;
+            }
+            if held.has_left_wal(folder) {
                 folder.remove(&wal_of(&folder.history(held.number)))?;
+            }
+            let alone = listing.alone.iter().filter(|(n, _)| *n == held.number);
+            for (_, path) in alone.filter(|(_, path)| path.exists()) {
+                if !held.is_second_copy && held.files().has_wal_at(path) {
+                    folder.remove(path)?;
+                }
             }
         }
         Ok(())

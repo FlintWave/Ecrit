@@ -861,6 +861,11 @@ impl Writer {
         self.shared.lock().writing = None;
         let begun = begun.and_then(|(history, at, before, files)| {
             self.history = Some(history);
+            // Somebody may have put another history there just before the old one was set aside. Nothing may come over
+            // from that.
+            if saved.is_ok() && !self.held.are_in(&self.folder) {
+                return Err(Fault::Gone);
+            }
             self.go_on(at, before, &files, saved.err())
         });
         if let Err(fault) = begun {
@@ -910,6 +915,7 @@ impl Writer {
     }
 
     fn write_missing(&mut self) -> Result<(), Fault> {
+        self.held.part_from_others(&self.folder)?;
         let saved = self.held.write_missing(&self.folder);
         if let Some(fault) = self.held.given_up() {
             self.shared.lock().given_up = Some(fault);
@@ -962,6 +968,7 @@ impl Writer {
             copies.push(Copy::of(now, at.edit, now_ms(), true)?);
         }
         let first_file = files.iter().map(|(number, _)| *number).min();
+        let own = self.held.numbers();
         let beginning = Beginning {
             project: &self.project,
             scripts: &copies,
@@ -972,6 +979,7 @@ impl Writer {
                 file: first_file.unwrap_or(next_file) - 1,
             },
             above: self.held.highest(),
+            own: Some(&own),
             found,
         };
         let history = History::begin_again(&self.folder, &beginning)?;

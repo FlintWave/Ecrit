@@ -13,7 +13,7 @@ use ecrit_core::DraftId;
 use super::Fault;
 use super::database::{Database, about, forgive_damage};
 use super::findings::{Findings, OTHERS, SPOILED};
-use super::folder::{Folder, Reach, SetAside, is_plain};
+use super::folder::{Folder, Listing, Reach, SetAside, is_plain};
 use super::format::{Row, Stored, Unreadable, unpack_copy};
 use super::numbers::{HIGHEST, Numbers};
 use super::open::History;
@@ -224,6 +224,50 @@ impl Edits for Remains {
     }
 }
 
+/// The numbers of the files that led to a history: the one whose place it took, the one before that, and so on.
+pub(super) struct Led {
+    numbers: Vec<u32>,
+    /// Below this nothing is known, because the file with this number is gone or does not say what was before it.
+    known_from: u32,
+}
+
+impl Led {
+    pub fn to(folder: &Folder, listing: &Listing, to: &Database) -> Self {
+        let before = |database: &Database| {
+            let said = database.meta(about::FOLLOWS).ok().flatten()?;
+            Some(said.parse::<u32>().ok())
+        };
+        let mut led = Self {
+            numbers: vec![],
+            known_from: to.number(),
+        };
+        let mut next = before(to);
+        while let Some(Some(number)) = next {
+            led.numbers.push(number);
+            led.known_from = number;
+            let mut aside = listing.set_aside.iter().filter(|aside| !aside.is_other);
+            let aside = aside.find(|aside| aside.number == number);
+            let path = aside.map_or_else(|| folder.history(number), |aside| aside.path.clone());
+            let looked = path
+                .exists()
+                .then(|| Database::look_at_remains(&path, number).ok());
+            next = looked.flatten().and_then(|database| before(&database));
+            // Each of them has a lower number than the next. Anything else could go round for ever.
+            next = next.filter(|before| before.is_none_or(|before| before < number));
+        }
+        if next.is_some() {
+            // There was nothing before the last one.
+            led.known_from = 0;
+        }
+        led
+    }
+
+    /// Whether somebody has put the history with this number there, which stands in the folder as if it were used.
+    pub fn is_other(&self, number: u32) -> bool {
+        number >= self.known_from && !self.numbers.contains(&number)
+    }
+}
+
 /// No file has this number. Among the files that stay it means the second copy, which has none in its name.
 const SECOND_COPY: u64 = 0;
 
@@ -244,12 +288,14 @@ impl TakingOver {
     ) -> Result<Self, Fault> {
         folder.finish_setting_aside()?;
         let listing = folder.list()?;
+        let led = to.map(|to| Led::to(folder, &listing, to));
+        let is_other = |number| led.as_ref().is_some_and(|led| led.is_other(number));
         let aside = listing.set_aside.into_iter();
         let mut old: Vec<_> = aside
             .map(|aside| (aside.is_other, aside.number, aside.path))
             .collect();
         let others = listing.histories.into_iter().filter(|n| *n < below);
-        old.extend(others.map(|number| (false, number, folder.history(number))));
+        old.extend(others.map(|number| (is_other(number), number, folder.history(number))));
         // Those that somebody has put there come last, so that everything is taken from our own if it can be.
         // One that was written once more has its place before the one that it was written for.
         old.sort_by_key(|(is_other, number, _)| (*is_other, Reverse(*number)));
@@ -885,13 +931,13 @@ pub(super) enum SecondCopy {
 }
 
 impl History {
-    /// Compares the second copy with the history by the newest edit in it. That takes a few looks, however long the
-    /// history is. Somebody may have put another history in the place of ours, or an older one, and what is left of
-    /// ours would go with the next second copy.
+    /// Compares the second copy with the history by the newest edit in it. That reads one pack of each, and takes about
+    /// two milliseconds with 600,000 edits. Somebody may have put another history in the place of ours, or an older
+    /// one, and what is left of ours would go with the next second copy.
     pub(super) fn look_at_second_copy(&self) -> Result<SecondCopy, Fault> {
         let copy = Database::look_at_remains(&self.folder.second_copy(), self.database.number());
         let newest = copy.and_then(|copy| {
-            let packed = copy.last::<Pack>("last_id")?;
+            let packed = copy.last::<Pack>("first_id")?;
             let packed = packed.map_or(Ok(vec![]), |pack| pack.rows())?;
             let row = copy.last::<Row>("id")?.into_iter().chain(packed);
             Ok((row.max_by_key(|row| row.id), copy.number_in(about::NUMBER)?))

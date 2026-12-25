@@ -207,9 +207,10 @@ impl Folder {
             }
         }
         listing.histories.sort_unstable_by(|a, b| b.cmp(a));
-        listing.set_aside.sort_unstable_by(|a, b| {
-            let order = |aside: &SetAside| (!aside.is_other, aside.number);
-            order(b).cmp(&order(a)).then_with(|| b.path.cmp(&a.path))
+        // Of two with one number, the later one was written once more, because the one before was not what it should be.
+        listing.set_aside.sort_by_cached_key(|aside| {
+            let order = (!aside.is_other, aside.number, order_of(&aside.path));
+            std::cmp::Reverse(order)
         });
         listing.remains.sort_unstable();
         Ok(listing)
@@ -231,6 +232,12 @@ impl Folder {
     /// be its own.
     pub(super) fn set_other_aside(&self, number: u32, has_own_wal: bool) -> io::Result<PathBuf> {
         self.rename_aside(number, self.free_name(number, OTHER), has_own_wal)
+    }
+
+    /// What was set aside turns out to be of another history. Its `-wal` file is not its own, and stays alone.
+    pub(super) fn is_other_after_all(&self, aside: &SetAside) -> io::Result<()> {
+        self.rename_if_there(&aside.path, &self.free_name(aside.number, OTHER))?;
+        self.flush_names()
     }
 
     fn rename_aside(&self, number: u32, to: PathBuf, with_wal: bool) -> io::Result<PathBuf> {
@@ -324,11 +331,11 @@ impl Folder {
         let histories = names.filter_map(|name| name.strip_suffix(UNFINISHED));
         let histories = histories.filter(|name| !name.starts_with(SET_ASIDE));
         let last = histories.filter_map(number_of).max()?;
-        listing
-            .histories
-            .iter()
-            .all(|number| *number < last)
-            .then_some(last)
+        // One that was used after it has all that is in it.
+        let own = listing.set_aside.iter().filter(|aside| !aside.is_other);
+        let own = own.map(|aside| &aside.number);
+        let mut used = listing.histories.iter().chain(own);
+        used.all(|number| *number < last).then_some(last)
     }
 
     /// Gives a finished file the name that counts, for good. It has to be closed.
@@ -468,6 +475,16 @@ pub(super) fn are_plain(database: &Path) -> bool {
 /// Whether there is a file, or nothing at all. A link, a pipe or a folder is neither.
 pub(super) fn is_plain(path: &Path) -> bool {
     fs::symlink_metadata(path).map_or(true, |found| found.is_file())
+}
+
+/// The time in the name of a file that was set aside, and which one it is of those with the same time.
+fn order_of(path: &Path) -> (String, u32, PathBuf) {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let name = name.and_then(|name| name.strip_prefix(SET_ASIDE));
+    let mut parts = name.unwrap_or_default().split('-');
+    let time = parts.next().unwrap_or_default().to_owned();
+    let again = parts.next().and_then(|again| again.parse().ok());
+    (time, again.unwrap_or(1), path.to_owned())
 }
 
 /// The number in `history-3.db`, in `set-aside-20261224T153012Z-history-3.db`, and in

@@ -15,11 +15,13 @@ use common::{
     left_behind, names, read, times, undo_all, write_later_row,
 };
 use ecrit_store::history::Fault;
-use ecrit_store::history::database::Database;
+use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::{Folder, Reach, Step};
+use ecrit_store::history::format::checksum;
 use ecrit_store::history::numbers::Numbers;
 use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::FileState;
+use rusqlite::config::DbConfig;
 
 /// Three sessions in two drafts, the first two of them packed, with full copies, files and a second copy
 /// from the end of the second.
@@ -1195,6 +1197,124 @@ fn a_repair_that_is_killed_is_told_all_the_same() {
         assert!(!set_aside(&folder).is_empty(), "killed at step {step}");
         assert_eq!(check(&mut history), Ok(()), "killed at step {step}");
     }
+}
+
+/// A new file with this number that is whole and has not got its name yet. It is all in its `-wal` file, and nothing
+/// has come over yet.
+fn unfinished(life: &Life, number: u32) -> std::path::PathBuf {
+    let new = life.folder.history(number).with_extension("db.new");
+    let database = Database::create(&new, number, "", Made::Trouble, Some(number - 1)).unwrap();
+    database.abandon();
+    let conn = rusqlite::Connection::open(&new).unwrap();
+    let stays = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+    conn.set_db_config(stays, true).unwrap();
+    let before = (life.story.len() + 1).to_string();
+    let crc = checksum(&[b"takes_over", before.as_bytes()]);
+    let add = "INSERT INTO meta (key, value, crc) VALUES ('takes_over', ?1, ?2)";
+    conn.execute(add, (&before, crc)).unwrap();
+    new
+}
+
+/// One of ours was used after it and then set aside. So it was left over, and is not used any more.
+#[test]
+fn a_new_file_that_was_left_over_is_not_used() {
+    let life = Life::new("left-over", Story::of(40, 1, 90));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    let aside = "set-aside-20260101T000000Z-history-1.db";
+    std::fs::rename(life.folder.history(1), life.folder.path().join(aside)).unwrap();
+    unfinished(&life, 1);
+
+    let (mut history, findings) = life.opens();
+    assert_eq!(findings.damaged.as_deref(), Some("The file is gone."));
+    assert!(findings.lost.is_empty(), "{findings:?}");
+    assert_eq!(history.database().number(), 2);
+    assert_eq!(history.database().all_rows().unwrap().len(), 90);
+    assert_eq!(check(&mut history), Ok(()));
+    history.close().unwrap();
+    // What was left over goes with the next opening.
+    life.opens().0.close().unwrap();
+    let names = names(life.folder.path());
+    assert!(!names.iter().any(|name| name.contains(".new")), "{names:?}");
+}
+
+/// A repair can be killed when all of the new file is still in its `-wal` file. It is used with that. And if the
+/// `-wal` file is gone, the damaged history is still ours.
+#[test]
+fn a_new_file_that_is_all_in_its_wal_file_is_used() {
+    for has_wal in [true, false] {
+        let life = Life::new("all-in-wal", Story::of(38, 1, 90));
+        let mut history = life.begin();
+        life.writes_all(&mut history);
+        history.close().unwrap();
+        let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+        let change = "UPDATE records SET at_ms = 1 WHERE id = 40";
+        assert_eq!(conn.execute(change, []).unwrap(), 1);
+        drop(conn);
+        let (path, new) = (life.folder.history(2), unfinished(&life, 2));
+        let wal = life.folder.path().join("history-2.db.new-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 4_096);
+        assert_eq!(std::fs::metadata(&new).unwrap().len(), 4_096);
+        if !has_wal {
+            std::fs::remove_file(&wal).unwrap();
+            std::fs::rename(&new, &path).unwrap();
+        }
+
+        let (mut history, findings) = life.opens();
+        assert_eq!(findings.lost.runs(), [(40, 40)], "{findings:?}");
+        let number = if has_wal { 2 } else { 3 };
+        assert_eq!(history.database().number(), number);
+        let rows = history.database().all_rows().unwrap();
+        let numbers: Vec<u64> = rows.iter().map(|row| row.id).collect();
+        assert!(numbers.into_iter().eq((1..40).chain(41..=life.story.len())));
+        let aside = set_aside(&life.folder);
+        assert!(
+            !aside.iter().any(|name| name.contains("other")),
+            "{aside:?}"
+        );
+        assert_eq!(check(&mut history), Ok(()));
+    }
+}
+
+/// Twice there was trouble, and nothing has come over yet. The file in the middle is gone, so nothing says any more
+/// that the first one is ours. It is not called another history because of that, and all of it is read back.
+#[test]
+fn the_first_of_three_files_is_ours_without_the_second() {
+    let life = Life::new("no-middle", Story::of(39, 1, 90));
+    let mut history = life.begin();
+    life.writes(&mut history, 80);
+    let reach = history.database().reach();
+    history.close().unwrap();
+    for until in [0, 90] {
+        let beginning = Beginning {
+            reach,
+            ..Beginning::default()
+        };
+        let mut next = History::begin_again(&life.folder, &beginning).unwrap();
+        life.writes(&mut next, until);
+        next.close().unwrap();
+    }
+    let aside = set_aside(&life.folder);
+    let [first, second] = &aside[..] else {
+        panic!("{aside:?}");
+    };
+    assert!(second.ends_with("history-2.db"), "{aside:?}");
+    let first = life.folder.path().join(first);
+    std::fs::remove_file(life.folder.path().join(second)).unwrap();
+    std::fs::rename(first, life.folder.history(1)).unwrap();
+
+    let (mut history, findings) = life.opens();
+    assert_eq!(history.database().number(), 3);
+    let later = take_all(&mut history, 1_000);
+    for found in [findings, later] {
+        assert!(
+            found.lost.is_empty() && found.damaged.is_none(),
+            "{found:?}"
+        );
+    }
+    assert_eq!(history.database().all_rows().unwrap().len(), 90);
+    assert_eq!(check(&mut history), Ok(()));
 }
 
 /// Without the mark nobody knows where a damaged history ended. So the old file is kept, also when nothing
