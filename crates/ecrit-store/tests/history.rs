@@ -491,6 +491,8 @@ fn another_process_is_kept_out_and_leaves_everything_when_it_is_killed() {
     let mut other = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "a_process_that_holds_a_history", "--nocapture"])
         .env(HELD, folder.path())
+        // What it leaves behind goes with everything else.
+        .env("ECRIT_TEST_DISK", scratch.path())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();

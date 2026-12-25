@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::core::Random;
 use common::{
     Life, Scratch, Story, assert_holds, assert_script, calm, check, flush, known, left_behind,
-    names, read, times, undo_all,
+    names, read, times, undo_all, write_later_row,
 };
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Step};
@@ -723,20 +723,63 @@ fn a_lost_row_about_a_file_is_told() {
     assert_eq!(check(&mut history), Ok(()));
 }
 
-/// Without the mark nobody knows where a damaged history ended, so the old file is kept.
+/// Without the mark nobody knows where a damaged history ended. So the old file is kept, also when nothing
+/// seems to be missing.
 #[test]
 fn a_damaged_history_without_its_mark_is_kept() {
     let (life, history) = long_life("no-mark", 21);
-    let packed = history.database().packed().unwrap();
     history.close().unwrap();
     std::fs::remove_file(life.folder.mark()).unwrap();
-    spoil(&life.folder.history(1), |bytes| bytes[..4_096].fill(0));
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    let last = "(SELECT max(after_id) FROM copies)";
+    let change = format!("UPDATE copies SET at_ms = 1 WHERE after_id = {last}");
+    assert!(conn.execute(&change, []).unwrap() > 0);
+    drop(conn);
     let (history, findings) = life.opens();
     assert!(findings.damaged.is_some() && findings.is_mark_lost);
-    assert!(findings.lost.is_empty());
-    assert_script(history.database(), &life.story, packed);
+    assert!(findings.lost.is_empty() && findings.lost_files == 0);
+    assert_holds(history.database(), &life.story);
     let aside = |name: &String| name.starts_with("set-aside");
     assert!(names(life.folder.path()).iter().any(aside));
+}
+
+/// Behind a gap there may be edits of a later format. This version cannot tell whether they lead to the
+/// next full copy, so it does not say that they do not.
+#[test]
+fn what_a_later_version_wrote_is_not_judged() {
+    let life = Life::new("later", Story::of(24, 1, 20));
+    let newest = life.story.len();
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let mut lost = Numbers::default();
+    lost.add(newest + 1, newest + 1);
+    history.database_mut().add_lost(&lost).unwrap();
+    let path = history.database().path().to_owned();
+    history.close().unwrap();
+    let draft = life.story.drafts[0];
+    let version = life.story.script(0, newest).version();
+    write_later_row(&path, newest + 2, Some(draft), version);
+    let (mut history, _) = life.opens();
+    let mut copy = life.story.copy(0, newest, false);
+    copy.after = newest + 2;
+    history.database_mut().put(&copy).unwrap();
+    history.abandon();
+    let beginning = Beginning {
+        reach: Reach {
+            edit: newest + 2,
+            file: 0,
+        },
+        ..Beginning::default()
+    };
+    let mut history = History::begin_again(&life.folder, &beginning).unwrap();
+    assert_eq!(take_all(&mut history, 100), Taken::default());
+    assert!(
+        history
+            .database()
+            .older(draft, newest + 2)
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// The end of the file is cut off, as by a disk that was full or a copy that was interrupted.

@@ -383,3 +383,30 @@ pub fn undo_all(history: &History, draft: DraftId) -> Session {
         }
     }
 }
+
+/// The columns of a row of a later format, with a checksum that is right.
+pub fn write_later_row(path: &Path, id: u64, draft: Option<DraftId>, base: u64) {
+    let draft = draft.map(|draft| draft.to_string());
+    let session = SessionId::from_u128(5).to_string();
+    let edit = r#"{"whatever":["comes",{"later":1}]}"#;
+    let columns = [
+        &id.to_string(),
+        "2",
+        &session,
+        "0",
+        "7",
+        draft.as_deref().unwrap_or_default(),
+        &base.to_string(),
+        "dream",
+        "",
+        "",
+        edit,
+    ];
+    let crc = ecrit_store::history::format::checksum(&columns.map(str::as_bytes));
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute(
+        "INSERT INTO records VALUES(?1, 2, ?2, 0, 7, ?3, ?4, 'dream', NULL, NULL, ?5, ?6)",
+        rusqlite::params![id as i64, session, draft, base as i64, edit, crc],
+    )
+    .unwrap();
+}

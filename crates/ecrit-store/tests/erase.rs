@@ -563,6 +563,20 @@ fn edits_are_packed_while_older_ones_are_erased() {
     assert_script(history.database(), &life.story, 64);
 }
 
+/// SQLite would take a `-wal` file for one of the new history if that got the same name.
+#[test]
+fn the_new_file_never_gets_a_number_that_was_used() {
+    let life = Life::new("used", Story::of(28, 1, 40));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let path = life.folder.path();
+    std::fs::copy(path.join("history-1.db-wal"), path.join("history-2.db-wal")).unwrap();
+    assert_eq!(erase(&mut history, 30, 100), Ok(vec![]));
+    assert_eq!(history.database().number(), 3);
+    assert_script(history.database(), &life.story, 35);
+    assert_eq!(names(path), ["flushed", "history-3.db", "history-3.db-wal"]);
+}
+
 /// A draft that the writer has removed can go altogether, unless something was written in it since.
 #[test]
 fn a_draft_can_be_left_out() {
