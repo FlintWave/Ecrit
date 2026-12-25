@@ -16,6 +16,8 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 - [ ] 2.4 Repairs after the fourth review (`history-findings-4.md`, D5): edits of several parts under damage and a point after each of them; what was found is written
   with the point that makes it permanent; a repair never begins one file after another; copies from before a new beginning do not count; lost copies name their part;
   the project ID tells whose file it is. Each has a test that failed first, and the weak tests that the review names can fail now.
+  CI on Linux is red since 2.2 (run 51862545884): `tests/hostile.rs` took 280 s on two cores and two of its files 202 and 207 MB, where 200 are allowed. Find out how much
+  of that is the store and how much the test itself holds, and make both smaller. Neither limit is raised to make it pass.
 - [ ] 2.3 The binding: one `Project` with parts, snapshots and the word count. A keystroke through Python costs no more than before.
 
 ## 3. The program
