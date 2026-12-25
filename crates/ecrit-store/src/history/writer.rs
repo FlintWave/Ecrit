@@ -711,9 +711,9 @@ impl Writer {
         self.shared.asks_the_disk();
         let begun = self.rescue().and_then(|()| self.begin_from_memory());
         self.shared.lock().writing = None;
-        let begun = begun.and_then(|(history, at, files)| {
+        let begun = begun.and_then(|(history, at, before, files)| {
             self.history = Some(history);
-            self.go_on(at, &files)
+            self.go_on(at, before, &files)
         });
         if let Err(fault) = begun {
             if let Some(history) = self.history.take() {
@@ -748,9 +748,9 @@ impl Writer {
         Ok(())
     }
 
-    /// Begins a new file from the scripts and from all edits that are in memory. Also says how far that goes
-    /// and what is known about script files that is still to be written.
-    fn begin_from_memory(&self) -> Result<(History, At, Files), Fault> {
+    /// Begins a new file from the scripts and from all edits that are in memory. Also says how far that goes,
+    /// after which edit it begins, and what is known about script files that is still to be written.
+    fn begin_from_memory(&self) -> Result<(History, At, u64, Files), Fault> {
         let scripts = self.shared.scripts();
         let (at, before, sittings, files, next_file) = {
             let state = self.shared.lock();
@@ -785,13 +785,13 @@ impl Writer {
             },
         };
         let history = History::begin_again(&self.folder, &beginning)?;
-        Ok((history, at, files))
+        Ok((history, at, before, files))
     }
 
     /// The new file is there, with everything up to a point. What was known about script files comes next. Only
     /// when that is in it too, the file goes to the thread that flushes: whatever that puts on the disk is
     /// called safe.
-    fn go_on(&mut self, at: At, files: &Files) -> Result<(), Fault> {
+    fn go_on(&mut self, at: At, before: u64, files: &Files) -> Result<(), Fault> {
         let now = Instant::now();
         (self.begun, self.look_at) = (Some(now), now + self.shared.pace.look);
         self.packs = true;
@@ -803,6 +803,7 @@ impl Writer {
         self.use_file(|state| {
             state.committed = at;
             state.trouble = None;
+            state.has_dropped |= state.flushed.edit < before;
             state.flushed.edit = at.edit;
             if files.is_empty() {
                 let done = (at.notes - state.flushed.notes) as usize;
@@ -850,8 +851,18 @@ impl Writer {
         if !self.packs {
             is_done(Chore::Pack, self);
         }
-        if packed.is_ok() && self.has_time(by) && self.second_copy().is_ok() {
-            is_done(Chore::SecondCopy, self);
+        let mut copied = Ok(());
+        if packed.is_ok() && self.has_time(by) {
+            copied = self.second_copy();
+            if copied.is_ok() {
+                is_done(Chore::SecondCopy, self);
+            }
+        }
+        // All of the file is looked through for that. The next opening repairs what was found.
+        if let Some(fault @ Fault::Damaged(_)) = packed.clone().and(copied).err() {
+            let mut state = self.shared.lock();
+            state.troubles += 1;
+            state.last_trouble = Some(fault);
         }
         self.take_back_file();
         if let Some(history) = self.history.take() {

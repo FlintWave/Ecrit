@@ -550,6 +550,9 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
         if hangs {
             assert_eq!(desk.standing().last_trouble, Some(Fault::TooMany));
         }
+        // Whoever relies on a flush learns that it was not for all of them, and then it counts again.
+        assert_eq!(desk.flush(), Err(Fault::TooMany));
+        assert_eq!(desk.flush(), Ok(handed));
         let lost = desk.keeper.found().findings.lost;
         assert!(lost.last().unwrap() < handed - 900, "{lost}");
         assert!(lost.count() > 1_000 && lost.count() <= 4_200, "{lost}");

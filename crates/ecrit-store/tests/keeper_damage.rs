@@ -10,7 +10,7 @@ use common::desk::{Desk, Does, LONG, opens, quick};
 use common::{known, left_behind};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::keeper::{Keeping, Pace};
+use ecrit_store::history::keeper::{Chore, Keeping, Pace};
 use ecrit_store::history::open::{Findings, History};
 use ecrit_store::history::rows::FileState;
 
@@ -87,6 +87,31 @@ fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
         drop(history);
         let _ = std::fs::remove_dir_all(left.path());
     }
+}
+
+/// Making the second copy looks at every byte. What that finds is told, also when it is the last thing that
+/// happens.
+#[test]
+fn damage_that_is_found_on_closing_is_told() {
+    let desk = closed("damage-closing");
+    let left = left_behind(desk.folder.path());
+    let folder = Folder::new(left.path());
+    let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
+    let change = "UPDATE copies SET at_ms = 1 WHERE after_id = (SELECT min(after_id) FROM copies)";
+    assert_eq!(conn.execute(change, []), Ok(1));
+    drop(conn);
+    // It is closed before there is a quiet moment to look.
+    let pace = Pace {
+        quiet: LONG,
+        ..quick()
+    };
+    let keeper = opens(&folder, pace, &desk.bell).unwrap();
+    assert_eq!(keeper.found().findings, Findings::default());
+    let left = keeper.close(LONG).unwrap();
+    assert_eq!(left, [Chore::SecondCopy]);
+    let standing = keeper.standing();
+    assert_eq!(standing.troubles, 1);
+    assert!(matches!(standing.last_trouble, Some(Fault::Damaged(_))));
 }
 
 /// The history was repaired a moment ago, so the next time it waits before it tries again. Someone who opens

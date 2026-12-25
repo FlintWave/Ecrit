@@ -243,6 +243,9 @@ pub(super) struct State {
     pub failures: u64,
     /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app.
     pub out_of_step: Option<Fault>,
+    /// Edits had to make room before they were flushed, and then the file was given up. The next flush has to
+    /// say so once.
+    pub has_dropped: bool,
     /// Somebody waits, so it is tried again at once.
     pub is_urgent: bool,
     pub does_not_answer: bool,
@@ -295,6 +298,7 @@ impl State {
             troubles: 0,
             failures: 0,
             out_of_step: None,
+            has_dropped: false,
             is_urgent: false,
             does_not_answer: false,
             is_behind: false,

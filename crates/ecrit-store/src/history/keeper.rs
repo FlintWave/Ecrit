@@ -373,13 +373,18 @@ impl Keeper {
     /// makes the keeper try again at once, but only waits for one attempt.
     ///
     /// An edit that was refused is in no memory of the keeper. After one, this is never `Ok` again: not once
-    /// the history is closed, and not when a session has left out an edit.
+    /// the history is closed, and not when a session has left out an edit. When so many edits were waiting
+    /// that some had to make room, the first flush after that says [`Fault::TooMany`], and the next ones
+    /// count again.
     pub fn flush(&self, limit: Duration) -> Result<u64, Fault> {
         self.shared().check_process()?;
         if let Some(refused) = self.shared().lock().refuses() {
             return Err(refused);
         }
-        self.flush_until(Instant::now() + limit)
+        let flushed = self.flush_until(Instant::now() + limit)?;
+        let mut state = self.shared().lock();
+        let has_dropped = std::mem::take(&mut state.has_dropped);
+        (!has_dropped).then_some(flushed).ok_or(Fault::TooMany)
     }
 
     fn flush_until(&self, by: Instant) -> Result<u64, Fault> {
