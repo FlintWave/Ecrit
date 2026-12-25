@@ -5,7 +5,12 @@
     python tests/compare_readers.py --random 100000 --seed 1
 
 It needs the built core. It exits with 0 if the readers agree, 1 if they differ and 2 if it could
-not compare. This is not a test that CI runs yet.
+not compare. CI runs a small part of it, with fixed seeds: `test_compare_readers.py`. After a change
+to a reader, run it on some hundred thousand texts with other seeds.
+
+One difference is known and in none of the texts: a period in front of a combining mark that Unicode
+calls alphabetic, such as a vowel sign. Rust makes it a heading, as was settled. Python cannot look
+that up. Characters that are newer than Python's tables can differ, too.
 """
 
 import argparse
@@ -37,7 +42,9 @@ def read_second(data: bytes) -> Read:
     paragraphs, entries = second_reader.read(data)
     fields: dict[str, tuple[str, list[str]]] = {}
     for key, values in entries:
-        fields.setdefault(key.lower(), (key, []))[1].extend(values)
+        # Only capitals from A to Z make no difference: D1 of `project-backbone`.
+        same = "".join(c.lower() if c.isascii() else c for c in key)
+        fields.setdefault(same, (key, []))[1].extend(values)
     lines = [(name, "\n".join(values)) for name, values in fields.values()]
     return paragraphs, [(name, text.replace("\u2028", "\n")) for name, text in lines]
 
@@ -112,6 +119,10 @@ NAMES = [
     "MOM (on the radio)",
     "@",
     "NELL ",
+    "NELL (V.O.",
+    "NELL (60s, tall",
+    "NELL (30s) waits.",
+    "(MUSIC",
 ]
 HEADINGS = [
     "INT. HOUSE - DAY",
@@ -126,6 +137,7 @@ HEADINGS = [
     "INTERVAL.",
     ". NOT",
     "INT.",
+    "INT ",
     ".室内",
 ]
 WORDS = [
@@ -179,7 +191,11 @@ HIDDEN = [
     "NELL [[x]]",
     "[[x]] # Head",
     "=== [[x]]",
+    "> x < [[n]]",
+    "[[n]] > <",
+    "[[x]]~ La",
     "/* BEAT: {} END_BEAT */",
+    "/* BEAT: {} END_BEAT Hi */",
     "/** ALTERNATIVES: */",
 ]
 EMPTY = ["", "", "", "", " ", "  ", "   ", "\t"]
@@ -192,6 +208,9 @@ TITLE = [
     "Draft date: 1",
     "loose line",
     "Key: v",
+    "Key : w",
+    "Draft : x",
+    ": y",
     "title: low",
     " Credit: x",
     "PANEL 1: Wide.",
@@ -200,7 +219,29 @@ TITLE = [
     "\u2060Place: Sea",
     "Title:\u2060 ",
 ]
-ODD = ["\x00", "\x0c", "\x0b", "\x1a", "\ufeff", "\u200b", "\x85", "\u2029"]
+ODD = ["\x00", "\x0c", "\x0b", "\x1a", "\ufeff", "\u200b", "\x85", "\u2028", "\u2029", "\u2060"]
+# What a mark is made of, and letters that are neither large nor small, or not only one of these.
+PIECES = [
+    *(
+        "\n\n",
+        "\n  \n",
+        " ",
+        "  ",
+        "\t",
+        "[[",
+        "]]",
+        "/*",
+        "*/",
+        "[",
+        "]",
+        "/",
+        "*",
+        "TO:",
+        "INT",
+        "Date",
+    ),
+    *("BEAT:", "END_BEAT", *"!@#=~><()^.:\\Aa1éÉǅßªⒶⓐ漢٣²\xa0\u3000\u0301", *ODD),
+]
 
 SORTS = [
     (EMPTY, 30),
@@ -212,6 +253,34 @@ SORTS = [
     (HIDDEN, 8),
 ]
 ENDINGS = ["\n", "\r\n", "\r"]
+
+
+def damaged(choose: random.Random, text: str) -> str:
+    """The same text after somebody hit a few wrong keys."""
+    for _ in range(choose.randint(1, 4)):
+        start = choose.randint(0, len(text))
+        end = min(len(text), start + choose.randint(1, 6))
+        what = choose.random()
+        if what < 0.6:
+            text = text[:start] + choose.choice(PIECES) + text[start:]
+        elif what < 0.8:
+            text = text[:start] + text[end:]
+        else:
+            to = choose.randint(0, len(text))
+            text = text[:to] + text[start:end] + text[to:]
+    return text
+
+
+def random_text(seed: int, number: int) -> bytes:
+    """Mostly scripts, many of them damaged. The rest has no shape at all. Each text has its own
+    seed, so it is the same in a longer run."""
+    choose = random.Random(f"{seed}:{number}")
+    kind = choose.random()
+    if kind < 0.2:
+        pool = [*PIECES, *["\n"] * 14, *"  AAaa"]
+        return "".join(choose.choices(pool, k=choose.randint(1, 40))).encode("utf-8")
+    script = random_script(choose)
+    return script if kind < 0.6 else damaged(choose, script.decode("utf-8")).encode("utf-8")
 
 
 def random_script(choose: random.Random) -> bytes:
@@ -246,6 +315,9 @@ def files(paths: list[Path]) -> list[Path]:
     return found
 
 
+SAMPLES = files([Path(__file__).resolve().parent / "scripts"])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compare the two Fountain readers.")
     parser.add_argument("paths", nargs="*", type=Path, metavar="FILE_OR_FOLDER")
@@ -260,9 +332,7 @@ def main() -> int:
         for path in scripts:
             yield str(path), path.read_bytes()
         for number in range(args.random):
-            # Each text has its own seed, so it is the same in a longer run.
-            choose = random.Random(f"{args.seed}:{number}")
-            yield f"random text {number} of seed {args.seed}", random_script(choose)
+            yield f"random text {number} of seed {args.seed}", random_text(args.seed, number)
 
     count = 0
     try:
