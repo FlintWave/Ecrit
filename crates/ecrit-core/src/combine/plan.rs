@@ -22,6 +22,8 @@ use crate::text::length;
 const ENOUGH_LETTERS: usize = 12;
 /// More of them say nothing new.
 const MOST_LETTERS: usize = 60;
+/// How far away a paragraph may stand that was joined to another one.
+const MOST_BETWEEN: usize = 24;
 
 /// How to take a combined script into the live one.
 #[derive(Clone, Debug, Default)]
@@ -47,11 +49,17 @@ pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal
         .iter()
         .map(|para| para.as_ref().clone())
         .collect();
-    let (wanted, ids) = with_ids_of_one(combined, &live_paras);
+    let on_page = live_paras.iter().chain(&combined.one).map(|para| para.id);
+    let (wanted, ids) = with_ids_of_one(
+        combined
+            .paras
+            .iter()
+            .zip(combined.ids_in_one.iter().copied()),
+        combined.other_ids.clone(),
+        on_page,
+    );
     let mut findings = combined.findings.clone();
-    for finding in &mut findings {
-        finding.rename_paras(|id| ids.get(&id).copied().unwrap_or(id));
-    }
+    rename_paras(&mut findings, &ids);
     let wanted = in_terms_of_script(combined, wanted);
     let start = if combined.live.paras.is_empty() {
         &combined.one
@@ -73,7 +81,17 @@ pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal
         let joined = joined.map_err(|_| Refusal::Nothing)?;
         let two_versions = |finding: &Finding| matches!(finding, Finding::TwoVersions { .. });
         findings.extend(joined.findings.into_iter().filter(two_versions));
-        joined.paras
+        // What was cut out and put in again since has another ID now, and the cursor may stand in it.
+        let id = |row: &usize| live_paras[*row].id;
+        let ids_in_live = joined.rows_in_one.iter().map(|row| row.as_ref().map(id));
+        let gone = joined.gone_rows_in_one.iter();
+        let (paras, ids) = with_ids_of_one(
+            joined.paras.iter().zip(ids_in_live),
+            gone.map(|(para, row)| (*para, id(row))).collect(),
+            live_paras.iter().map(|para| para.id),
+        );
+        rename_paras(&mut findings, &ids);
+        paras
     };
     if target.is_empty() {
         target.push(Paragraph {
@@ -256,18 +274,22 @@ impl Changes {
     }
 }
 
-/// The combined paragraphs with the IDs that they have in the version that was given first, and which ID
-/// became which.
-fn with_ids_of_one(
-    combined: &Combined,
-    live: &[Paragraph],
+fn rename_paras(findings: &mut [Finding], ids: &HashMap<ParaId, ParaId>) {
+    for finding in findings {
+        finding.rename_paras(|id| ids.get(&id).copied().unwrap_or(id));
+    }
+}
+
+/// Combined paragraphs with the IDs that they have in the version that was given first, and which ID became
+/// which. `ids` has those of paragraphs that are gone. No other paragraph gets one that is on the page.
+fn with_ids_of_one<'a>(
+    combined: impl Iterator<Item = (&'a Paragraph, Option<ParaId>)> + Clone,
+    mut ids: HashMap<ParaId, ParaId>,
+    on_page: impl Iterator<Item = ParaId>,
 ) -> (Vec<Paragraph>, HashMap<ParaId, ParaId>) {
-    let known = combined.ids_in_one.iter().copied().flatten();
-    let on_page = live.iter().chain(&combined.one).map(|para| para.id);
+    let known = combined.clone().filter_map(|(_, id)| id);
     let mut taken: Taken = known.chain(on_page).collect();
-    let mut ids: HashMap<ParaId, ParaId> = combined.other_ids.clone();
-    let paras = combined.paras.iter().zip(&combined.ids_in_one);
-    let paras = paras.map(|(para, id)| {
+    let paras = combined.map(|(para, id)| {
         let id = id.unwrap_or_else(|| taken.give(para.id));
         ids.insert(para.id, id);
         Paragraph { id, ..para.clone() }
@@ -463,27 +485,27 @@ impl Plan {
         self.now = now;
     }
 
-    /// Joins a paragraph to the one above, where that has the words of both now. What stood between them goes
-    /// first, such as the name over the second one.
+    /// Joins two paragraphs where the first one has the words of both now. If something stands between them,
+    /// such as the name over the second one, that one is moved first.
     fn join_what_was_joined(&mut self) {
         let part = self.part;
         let mut row = 0;
-        while row + 1 < self.now.len() {
+        while row < self.now.len() {
             let Some((second, gap)) = self.joined_to(row) else {
                 row += 1;
                 continue;
             };
-            let between: Vec<ParaId> = self
-                .now
-                .drain(row + 1..second)
-                .map(|para| para.id)
-                .collect();
-            if !between.is_empty() {
-                self.commands
-                    .push(Command::DeleteParas { part, ids: between });
-            }
-            let second = self.now.remove(row + 1);
+            let is_below = second == row + 1;
+            row -= usize::from(second < row);
+            let second = self.now.remove(second);
             let first = &mut self.now[row];
+            if !is_below {
+                self.commands.push(Command::MoveParas {
+                    part,
+                    ids: vec![second.id],
+                    after: Some(first.id),
+                });
+            }
             if !gap.is_empty() {
                 self.commands.push(Command::InsertText {
                     part,
@@ -503,7 +525,7 @@ impl Plan {
         }
     }
 
-    /// The next paragraph whose words were joined to those of this one, and what is between them now.
+    /// The nearest paragraph whose words were joined to those of this one, and what is between them now.
     fn joined_to(&self, row: usize) -> Option<(usize, String)> {
         let first = &self.now[row];
         let whole = &self.target[*self.wanted.get(&first.id)?].text;
@@ -512,8 +534,12 @@ impl Plan {
             return None;
         }
         let spaces = added.len() - added.trim_start().len();
-        let below = self.now.iter().enumerate().skip(row + 1);
-        let mut gone = below.take_while(|(_, para)| !self.wanted.contains_key(&para.id));
+        let below = row + 1..self.now.len().min(row + 1 + MOST_BETWEEN);
+        let above = row.saturating_sub(MOST_BETWEEN)..row;
+        let mut gone = below
+            .chain(above.rev())
+            .map(|row| (row, &self.now[row]))
+            .filter(|(_, para)| !self.wanted.contains_key(&para.id));
         gone.find_map(|(row, second)| {
             let starts = |gap: &usize| {
                 let rest = added

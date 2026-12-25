@@ -197,6 +197,12 @@ impl<'a> Merging<'a> {
         })
     }
 
+    /// Whether what is new on the second side is so much that nobody writes it twice.
+    pub fn has_enough_of_other(&self) -> bool {
+        let news = self.news(1).map(|(_, para)| size_of(&para.text));
+        news.sum::<u32>() >= ENOUGH_TO_KNOW_AGAIN
+    }
+
     /// Whether the second side is in the first already: all that is new there is here, and when the words
     /// are put together nothing but the first side comes out. If moves are all that is different, neither
     /// side is known to be the later one.
@@ -317,6 +323,7 @@ impl<'a> Merging<'a> {
                 let was = &self.old[moved.from].text;
                 let both = [moved.from, moved.to].map(|line| self.stands[line].as_ref());
                 if let ([Some(from), Some(to)], Some(here)) = (both, self.para(side, moved.to))
+                    && self.para(side, moved.from).is_none()
                     && first_of[moved.from] == first_of[moved.to]
                     && to.text == self.names[1 - side].put_into(&here.text)
                     && moved.are_all_of(was, &from.text, &to.text)

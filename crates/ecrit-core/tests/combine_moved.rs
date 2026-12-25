@@ -293,6 +293,96 @@ fn a_line_that_came_back_with_its_scene_after_its_words_went_elsewhere() {
 }
 
 #[test]
+fn a_line_that_its_side_still_has_stays_though_its_words_stand_elsewhere() {
+    // One side cut the first word off, and the other put one in its place that comes again later.
+    let old = [
+        HALL,
+        (2, Dialogue, "Every jacket turns with a silent voice."),
+    ];
+    let one = [
+        HALL,
+        (2, Dialogue, "Every "),
+        (3, Dialogue, "jacket turns with a silent voice."),
+    ];
+    let other = [
+        HALL,
+        (2, Dialogue, "voice jacket turns with a silent voice."),
+    ];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (SceneHeading, "INT. HALL - DAY"),
+            (Dialogue, "voice"),
+            (Dialogue, "jacket turns with a silent voice."),
+        ],
+    );
+}
+
+#[test]
+fn a_line_like_one_that_was_joined_to_another_is_not_that_one() {
+    let moon = "His moon builds that yellow queue over the island.";
+    let key = (6, Dialogue, "Every key dries the wall behind the tower.");
+    let old = [
+        HALL,
+        (2, Dialogue, moon),
+        (3, Character, "MARA"),
+        (4, Dialogue, "I don't know."),
+        (5, Character, "THE BOY"),
+        key,
+    ];
+    let one = [HALL, old[1], old[2], old[3], key];
+    let joined = format!("{moon} I don't know.");
+    let other = [
+        HALL,
+        (2, Dialogue, joined.as_str()),
+        (7, Character, "MARA"),
+        (8, Dialogue, "I know."),
+        old[4],
+        key,
+    ];
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    for ids_are_known in [true, false] {
+        let paras = combined(Some(&old), &one, &other, ids_are_known).paras;
+        let has = |text: &str| paras.iter().any(|para| para.text == text);
+        assert!(has("I know.") && has(&joined), "{paras:?}");
+        assert_eq!(
+            combined(Some(&old), &other, &one, ids_are_known).paras,
+            paras
+        );
+    }
+}
+
+#[test]
+fn an_equal_line_on_both_does_not_tell_which_side_is_later() {
+    let (office, door, oar) = (
+        (
+            1,
+            Dialogue,
+            "With the office almost gone, every lantern watches the valley.",
+        ),
+        (2, Action, "Every door creaks twice under the old clock."),
+        (4, Action, "Under the oar, the heavy snow empties the boat."),
+    );
+    let cut = (3, Transition, "CUT TO:");
+    let old = [office, door, cut, oar];
+    // One wrote another one, and the other put the first scene at the end, with one behind it.
+    let one = [office, (9, Transition, "CUT TO:"), door, cut, oar];
+    let other = [door, oar, office, cut];
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    for ids_are_known in [true, false] {
+        let paras = combined(Some(&old), &one, &other, ids_are_known).paras;
+        let cuts = paras.iter().filter(|para| para.text == "CUT TO:");
+        assert_eq!(cuts.count(), 2);
+        assert_eq!(
+            combined(Some(&old), &other, &one, ids_are_known).paras,
+            paras
+        );
+    }
+}
+
+#[test]
 fn a_scene_that_stays_has_the_pieces_of_its_lines_too() {
     let (first, second) = (
         "The snow falls on the empty square.",
@@ -432,4 +522,66 @@ fn the_cursor_stays_in_a_speech_that_was_joined_across_a_name() {
     let last = now.last().unwrap();
     assert_eq!(last.text, "Yes. One down.");
     assert_eq!((place.para, place.at), (last.id, "Yes. One".len()));
+}
+
+#[test]
+fn the_cursor_stays_in_a_line_that_was_joined_across_one_that_stays() {
+    let old = [
+        HALL,
+        (2, Dialogue, "Behind the stairs."),
+        (3, Dialogue, "Again?"),
+        (4, Action, "He waits."),
+    ];
+    let disk = [HALL, (2, Dialogue, "Behind the stairs. Again?"), old[3]];
+    // The writer put a line between them, and another word in place of the second one.
+    let live = [
+        HALL,
+        old[1],
+        (5, Action, "Rain."),
+        (3, Dialogue, "Now?"),
+        old[3],
+    ];
+    let [old, disk, live] = [&old[..], &disk, &live].map(script);
+    let result = combined(Some(&old), &old, &disk, true);
+    let mut session = Session::new(live.clone());
+    let start = session.snapshot();
+    let changes = commands(&start, &result).unwrap();
+    let typed = Place {
+        para: ParaId::from_u128(3),
+        at: 3,
+    };
+    let place = changes.place_after(&start, typed);
+    assert!(run(&mut session, changes.commands));
+    let now = plain(session.document().paragraphs());
+    let texts: Vec<&str> = now.iter().map(|para| para.text.as_str()).collect();
+    let joined = "Behind the stairs. Now?";
+    assert_eq!(texts, ["INT. HALL - DAY", joined, "Rain.", "He waits."]);
+    assert_eq!((place.para, place.at), (now[1].id, joined.len() - 1));
+    session.undo(1).unwrap();
+    assert_eq!(plain(session.document().paragraphs()), live);
+}
+
+#[test]
+fn what_the_writer_cut_out_and_put_in_again_is_still_that_paragraph() {
+    let speech = "With a pocket full of leaves, the rope falls downstairs.";
+    let old = [
+        HALL,
+        (2, Character, "TOM"),
+        (3, Dialogue, speech),
+        (4, Action, "Rain."),
+    ];
+    let disk = [HALL, old[1], old[2], (4, Action, "Rain, and then snow.")];
+    // It has other IDs in the live script now, and one of its words is another one.
+    let typed = "With a basket full of leaves, the rope falls downstairs.";
+    let live = [HALL, (8, Character, "TOM"), (9, Dialogue, typed), old[3]];
+    let [old, disk, live] = [&old[..], &disk, &live].map(script);
+    let result = combined(Some(&old), &old, &disk, true);
+    let mut session = Session::new(live.clone());
+    let changes = commands(&session.snapshot(), &result).unwrap();
+    assert!(run(&mut session, changes.commands));
+    let now = plain(session.document().paragraphs());
+    let ids: Vec<ParaId> = now.iter().map(|para| para.id).collect();
+    assert_eq!(ids, live.iter().map(|para| para.id).collect::<Vec<_>>());
+    assert_eq!(now[2].text, typed);
+    assert_eq!(now[3].text, "Rain, and then snow.");
 }

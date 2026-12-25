@@ -296,6 +296,11 @@ fn combine_paras(
     let mut merging = Merging::new(old, sides, &lines, how);
     let order = order::put_in_order(old, sides, &lines);
     merging.decide(&order, stop)?;
+    // Where all that is new on both is a line such as "CUT TO:", that does not tell which one is later. Then
+    // no equal line may be missing.
+    if !merging.has_enough_of_other() {
+        merging.put_back_equal_lines();
+    }
     let is_later =
         !how.first_stands && order.first_knows_all_moves && merging.is_first_side_later();
     if !is_later {
