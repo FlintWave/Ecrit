@@ -22,8 +22,8 @@ use super::erase::Erased;
 use super::folder::{Folder, now_ms};
 use super::open::{Beginning, Findings, History, Recalled};
 use super::rows::{FileState, KnownFile, Sitting};
+use super::waiting::{CLOSED, Erase, Life, Older, Own, Shared, State, What, wait};
 pub use super::waiting::{Chore, Found, Pace};
-use super::waiting::{Erase, Life, Older, Own, Shared, State, What, wait};
 use super::writer::Writer;
 use super::{flushing, watch};
 
@@ -204,7 +204,7 @@ impl Keeper {
         let mut scripts = shared.scripts();
         let mut state = shared.lock();
         if state.life != Life::Going {
-            return Err(Fault::Misuse("The history is closed."));
+            return Err(CLOSED);
         }
         let mut open = state.sessions.iter();
         if open.any(|own| own.draft == script.draft() && own.sitting.closed_ms.is_none()) {
@@ -250,9 +250,7 @@ impl Keeper {
         let state = self.shared().lock();
         let keeping = match state.why_not() {
             Some(fault) => Keeping::NotKept(fault),
-            None if matches!(state.life, Life::Closing(_) | Life::Over) => {
-                Keeping::NotKept(Fault::Misuse("The history is closed."))
-            }
+            None if state.is_closed() => Keeping::NotKept(CLOSED),
             None if state.is_behind => Keeping::Behind,
             None => Keeping::Kept,
         };
@@ -307,7 +305,14 @@ impl Keeper {
     ///
     /// Otherwise the fault says why not, and all of it is still in memory. While there is trouble, this
     /// makes the keeper try again at once, but only waits for one attempt.
+    ///
+    /// An edit that was refused is in no memory of the keeper. After one, this is never `Ok` again: not once
+    /// the history is closed, and not when a session has left out an edit.
     pub fn flush(&self, limit: Duration) -> Result<u64, Fault> {
+        self.shared().check_process()?;
+        if let Some(refused) = self.shared().lock().refuses() {
+            return Err(refused);
+        }
         self.flush_until(Instant::now() + limit)
     }
 
@@ -322,7 +327,7 @@ impl Keeper {
         shared.wake_all();
         while !state.flushed.reaches(goal) {
             if state.life == Life::Over {
-                return Err(Fault::Misuse("The history is closed."));
+                return Err(CLOSED);
             }
             if let Some(fault) = state.trouble.clone().filter(|_| state.failures > failures) {
                 return Err(fault);
@@ -356,8 +361,8 @@ impl Keeper {
         shared.check_process()?;
         let (answer, answered) = mpsc::sync_channel(1);
         let mut state = shared.lock();
-        if state.life == Life::Over {
-            return Err(Fault::Misuse("The history is closed."));
+        if state.is_closed() {
+            return Err(CLOSED);
         }
         state.requests.push_back(Box::new(move |history| {
             // Nobody may be waiting any more.
@@ -376,8 +381,10 @@ impl Keeper {
                 Err(self.shared().lock().why_not().unwrap_or(Fault::NoAnswer))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let state = self.shared().lock();
                 let stopped = || Fault::Panicked("A question was not answered.".to_owned());
-                Err(self.shared().lock().why_not().unwrap_or_else(stopped))
+                let why_not = state.why_not().or(state.is_closed().then_some(CLOSED));
+                Err(why_not.unwrap_or_else(stopped))
             }
         }
     }

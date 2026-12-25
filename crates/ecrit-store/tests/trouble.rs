@@ -28,14 +28,8 @@ fn long_life(name: &str, seed: u64) -> (Life, History) {
         life.story.goes_on(70);
         life.writes_all(&mut history);
         let newest = life.story.len();
-        for draft in 0..2 {
-            let file = known(
-                life.story.drafts[draft],
-                round,
-                FileState::Finished,
-                newest,
-                "Salt",
-            );
+        for draft in &life.story.drafts {
+            let file = known(*draft, round, FileState::Finished, newest, "Salt");
             history.database_mut().add_file(&file).unwrap();
         }
         if round == 2 {

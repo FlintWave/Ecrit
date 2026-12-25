@@ -220,8 +220,83 @@ fn an_edit_that_does_not_follow_is_refused() {
     };
     assert_eq!(kept.hand_over(&Arc::new(other)), refused);
     assert_eq!(desk.standing().handed_over, desk.handed.len() as u64);
+    // All that was taken is flushed, and still a flush must not sound as if the refused ones were safe.
+    assert_eq!(desk.flush(), refused);
     desk.hand_over();
     desk.close_and_check();
+}
+
+/// An edit that comes too late is nowhere, so no flush says that everything is safe.
+#[test]
+fn nothing_is_called_safe_once_the_history_is_closed() {
+    let mut desk = Desk::new("closed", 19, quick());
+    desk.writes(10);
+    desk.flush().unwrap();
+    // Everything in the file is flushed, and then the second copy hangs.
+    desk.disk.in_use(Does::Works);
+    desk.disk.flushes(Does::Works);
+    desk.disk.writes(Does::Hangs);
+    let keeper = desk.keeper.clone();
+    let closes = std::thread::spawn(move || keeper.close(LONG));
+    desk.disk.is_stuck();
+    let closed = Fault::Misuse("The history is closed.");
+    let is_refused = |desk: &mut Desk| {
+        desk.writer.types("late");
+        let records = desk.writer.session.records();
+        let late = desk
+            .kept
+            .as_ref()
+            .unwrap()
+            .hand_over(&records[records.len() - 1]);
+        assert_eq!(late, Err(closed.clone()));
+        assert_eq!(desk.flush(), Err(closed.clone()));
+        assert_eq!(
+            desk.standing().keeping,
+            Keeping::NotKept(closed.clone()),
+            "and that is what is told"
+        );
+        let asked = desk.keeper.ask(LONG, |history| history.database().newest());
+        assert_eq!(asked, Err(closed.clone()));
+        let erased = desk.keeper.erase(1, &[], LONG).err();
+        assert!(matches!(erased, Some(Fault::Misuse(_))), "{erased:?}");
+    };
+    is_refused(&mut desk);
+    desk.disk.writes(Does::Works);
+    assert_eq!(closes.join().unwrap(), Ok(vec![]));
+    is_refused(&mut desk);
+}
+
+/// Whoever waits for an answer while the history is closed is told so, and not that something broke.
+#[test]
+fn a_question_that_comes_too_late_is_told_why() {
+    let mut desk = Desk::new("late-question", 20, quick());
+    desk.writes(10);
+    desk.flush().unwrap();
+    // The thread that writes is busy, a question waits, and then the history is closed.
+    let (go, waits) = mpsc::channel::<()>();
+    let (begun, is_busy) = mpsc::channel();
+    let keeper = desk.keeper.clone();
+    let busy = std::thread::spawn(move || {
+        keeper.ask(LONG, move |_| {
+            begun.send(()).is_ok() && waits.recv().is_ok()
+        })
+    });
+    is_busy.recv().unwrap();
+    let keeper = desk.keeper.clone();
+    let ask = move || keeper.ask(LONG, |history| history.database().newest());
+    let late = std::thread::spawn(ask);
+    // Most often it is waiting by then. If not, it is refused at once, with the same words.
+    std::thread::sleep(SOON);
+    let keeper = desk.keeper.clone();
+    let closes = std::thread::spawn(move || keeper.close(LONG));
+    desk.bell.until("it closes", || {
+        matches!(desk.standing().keeping, Keeping::NotKept(_))
+    });
+    go.send(()).unwrap();
+    assert_eq!(busy.join().unwrap(), Ok(true));
+    closes.join().unwrap().unwrap();
+    let late = late.join().unwrap();
+    assert_eq!(late, Err(Fault::Misuse("The history is closed.")));
 }
 
 /// Closing and opening again and again is as if nobody had ever closed anything.

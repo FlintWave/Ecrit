@@ -22,6 +22,9 @@ use super::open::{Findings, Flusher, History};
 use super::rows::{Copy, KnownFile, Sitting};
 use super::stretch::Stretch;
 
+/// Nothing is taken any more.
+pub(super) const CLOSED: Fault = Fault::Misuse("The history is closed.");
+
 /// So many edits are looked at while the lock is held. It takes a few microseconds.
 const HANDFUL: usize = 200;
 
@@ -314,6 +317,17 @@ impl State {
         trouble.or_else(|| self.out_of_step.clone())
     }
 
+    /// Nothing can be handed over any more, and nothing asked for.
+    pub fn is_closed(&self) -> bool {
+        matches!(self.life, Life::Closing(_) | Life::Over)
+    }
+
+    /// Why an edit was refused, or would be. Such an edit is nowhere in here.
+    pub fn refuses(&self) -> Option<Fault> {
+        let closed = self.is_closed().then_some(CLOSED);
+        closed.or_else(|| self.out_of_step.clone())
+    }
+
     /// What was handed over is written in the same order.
     pub fn next_job(&self) -> Job {
         let from = self.committed.edit;
@@ -340,8 +354,8 @@ impl State {
 
     /// Takes one more edit of a session.
     pub fn add(&mut self, session: usize, at_ms: i64, record: &Arc<Record>) -> Result<u64, Fault> {
-        if matches!(self.life, Life::Closing(_) | Life::Over) {
-            return Err(Fault::Misuse("The history is closed."));
+        if self.is_closed() {
+            return Err(CLOSED);
         }
         let own = &mut self.sessions[session];
         let is_own = |command: &ecrit_core::Command| command.draft() == own.draft;

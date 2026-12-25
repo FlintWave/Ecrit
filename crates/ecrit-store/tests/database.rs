@@ -1005,7 +1005,7 @@ fn all_of_it_can_be_copied_into_one_file() {
     let folder = Scratch::new("copy ü into");
     let story = Story::of(16, 2, 200);
     let mut database = filled(&folder, &story);
-    let other = folder.path().join("other 'file'?.db");
+    let other = folder.path().join("other 'file' & 100%.db");
     let hurry = Arc::new(AtomicBool::new(true));
     assert_eq!(database.copy_into(&other, &hurry), Err(Fault::Interrupted));
     std::fs::remove_file(&other).unwrap();
