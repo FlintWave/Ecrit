@@ -77,7 +77,8 @@ first, and what is damaged there comes from the second copy. The old file goes w
 seconds. Edits stay in memory until they are flushed, not only until they are committed: after a failed flush nobody knows what became
 of the last ones. At most 200,000 wait there, then the oldest make room for a full copy.
 The keeper looks every few seconds whether the path still leads to the file it has open. A file that was deleted or replaced can still
-be read through the open one, so all of it is written once more before a new one is begun.
+be read through the open one, so all of it is written once more before a new one is begun. After any other fault the keeper looks for
+that too, before it closes the file.
 What reads the history while that goes on (opening a draft, older steps, a question) waits for the new file, and what was read from the
 old one is not mixed with it.
 Trouble that comes back within a few seconds waits as long before the next attempt, so that a disk that fails again and again is not

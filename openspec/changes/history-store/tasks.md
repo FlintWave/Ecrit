@@ -38,3 +38,4 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 - [x] 5.3 What was found, what is lost and which files stay is stored with every step of a repair, until it was shown (D13). A kill at any moment hides nothing.
 - [x] 5.4 `flush` and `close` say to every caller that edits had to make room and are gone, until that was shown (D3).
 - [x] 5.5 Erasing stops before it removes anything when something that stays cannot be read (D11).
+- [x] 5.6 A file that was deleted while it was open is saved whatever fault is met first, and damage that is found on closing is told at the next opening (D5, D13).

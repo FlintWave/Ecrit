@@ -573,6 +573,34 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
     }
 }
 
+/// The disk refuses something before anyone has noticed that the file was deleted. What is in it can still be
+/// read, as long as nobody closes it.
+#[test]
+#[cfg(unix)]
+fn a_deleted_file_is_saved_whatever_goes_wrong_first() {
+    let pace = Pace {
+        flush: LONG,
+        look: LONG,
+        ..quick()
+    };
+    let mut desk = Desk::new("deleted-refused", 26, pace);
+    desk.writes(300);
+    desk.flush().unwrap();
+    for name in names(desk.folder.path()) {
+        if name.starts_with("history-") {
+            std::fs::remove_file(desk.folder.path().join(name)).unwrap();
+        }
+    }
+    desk.disk.in_use(Does::RefusesOnce(BROKEN));
+    desk.writes(5);
+    desk.until("there is trouble", |now| now.troubles == 1);
+    desk.until_kept();
+    assert!(is(&desk.standing().last_trouble, BROKEN));
+    desk.keeper.ask(LONG, |_| {}).unwrap();
+    assert_eq!(desk.keeper.found().findings, Findings::default());
+    desk.close_and_check();
+}
+
 /// A desk whose disk has refused for so long that some of its edits are nowhere any more.
 fn with_dropped_edits(name: &str) -> Desk {
     let pace = Pace {

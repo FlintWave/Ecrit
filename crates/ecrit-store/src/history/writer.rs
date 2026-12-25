@@ -698,28 +698,23 @@ impl Writer {
         state.failures += u64::from(is_soon);
         state.last_trouble = Some(fault.clone());
         state.trouble = Some(fault.clone());
-        if let Fault::Damaged(what) = &fault {
-            // The next file is begun with this, so it is told even if the app is killed before it is shown.
-            state.found.findings.add(Findings {
-                damaged: Some(what.clone()),
-                ..Findings::default()
-            });
-            state.news += 1;
-        }
+        // The next file is begun with this, so it is told even if the app is killed before it is shown.
+        state.has_found_damage(&fault);
         drop(state);
         self.shared.wake_all();
         drop(flusher);
         let Some(history) = history else {
             return;
         };
-        if fault == Fault::Gone {
+        self.shared.asks_the_disk();
+        // A deleted file is gone for good as soon as it is closed, whatever has gone wrong with it first.
+        if fault == Fault::Gone || !history.is_in_place() {
             self.gone = Some((history, 0));
         } else {
-            self.shared.asks_the_disk();
             // After a panic it may not even let itself be closed.
             let _ = catch_unwind(AssertUnwindSafe(|| history.abandon()));
-            self.shared.lock().writing = None;
         }
+        self.shared.lock().writing = None;
     }
 
     fn begin_again(&mut self) {
@@ -745,22 +740,22 @@ impl Writer {
 
     /// Saves what is in a file that was deleted while it was open.
     fn rescue(&mut self) -> Result<(), Fault> {
-        let Some((history, tried)) = &mut self.gone else {
+        // If this panics, it is not tried again for ever.
+        let Some((mut history, tried)) = self.gone.take() else {
             return Ok(());
         };
-        match history.rescue() {
+        let rescued = history.rescue();
+        let tried = match &rescued {
             // Without room nothing else can be begun either.
-            Err(Fault::Full) => return Err(Fault::Full),
-            Err(fault @ Fault::Disk(_)) if *tried + 1 < RESCUES => {
-                *tried += 1;
-                return Err(fault);
+            Err(Fault::Full) => tried,
+            Err(Fault::Disk(_)) if tried + 1 < RESCUES => tried + 1,
+            _ => {
+                history.abandon();
+                return Ok(());
             }
-            _ => {}
-        }
-        if let Some((history, _)) = self.gone.take() {
-            history.abandon();
-        }
-        Ok(())
+        };
+        self.gone = Some((history, tried));
+        rescued
     }
 
     /// Begins a new file from the scripts and from all edits that are in memory. Also says how far that goes,
@@ -890,9 +885,16 @@ impl Writer {
         }
         // All of the file is looked through for that. The next opening repairs what was found.
         if let Some(fault @ Fault::Damaged(_)) = packed.clone().and(copied).err() {
-            let mut state = self.shared.lock();
-            state.troubles += 1;
-            state.last_trouble = Some(fault);
+            let found = {
+                let mut state = self.shared.lock();
+                state.troubles += 1;
+                state.has_found_damage(&fault);
+                state.last_trouble = Some(fault);
+                state.found.findings.clone()
+            };
+            // An app that is closing may not show it any more. If it cannot be written either, the next opening
+            // has to find it by itself.
+            let _ = self.on_disk(|history| history.database_mut().set_found(&found));
         }
         self.take_back_file();
         if let Some(history) = self.history.take() {

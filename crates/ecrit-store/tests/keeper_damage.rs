@@ -116,6 +116,12 @@ fn damage_that_is_found_on_closing_is_told() {
     let standing = keeper.standing();
     assert_eq!(standing.troubles, 1);
     assert!(matches!(standing.last_trouble, Some(Fault::Damaged(_))));
+    // An app that is closing has no window any more, so it is told the next time at the latest.
+    let found = keeper.found().findings;
+    assert!(found.damaged.is_some());
+    drop(keeper);
+    let (_, findings) = History::open(&folder).unwrap().unwrap();
+    assert_eq!(findings, found);
 }
 
 /// What there is to tell about a folder as it is now, if the app is killed.

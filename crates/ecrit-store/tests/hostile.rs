@@ -96,7 +96,7 @@ fn goes_on(
     };
     let is_told = || {
         let found = keeper.found().findings;
-        found.damaged.is_some() || !found.lost.is_empty() || keeper.standing().troubles > 0
+        found.damaged.is_some() || !found.lost.is_empty()
     };
     if has_to_be_told || is_other {
         desk.bell.until("it is told", is_told);

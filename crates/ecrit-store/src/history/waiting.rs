@@ -354,6 +354,17 @@ impl State {
         self.dropped = self.dropped.without(&is_here);
     }
 
+    /// Damage has to be told until the app has shown it. Any other fault is over when it is over.
+    pub fn has_found_damage(&mut self, fault: &Fault) {
+        if let Fault::Damaged(what) = fault {
+            self.found.findings.add(Findings {
+                damaged: Some(what.clone()),
+                ..Findings::default()
+            });
+            self.news += 1;
+        }
+    }
+
     /// Why nothing is kept at the moment, if so.
     pub fn why_not(&self) -> Option<Fault> {
         let no_answer = self.does_not_answer.then_some(Fault::NoAnswer);
