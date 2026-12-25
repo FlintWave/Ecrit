@@ -399,14 +399,20 @@ impl History {
                 left.push(path);
             }
         }
-        for path in listing.remains {
+        let alone = listing.alone.into_iter().filter(|(n, _)| is_old(n));
+        let alone = alone.map(|(_, path)| path);
+        for path in listing.remains.into_iter().chain(alone) {
             if self.folder.remove(&path).is_err() {
                 left.push(path);
             }
         }
         self.folder.flush_names()?;
         if left.is_empty() {
-            match self.database.remove_meta(about::CLEARS) {
+            let removed = self.database.at_once(|database| {
+                database.remove_meta(about::CLEARS_TOLD)?;
+                database.remove_meta(about::CLEARS)
+            });
+            match removed {
                 // Then it is done once more at the next opening.
                 Err(Fault::Full) => return Ok(left),
                 removed => removed?,

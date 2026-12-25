@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use ecrit_core::{PartId, Past, Project, Record};
 
 use super::Fault;
+use super::claim::Claim;
 use super::erase::Erased;
 use super::findings::SPOILED;
 use super::folder::{Folder, Said, now_ms};
@@ -27,9 +28,6 @@ use super::waiting::{At, CLOSED, Erase, Life, Older, Own, Shared, State, What, w
 pub use super::waiting::{Chore, Found, Pace};
 use super::writer::Writer;
 use super::{flushing, watch};
-
-/// So long it is waited for a look whether the files are there, however short the limit is.
-const A_LOOK: Duration = Duration::from_millis(50);
 
 /// Whether the history is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +92,9 @@ impl Keeper {
     ///
     /// `look_again` is called whenever [`Keeper::standing`], [`Keeper::found`] or [`Session::take_older`]
     /// have something new, from a thread of the keeper.
+    ///
+    /// [`Fault::InUse`] says that another program has the history open, or that an earlier keeper of this one is not
+    /// done with it. If that is just ending, this waits for it, but not longer than a second.
     pub fn open(
         folder: &Folder,
         project: &str,
@@ -101,6 +102,7 @@ impl Keeper {
         pace: Pace,
         look_again: impl Fn() + Send + 'static,
     ) -> Result<Self, Fault> {
+        let claim = Claim::of(folder.path())?;
         let marked = match folder.read_mark() {
             Ok(Said::Flushed(_, reach)) => reach.edit,
             _ => 0,
@@ -138,7 +140,7 @@ impl Keeper {
             state.was_flushed = Some(marked.min(newest.edit));
         }
         let shared = Arc::new(Shared::new(state, pace));
-        let writer = Writer::new(Arc::clone(&shared), history, project, drafts)?;
+        let writer = Writer::new(Arc::clone(&shared), history, project, drafts, claim)?;
         // If one of them cannot be had, this is dropped, and with it the others end.
         let keeper = Self(Arc::new(Handle {
             shared: Arc::clone(&shared),
@@ -386,6 +388,7 @@ impl Keeper {
         let found = std::mem::take(&mut state.found.findings);
         state.found.findings = found.without(shown);
         state.dropped = state.dropped.without(&shown.lost);
+        state.is_known_to_be_lost();
         state.add_note(What::Found);
         self.shared().wake_writer(state);
         Ok(())
@@ -432,7 +435,9 @@ impl Keeper {
     /// An edit that was refused is in no memory of the keeper. After one, this is never `Ok` again: not once
     /// the history is closed, and not when a session has left out an edit. When so many edits were waiting
     /// that some had to make room and are gone, this says [`Fault::TooMany`] to everyone, until the app has
-    /// shown which ones: see [`Keeper::found`] and [`Keeper::acknowledge`]. All others are on the disk then.
+    /// shown which ones: see [`Keeper::found`] and [`Keeper::acknowledge`]. All others are on the disk then. The
+    /// same goes for edits that were in a file that somebody has deleted, when that cannot even be read any more:
+    /// then this says why it could not.
     pub fn flush(&self, limit: Duration) -> Result<u64, Fault> {
         self.shared().check_process()?;
         if let Some(refused) = self.shared().lock().refuses() {
@@ -453,13 +458,13 @@ impl Keeper {
         let (goal, failures) = (state.handed, state.failures);
         state.wanted.edit = state.wanted.edit.max(goal.edit);
         state.wanted.notes = state.wanted.notes.max(goal.notes);
-        state.is_urgent = state.trouble.is_some();
+        state.is_urgent = state.is_tried_again().is_some();
         shared.wake_all();
         while !is_so(&state, goal)? {
             if state.life == Life::Over {
                 return Err(CLOSED);
             }
-            if let Some(fault) = state.trouble.clone().filter(|_| state.failures > failures) {
+            if let Some(fault) = state.is_tried_again().filter(|_| state.failures > failures) {
                 return Err(fault);
             }
             let Some(left) = by.checked_duration_since(Instant::now()) else {
@@ -577,7 +582,7 @@ impl Keeper {
             drop(state);
             // A look takes no time, so there is always enough for that.
             let by = if is_safe {
-                by.max(Instant::now() + A_LOOK)
+                by.max(Instant::now() + shared.pace.last_look)
             } else {
                 by
             };

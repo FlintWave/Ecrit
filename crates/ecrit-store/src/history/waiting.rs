@@ -43,6 +43,8 @@ pub struct Pace {
     pub retry: Duration,
     /// How often to look whether the file is still where it was.
     pub look: Duration,
+    /// So long closing waits for a last look at that, however short its own limit is.
+    pub last_look: Duration,
     /// Long work that nobody waits for begins after nothing was written for so long.
     pub quiet: Duration,
     /// A full copy of a draft is made after so many of its edits.
@@ -64,6 +66,7 @@ impl Default for Pace {
             slow: Duration::from_secs(1),
             retry: Duration::from_secs(3),
             look: Duration::from_secs(3),
+            last_look: Duration::from_millis(50),
             quiet: Duration::from_secs(3),
             copy_every: 10_000,
             copy_work: WORK,
@@ -272,6 +275,12 @@ pub(super) struct State {
 
     /// Why nothing is kept at the moment.
     pub trouble: Option<Fault>,
+    /// Why an old file that somebody has deleted could not be written once more. Until it is, only the thread that
+    /// writes has it. What is new is written as usual.
+    pub unsaved: Option<Fault>,
+    /// Why an old file that somebody has deleted could not even be read any more, and is gone for good. As soon as
+    /// everything else has come over, this only stays if something is lost that was not shown yet.
+    pub given_up: Option<Fault>,
     pub last_trouble: Option<Fault>,
     pub troubles: u64,
     /// How often it could not be begun again.
@@ -333,6 +342,8 @@ impl State {
             sought: None,
             seen: None,
             trouble: None,
+            unsaved: None,
+            given_up: None,
             last_trouble: None,
             troubles: 0,
             failures: 0,
@@ -364,6 +375,15 @@ impl State {
         if self.is_gone || !self.flushed.reaches(goal) {
             return Ok(false);
         }
+        if let Some(fault) = &self.given_up {
+            // What is lost with it is only known at the end.
+            let is_known = !self.takes_over || self.takes_over_later;
+            return if is_known {
+                Err(fault.clone())
+            } else {
+                Ok(false)
+            };
+        }
         let is_all_flushed = self.was_flushed.is_none();
         if self.has_dropped(goal) && (is_all_flushed || self.takes_over_later) {
             return Err(Fault::TooMany);
@@ -390,6 +410,14 @@ impl State {
         self.dropped = self.dropped.without(&is_here);
     }
 
+    /// Everything has come over that could be read. If nothing is lost, or the writer knows it, there is no reason
+    /// any more to say that a file was given up.
+    pub fn is_known_to_be_lost(&mut self) {
+        if !self.takes_over && !self.found.findings.is_missing_something() {
+            self.given_up = None;
+        }
+    }
+
     /// Damage has to be told until the app has shown it. Any other fault is over when it is over.
     pub fn has_found_damage(&mut self, fault: &Fault) {
         if let Fault::Damaged(what) = fault {
@@ -404,11 +432,21 @@ impl State {
     /// Why nothing is kept at the moment, if so.
     pub fn why_not(&self) -> Option<Fault> {
         let no_answer = self.does_not_answer.then_some(Fault::NoAnswer);
-        let trouble = self.trouble.clone().or(no_answer);
+        let trouble = self.is_tried_again().or(no_answer);
         trouble.or_else(|| self.out_of_step.clone())
     }
 
+    /// Why something is not kept that is tried again and again.
+    pub fn is_tried_again(&self) -> Option<Fault> {
+        self.trouble.clone().or_else(|| self.unsaved.clone())
+    }
+
     /// Nothing can be handed over any more, and nothing asked for.
+    /// Whether everything that was handed over would be there after a power cut.
+    pub fn is_on_disk(&self) -> bool {
+        self.flushed.reaches(self.handed)
+    }
+
     pub fn is_closed(&self) -> bool {
         matches!(self.life, Life::Closing(_) | Life::Over)
     }

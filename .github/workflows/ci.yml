@@ -218,8 +218,19 @@ jobs:
       - name: Fetch every crate
         run: cargo fetch --locked
 
+      # One test waits for 160,000 flushes, one after another. The system disk of the Windows machine takes 19
+      # minutes for them, and the other one 6, but only while nothing else asks for flushes too.
       - name: Test the core
-        run: cargo test --workspace --locked
+        env:
+          LONGEST: a_session_that_is_closed_again_and_again
+          THREADS: ${{ matrix.os == 'windows-latest' && 1 || 4 }}
+        run: |
+          export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+          # Whatever fails, the rest runs too, so that one failure does not hide the next.
+          failed=0
+          cargo test --workspace --locked --no-fail-fast -- --skip "$LONGEST" || failed=1
+          cargo test --locked -p ecrit-store --test model "$LONGEST" -- --test-threads "$THREADS" || failed=1
+          exit "$failed"
 
       - name: Build and test the package
         run: |

@@ -27,6 +27,7 @@
 use std::fmt;
 
 pub mod check;
+mod claim;
 pub mod database;
 pub mod erase;
 mod findings;

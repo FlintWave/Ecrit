@@ -13,7 +13,7 @@ use common::{known, left_behind, names};
 use ecrit_core::{Command, Document, FieldChange, Fields, Origin, PartId, Project, Session};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Said};
-use ecrit_store::history::keeper::{Chore, Keeping};
+use ecrit_store::history::keeper::{Chore, Keeping, Pace};
 use ecrit_store::history::open::Findings;
 use ecrit_store::history::rows::FileState;
 
@@ -612,17 +612,19 @@ fn closing_does_not_wait_longer_than_it_may() {
 /// Everything is safe already. Only a look whether it is there is needed, and there is always time for that.
 #[test]
 fn closing_without_any_time_works_when_everything_is_safe() {
-    let refused = (0..40).filter(|round| {
-        let mut desk = Desk::new("close-at-once", 19 + round, quick());
+    // A computer that is very busy does not get to a look as soon as it should.
+    let pace = Pace {
+        last_look: LONG,
+        ..quick()
+    };
+    for round in 0..40 {
+        let mut desk = Desk::new("close-at-once", 19 + round, pace);
         desk.writes(10);
         desk.until_kept();
-        let is_refused = desk.keeper.close(Duration::ZERO).is_err();
+        let closed = desk.keeper.close(Duration::ZERO);
+        assert!(closed.is_ok(), "{round}: {closed:?}");
         desk.close_and_check();
-        is_refused
-    });
-    // A computer that is very busy may not get to that in time.
-    let refused = refused.count();
-    assert!(refused < 4, "{refused} times of 40");
+    }
 }
 
 /// The file is not closed under the hands of the thread that flushes it.

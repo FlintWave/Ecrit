@@ -58,6 +58,30 @@ copy as soon as possible.
 - **WHEN** files of the history are deleted or replaced at any moment before the app has closed it, noticed or not
 - **THEN** the next opening finds every edit, or closing says that they could not be saved and why
 
+#### Scenario: No room for the old file
+- **WHEN** a deleted file cannot be written once more because the disk is full
+- **THEN** new edits are on the disk all the same, nothing in the old file is called safe, and it is written as soon as there is room
+
+#### Scenario: Killed while files are saved
+- **WHEN** the app is killed at any step of writing deleted files once more
+- **THEN** the next opening finds every edit
+
+#### Scenario: A deleted file that cannot be read any more
+- **WHEN** a file was deleted while it was open, and reading it fails before it could be written once more
+- **THEN** flushing and closing say so, until the app has shown what is lost
+
+#### Scenario: Files of another history
+- **WHEN** files of another history, or of a copy in which someone went on writing, come into the folder at any moment while the app is open
+- **THEN** no edit of one is mixed into the other, the files of both stay, and it is told
+
+#### Scenario: Opened again at once
+- **WHEN** a project is opened again in the same process while the keeper before is still ending
+- **THEN** it waits or is refused, and no other process can get in between
+
+#### Scenario: Left alone on a full disk
+- **WHEN** the app lets go of a history without closing it, and there is no room for its last edits
+- **THEN** they are written as soon as there is room, for as long as the program runs
+
 #### Scenario: Killed during a repair
 - **WHEN** the app is killed between any two steps of a repair
 - **THEN** the next opening finishes the repair, every edit is there or named as lost, and what was found before is still told
@@ -80,6 +104,10 @@ After erasing, no file of the history SHALL contain a word that was only in the 
 #### Scenario: A deleted sentence
 - **WHEN** a sentence was written and deleted last month and everything before today is erased
 - **THEN** it is found in no file of the history, also not inside packed data
+
+#### Scenario: Erasing that was interrupted
+- **WHEN** the app was killed while it was erasing, and an opening has finished that
+- **THEN** it is said once, also when a file is left that cannot be removed
 
 #### Scenario: Something that stays cannot be read
 - **WHEN** an edit or a full copy that is not to be erased cannot be read while erasing

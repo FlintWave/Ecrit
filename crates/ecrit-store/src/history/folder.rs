@@ -16,6 +16,8 @@ const HIGHEST_FILE: u32 = 999_999_999;
 const SECOND_COPY: &str = "second-copy.db";
 const MARK: &str = "flushed";
 const SET_ASIDE: &str = "set-aside-";
+/// Comes after the time in the name of a file that was set aside when it is not one that was used here.
+const OTHER: &str = "-other-";
 const UNFINISHED: &str = ".new";
 /// Comes before that in the name of a file that is written to erase something.
 const ERASING: &str = ".erasing";
@@ -39,6 +41,8 @@ pub enum Step {
     FlushNames,
     Rename(PathBuf, PathBuf),
     Remove(PathBuf),
+    /// Some more of a file that somebody has deleted is read, to be written under this name.
+    ReadDeleted(PathBuf),
 }
 
 /// Is asked before every step, and can refuse it as a disk would. The tests look at the files at that
@@ -50,10 +54,13 @@ pub type Watch = Arc<dyn Fn(&Step) -> io::Result<()> + Send + Sync>;
 pub struct Listing {
     /// The numbers of the histories, the newest first.
     pub histories: Vec<u32>,
-    /// Files that were set aside, the newest first.
+    /// Files that were set aside, those that were used here before others, and the newest first.
     pub set_aside: Vec<SetAside>,
     /// What was interrupted before it was done, and what belongs to a database that is gone.
     pub remains: Vec<PathBuf>,
+    /// The `-wal` files whose database is gone, with its number. There may be edits in one that are nowhere
+    /// else, and it is of use again when somebody puts the database back. So only erasing removes them.
+    pub alone: Vec<(u32, PathBuf)>,
     pub has_second_copy: bool,
     /// Erasing was interrupted before the new file was finished.
     pub was_erasing: bool,
@@ -62,10 +69,26 @@ pub struct Listing {
     pub highest: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+impl Listing {
+    /// Whether there is anything besides a history that says that there was one.
+    pub(super) fn has_anything_aside(&self) -> bool {
+        !self.set_aside.is_empty() || !self.alone.is_empty() || self.has_second_copy
+    }
+
+    /// Whether the history with this number, or one that followed it, was written once more. That is set aside only
+    /// because the one with this number is not whole, or not ours. All others that are set aside are older.
+    pub(super) fn is_written_again(&self, number: u32) -> bool {
+        let mut own = self.set_aside.iter().filter(|aside| !aside.is_other);
+        own.any(|aside| aside.number >= number)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetAside {
     pub number: u32,
     pub path: PathBuf,
+    /// Somebody has put it into the folder while another history was used.
+    pub is_other: bool,
 }
 
 /// How far a history was flushed.
@@ -160,13 +183,22 @@ impl Folder {
             listing.highest = listing.highest.max(number.unwrap_or(0));
             let path = self.path.join(name);
             let is_alone = database.is_some_and(|database| !all.contains(database));
-            if is_alone || whole != database.unwrap_or(name) {
+            let is_finished = whole == database.unwrap_or(name);
+            let has_edits = is_finished && name.ends_with(BESIDE[0]) && size_of(&path) > 0;
+            if let Some(number) = number.filter(|_| is_alone && has_edits) {
+                listing.alone.push((number, path));
+            } else if is_alone || !is_finished {
                 listing.remains.push(path);
             } else if database.is_some() {
                 // It stands beside its database.
             } else if let Some(number) = number {
                 if name.starts_with(SET_ASIDE) {
-                    listing.set_aside.push(SetAside { number, path });
+                    let is_other = name.contains(OTHER);
+                    listing.set_aside.push(SetAside {
+                        number,
+                        path,
+                        is_other,
+                    });
                 } else {
                     listing.histories.push(number);
                 }
@@ -175,7 +207,11 @@ impl Folder {
             }
         }
         listing.histories.sort_unstable_by(|a, b| b.cmp(a));
-        listing.set_aside.sort_unstable_by(|a, b| b.cmp(a));
+        // Of two with one number, the later one was written once more, because the one before was not what it should be.
+        listing.set_aside.sort_by_cached_key(|aside| {
+            let order = (!aside.is_other, aside.number, order_of(&aside.path));
+            std::cmp::Reverse(order)
+        });
         listing.remains.sort_unstable();
         Ok(listing)
     }
@@ -189,8 +225,26 @@ impl Folder {
     /// Gives a history that is not used any more a name that says so. The newest edits may be only in its
     /// `-wal` file, so that goes along, and first: a database without it would look whole.
     pub fn set_aside(&self, number: u32) -> io::Result<PathBuf> {
-        let (from, to) = (self.history(number), self.name_aside(number));
-        self.rename_if_there(&wal_of(&from), &wal_of(&to))?;
+        self.rename_aside(number, self.name_aside(number), true)
+    }
+
+    /// The same for one that somebody has put there while another was used. The `-wal` file beside it need not
+    /// be its own.
+    pub(super) fn set_other_aside(&self, number: u32, has_own_wal: bool) -> io::Result<PathBuf> {
+        self.rename_aside(number, self.free_name(number, OTHER), has_own_wal)
+    }
+
+    /// What was set aside turns out to be of another history. Its `-wal` file is not its own, and stays alone.
+    pub(super) fn is_other_after_all(&self, aside: &SetAside) -> io::Result<()> {
+        self.rename_if_there(&aside.path, &self.free_name(aside.number, OTHER))?;
+        self.flush_names()
+    }
+
+    fn rename_aside(&self, number: u32, to: PathBuf, with_wal: bool) -> io::Result<PathBuf> {
+        let from = self.history(number);
+        if with_wal {
+            self.rename_if_there(&wal_of(&from), &wal_of(&to))?;
+        }
         if let Err(error) = self.rename_if_there(&from, &to) {
             // They belong together, also when something else holds on to one of them.
             self.rename_if_there(&wal_of(&to), &wal_of(&from))?;
@@ -202,15 +256,28 @@ impl Folder {
 
     /// The same for the second copy, which was made from the history with this number.
     pub fn set_second_copy_aside(&self, number: u32) -> io::Result<()> {
-        let (from, to) = (self.second_copy(), self.name_aside(number));
-        self.rename_if_there(&from, &to)?;
-        self.flush_names()
+        self.rename_second_copy(self.name_aside(number)).map(|_| ())
+    }
+
+    /// The same for one of another history.
+    pub(super) fn set_other_second_copy_aside(&self, number: u32) -> io::Result<PathBuf> {
+        self.rename_second_copy(self.free_name(number, OTHER))
+    }
+
+    fn rename_second_copy(&self, to: PathBuf) -> io::Result<PathBuf> {
+        self.rename_if_there(&self.second_copy(), &to)?;
+        self.flush_names()?;
+        Ok(to)
     }
 
     /// A free name for a history that is set aside now.
     pub(super) fn name_aside(&self, number: u32) -> PathBuf {
+        self.free_name(number, "-")
+    }
+
+    fn free_name(&self, number: u32, before: &str) -> PathBuf {
         let time = compact_time(now_ms());
-        let name = |again: &str| format!("{SET_ASIDE}{time}{again}-history-{number}.db");
+        let name = |again: &str| format!("{SET_ASIDE}{time}{again}{before}history-{number}.db");
         let mut path = self.path.join(name(""));
         let mut again = 1;
         while is_there(&path) || is_there(&wal_of(&path)) {
@@ -220,23 +287,55 @@ impl Folder {
         path
     }
 
-    /// Finishes setting aside that was interrupted between the two files. The `-wal` file has its new name
-    /// then, and the database belongs to it.
+    /// Finishes what was interrupted before a file that was set aside had its name: only its `-wal` file was
+    /// given the new one, or both were being written once more after somebody had deleted them. A database that
+    /// was only written in part is taken as it is. It is damaged, and what is in it can be read.
     pub fn finish_setting_aside(&self) -> io::Result<()> {
-        for wal in self.list()?.remains {
-            let name = wal.file_name().and_then(|name| name.to_str());
-            let Some(name) = name.and_then(|name| name.strip_suffix("-wal")) else {
+        let listing = self.list()?;
+        let alone = listing.alone.iter().map(|(_, path)| path);
+        for left in listing.remains.iter().chain(alone) {
+            let name = left.file_name().and_then(|name| name.to_str());
+            let name = name.map(|name| name.strip_suffix("-wal").unwrap_or(name));
+            let name = name.map(|name| name.strip_suffix(UNFINISHED).unwrap_or(name));
+            let Some(name) = name.filter(|name| name.starts_with(SET_ASIDE)) else {
                 continue;
             };
-            if let Some(number) = number_of(name).filter(|_| name.starts_with(SET_ASIDE)) {
-                let from = self.history(number);
-                if !wal_of(&from).exists() {
-                    self.rename_if_there(&from, &self.path.join(name))?;
-                    self.flush_names()?;
+            let to = self.path.join(name);
+            let Some(number) = number_of(name).filter(|_| !is_there(&to)) else {
+                continue;
+            };
+            let new = self.unfinished(&to);
+            if is_there(&new) {
+                if !is_there(&wal_of(&to)) {
+                    self.rename_if_there(&wal_of(&new), &wal_of(&to))?;
                 }
+                self.rename_if_there(&new, &to)?;
+            } else if is_there(&wal_of(&to)) && !is_there(&wal_of(&self.history(number))) {
+                // It was used until then, and belongs to it.
+                self.rename_if_there(&self.history(number), &to)?;
+            } else {
+                continue;
             }
+            self.flush_names()?;
         }
         Ok(())
+    }
+
+    /// The number of a new file that was written after trouble and did not get its name any more, if it is newer
+    /// than all others. It may have edits that are nowhere else.
+    pub(super) fn unfinished_history(&self, listing: &Listing) -> Option<u32> {
+        let names = listing
+            .remains
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str());
+        let histories = names.filter_map(|name| name.strip_suffix(UNFINISHED));
+        let histories = histories.filter(|name| !name.starts_with(SET_ASIDE));
+        let last = histories.filter_map(number_of).max()?;
+        // One that was used after it has all that is in it.
+        let own = listing.set_aside.iter().filter(|aside| !aside.is_other);
+        let own = own.map(|aside| &aside.number);
+        let mut used = listing.histories.iter().chain(own);
+        used.all(|number| *number < last).then_some(last)
     }
 
     /// Gives a finished file the name that counts, for good. It has to be closed.
@@ -249,7 +348,7 @@ impl Folder {
 
     /// Puts a file on the disk that nothing has open. Closing it here would let go of the lock that SQLite
     /// has on it.
-    fn flush_file(&self, path: &Path) -> io::Result<()> {
+    pub(super) fn flush_file(&self, path: &Path) -> io::Result<()> {
         self.about_to(|| Step::Flush(path.to_owned()))?;
         // Windows flushes only what may be written.
         let file = OpenOptions::new().read(true).write(true).open(path)?;
@@ -358,6 +457,10 @@ fn mark_in(line: &[u8]) -> Option<Said> {
     can_be.then_some(Said::Flushed(number, reach))
 }
 
+fn size_of(path: &Path) -> u64 {
+    fs::symlink_metadata(path).map_or(0, |found| found.len())
+}
+
 /// Whether there is something with this name, also a link that leads nowhere.
 fn is_there(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
@@ -374,7 +477,18 @@ pub(super) fn is_plain(path: &Path) -> bool {
     fs::symlink_metadata(path).map_or(true, |found| found.is_file())
 }
 
-/// The number in `history-3.db` and in `set-aside-20261224T153012Z-history-3.db`.
+/// The time in the name of a file that was set aside, and which one it is of those with the same time.
+fn order_of(path: &Path) -> (String, u32, PathBuf) {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let name = name.and_then(|name| name.strip_prefix(SET_ASIDE));
+    let mut parts = name.unwrap_or_default().split('-');
+    let time = parts.next().unwrap_or_default().to_owned();
+    let again = parts.next().and_then(|again| again.parse().ok());
+    (time, again.unwrap_or(1), path.to_owned())
+}
+
+/// The number in `history-3.db`, in `set-aside-20261224T153012Z-history-3.db`, and in
+/// `set-aside-20261224T153012Z-other-history-3.db`.
 fn number_of(name: &str) -> Option<u32> {
     let (before, number) = name.strip_suffix(".db")?.rsplit_once("history-")?;
     let number = number.parse().ok()?;
@@ -447,6 +561,8 @@ mod tests {
         assert_eq!(number_of("history-3.db"), Some(3));
         let aside = "set-aside-20261224T153012Z-history-12.db";
         assert_eq!(number_of(aside), Some(12));
+        let other = "set-aside-20261224T153012Z-other-history-12.db";
+        assert_eq!(number_of(other), Some(12));
         for name in [
             "history-3.db-wal",
             "history-.db",

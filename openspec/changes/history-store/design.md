@@ -22,6 +22,9 @@ Measured settings, schema and faults: `openspec/research/2026-12-24-sqlite-histo
 ### D1. One database for each project, used by one process
 Exclusive locking, set before anything else is read. A second process that wants the same history is refused with a reason, and
 the caller decides what to do. The path comes from the caller; the crate knows no folders of its own.
+In one process only one keeper has a folder. On Linux and macOS a process loses its locks on a file as soon as it closes that file
+anywhere, so a second keeper would lose its lock without a sign when the first lets go of its files. It gets the folder when the
+first is completely done with it. It waits up to a second for that, and is then refused like another process.
 
 ### D2. What is stored
 The tables of the research note, with the draft added to records and copies:
@@ -79,8 +82,16 @@ are committed: after a failed flush nobody knows what became of the last ones. A
 for a full copy.
 The keeper looks every few seconds whether the path still leads to the file it has open. A file that was deleted or replaced can still
 be read through the open one, so all of it is written once more before a new one is begun, byte for byte, as a file that was set aside.
-Every file that was given up stays open for that until all of it has come over, whatever its fault was. If another file stands where the
-next opening would look first, that is set aside too.
+Every file that was given up stays open for that until all of it has come over, whatever its fault was. So does every file that an
+earlier repair has not finished with, from the start. If another file stands where the next opening would look first, that is set aside
+too (D14).
+The app can be killed at every step of that. The database is written under a `.new` name and flushed, then its `-wal` file, also when
+that is empty, and only then both get their names. A `-wal` file under a `.new` name says that the database beside it is whole, and the
+next opening finishes the work. No `-wal` file is removed while its database is not whole somewhere else.
+If there is no room to write an old file once more, the new one is begun all the same, because it is small and new edits have to get to
+the disk. Its number is higher than that of every file that is held. The old one stays open and is tried again, and until it is written
+nothing in it is called safe. If a file that was deleted cannot be read any more through the open one, it is given up. `flush` and
+`close` say so until everything else has come over and nothing is missing, or the app has shown what is lost.
 Closing looks as well, before anything that takes long and once more when the file is closed. What is gone is saved first, however
 short the time is, and `close` is only `Ok` when the next opening finds every edit. Otherwise it says why, and the keeper goes on trying,
 also when nobody holds on to it any more, for as long as the program runs. After the last look the files are only held for some
@@ -101,7 +112,8 @@ of closed sessions, and `quick_check` when nothing else is to do. Beside the dat
 edits and of rows about files that were flushed. If the database ends before them, the caller is told how many are missing. If that file
 is missing or damaged, the caller is told that nobody knows. Where the history begins is known as well: with the first edit, or with
 the one that erasing wrote down in the file. A file that ends too early is read up to there, though SQLite refuses it otherwise, and
-packed edits are read up to the first page that cannot be. A damaged database is set aside,
+packed edits are read up to the first page that cannot be. A new file that was whole, but had not got its name yet when the app was
+killed, gets it now. A damaged database is set aside,
 what can be read from it and from the second copy goes into a new one, and the caller is told, at every opening until the app says that
 it has shown it (D13).
 
@@ -134,7 +146,8 @@ itself goes on, above all its full copies.
 ### D11. Erasing
 As in the research note: a new numbered file without what is erased, flushed, before the old one, its `-wal`, the second copy and all
 files set aside are removed. What was erased cannot be undone to any more, also not in the open session. If the power goes out
-half-way, the next opening finishes the work or finds the old file whole, and says which. While a project is open, the keeper does it
+half-way, the next opening finishes the work or finds the old file whole, and says which. That it was finished is said once, also when
+a file is left that cannot be removed. While a project is open, the keeper does it
 between the edits, and lets go of what it has in memory. Every open session then has to forget the same. The caller learns which files could
 not be removed, and the new file remembers that some are left, so that every opening tries again. A draft that is to be left out has to
 be closed. A session that is opened while something is erased is read again afterwards.
@@ -183,6 +196,22 @@ only.
   second copy is set aside then too, before a new one takes its place.
 - If a file cannot say which earlier ones have to stay, all earlier ones do. If it cannot say what was already told, everything is told
   again.
+
+### D14. Files of another history
+Somebody can put files of another history into the folder: another project, or a copy of this one in which someone went on writing. They
+can have the same names and the same edit numbers. Nothing of two histories is mixed, no file is lost, and it is told (D13).
+- **What is ours.** A keeper knows the numbers of its files. After a kill the files say it: each names the one whose place it took. A
+  file with a number that none of them names was put there by somebody. Below a file that is gone nobody can tell, and there it counts
+  as ours unless its edits say otherwise.
+- **Comparing edits.** Two files are compared at the highest edit number that both have. A session has a random ID and only one history
+  goes on with it, so if that edit is the same, everything before it is too. If it is another edit, the file is left out. Our own files
+  come first, so that what is compared with is ours. This reads one edit of each file, and only when there is something to take over
+  or files were set aside.
+- **A copy that went another way** is taken as ours up to the last edit that is the same. What is behind that stays where it is.
+- **Its name.** It is set aside as `other-history`. It stays, and so do all other files that were there then, until the history is erased.
+- **A `-wal` file without its database** is never used for another one, and only erasing removes it.
+What cannot be told: another history takes the place of ours, and the app is killed in the moment before the keeper has noticed. That
+looks the same as somebody who has changed the files while the app was closed. Then the history in the folder is opened.
 
 ## Risks
 

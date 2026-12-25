@@ -5,13 +5,13 @@ mod common;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::core::{Writer, small_script};
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
-use common::{Life, Scratch, Story, known, left_behind, names, times};
+use common::{Life, Scratch, Story, known, left_behind, left_behind_of, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said};
 use ecrit_store::history::keeper::{Chore, Keeping, Pace};
@@ -28,9 +28,14 @@ const CLOSED: Fault = Fault::Misuse("The history is closed.");
 
 /// The number of the file that was flushed last.
 fn number(desk: &Desk) -> u32 {
-    match desk.folder.read_mark().unwrap() {
-        Said::Flushed(number, _) => number,
-        said => panic!("{said:?}"),
+    let start = Instant::now();
+    loop {
+        match desk.folder.read_mark().unwrap() {
+            Said::Flushed(number, _) => return number,
+            // The keeper is just writing it.
+            Said::Unreadable if start.elapsed() < LONG => {}
+            said => panic!("{said:?}"),
+        }
     }
 }
 
@@ -286,7 +291,7 @@ fn trouble_that_comes_back_waits_before_the_next_file() {
     let mut desk = Desk::new("comes-back", 27, Pace { retry, ..quick() });
     desk.writes(20);
     desk.flush().unwrap();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     desk.disk.in_use(Does::Refuses(BROKEN));
     while start.elapsed() < retry * 4 {
         desk.writes(1);
@@ -369,12 +374,9 @@ fn a_flush_does_not_count_for_files_that_the_new_history_does_not_have_yet() {
         // Whatever that said, the next one waits for the new file.
         desk.flush().unwrap();
         // The new file as a crash leaves it now. The old one may just be going away.
-        let left = Scratch::new("left");
         let new = desk.folder.history(round as u32 + 1);
         let name = new.file_name().unwrap().to_str().unwrap();
-        for name in [format!("{name}-wal"), name.to_owned()] {
-            std::fs::copy(new.with_file_name(&name), left.path().join(&name)).unwrap();
-        }
+        let left = left_behind_of(desk.folder.path(), |file| file.starts_with(name));
         let conn = rusqlite::Connection::open(left.path().join(name)).unwrap();
         // What was flushed before may still have to come over from the old one.
         let count = "SELECT count(*) FROM files WHERE id > ?1";
@@ -516,7 +518,7 @@ fn a_panic_in_a_thread_loses_nothing() {
     }
     // The app itself makes a mistake when it is called.
     let mut desk = Desk::new("panic-app", 23, quick());
-    let other = common::Scratch::new("panic-app-other");
+    let other = Scratch::new("panic-app-other");
     let disk = Disk::new();
     let folder = disk.folder(other.path());
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -893,16 +895,20 @@ fn closing_says_when_there_is_no_time_to_save_files_that_are_gone() {
 
 /// Whether SQLite keeps other processes out of the history that is used. It would not notice if that ended: a
 /// process loses its locks on a file as soon as it closes that file anywhere.
+///
+/// The list of locks is read in pieces, and can leave out one that is held while others come and go. So this looks
+/// more than once. A lock that is lost does not come back.
 #[cfg(target_os = "linux")]
 fn is_locked(folder: &Folder) -> bool {
     use std::os::unix::fs::MetadataExt;
     let path = folder.history(folder.list().unwrap().histories[0]);
     let file = format!(":{} ", std::fs::metadata(path).unwrap().ino());
     let own = format!(" {} ", std::process::id());
-    let locks = std::fs::read_to_string("/proc/locks").unwrap();
-    locks
-        .lines()
-        .any(|lock| lock.contains(&file) && lock.contains(&own))
+    (0..50).any(|_| {
+        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        let mut locks = locks.lines();
+        locks.any(|lock| lock.contains(&file) && lock.contains(&own))
+    })
 }
 
 /// The files that are held for saving them are closed before the same history is opened again.
@@ -928,6 +934,44 @@ fn no_other_process_gets_in_after_files_were_held() {
         desk.until_kept();
         assert!(is_locked(&desk.folder), "{round}");
     }
+    desk.close_and_check();
+}
+
+/// Closing takes a while, and somebody opens the same history before it is over. The first keeper has closed the
+/// database by then, but still holds its files. If the second one could have them already, it would lose its lock as
+/// soon as the first one lets go of them, and another program could write into the same file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
+    let mut desk = Desk::new("ending", 88, quick());
+    desk.writes(40);
+    desk.flush().unwrap();
+    // Everything works but the last thing that is done when the database is closed.
+    desk.disk.flusher(Does::Works);
+    desk.disk.flushes(Does::Hangs);
+    let undone = desk.keeper.close(Duration::ZERO).unwrap();
+    assert!(undone.contains(&Chore::CloseFile), "{undone:?}");
+    desk.disk.is_stuck();
+    desk.kept = None;
+    assert!(!is_locked(&desk.folder));
+
+    // The same folder has other names too.
+    let link = desk.scratch.path().join("link");
+    std::os::unix::fs::symlink(desk.folder.path(), &link).unwrap();
+    for path in [desk.folder.path(), &link] {
+        let second = opens(&Folder::new(path), quick(), &desk.bell);
+        assert_eq!(second.err(), Some(Fault::InUse), "{path:?}");
+    }
+    let folder = Folder::new(desk.folder.path());
+    let bell = Arc::clone(&desk.bell);
+    let opening = std::thread::spawn(move || opens(&folder, quick(), &bell));
+    std::thread::sleep(Duration::from_millis(20));
+    desk.disk.does(Does::Works);
+    desk.keeper = opening.join().unwrap().unwrap();
+    desk.resumes();
+    desk.writes(20);
+    desk.flush().unwrap();
+    assert!(is_locked(&desk.folder));
     desk.close_and_check();
 }
 
@@ -993,6 +1037,55 @@ fn files_that_are_gone_are_saved_when_the_keeper_is_dropped() {
             let problems = desk.problems(desk.folder.path().to_owned());
             assert_eq!(problems, Vec::<String>::new(), "{what}, {refused}");
         }
+    }
+}
+
+/// The disk is full, and the app lets go of the history without closing it. What is only in memory by then is kept as
+/// soon as there is room.
+#[test]
+fn what_is_only_in_memory_is_kept_after_the_keeper_is_dropped() {
+    for (n, what) in ["writing", "flushing", "closing"].into_iter().enumerate() {
+        let pace = Pace {
+            retry: quick().retry,
+            flush: if what == "closing" {
+                LONG
+            } else {
+                quick().flush
+            },
+            ..patient()
+        };
+        let mut desk = Desk::new("dropped-full", 96 + n as u64, pace);
+        desk.writes(60);
+        desk.flush().unwrap();
+        match what {
+            "writing" => desk.disk.writes(Does::Refuses(FULL)),
+            _ => desk.disk.flushes(Does::Refuses(FULL)),
+        }
+        desk.writes(60);
+        if what == "closing" {
+            // Nothing is flushed by itself so soon, so nobody knows about the disk yet.
+            desk.until("they are written", |now| now.committed == now.handed_over);
+        } else {
+            assert_eq!(desk.flush(), Err(Fault::Full), "{what}");
+        }
+        desk.kept = None;
+        let other = Desk::new("another", 1, quick()).keeper;
+        drop(std::mem::replace(&mut desk.keeper, other));
+
+        // There is no room for a while. It does not keep the computer busy.
+        let before = desk.disk.asked_so_far();
+        std::thread::sleep(Duration::from_millis(50));
+        let asked = desk.disk.asked_so_far() - before;
+        assert!(asked < 100, "{what}: {asked}");
+        desk.disk.does(Does::Works);
+        let bell = Arc::clone(&desk.bell);
+        bell.until("the threads have ended", || Arc::strong_count(&bell) == 2);
+        // Not only in the file, but also on the disk after a power cut.
+        let (last, said) = (desk.handed.len() as u64, desk.folder.read_mark());
+        let is_flushed = matches!(said, Ok(Said::Flushed(_, reach)) if reach.edit == last);
+        assert!(is_flushed, "{what}: {said:?}");
+        let problems = desk.problems(desk.folder.path().to_owned());
+        assert_eq!(problems, Vec::<String>::new(), "{what}");
     }
 }
 
@@ -1235,15 +1328,54 @@ fn a_second_copy_that_failed_is_made_later() {
     desk.close_and_check();
 }
 
-/// The disk does whatever it likes, and somebody deletes the files again and again. Whenever closing says that
-/// it is done, everything is there.
-#[test]
-fn whatever_somebody_deletes_closing_loses_nothing() {
+/// Somebody puts another history into the folder: under an old name, in the place of the one that is used, or where
+/// the next opening looks first.
+fn puts_another(history: &Path, folder: &Path, which: usize) {
+    let used = Folder::new(folder).list().ok();
+    let used = used.and_then(|listing| listing.histories.first().copied());
+    let number = [Some(1), used, Some(90)][which].unwrap_or(1);
+    let new = folder.join("new");
+    // There may be no folder at the moment.
+    let copied = std::fs::copy(history, &new);
+    let _ = copied.and_then(|_| std::fs::rename(new, folder.join(format!("history-{number}.db"))));
+}
+
+/// What is left when the app is killed, and how many edits were in the folder before that.
+type Killed = Arc<Mutex<Option<(usize, Scratch)>>>;
+
+/// Whatever was there once is still there, and nothing is called lost.
+fn assert_survived(desk: &Desk, killed: &Killed, what: &str) -> bool {
+    let Some((safe, left)) = killed.lock().unwrap().take() else {
+        return false;
+    };
+    let opened = History::open(&Folder::new(left.path())).unwrap();
+    let (history, found) = opened.expect(what);
+    assert!(found.lost.is_empty(), "{what}: {found:?}");
+    let rows = history.database().all_rows().unwrap();
+    for (number, record) in &desk.handed[..safe] {
+        let row = rows.binary_search_by_key(number, |row| row.id);
+        let row = &rows[row.unwrap_or_else(|_| panic!("{what}: {number} is gone"))];
+        let is_same = row.seq == record.seq && row.session == record.session.to_string();
+        assert!(is_same, "{what}: {number} is another edit");
+    }
+    true
+}
+
+/// The disk does whatever it likes, and somebody deletes the files or puts others there, again and again. Whenever
+/// closing says that it is done, everything is there. And once everything is in the folder, the app can be killed at
+/// any moment until somebody touches the files again.
+fn somebody_does_whatever(rounds: std::ops::Range<u64>) {
     if cfg!(windows) {
         return;
     }
-    let aside: (&str, Way) = ("what was set aside", |path| removes(path, "set-aside", ""));
-    for round in 0..40 * times() {
+    let mut other = Desk::new("another", 299, quick());
+    other.writes(90);
+    other.kept = None;
+    other.keeper.close(LONG).unwrap();
+    let other = other.folder.history(1);
+    let aside: Way = |path| removes(path, "set-aside", "");
+    let mut kills = 0;
+    for round in rounds {
         let pace = Pace {
             copy_every: 37,
             pack: 10,
@@ -1251,6 +1383,7 @@ fn whatever_somebody_deletes_closing_loses_nothing() {
             ..impatient()
         };
         let mut desk = Desk::new("random-gone", 300 + round, pace);
+        let killed = Killed::default();
         for step in 0..12 {
             let does = match desk.random.below(8) {
                 0 => Does::Hangs,
@@ -1266,10 +1399,47 @@ fn whatever_somebody_deletes_closing_loses_nothing() {
                 let edits = desk.random.below(30);
                 desk.writes(edits);
             }
-            let ways = [WAYS[0], WAYS[1], WAYS[2], WAYS[3], aside];
+            let path = desk.folder.path().to_owned();
+            if desk.random.one_in(3) {
+                desk.disk.between_writes(|| {});
+                desk.disk.does(Does::Works);
+                // It may not have been noticed yet that something is gone. Only what is there can stay there.
+                let is_there = |desk: &Desk| {
+                    let copy = left_behind(desk.folder.path());
+                    let opened = History::open(&Folder::new(copy.path())).unwrap();
+                    opened.is_some_and(|(history, found)| {
+                        let newest = history.database().newest();
+                        newest == desk.handed.len() as u64 && found.lost.is_empty()
+                    })
+                };
+                let is_safe = desk.flush().is_ok() && is_there(&desk);
+                if is_safe {
+                    let (safe, mut left) = (desk.handed.len(), desk.random.below(8));
+                    let (killed, path) = (Arc::clone(&killed), path.clone());
+                    desk.disk.before_each(Some(Box::new(move |_| {
+                        if left == 0 {
+                            *killed.lock().unwrap() = Some((safe, left_behind(&path)));
+                        }
+                        left = left.wrapping_sub(1);
+                    })));
+                }
+                desk.disk.does(does);
+                if is_safe {
+                    // Something to do, and some time for it.
+                    desk.writes(20);
+                    std::thread::sleep(Duration::from_millis(desk.random.below(8) as u64));
+                }
+            }
             if desk.random.one_in(2) {
-                let (way, number) = (ways[desk.random.below(5)].1, desk.random.below(6));
-                let path = desk.folder.path().to_owned();
+                desk.disk.before_each(None);
+                kills += u32::from(assert_survived(&desk, &killed, &format!("round {round}")));
+                let ways = [WAYS[0].1, WAYS[1].1, WAYS[2].1, WAYS[3].1, aside];
+                let (which, number) = (desk.random.below(8), desk.random.below(6));
+                let other = other.clone();
+                let way = move |path: &Path| match ways.get(which) {
+                    Some(way) => way(path),
+                    None => puts_another(&other, path, which - 5),
+                };
                 match number {
                     // While the threads do whatever they are at.
                     0 | 1 => way(&path),
@@ -1283,19 +1453,34 @@ fn whatever_somebody_deletes_closing_loses_nothing() {
                 }
             }
         }
-        // Nobody deletes anything after that.
+        // Nobody does anything after that.
         desk.disk.between_writes(|| {});
+        desk.disk.before_each(None);
+        kills += u32::from(assert_survived(&desk, &killed, &format!("round {round}")));
         desk.disk.does(Does::Works);
         desk.bell
             .until("it is closed", || desk.keeper.close(LONG).is_ok());
         let mut problems = desk.problems(desk.folder.path().to_owned());
-        // If there was no time to begin a new file, that is told, and nothing is lost.
+        // If there was no time to begin a new file, that is told, and so is another history. Nothing is lost.
         let is_told = |found: &String| {
-            found.contains("The file is gone.") && found.contains("lost: Numbers([])")
+            let mut known = ["The file is gone.", "Another history was in the folder."].iter();
+            known.any(|known| found.contains(known)) && found.contains("lost: Numbers([])")
         };
         problems.retain(|problem| !is_told(problem));
         assert_eq!(problems, Vec::<String>::new(), "round {round}");
     }
+    println!("killed {kills} times");
+    assert!(kills > 5, "{kills}");
+}
+
+#[test]
+fn whatever_somebody_does_closing_loses_nothing() {
+    somebody_does_whatever(0..20 * times());
+}
+
+#[test]
+fn whatever_else_somebody_does_closing_loses_nothing() {
+    somebody_does_whatever(20 * times()..40 * times());
 }
 
 /// The disk does whatever it likes, and in the end everything is there.

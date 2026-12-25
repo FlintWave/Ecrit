@@ -45,6 +45,10 @@ struct Now {
     in_use: Option<Does>,
     /// When a second copy is to take the place of the old one.
     second_copy: Option<Does>,
+    /// When an old file is written once more, which can take much more room than a new one.
+    once_more: Option<Does>,
+    /// When it is read for that.
+    reads_deleted: Does,
     /// How many threads are waiting for an answer.
     stuck: usize,
     asked: usize,
@@ -52,9 +56,16 @@ struct Now {
 
 /// Is done by the thread that writes, just before it asks for something. So it writes nothing meanwhile.
 type Between = Box<dyn FnOnce() + Send>;
+/// The same before everything that it asks for.
+type Each = Box<dyn FnMut(&Step) + Send>;
 
 /// A disk between the history and the real one.
-pub struct Disk(Mutex<Now>, Condvar, Mutex<Option<Between>>);
+pub struct Disk(
+    Mutex<Now>,
+    Condvar,
+    Mutex<Option<Between>>,
+    Mutex<Option<Each>>,
+);
 
 impl Disk {
     pub fn new() -> Arc<Self> {
@@ -64,10 +75,13 @@ impl Disk {
             flusher: None,
             in_use: None,
             second_copy: None,
+            once_more: None,
+            reads_deleted: Does::Works,
             stuck: 0,
             asked: 0,
         };
-        Arc::new(Self(Mutex::new(now), Condvar::new(), Mutex::default()))
+        let between = (Mutex::default(), Mutex::default());
+        Arc::new(Self(Mutex::new(now), Condvar::new(), between.0, between.1))
     }
 
     /// Does something once, between two writes. Then all files are as a crash at that moment leaves them.
@@ -75,7 +89,12 @@ impl Disk {
         *self.2.lock().unwrap() = Some(Box::new(work));
     }
 
-    /// The same, before the write with this number. The next one has the number 0.
+    /// Does something before every step, or nothing any more.
+    pub fn before_each(&self, work: Option<Each>) {
+        *self.3.lock().unwrap() = work;
+    }
+
+    /// As [`Disk::between_writes`], before the write with this number. The next one has the number 0.
     pub fn before_write(self: &Arc<Self>, number: usize, work: impl FnOnce() + Send + 'static) {
         let disk = Arc::clone(self);
         self.between_writes(move || match number.checked_sub(1) {
@@ -91,9 +110,13 @@ impl Disk {
 
     fn asked(&self, step: &Step) -> io::Result<()> {
         let is_flush = matches!(step, Step::Flush(_) | Step::FlushNames);
-        let work = (!is_flush).then(|| self.2.lock().unwrap().take());
+        let is_write = !is_flush && !matches!(step, Step::ReadDeleted(_));
+        let work = is_write.then(|| self.2.lock().unwrap().take());
         if let Some(work) = work.flatten() {
             work();
+        }
+        if let Some(work) = &mut *self.3.lock().unwrap() {
+            work(step);
         }
         let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
         now.asked += 1;
@@ -102,11 +125,21 @@ impl Disk {
             matches!(step, Step::Commit(path) if path.extension().is_some_and(|end| end == "db"));
         let is_second_copy =
             matches!(step, Step::Rename(_, path) if path.ends_with("second-copy.db"));
+        let is_aside = |path: &PathBuf| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with("set-aside-"))
+        };
+        let is_read = matches!(step, Step::ReadDeleted(_));
+        let is_once_more = matches!(step, Step::Commit(path) if is_aside(path));
         loop {
             let now_does = &mut *now;
             let does = match (&mut now_does.flusher, &mut now_does.in_use) {
                 (Some(does), _) if is_flusher => does,
                 (_, Some(does)) if is_in_use => does,
+                _ if is_read => &mut now_does.reads_deleted,
+                _ if is_once_more && now_does.once_more.is_some() => {
+                    now_does.once_more.get_or_insert(Does::Works)
+                }
                 _ if is_second_copy && now_does.second_copy.is_some() => {
                     now_does.second_copy.get_or_insert(Does::Works)
                 }
@@ -170,6 +203,18 @@ impl Disk {
 
     pub fn in_use(&self, does: Does) {
         self.0.lock().unwrap().in_use = Some(does);
+        self.1.notify_all();
+    }
+
+    /// What happens when an old file is written once more, after somebody has deleted it.
+    pub fn once_more(&self, does: Does) {
+        self.0.lock().unwrap().once_more = Some(does);
+        self.1.notify_all();
+    }
+
+    /// What happens when a file is read for that.
+    pub fn reads_deleted(&self, does: Does) {
+        self.0.lock().unwrap().reads_deleted = does;
         self.1.notify_all();
     }
 
@@ -382,8 +427,8 @@ impl Desk {
     pub fn reopens(&mut self, pace: Pace) -> Duration {
         self.kept = None;
         self.keeper.close(LONG).unwrap();
-        self.keeper = opens(&self.folder, pace, &self.bell).unwrap();
         let begun = Instant::now();
+        self.keeper = opens(&self.folder, pace, &self.bell).unwrap();
         self.resumes();
         begun.elapsed()
     }

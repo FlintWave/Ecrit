@@ -22,8 +22,10 @@ are ignored.
 | `history-3.db-wal` | Belongs to it. The newest edits may be only in here. Never move or copy one without the other |
 | `second-copy.db` | A copy from when the project was last closed |
 | `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault, or was deleted while it was open and written once more, with the time in UTC when that was found. It may have a `-wal` file too. It is removed when all that is in it has been taken over. If anything in it could not be read, it stays until the history is erased. When something is missing, the second copy of that time stays under such a name too |
+| `set-aside-20261224T153012Z-other-history-2.db` | A file of another history that stood in this folder: of another project, or of a copy of this one in which someone went on writing. Nothing is taken from it but edits that both have. It stays until the history is erased |
 | `flushed` | How far the history was flushed to the disk |
-| `*.new`, `*.new-wal`, `*.new-journal` | The rest of something that was interrupted, such as `history-4.db.erasing.new`. It can be deleted |
+| `history-2.db-wal` without `history-2.db` | The database is gone, and the newest edits of it may be only in here. If the database is put back, it is read with it. It is never used for another one, and stays until the history is erased |
+| `*.new`, `*.new-wal`, `*.new-journal` | Something that was interrupted, such as `history-4.db.erasing.new`. Écrit finishes or removes it at the next opening. Until then, keep it: a `set-aside-….db.new` with a `-wal` file beside it is a whole file that only lacks its name, and so is a `history-4.db.new` with `takes_over` in `meta` |
 
 While Écrit has a project open, no other program can read its history.
 
@@ -147,9 +149,10 @@ when nobody waits for it any more.
 | `number` | The number in the name of the file. In the second copy that is the file it was made from |
 | `project` | The ID of the project, or nothing |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
-| `follows` | The number of the file whose place it took, or nothing |
+| `follows` | The number of the file whose place it took, or nothing. Another history that stands in the folder with a number that none of the files names is not part of this one |
 | `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed |
 | `clears` | Only after erasing, and only until it is done: the number of the file that was begun then. All files with lower numbers, and a second copy of one, still hold what was erased. They are to be removed, and nothing is taken from them any more |
+| `clears_told` | Only together with `clears`, and with the same number, when an opening has told the writer that this erasing was finished. As long as a file cannot be removed, that is not said again |
 | `first` | Only after erasing: the number of the first edit that has to be there. Those before it were erased. In a history from which nothing was ever erased, it is 1 |
 | `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage |
 | `lost_files` | The same for rows in `files` |

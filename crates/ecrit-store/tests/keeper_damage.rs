@@ -3,11 +3,12 @@
 //! opens a draft waits for the repair and learns nothing else of it.
 mod common;
 
+use std::cell::Cell;
 use std::io::ErrorKind;
 use std::time::Duration;
 
 use common::desk::{Desk, Does, LONG, opens, quick};
-use common::{known, left_behind};
+use common::{Scratch, known, left_behind, left_behind_of, names};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{Chore, Keeping, Pace};
@@ -33,6 +34,33 @@ fn closed(name: &str) -> Desk {
     desk.keeper.add_file(file).unwrap();
     desk.keeper.close(LONG).unwrap();
     desk
+}
+
+/// These tests copy a folder while a keeper is at work in it. Files that were copied before and after a change
+/// would show a state that never was, and so would a copy without the file that has just gone.
+#[test]
+fn what_is_left_behind_was_there_at_one_moment() {
+    let folder = Scratch::new("moment");
+    let write = |name, what| std::fs::write(folder.path().join(name), what).unwrap();
+    ["a", "b", "c"].iter().for_each(|name| write(name, "old"));
+    // Every file is read before the next one is asked for.
+    let asked = Cell::new(0);
+    let left = left_behind_of(folder.path(), |name| {
+        asked.set(asked.get() + 1);
+        match (asked.get(), name) {
+            (2, "b") => ["a", "b"].iter().for_each(|name| write(name, "new")),
+            (9, "c") => std::fs::remove_file(folder.path().join("c")).unwrap(),
+            _ => {}
+        }
+        true
+    });
+    assert_eq!(names(left.path()), ["a", "b"]);
+    for name in ["a", "b"] {
+        let copied = std::fs::read_to_string(left.path().join(name)).unwrap();
+        assert_eq!(copied, "new", "{name}");
+    }
+    // After both changes it was begun again.
+    assert_eq!(asked.get(), 6 + 3 + 4);
 }
 
 /// Values that nothing else depends on, or that are only looked at after the file has been opened.

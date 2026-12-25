@@ -5,26 +5,34 @@
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ecrit_core::PartId;
 
 use super::Fault;
 use super::database::{Database, about, forgive_damage};
-use super::findings::{Findings, SPOILED};
-use super::folder::{Folder, Reach};
+use super::findings::{Findings, OTHERS, SPOILED};
+use super::folder::{Folder, Listing, Reach, SetAside, is_plain};
 use super::format::{Row, Stored, Unreadable, unpack_copy};
 use super::numbers::{HIGHEST, Numbers};
 use super::open::History;
 use super::rows::{Copy, FileRow, Meta, Pack, Sitting};
 use super::stretch::{Reading, Room, Stretch};
 
+/// So many edits are looked at to find one that two files have and that can be read in both.
+const TRIES: usize = 1_000;
+
 /// The files that there is something to take over from, and how far that is.
 #[derive(Debug)]
 pub(super) struct TakingOver {
     /// The newest comes first. Where two have the same edit, it is taken from the first.
     remains: Vec<Remains>,
+    /// There is a file that has other edits than these under the same numbers, or edits that nobody here has made.
+    /// Nothing is taken from it that is not in both, and all files stay.
+    has_others: bool,
+    /// The files that nothing is taken from because of that.
+    others: Vec<PathBuf>,
     /// The files with their numbers. Those that need not stay go when everything has come over.
     old: Vec<(u32, PathBuf)>,
     /// The number of the second copy, if there is one.
@@ -36,6 +44,8 @@ pub(super) struct TakingOver {
     first: u64,
     /// The first file since something was erased. What is in older ones must not come back.
     clears: Option<u64>,
+    /// The erasing that the app was told about.
+    clears_told: Option<u64>,
     /// The highest number that an edit from there can have.
     newest: u64,
     known: Known,
@@ -74,16 +84,188 @@ struct Remains {
     database: Database,
     /// Its number, if it is not the second copy.
     number: Option<u32>,
+    /// Nothing that comes after this edit is taken from it.
+    newest: u64,
     /// Everything that was looked at could be read.
     is_whole: Cell<bool>,
     /// The first edit of every pack.
     packs: Vec<u64>,
+    /// The edits that it says it has, whether they can be read or not.
+    edits: Numbers,
     /// The key of every full copy, and the edit after which it is.
     copies: Vec<(u64, u64)>,
     /// Those that cannot be read, where that number is not to be believed.
     doubtful: Vec<(u64, u64)>,
     /// The draft of each, by its key.
     drafts: HashMap<u64, Option<String>>,
+}
+
+/// Edits with their numbers, in a file of which it is to be found out whether it is of the same history.
+trait Edits {
+    /// The edits that it says it has.
+    fn numbers(&self) -> &Numbers;
+
+    /// The edit with a number. If it cannot be read, the number up to which to look for another one.
+    fn edit(&self, number: u64) -> Result<Result<Row, u64>, Fault>;
+}
+
+fn is_same_edit(one: &Row, other: &Row) -> bool {
+    let who = |row: &Row| (row.session.clone(), row.seq, row.at_ms);
+    who(one) == who(other)
+}
+
+/// Compares two files under the highest number that an edit has in both, and says which that is and whether it is
+/// the same edit. A session has a random ID, and only one history goes on with it. So when two copies of a history
+/// have gone different ways, they never have the same edit again: what is before one that both have is the same,
+/// and nobody knows about what is behind it. `None` if they have no edit with the same number.
+fn compare(one: &dyn Edits, other: &dyn Edits) -> Result<Option<(u64, bool)>, Fault> {
+    let mut to = HIGHEST;
+    for _ in 0..TRIES {
+        let Some(number) = one.numbers().last_in_both(other.numbers(), to) else {
+            return Ok(None);
+        };
+        to = match (one.edit(number)?, other.edit(number)?) {
+            (Ok(one), Ok(other)) => {
+                return Ok(Some((number, is_same_edit(&one, &other))));
+            }
+            (Err(to), Ok(_)) | (Ok(_), Err(to)) => to,
+            (Err(one), Err(other)) => one.min(other),
+        };
+    }
+    Ok(None)
+}
+
+/// The file that they are taken over into.
+struct Here<'a> {
+    database: &'a Database,
+    edits: Numbers,
+}
+
+impl<'a> Here<'a> {
+    fn of(database: &'a Database) -> Result<Self, Fault> {
+        let edits = database.present(0, HIGHEST)?;
+        Ok(Self { database, edits })
+    }
+
+    /// Whether nobody has written anything into it.
+    fn is_empty(&self) -> bool {
+        let has_copies = self
+            .database
+            .beginnings()
+            .map_or(true, |copies| !copies.is_empty());
+        self.edits.is_empty() && !has_copies
+    }
+}
+
+impl Here<'_> {
+    /// Whether all edits and all full copies of a file are here too.
+    fn has_all_of(&self, remains: &Remains) -> Result<bool, Fault> {
+        let is_same =
+            remains.edits.is_empty() || matches!(compare(remains, self)?, Some((_, true)));
+        if !remains.is_whole.get() || !is_same || !remains.edits.without(&self.edits).is_empty() {
+            return Ok(false);
+        }
+        for (key, after) in &remains.copies {
+            let draft = remains.drafts.get(key).cloned().flatten();
+            if !self.database.has_copy(*after, &draft)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Edits for Here<'_> {
+    fn numbers(&self) -> &Numbers {
+        &self.edits
+    }
+
+    fn edit(&self, number: u64) -> Result<Result<Row, u64>, Fault> {
+        let found = edit_in(self.database, number)?;
+        Ok(found.ok_or(number.saturating_sub(1)))
+    }
+}
+
+fn edit_in(database: &Database, number: u64) -> Result<Option<Row>, Fault> {
+    let mut rows = database.all::<Row>(number, number)?;
+    for (first, _) in database.packs_with(number, number)? {
+        for pack in database.all::<Pack>(first, first)? {
+            rows.extend(pack.rows()?);
+        }
+    }
+    Ok(rows.into_iter().find(|row| row.id == number))
+}
+
+impl Edits for Remains {
+    fn numbers(&self) -> &Numbers {
+        &self.edits
+    }
+
+    fn edit(&self, number: u64) -> Result<Result<Row, u64>, Fault> {
+        let mut found = None;
+        let walked = self.database.walk::<Row>(number, number, |_, row| {
+            found = row;
+            false
+        });
+        forgive_damage(walked)?;
+        if let Some(row) = found {
+            return Ok(Ok(row));
+        }
+        let behind = self.packs.partition_point(|first| *first <= number);
+        let Some(first) = behind.checked_sub(1).map(|at| self.packs[at]) else {
+            return Ok(Err(number.saturating_sub(1)));
+        };
+        let Some(rows) = self.pack(first)?.and_then(|pack| pack.rows().ok()) else {
+            // None of the others in it can be read either.
+            return Ok(Err(first.saturating_sub(1)));
+        };
+        let found = rows.into_iter().find(|row| row.id == number);
+        Ok(found.ok_or(number.saturating_sub(1)))
+    }
+}
+
+/// The numbers of the files that led to a history: the one whose place it took, the one before that, and so on.
+pub(super) struct Led {
+    numbers: Vec<u32>,
+    /// Below this nothing is known, because the file with this number is gone or does not say what was before it.
+    known_from: u32,
+}
+
+impl Led {
+    pub fn to(folder: &Folder, listing: &Listing, to: &Database) -> Self {
+        let before = |database: &Database| {
+            let said = database.meta(about::FOLLOWS).ok().flatten()?;
+            Some(said.parse::<u32>().ok())
+        };
+        let mut led = Self {
+            numbers: vec![],
+            known_from: to.number(),
+        };
+        let mut next = before(to);
+        while let Some(Some(number)) = next {
+            led.numbers.push(number);
+            led.known_from = number;
+            let mut aside = listing.set_aside.iter().filter(|aside| !aside.is_other);
+            let aside = aside.find(|aside| aside.number == number);
+            let path = aside.map_or_else(|| folder.history(number), |aside| aside.path.clone());
+            let looked = path
+                .exists()
+                .then(|| Database::look_at_remains(&path, number).ok());
+            next = looked.flatten().and_then(|database| before(&database));
+            // Each of them has a lower number than the next. Anything else could go round for ever.
+            next = next.filter(|before| before.is_none_or(|before| before < number));
+        }
+        if next.is_some() {
+            // There was nothing before the last one.
+            led.known_from = 0;
+        }
+        led
+    }
+
+    /// Whether somebody has put the history with this number there, which stands in the folder as if it were used.
+    pub fn is_other(&self, number: u32) -> bool {
+        number >= self.known_from && !self.numbers.contains(&number)
+    }
 }
 
 /// No file has this number. Among the files that stay it means the second copy, which has none in its name.
@@ -97,22 +279,36 @@ fn second_copy() -> Numbers {
 
 impl TakingOver {
     /// Looks at all files older than one with this number, and at the second copy. `newest` is the
-    /// highest number that an edit can have.
-    pub fn find(folder: &Folder, below: u32, newest: u64) -> Result<Self, Fault> {
+    /// highest number that an edit can have. `to` is what they are to be taken over into, if it is there yet.
+    pub fn find(
+        folder: &Folder,
+        below: u32,
+        newest: u64,
+        to: Option<&Database>,
+    ) -> Result<Self, Fault> {
         folder.finish_setting_aside()?;
         let listing = folder.list()?;
+        let led = to.map(|to| Led::to(folder, &listing, to));
+        let is_other = |number| led.as_ref().is_some_and(|led| led.is_other(number));
         let aside = listing.set_aside.into_iter();
-        let mut old: Vec<(u32, PathBuf)> = aside.map(|aside| (aside.number, aside.path)).collect();
+        let mut old: Vec<_> = aside
+            .map(|aside| (aside.is_other, aside.number, aside.path))
+            .collect();
         let others = listing.histories.into_iter().filter(|n| *n < below);
-        old.extend(others.map(|number| (number, folder.history(number))));
-        old.sort_by_key(|(number, _)| Reverse(*number));
+        old.extend(others.map(|number| (is_other(number), number, folder.history(number))));
+        // Those that somebody has put there come last, so that everything is taken from our own if it can be.
+        // One that was written once more has its place before the one that it was written for.
+        old.sort_by_key(|(is_other, number, _)| (*is_other, Reverse(*number)));
         let mut taking = Self {
             remains: vec![],
-            old: old.clone(),
+            has_others: false,
+            others: vec![],
+            old: vec![],
             second_copy: None,
             unusable: Numbers::default(),
             first: 1,
             clears: None,
+            clears_told: None,
             newest,
             known: Known::default(),
             has_begun: false,
@@ -120,24 +316,27 @@ impl TakingOver {
             doubtful: None,
             settling: None,
         };
-        for (number, path) in &old {
-            if taking
-                .clears
-                .is_some_and(|first| u64::from(*number) < first)
-            {
+        let to = to.map(Here::of).transpose()?;
+        for (is_other, number, path) in old {
+            taking.old.push((number, path.clone()));
+            let is_erased = taking.clears.is_some_and(|first| u64::from(number) < first);
+            if is_erased && !is_other {
                 continue;
             }
-            let remains = Remains::of(path, Some(*number), newest)?;
-            if let Some(remains) = &remains {
-                let clears = remains.database.clears().ok().flatten();
-                taking.clears = taking.clears.max(clears);
-            }
-
+            let remains = Remains::of(&path, Some(number), newest)?;
             let is_usable = |remains: &Remains| remains.database.has_all_tables();
             if !remains.as_ref().is_some_and(is_usable) {
-                taking.unusable.add(1, u64::from(*number));
+                taking.unusable.add(1, u64::from(number));
             }
-            taking.remains.extend(remains);
+            let Some(remains) = remains else {
+                continue;
+            };
+            let clears = remains.database.clears().ok().flatten();
+            let told = remains.database.number_in(about::CLEARS_TOLD);
+            if taking.add(remains, is_other, to.as_ref())? && !is_other {
+                taking.clears = taking.clears.max(clears);
+                taking.clears_told = taking.clears_told.max(told.ok().flatten());
+            }
         }
         if listing.has_second_copy {
             let remains = Remains::of(&folder.second_copy(), None, newest)?;
@@ -146,11 +345,88 @@ impl TakingOver {
             if own >= taking.clears {
                 let own = own.and_then(|own| u32::try_from(own).ok());
                 taking.second_copy = Some(own.unwrap_or(1).max(1));
-                taking.remains.extend(remains);
+                if let Some(remains) = remains {
+                    taking.add(remains, false, to.as_ref())?;
+                }
             }
         }
         taking.first = taking.first_of_all()?;
         Ok(taking)
+    }
+
+    /// Takes a file in, unless it is of another history. Says whether it was taken in.
+    fn add(
+        &mut self,
+        remains: Remains,
+        is_other: bool,
+        to: Option<&Here<'_>>,
+    ) -> Result<bool, Fault> {
+        // Up to there it is the same as the others.
+        let mut same_to = None;
+        let others = self.remains.iter().map(|known| known as &dyn Edits);
+        for known in others.chain(to.map(|to| to as &dyn Edits)) {
+            match compare(&remains, known)? {
+                Some((number, true)) => same_to = same_to.max(Some(number)),
+                Some((_, false)) => return Ok(self.leaves_out(&remains)),
+                None => {}
+            }
+        }
+        let last = remains.edits.last().unwrap_or(0);
+        // Without anything else it is all that there is.
+        let is_first = self.remains.is_empty() && to.is_none_or(Here::is_empty);
+        if !is_other || is_first {
+            // Nobody has given out a number that is higher.
+            let newest = self.newest.max(to.map_or(0, |to| to.database.newest()));
+            self.has_others |= last > newest && remains.edit(last)?.is_ok();
+            self.remains.push(remains);
+            return Ok(true);
+        }
+        match same_to {
+            // Somebody has gone on writing in a copy of the history, or the rest is missing here. It stays there.
+            Some(same_to) if same_to < last => {
+                self.has_others = true;
+                let (path, number) = (remains.database.path().to_owned(), remains.number);
+                drop(remains);
+                self.remains.extend(Remains::of(&path, number, same_to)?);
+            }
+            Some(_) => self.remains.push(remains),
+            None if self.knows_all_of(&remains, to)? => self.remains.push(remains),
+            None => return Ok(self.leaves_out(&remains)),
+        }
+        Ok(true)
+    }
+
+    fn leaves_out(&mut self, remains: &Remains) -> bool {
+        self.has_others = true;
+        self.others.push(remains.database.path().to_owned());
+        false
+    }
+
+    /// Whether a file has no edits, and no full copy that is not in another one too.
+    fn knows_all_of(&self, remains: &Remains, to: Option<&Here<'_>>) -> Result<bool, Fault> {
+        if !remains.edits.is_empty() {
+            return Ok(false);
+        }
+        for (key, after) in &remains.copies {
+            let draft = remains.drafts.get(key).cloned().flatten();
+            let is_here = to.map(|to| to.database.has_copy(*after, &draft));
+            let mut others = self.remains.iter();
+            if !is_here.transpose()?.unwrap_or(false)
+                && !others.any(|known| known.says_copy(*after, &draft))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn has_others(&self) -> bool {
+        self.has_others
+    }
+
+    /// Whether the file at a path is of another history.
+    pub fn is_other(&self, path: &Path) -> bool {
+        self.others.iter().any(|other| other == path)
     }
 
     /// The number of the first edit that has to be there. What was before it was erased.
@@ -241,7 +517,7 @@ impl TakingOver {
                 sessions.extend(sitting.filter(|sitting| !is_known(sitting)));
             })?;
             remains.notes(is_whole);
-            remains.look_around(self.first, self.newest)?;
+            remains.look_around(self.first)?;
         }
         let here = to.sessions()?;
         sessions.retain(|old| here.iter().all(|sitting| sitting.session != old.session));
@@ -249,6 +525,9 @@ impl TakingOver {
         to.set_sessions(&sessions)?;
         if let Some(first) = self.clears {
             to.set_meta(about::CLEARS, &first.to_string())?;
+            if self.clears_told == self.clears {
+                to.set_meta(about::CLEARS_TOLD, &first.to_string())?;
+            }
         }
         if self.first > 1 {
             to.set_meta(about::FIRST, &self.first.to_string())?;
@@ -341,7 +620,7 @@ impl TakingOver {
     ) -> Result<(), Fault> {
         for remains in &self.remains {
             if !to.present(first, last)?.missing(first, last).is_empty() {
-                remains.take_packs(to, first, last, self.newest)?;
+                remains.take_packs(to, first, last)?;
                 remains.take_rows(to, first, last)?;
             }
         }
@@ -359,7 +638,7 @@ impl TakingOver {
     /// came over, or it would be forgotten when the app is killed.
     ///
     /// A file stays for good if something in it cannot be read. If something is missing, all of them do, because
-    /// it may have vanished from any of them without a sign.
+    /// it may have vanished from any of them without a sign. All of them do too when one is of another history.
     fn write_down(&self, to: &mut Database, found: &mut Findings) -> Result<(), Fault> {
         let mut known = to.numbers_in(about::KEEPS)?;
         known.add_all(&self.known.keeps);
@@ -374,10 +653,14 @@ impl TakingOver {
             }
         }
         let numbers = self.old.iter().map(|(number, _)| u64::from(*number));
-        if numbers.clone().any(|n| keeps.holds(n) && !known.holds(n)) {
-            found.damaged = Some(SPOILED.to_owned());
+        let is_new = |number: &u64| !known.holds(*number);
+        if numbers.clone().filter(is_new).any(|n| keeps.holds(n)) {
+            found.add(told(SPOILED));
         }
-        if found.is_missing_something() {
+        if self.has_others && numbers.clone().any(|n| is_new(&n)) {
+            found.add(told(OTHERS));
+        }
+        if self.has_others || found.is_missing_something() {
             let numbers = numbers.chain(self.second_copy.map(u64::from));
             numbers.for_each(|number| keeps.add(number, number));
             keeps.add_all(&second_copy());
@@ -390,15 +673,24 @@ impl TakingOver {
 
 impl Remains {
     /// `None` if nothing can be read of a file.
-    fn of(path: &std::path::Path, number: Option<u32>, newest: u64) -> Result<Option<Self>, Fault> {
+    fn of(path: &Path, number: Option<u32>, newest: u64) -> Result<Option<Self>, Fault> {
         let looked = Database::look_at_remains(path, number.unwrap_or(0)).and_then(|database| {
-            let (packs, has_all_packs) = database.keys::<Pack>("first_id")?;
+            let (packs, has_all_packs) = database.keys::<Pack>("last_id")?;
+            let mut edits = Numbers::default();
+            for (id, _) in database.keys::<Row>("id")?.0 {
+                edits.add(id, id);
+            }
+            for (first, last) in &packs {
+                edits.add(*first, (*last).min(HIGHEST));
+            }
             let (copies, has_all_copies) = database.keys::<Copy>("after_id")?;
             let mut indexed = database.indexed_copies()?;
             let mut remains = Self {
                 number,
+                newest,
                 is_whole: Cell::new(has_all_packs && has_all_copies),
                 packs: packs.into_iter().map(|(first, _)| first).collect(),
+                edits,
                 copies: vec![],
                 doubtful: vec![],
                 drafts: HashMap::new(),
@@ -473,6 +765,12 @@ impl Remains {
         Ok(self.copy(key)?.is_some_and(|copy| copy.after == after))
     }
 
+    /// Whether it says that there is a full copy of a draft after an edit.
+    fn says_copy(&self, after: u64, draft: &Option<String>) -> bool {
+        let mut copies = self.copies.iter();
+        copies.any(|(key, own)| *own == after && self.drafts.get(key) == Some(draft))
+    }
+
     /// Takes note of whether something could be read.
     fn notes(&self, is_whole: bool) {
         self.is_whole.set(self.is_whole.get() && is_whole);
@@ -492,7 +790,8 @@ impl Remains {
 
     /// Looks at the edits from which nothing is taken: those before the first, where only damaged ones can be,
     /// and those behind the last, which are still in memory.
-    fn look_around(&self, first: u64, newest: u64) -> Result<(), Fault> {
+    fn look_around(&self, first: u64) -> Result<(), Fault> {
+        let newest = self.newest;
         let is_outside = |key: &&u64| **key < first || **key > newest;
         for &key in self.packs.iter().filter(is_outside) {
             self.pack(key)?;
@@ -542,7 +841,8 @@ impl Remains {
         Ok(damaged)
     }
 
-    fn take_packs(&self, to: &Database, first: u64, last: u64, newest: u64) -> Result<(), Fault> {
+    fn take_packs(&self, to: &Database, first: u64, last: u64) -> Result<(), Fault> {
+        let newest = self.newest;
         // The one before the first edit may reach into the range.
         let from = self.packs.partition_point(|pack| *pack <= first);
         let packs = self.packs[from.saturating_sub(1)..].iter();
@@ -578,9 +878,16 @@ impl Remains {
         let mut rows = vec![];
         let is_whole = self
             .database
-            .walk_rest::<Row>(first, last, |_, row| rows.extend(row))?;
+            .walk_rest::<Row>(first, last.min(self.newest), |_, row| rows.extend(row))?;
         self.notes(is_whole && rows.iter().all(is_edit));
         take_missing(to, &rows)
+    }
+}
+
+fn told(what: &str) -> Findings {
+    Findings {
+        damaged: Some(what.to_owned()),
+        ..Findings::default()
     }
 }
 
@@ -603,7 +910,98 @@ fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
     missing.try_for_each(|row| to.insert(row))
 }
 
+/// Whether a file has edits that a history would have too if it had come from that.
+pub(super) fn is_of_another(history: &Database, path: &Path) -> Result<bool, Fault> {
+    let Some(remains) = Remains::of(path, None, HIGHEST)? else {
+        return Ok(false);
+    };
+    let compared = compare(&remains, &Here::of(history)?)?;
+    Ok(compared.map_or(!remains.edits.is_empty(), |(_, is_same)| !is_same))
+}
+
+/// What the second copy is to the history beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SecondCopy {
+    /// It is of the same history, or nothing can be said about it. The next one takes its place.
+    Fine,
+    /// It has edits that are not in the history any more.
+    HasMore,
+    /// It is of another history, and says that this is the number of that.
+    IsOther(u32),
+}
+
 impl History {
+    /// Compares the second copy with the history by the newest edit in it. That reads one pack of each, and takes about
+    /// two milliseconds with 600,000 edits. Somebody may have put another history in the place of ours, or an older
+    /// one, and what is left of ours would go with the next second copy.
+    pub(super) fn look_at_second_copy(&self) -> Result<SecondCopy, Fault> {
+        let copy = Database::look_at_remains(&self.folder.second_copy(), self.database.number());
+        let newest = copy.and_then(|copy| {
+            let packed = copy.last::<Pack>("first_id")?;
+            let packed = packed.map_or(Ok(vec![]), |pack| pack.rows())?;
+            let row = copy.last::<Row>("id")?.into_iter().chain(packed);
+            Ok((row.max_by_key(|row| row.id), copy.number_in(about::NUMBER)?))
+        });
+        let Ok((Some(newest), number)) = newest else {
+            return Ok(SecondCopy::Fine);
+        };
+        if newest.id > self.database.newest() {
+            return Ok(SecondCopy::HasMore);
+        }
+        let own = edit_in(&self.database, newest.id)?;
+        let is_own = own.is_none_or(|own| is_same_edit(&own, &newest));
+        let number = number.and_then(|number| u32::try_from(number).ok());
+        Ok(if is_own {
+            SecondCopy::Fine
+        } else {
+            SecondCopy::IsOther(number.unwrap_or(self.database.number()))
+        })
+    }
+
+    /// Looks at the files that were set aside and are not taken over: somebody has put them into the folder, or they
+    /// were left behind. `new` are those that were found there just now. All others were looked at before if they
+    /// are among those that stay. If there is anything in one that is not here, it is told. It stays in any case.
+    pub(super) fn look_at_others(
+        &mut self,
+        new: &[PathBuf],
+        findings: &mut Findings,
+    ) -> Result<(), Fault> {
+        let keeps = self.database.numbers_in(about::KEEPS)?;
+        let mut looked = Numbers::default();
+        let mut has_others = false;
+        for SetAside { number, path, .. } in self.folder.list()?.set_aside {
+            let number = u64::from(number);
+            // There is nothing to lose in what is no file.
+            if keeps.holds(number) && !new.contains(&path) || !is_plain(&path) {
+                continue;
+            }
+            looked.add(number, number);
+            if !has_others {
+                let remains = Remains::of(&path, None, HIGHEST)?;
+                let here = Here::of(&self.database)?;
+                has_others = !remains.is_some_and(|remains| here.has_all_of(&remains) == Ok(true));
+            }
+        }
+        if looked.is_empty() {
+            return Ok(());
+        }
+        let found = if has_others {
+            told(OTHERS)
+        } else {
+            Findings::default()
+        };
+        findings.add(found.clone());
+        let written = self.database.at_once(|database| {
+            database.add_numbers(about::KEEPS, &looked)?;
+            database.add_found(&found)
+        });
+        match written {
+            // On a full disk it is found once more at the next opening.
+            Err(Fault::Full) => Ok(()),
+            written => written,
+        }
+    }
+
     /// Takes over about so many edits from the file that was set aside, and returns what came to light: what is
     /// lost because it is nowhere to be read. `None` when all is done. A thousand take some milliseconds.
     /// The first portion takes longer, because all rows about files come with it, and so do those at the end,
@@ -632,7 +1030,8 @@ impl History {
             && let Some(before) = self.database.takes_over()?
         {
             let (number, newest) = (self.database.number(), before.saturating_sub(1));
-            self.taking_over = Some(TakingOver::find(&self.folder, number, newest)?);
+            let into = Some(&self.database);
+            self.taking_over = Some(TakingOver::find(&self.folder, number, newest, into)?);
         }
         Ok(())
     }
