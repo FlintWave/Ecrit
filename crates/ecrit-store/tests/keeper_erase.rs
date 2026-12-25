@@ -120,6 +120,12 @@ fn steps_that_were_read_before_do_not_arrive_after_erasing() {
         copy_every: 70,
         ..quick()
     };
+    for _ in 0..8 {
+        // There is a full copy after each of them, so only the last ones are read at first.
+        desk.writes(80);
+        desk.flush().unwrap();
+        desk.keeper.ask(LONG, |_| {}).unwrap();
+    }
     desk.keeper.close(LONG).unwrap();
     desk.kept = None;
     desk.keeper = opens(&desk.folder, pace, &desk.bell).unwrap();
