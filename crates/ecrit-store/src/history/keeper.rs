@@ -15,7 +15,7 @@ use std::sync::{Arc, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ecrit_core::{DraftId, Past, Record};
+use ecrit_core::{PartId, Past, Record};
 
 use super::Fault;
 use super::erase::Erased;
@@ -165,7 +165,7 @@ impl Keeper {
     /// Goes on with a draft where its history ends. `None` if it is not known.
     ///
     /// If something on the way is damaged, the history is repaired first. That can take seconds.
-    pub fn resume(&self, draft: DraftId, limit: Duration) -> Result<Option<Resumed>, Fault> {
+    pub fn resume(&self, draft: PartId, limit: Duration) -> Result<Option<Resumed>, Fault> {
         let by = Instant::now() + limit;
         loop {
             let erasures = self.shared().lock().erasures;
@@ -194,7 +194,7 @@ impl Keeper {
         }
     }
 
-    fn recall(&self, draft: DraftId, by: Instant) -> Result<Option<Recalled>, Fault> {
+    fn recall(&self, draft: PartId, by: Instant) -> Result<Option<Recalled>, Fault> {
         // An earlier session of the draft may still have edits in memory.
         self.flush_until(by, |state, goal| Ok(state.flushed.reaches(goal)))?;
         let least = self.shared().pace.known;
@@ -298,7 +298,7 @@ impl Keeper {
             return Err(CLOSED);
         }
         let mut open = state.sessions.iter();
-        if open.any(|own| own.draft == script.draft() && own.sitting.closed_ms.is_none()) {
+        if open.any(|own| own.draft == script.part() && own.sitting.closed_ms.is_none()) {
             return Err(Fault::Misuse("That draft is open already."));
         }
         let is_erasing = state.is_erasing || state.erase.is_some();
@@ -313,7 +313,7 @@ impl Keeper {
                 opened_ms: now_ms(),
                 closed_ms: None,
             },
-            draft: script.draft(),
+            draft: script.part(),
             version: script.version(),
             starts,
             written: 0,
@@ -522,7 +522,7 @@ impl Keeper {
     /// that comes back for its draft, and must not undo anything before that, or it would write the words
     /// once more. A draft in `forget` must not be open. After a fault nothing is
     /// erased, or it is not known whether it is, and it can be tried again.
-    pub fn erase(&self, until: u64, forget: &[DraftId], limit: Duration) -> Result<Erased, Fault> {
+    pub fn erase(&self, until: u64, forget: &[PartId], limit: Duration) -> Result<Erased, Fault> {
         let by = Instant::now() + limit;
         // None of those edits may be in memory any more. If there is trouble, they would come back.
         self.flush_until(by, |state, goal| Ok(state.flushed.reaches(goal)))?;
@@ -613,7 +613,7 @@ impl Keeper {
 }
 
 /// Whether the last session has crashed, and every draft.
-type FirstLook = (bool, Vec<DraftId>);
+type FirstLook = (bool, Vec<PartId>);
 
 /// What the threads have to know before they begin. More rows are looked at for it than on opening, so there
 /// may be damage that was not seen then. It is repaired like any other, and no reason to refuse the history.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Random 128-bit names for paragraphs, drafts and sessions.
+//! Random 128-bit names for paragraphs, parts and sessions.
 
 use std::fmt;
 use std::str::FromStr;
@@ -79,8 +79,8 @@ id_type!(
     ParaId
 );
 id_type!(
-    /// Names one draft of the script.
-    DraftId
+    /// Names one part of a project, such as a draft of the script.
+    PartId
 );
 id_type!(
     /// Names one run of the app on one project.

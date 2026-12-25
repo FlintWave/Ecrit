@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rows of a history file, each with a checksum over all of it. `FORMAT.md` describes the columns.
 
-use ecrit_core::{DraftId, SessionId};
+use ecrit_core::{PartId, SessionId};
 use rusqlite::{Connection, params};
 
 use super::Fault;
@@ -235,7 +235,7 @@ impl Kept for Copy {
                 data: found.get(4)?,
             };
             let crc: u32 = found.get(5)?;
-            let draft = copy.draft.as_deref().map(str::parse::<DraftId>);
+            let draft = copy.draft.as_deref().map(str::parse::<PartId>);
             let is_whole = matches!(starts, 0 | 1)
                 && copy.checksum() == crc
                 && draft.is_none_or(|draft| draft.is_ok());
@@ -290,7 +290,7 @@ impl FileState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownFile {
     /// Nothing for files of later versions that belong to no draft.
-    pub draft: Option<DraftId>,
+    pub draft: Option<PartId>,
     pub sha256: [u8; 32],
     pub size: u64,
     pub at_ms: i64,

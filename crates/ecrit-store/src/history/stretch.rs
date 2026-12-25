@@ -169,7 +169,7 @@ impl Stretch {
         let packs = self.packs.iter().map(|pack| pack.data.len());
         let rows = self.rows.iter().map(Kept::size);
         room.packed += (packs.sum::<usize>() + rows.sum::<usize>()) as u64;
-        if Some(document.draft().to_string()) != self.copy.draft {
+        if Some(document.part().to_string()) != self.copy.draft {
             return Err(Unreadable::Damaged("A full copy is of another draft."));
         }
         // A damaged pack gives all that is left of it, also from beyond the end.
@@ -319,13 +319,13 @@ mod tests {
     use std::cell::Cell;
 
     use ecrit_core::{
-        Command, DraftId, Origin, ParaId, ParaKind, Paragraph, Place, RECORD_FORMAT, Record,
+        Command, Origin, ParaId, ParaKind, Paragraph, PartId, Place, RECORD_FORMAT, Record,
         Selection, SessionId, StepId,
     };
 
     use super::*;
 
-    const DRAFT: DraftId = DraftId::from_u128(1);
+    const DRAFT: PartId = PartId::from_u128(1);
     const LONG: ParaId = ParaId::from_u128(2);
     const SHORT: ParaId = ParaId::from_u128(3);
 
@@ -347,12 +347,12 @@ mod tests {
         let cursor = Selection::cursor(Place { para: SHORT, at: 0 });
         for n in 0..2 {
             let join = Command::Join {
-                draft: DRAFT,
+                part: DRAFT,
                 first: LONG,
                 second: SHORT,
             };
             let split = Command::Split {
-                draft: DRAFT,
+                part: DRAFT,
                 at: Place {
                     para: LONG,
                     at: 1_000,

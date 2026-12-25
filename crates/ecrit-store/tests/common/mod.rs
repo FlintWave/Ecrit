@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ecrit_core::fountain::Frame;
-use ecrit_core::{Document, DraftId, Origin, Past, Session, SessionId};
+use ecrit_core::{Document, Origin, PartId, Past, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::{Folder, Reach};
@@ -57,7 +57,7 @@ pub fn times() -> u64 {
 /// Edits of several sessions and drafts, and every script on the way.
 pub struct Story {
     pub records: Vec<Stored>,
-    pub drafts: Vec<DraftId>,
+    pub drafts: Vec<PartId>,
     /// The scripts of each draft, each with the number of the edit that made it.
     scripts: Vec<Vec<(u64, Document)>>,
     writers: Vec<Writer>,
@@ -139,7 +139,7 @@ impl Story {
         for (draft, writer) in self.writers.iter_mut().enumerate() {
             let id = self.drafts[draft];
             let own = self.records.iter().map(|stored| &*stored.record);
-            let own = own.filter(|record| record.commands[0].draft() == id);
+            let own = own.filter(|record| record.commands[0].part() == id);
             let past = Past::read(self.scripts[draft][0].1.clone(), true, own.cloned()).unwrap();
             writer.session = Session::resume(past);
         }
@@ -189,7 +189,7 @@ pub fn filled(folder: &Scratch, story: &Story) -> Database {
 }
 
 /// Reads a draft back as it was after an edit.
-pub fn read(database: &Database, draft: DraftId, to: u64) -> (Past, Option<BadEdit>) {
+pub fn read(database: &Database, draft: PartId, to: u64) -> (Past, Option<BadEdit>) {
     let mut stretch = database.stretch(draft, to).unwrap().unwrap();
     while database.fetch(&mut stretch, 37).unwrap() {}
     stretch.read().unwrap()
@@ -227,7 +227,7 @@ pub fn frame(title: &str) -> Frame {
 }
 
 /// A file with a hash that is easy to recognize.
-pub fn known(draft: DraftId, hash: u8, state: FileState, after: u64, title: &str) -> KnownFile {
+pub fn known(draft: PartId, hash: u8, state: FileState, after: u64, title: &str) -> KnownFile {
     KnownFile {
         draft: Some(draft),
         sha256: [hash; 32],
@@ -371,7 +371,7 @@ pub fn calm() -> Arc<AtomicBool> {
 }
 
 /// Undoes everything in a session, as far as it goes, reading older parts as they are wanted.
-pub fn undo_all(history: &History, draft: DraftId) -> Session {
+pub fn undo_all(history: &History, draft: PartId) -> Session {
     let recalled = history.recall(draft, 10).unwrap().unwrap();
     let mut start = recalled.start;
     let mut session = Session::resume(recalled.past);
@@ -394,7 +394,7 @@ pub fn undo_all(history: &History, draft: DraftId) -> Session {
 }
 
 /// The columns of a row of a later format, with a checksum that is right.
-pub fn write_later_row(path: &Path, id: u64, draft: Option<DraftId>, base: u64) {
+pub fn write_later_row(path: &Path, id: u64, draft: Option<PartId>, base: u64) {
     let draft = draft.map(|draft| draft.to_string());
     let session = SessionId::from_u128(5).to_string();
     let edit = r#"{"whatever":["comes",{"later":1}]}"#;

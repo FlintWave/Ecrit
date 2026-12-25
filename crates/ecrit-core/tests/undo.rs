@@ -160,7 +160,7 @@ fn undo_a_move() {
     let mut writer = Writer::new(three());
     writer.moves_to(cursor(2, 3));
     let command = Command::MoveParas {
-        draft: writer.session.draft(),
+        part: writer.session.draft(),
         ids: vec![id(1), id(2)],
         after: Some(id(3)),
     };
@@ -183,7 +183,7 @@ fn one_command_in_a_group_is_refused() {
     let records = writer.session.records().to_vec();
     let draft = writer.session.draft();
     let kind = |number, kind| Command::ChangeKind {
-        draft,
+        part: draft,
         para: id(number),
         kind,
     };
@@ -206,7 +206,7 @@ fn one_command_in_a_group_is_refused() {
 fn undo_a_deletion() {
     let mut writer = Writer::new(three());
     let command = Command::DeleteParas {
-        draft: writer.session.draft(),
+        part: writer.session.draft(),
         ids: vec![id(2)],
     };
     writer.moves_to(cursor(2, 1));
@@ -567,7 +567,7 @@ fn places_that_do_not_exist_are_refused_before_and_after() {
     let draft = writer.session.draft();
     let delete = |number| {
         vec![Command::DeleteParas {
-            draft,
+            part: draft,
             ids: vec![id(number)],
         }]
     };
@@ -600,7 +600,7 @@ fn a_group_without_commands_is_nothing() {
 
 #[test]
 fn every_label() {
-    let draft_and = |commands: fn(ecrit_core::DraftId) -> Vec<Command>| {
+    let draft_and = |commands: fn(ecrit_core::PartId) -> Vec<Command>| {
         let mut writer = Writer::new(three());
         let commands = commands(writer.session.draft());
         writer.runs(commands, cursor(1, 0)).unwrap();
@@ -640,7 +640,7 @@ fn every_label() {
 
     let change_kinds = |draft| {
         let kind = |number| Command::ChangeKind {
-            draft,
+            part: draft,
             para: id(number),
             kind: Note,
         };
@@ -649,7 +649,7 @@ fn every_label() {
     assert_eq!(draft_and(change_kinds), "Change Type");
     let insert = |draft| {
         vec![Command::InsertParas {
-            draft,
+            part: draft,
             after: None,
             paras: vec![para(9, Action, "")],
         }]
@@ -657,7 +657,7 @@ fn every_label() {
     assert_eq!(draft_and(insert), "Insert");
     let delete = |draft| {
         vec![Command::DeleteParas {
-            draft,
+            part: draft,
             ids: vec![id(2)],
         }]
     };
@@ -843,7 +843,7 @@ fn nothing_else_may_call_itself_undo() {
     let mut writer = blank();
     let (at, draft) = (cursor(1, 0), writer.session.draft());
     let command = Command::ChangeKind {
-        draft,
+        part: draft,
         para: id(1),
         kind: Note,
     };
@@ -1258,7 +1258,7 @@ fn a_snapshot_that_follows_every_edit_equals_a_new_one() {
             snapshot = writer.session.snapshot();
         }
         assert_eq!(snapshot.version(), writer.session.version());
-        assert_eq!(snapshot.draft(), writer.session.draft());
+        assert_eq!(snapshot.part(), writer.session.draft());
         assert_eq!(plain(snapshot.paragraphs()), writer.script());
         // Somebody else may hold a copy, which must not change with it.
         if n % 50 == 0 {

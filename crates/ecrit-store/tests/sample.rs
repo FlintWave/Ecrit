@@ -14,8 +14,8 @@ use std::sync::atomic::AtomicBool;
 use common::core::{para, place, small_script};
 use common::{Scratch, known};
 use ecrit_core::{
-    Command, Document, DraftId, Origin, ParaId, ParaKind, Paragraph, Past, Place, Record,
-    Selection, Session, SessionId, StepId,
+    Command, Document, Origin, ParaId, ParaKind, Paragraph, PartId, Past, Place, Record, Selection,
+    Session, SessionId, StepId,
 };
 use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::format::{Stored, pack_copy, pack_frame};
@@ -92,7 +92,7 @@ fn describe_edit(text: &mut String, stored: &Stored) {
     });
     let (id, at_ms, seq, base) = (stored.id, stored.at_ms, record.seq, record.base);
     let (session, origin) = (short(record.session), record.origin.name());
-    let draft = short(record.commands[0].draft());
+    let draft = short(record.commands[0].part());
     writeln!(
         text,
         "edit {id}: {origin}, {step}, draft {draft} version {base}, session {session} number {seq}, at {at_ms}"
@@ -277,8 +277,8 @@ fn all_kinds() -> [ParaKind; 17] {
 
 // How the sample was made.
 
-const DRAFT: DraftId = DraftId::from_u128(0xd4af7);
-const OTHER: DraftId = DraftId::from_u128(0xd4af8);
+const DRAFT: PartId = PartId::from_u128(0xd4af7);
+const OTHER: PartId = PartId::from_u128(0xd4af8);
 const START_MS: i64 = 1_798_126_212_000;
 
 /// Writes edits into two drafts at a time. The sessions of the core have random IDs, which are replaced.
@@ -355,7 +355,7 @@ fn sample_edits() -> (Vec<Copy>, Vec<Stored>) {
     let draft = DRAFT;
     let id = ParaId::from_u128;
     let text = |para: u128, at: usize, text: &str| Command::InsertText {
-        draft,
+        part: draft,
         at: place(para, at),
         text: text.to_owned(),
     };
@@ -366,13 +366,13 @@ fn sample_edits() -> (Vec<Copy>, Vec<Stored>) {
     maker.does(0, Origin::Typing, vec![text(4, 5, " F")], cursor(4, 7));
     maker.does(0, Origin::Typing, vec![text(4, 7, "og.")], cursor(4, 10));
     let split = Command::Split {
-        draft,
+        part: draft,
         at: place(4, 5),
         new_id: id(5),
         new_kind: ParaKind::Action,
     };
     let delete = Command::DeleteText {
-        draft,
+        part: draft,
         para: id(5),
         start: 0,
         end: 1,
@@ -380,7 +380,7 @@ fn sample_edits() -> (Vec<Copy>, Vec<Stored>) {
     maker.does(0, Origin::Typing, vec![split, delete], cursor(5, 0));
     let kinds = all_kinds().into_iter().chain([ParaKind::Action]);
     let changes = kinds.map(|kind| Command::ChangeKind {
-        draft,
+        part: draft,
         para: id(5),
         kind,
     });
@@ -390,7 +390,7 @@ fn sample_edits() -> (Vec<Copy>, Vec<Stored>) {
     };
     maker.does(0, Origin::Menu, changes.collect(), both);
     let other = Command::InsertText {
-        draft: OTHER,
+        part: OTHER,
         at: place(0x21, 0),
         text: "Not yet: ".to_owned(),
     };
@@ -400,7 +400,7 @@ fn sample_edits() -> (Vec<Copy>, Vec<Stored>) {
         .zip(all_kinds())
         .map(|(n, kind)| para(n, kind, line));
     let pasted = Command::InsertParas {
-        draft,
+        part: draft,
         after: Some(id(5)),
         paras: pasted.collect(),
     };
@@ -423,7 +423,7 @@ fn sample_edits() -> (Vec<Copy>, Vec<Stored>) {
     maker.drafts[0].redo(80_000).unwrap();
     maker.keep(0);
     let gone = Command::DeleteText {
-        draft,
+        part: draft,
         para: id(0x11),
         start: 0,
         end: 20,
@@ -432,28 +432,28 @@ fn sample_edits() -> (Vec<Copy>, Vec<Stored>) {
     maker.does(0, Origin::Drop, dropped, cursor(0x12, 10));
     maker.does(0, Origin::InputMethod, vec![text(4, 0, "漢")], cursor(4, 1));
     let up = Command::MoveParas {
-        draft,
+        part: draft,
         ids: vec![id(0x10), id(0x11)],
         after: None,
     };
     let down = Command::MoveParas {
-        draft,
+        part: draft,
         ids: vec![id(0x12)],
         after: Some(id(1)),
     };
     maker.does(0, Origin::StoryMap, vec![up, down], cursor(0x10, 0));
     let join = Command::Join {
-        draft,
+        part: draft,
         first: id(4),
         second: id(5),
     };
     maker.does(0, Origin::OutsideFile, vec![join], cursor(4, 0));
     let delete = Command::DeleteParas {
-        draft,
+        part: draft,
         ids: vec![id(0x1f), id(0x20)],
     };
     let first = Command::InsertParas {
-        draft,
+        part: draft,
         after: None,
         paras: vec![para(0x30, ParaKind::Note, "")],
     };

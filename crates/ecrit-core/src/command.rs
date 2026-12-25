@@ -3,70 +3,70 @@
 
 use std::fmt;
 
-use crate::ids::{DraftId, ParaId, SessionId};
+use crate::ids::{ParaId, PartId, SessionId};
 use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
 
 /// One change to the script. Nothing else can change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     InsertText {
-        draft: DraftId,
+        part: PartId,
         at: Place,
         text: String,
     },
     /// Removes the code points from `start` up to but not including `end`.
     DeleteText {
-        draft: DraftId,
+        part: PartId,
         para: ParaId,
         start: usize,
         end: usize,
     },
     /// Moves the text after `at` into a new paragraph below.
     Split {
-        draft: DraftId,
+        part: PartId,
         at: Place,
         new_id: ParaId,
         new_kind: ParaKind,
     },
     /// Adds the second paragraph's text to the first, which keeps its ID and kind.
     Join {
-        draft: DraftId,
+        part: PartId,
         first: ParaId,
         second: ParaId,
     },
     ChangeKind {
-        draft: DraftId,
+        part: PartId,
         para: ParaId,
         kind: ParaKind,
     },
     /// Puts paragraphs after `after`, or first in the script when it is `None`.
     InsertParas {
-        draft: DraftId,
+        part: PartId,
         after: Option<ParaId>,
         paras: Vec<Paragraph>,
     },
     /// Removes neighboring paragraphs, named in the order they stand in.
-    DeleteParas { draft: DraftId, ids: Vec<ParaId> },
+    DeleteParas { part: PartId, ids: Vec<ParaId> },
     /// Moves neighboring paragraphs, named in the order they stand in, to just after `after`, or to
     /// the start of the script when it is `None`.
     MoveParas {
-        draft: DraftId,
+        part: PartId,
         ids: Vec<ParaId>,
         after: Option<ParaId>,
     },
 }
 
 impl Command {
-    pub fn draft(&self) -> DraftId {
+    pub fn part(&self) -> PartId {
         match self {
-            Self::InsertText { draft, .. }
-            | Self::DeleteText { draft, .. }
-            | Self::Split { draft, .. }
-            | Self::Join { draft, .. }
-            | Self::ChangeKind { draft, .. }
-            | Self::InsertParas { draft, .. }
-            | Self::DeleteParas { draft, .. }
-            | Self::MoveParas { draft, .. } => *draft,
+            Self::InsertText { part, .. }
+            | Self::DeleteText { part, .. }
+            | Self::Split { part, .. }
+            | Self::Join { part, .. }
+            | Self::ChangeKind { part, .. }
+            | Self::InsertParas { part, .. }
+            | Self::DeleteParas { part, .. }
+            | Self::MoveParas { part, .. } => *part,
         }
     }
 }
@@ -74,7 +74,7 @@ impl Command {
 /// Why a command was not applied. A refused command, or group of commands, changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    UnknownDraft,
+    UnknownPart,
     UnknownParagraph,
     /// A place past the end of a paragraph, or a range that ends before it starts.
     OutOfRange,
@@ -97,7 +97,7 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::UnknownDraft => "That draft is not open.",
+            Self::UnknownPart => "That part is not in the project.",
             Self::UnknownParagraph => "That paragraph is no longer in the script.",
             Self::OutOfRange => "That place is outside the text.",
             Self::DuplicateId => "A paragraph with that ID is already in the script.",

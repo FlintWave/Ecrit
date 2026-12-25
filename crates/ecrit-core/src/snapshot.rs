@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::document::Document;
-use crate::ids::DraftId;
+use crate::ids::PartId;
 use crate::notice::Notice;
 use crate::paragraph::Paragraph;
 
@@ -12,15 +12,15 @@ use crate::paragraph::Paragraph;
 /// thread. Paragraphs are shared with the live document, which copies one before changing it.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    draft: DraftId,
+    part: PartId,
     version: u64,
     paras: Arc<[Arc<Paragraph>]>,
 }
 
 impl Snapshot {
-    pub(crate) fn new(draft: DraftId, version: u64, paras: &[Arc<Paragraph>]) -> Self {
+    pub(crate) fn new(part: PartId, version: u64, paras: &[Arc<Paragraph>]) -> Self {
         Self {
-            draft,
+            part,
             version,
             paras: paras.into(),
         }
@@ -47,8 +47,8 @@ impl Snapshot {
         self.version = document.version();
     }
 
-    pub fn draft(&self) -> DraftId {
-        self.draft
+    pub fn part(&self) -> PartId {
+        self.part
     }
 
     pub fn version(&self) -> u64 {

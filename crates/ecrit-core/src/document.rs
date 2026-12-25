@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::command::{Command, Refusal};
-use crate::ids::{DraftId, ParaId};
+use crate::ids::{ParaId, PartId};
 use crate::notice::Notice;
 use crate::paragraph::{ParaKind, Paragraph, Place, admit};
 use crate::snapshot::Snapshot;
@@ -16,7 +16,7 @@ use crate::text::{Before, is_clean};
 /// holds no character that the page would show as something else.
 #[derive(Debug)]
 pub struct Document {
-    draft: DraftId,
+    part: PartId,
     /// Goes up by one with every command applied.
     version: u64,
     paras: Vec<Arc<Paragraph>>,
@@ -35,9 +35,9 @@ pub struct Document {
 pub(crate) const ROW: usize = 16;
 
 impl Document {
-    fn of(draft: DraftId, version: u64, paras: Vec<Arc<Paragraph>>) -> Self {
+    fn of(part: PartId, version: u64, paras: Vec<Arc<Paragraph>>) -> Self {
         Self {
-            draft,
+            part,
             version,
             paras,
             guess: AtomicUsize::new(0),
@@ -49,37 +49,37 @@ impl Document {
     /// An empty list becomes one empty Action paragraph. If two paragraphs share an ID, the later one
     /// keeps its text and gets a new ID. Text is cleaned as pasted text is, except that `\n` is a line
     /// break inside the paragraph. A paragraph cut in two keeps its ID on the first part.
-    pub fn new(draft: DraftId, paras: Vec<Paragraph>) -> Self {
+    pub fn new(part: PartId, paras: Vec<Paragraph>) -> Self {
         let mut paras = admit(paras, HashSet::new(), &mut ParaId::random);
         if paras.is_empty() {
             paras.push(Paragraph::empty());
         }
-        Self::of(draft, 0, paras.into_iter().map(Arc::new).collect())
+        Self::of(part, 0, paras.into_iter().map(Arc::new).collect())
     }
 
     /// A document exactly as it was stored. `None` if it is none: without a paragraph, with an ID that
     /// comes twice, with text that no paragraph can hold, or with a version that nobody can have reached.
-    pub fn restore(draft: DraftId, version: u64, paras: Vec<Paragraph>) -> Option<Self> {
+    pub fn restore(part: PartId, version: u64, paras: Vec<Paragraph>) -> Option<Self> {
         let mut seen = HashSet::with_capacity(paras.len());
         let is_sound = !paras.is_empty()
             && version < 1 << 60
             && paras
                 .iter()
                 .all(|para| seen.insert(para.id) && is_clean(&para.text));
-        is_sound.then(|| Self::of(draft, version, paras.into_iter().map(Arc::new).collect()))
+        is_sound.then(|| Self::of(part, version, paras.into_iter().map(Arc::new).collect()))
     }
 
     pub fn from_snapshot(snapshot: &Snapshot) -> Self {
         let paras = snapshot.paragraphs().to_vec();
-        Self::of(snapshot.draft(), snapshot.version(), paras)
+        Self::of(snapshot.part(), snapshot.version(), paras)
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot::new(self.draft, self.version, &self.paras)
+        Snapshot::new(self.part, self.version, &self.paras)
     }
 
-    pub fn draft(&self) -> DraftId {
-        self.draft
+    pub fn part(&self) -> PartId {
+        self.part
     }
 
     pub fn version(&self) -> u64 {
@@ -133,8 +133,8 @@ impl Document {
     /// Applies one command, or refuses it and changes nothing. Returns what changed, and the commands
     /// that take it back exactly.
     pub fn apply(&mut self, command: &Command) -> Result<(Vec<Notice>, Vec<Command>), Refusal> {
-        if command.draft() != self.draft {
-            return Err(Refusal::UnknownDraft);
+        if command.part() != self.part {
+            return Err(Refusal::UnknownPart);
         }
         // Each of these checks everything first and only then changes the script.
         let (notice, reverse) = match command {
@@ -252,7 +252,7 @@ impl Document {
                 text: text.to_owned(),
             },
             Command::DeleteText {
-                draft: self.draft,
+                part: self.part,
                 para: at.para,
                 start: at.at,
                 end: after.letters,
@@ -288,7 +288,7 @@ impl Document {
                 wide_inside: until.wide - before.wide,
             },
             Command::InsertText {
-                draft: self.draft,
+                part: self.part,
                 at: Place { para, at: start },
                 text,
             },
@@ -321,7 +321,7 @@ impl Document {
                 new,
             },
             Command::Join {
-                draft: self.draft,
+                part: self.part,
                 first: at.para,
                 second: new_id,
             },
@@ -347,7 +347,7 @@ impl Document {
                 second,
             },
             Command::Split {
-                draft: self.draft,
+                part: self.part,
                 at: Place {
                     para: first,
                     at: before.letters,
@@ -368,7 +368,7 @@ impl Document {
         Ok((
             Notice::KindChanged { para, kind },
             Command::ChangeKind {
-                draft: self.draft,
+                part: self.part,
                 para,
                 kind: old,
             },
@@ -405,7 +405,7 @@ impl Document {
                 paras: paras.to_vec(),
             },
             Command::DeleteParas {
-                draft: self.draft,
+                part: self.part,
                 ids,
             },
         ))
@@ -424,7 +424,7 @@ impl Document {
         Ok((
             Notice::ParasDeleted { ids: ids.to_vec() },
             Command::InsertParas {
-                draft: self.draft,
+                part: self.part,
                 after,
                 paras,
             },
@@ -454,7 +454,7 @@ impl Document {
                 after,
             },
             Command::MoveParas {
-                draft: self.draft,
+                part: self.part,
                 ids: ids.to_vec(),
                 after: old_after,
             },
@@ -495,7 +495,7 @@ impl Clone for Document {
 /// that way, and so the version, does not count.
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
-        self.draft == other.draft && self.paras == other.paras
+        self.part == other.part && self.paras == other.paras
     }
 }
 

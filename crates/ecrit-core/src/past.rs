@@ -124,8 +124,7 @@ impl Past {
 
     /// Adds the stretch that ends where this one starts. If it does not fit, nothing changes.
     pub fn put_before(&mut self, older: Self) -> Result<(), Misfit> {
-        if older.document.draft() != self.document.draft()
-            || older.document.version() != self.start()
+        if older.document.part() != self.document.part() || older.document.version() != self.start()
         {
             return Err(Misfit::Version);
         }
@@ -146,23 +145,23 @@ impl Past {
 mod tests {
     use super::*;
     use crate::{
-        Command, DraftId, ParaId, ParaKind, Paragraph, Place, RECORD_FORMAT, Selection, SessionId,
+        Command, ParaId, ParaKind, Paragraph, PartId, Place, RECORD_FORMAT, Selection, SessionId,
         StepId,
     };
 
     /// An edit that puts a letter in and takes it out again, so many times.
     fn back_and_forth(document: &Document, times: usize) -> Record {
         let para = document.paragraphs()[0].id;
-        let (draft, at) = (document.draft(), Place { para, at: 0 });
+        let (draft, at) = (document.part(), Place { para, at: 0 });
         let session = SessionId::from_u128(3);
         let commands = (0..times).flat_map(|_| {
             let insert = Command::InsertText {
-                draft,
+                part: draft,
                 at,
                 text: "a".to_owned(),
             };
             let take_out = Command::DeleteText {
-                draft,
+                part: draft,
                 para,
                 start: 0,
                 end: 1,
@@ -190,7 +189,7 @@ mod tests {
             kind: ParaKind::Action,
             text: "Fog. ".repeat(100),
         };
-        let script = Document::new(DraftId::from_u128(2), vec![para]);
+        let script = Document::new(PartId::from_u128(2), vec![para]);
         // Each time all of the text is moved twice.
         for (times, most_work, fits) in [
             (900, 0, true),

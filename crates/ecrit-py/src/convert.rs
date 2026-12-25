@@ -63,7 +63,7 @@ impl Refused {
 
     fn reason(&self) -> &'static str {
         match self {
-            Self::Core(Refusal::UnknownDraft) | Self::UnknownDraft => "unknown_draft",
+            Self::Core(Refusal::UnknownPart) | Self::UnknownDraft => "unknown_draft",
             Self::Core(Refusal::UnknownParagraph) | Self::BadId => "unknown_paragraph",
             Self::Core(Refusal::OutOfRange) | Self::InsideLetter => "out_of_range",
             Self::Core(Refusal::DuplicateId) => "duplicate_id",

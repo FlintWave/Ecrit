@@ -7,7 +7,7 @@ use crate::command::{Command, Origin, Record, Refusal};
 use crate::document::Document;
 use crate::edit;
 use crate::fountain;
-use crate::ids::{DraftId, ParaId, SessionId};
+use crate::ids::{ParaId, PartId, SessionId};
 use crate::notice::Notice;
 use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
 use crate::past::Past;
@@ -45,7 +45,7 @@ impl Session {
         let id = SessionId::random();
         Self {
             id,
-            document: Document::new(DraftId::random(), paras),
+            document: Document::new(PartId::random(), paras),
             log: UndoLog::new(id, Steps::new(0, true)),
         }
     }
@@ -78,7 +78,7 @@ impl Session {
     /// does not fit, nothing changes.
     pub fn add_older(&mut self, older: Past) -> Result<(), Misfit> {
         let (document, steps) = older.into_parts();
-        if document.draft() != self.draft() || document.version() != self.start() {
+        if document.part() != self.draft() || document.version() != self.start() {
             return Err(Misfit::Version);
         }
         self.log.steps_mut().put_before(steps)
@@ -105,8 +105,8 @@ impl Session {
         self.id
     }
 
-    pub fn draft(&self) -> DraftId {
-        self.document.draft()
+    pub fn draft(&self) -> PartId {
+        self.document.part()
     }
 
     pub fn version(&self) -> u64 {
@@ -327,7 +327,7 @@ impl Session {
         }
         let others = named.into_iter().filter(|para| para.kind != kind);
         let commands = others.map(|para| Command::ChangeKind {
-            draft,
+            part: draft,
             para: para.id,
             kind,
         });
@@ -345,7 +345,7 @@ impl Session {
         now_ms: u64,
     ) -> Result<Outcome, Refusal> {
         let command = Command::MoveParas {
-            draft: self.draft(),
+            part: self.draft(),
             ids: ids.to_vec(),
             after,
         };

@@ -86,7 +86,11 @@ fn goes_on(
             for _ in 0..10 {
                 let text = "later ".to_owned();
                 let at = start_of(&script);
-                let insert = Command::InsertText { draft, at, text };
+                let insert = Command::InsertText {
+                    part: draft,
+                    at,
+                    text,
+                };
                 script.apply(&insert).unwrap();
                 let session = &mut resumed.session;
                 let at = start_of(session.document());
@@ -264,34 +268,38 @@ fn start_of(document: &Document) -> Place {
 
 /// A megabyte is put in and taken out again, so many times. Packed that is next to nothing.
 fn in_and_out(document: &Document, times: usize) -> impl Iterator<Item = Vec<Command>> + use<> {
-    let (draft, at) = (document.draft(), start_of(document));
+    let (draft, at) = (document.part(), start_of(document));
     let text = "a".repeat(1 << 20);
     let take_out = Command::DeleteText {
-        draft,
+        part: draft,
         para: at.para,
         start: 0,
         end: text.len(),
     };
-    let insert = Command::InsertText { draft, at, text };
+    let insert = Command::InsertText {
+        part: draft,
+        at,
+        text,
+    };
     (0..times).flat_map(move |_| [vec![insert.clone()], vec![take_out.clone()]])
 }
 
 /// A megabyte is put in, and taken apart and put together again a thousand times in one edit.
 fn apart_and_together(document: &Document) -> impl Iterator<Item = Vec<Command>> {
-    let (draft, first) = (document.draft(), start_of(document).para);
+    let (draft, first) = (document.part(), start_of(document).para);
     let (new_id, new_kind) = (ParaId::random(), ParaKind::Action);
     let at = Place {
         para: first,
         at: 1 << 19,
     };
     let split = Command::Split {
-        draft,
+        part: draft,
         at,
         new_id,
         new_kind,
     };
     let join = Command::Join {
-        draft,
+        part: draft,
         first,
         second: new_id,
     };

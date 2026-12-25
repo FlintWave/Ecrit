@@ -594,7 +594,7 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
         desk.keeper.close(LONG).unwrap();
         let folder = Folder::new(desk.folder.path());
         let (history, _) = History::open(&folder).unwrap().unwrap();
-        let recalled = history.recall(script.draft(), 1).unwrap().unwrap();
+        let recalled = history.recall(script.part(), 1).unwrap().unwrap();
         assert_eq!(recalled.past.document(), &script_now);
         assert_eq!(history.database().lost(), &lost);
         let rows = history.database().all_rows().unwrap();

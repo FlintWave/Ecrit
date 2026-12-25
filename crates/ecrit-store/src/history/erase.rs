@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use ecrit_core::{DraftId, SessionId};
+use ecrit_core::{PartId, SessionId};
 
 use super::Fault;
 use super::database::{Database, Made, about, damaged, damaged_row, pack_up};
@@ -34,7 +34,7 @@ pub struct Erasure {
     /// The sessions of which something is left.
     sessions: HashSet<String>,
     /// Drafts that are to go altogether, and may not because something was written in them since.
-    forget: Vec<DraftId>,
+    forget: Vec<PartId>,
 }
 
 /// What came of erasing.
@@ -45,7 +45,7 @@ pub struct Erased {
     pub left: Vec<PathBuf>,
     /// The version from which on each draft can still be undone, for
     /// [`Session::forget_before`](ecrit_core::Session::forget_before).
-    pub versions: Vec<(DraftId, u64)>,
+    pub versions: Vec<(PartId, u64)>,
 }
 
 impl Database {
@@ -92,7 +92,7 @@ impl History {
     ///
     /// The drafts are read back for this, which takes some tens of milliseconds each. If the script of one
     /// cannot be had because of damage, a new full copy of it has to be put in first.
-    pub fn start_erasing(&mut self, until: u64, forget: &[DraftId]) -> Result<Erasure, Fault> {
+    pub fn start_erasing(&mut self, until: u64, forget: &[PartId]) -> Result<Erasure, Fault> {
         self.start_erasing_by(until, forget, None)
     }
 
@@ -100,7 +100,7 @@ impl History {
     pub(super) fn start_erasing_by(
         &mut self,
         until: u64,
-        forget: &[DraftId],
+        forget: &[PartId],
         by: Option<Instant>,
     ) -> Result<Erasure, Fault> {
         if self.database.takes_over()?.is_some() {
@@ -149,7 +149,7 @@ impl History {
     }
 
     /// A draft as it was after the last edit that is erased. `None` if it began later.
-    fn copy_at_end(&self, draft: DraftId, erasure: &Erasure) -> Result<Option<Copy>, Fault> {
+    fn copy_at_end(&self, draft: PartId, erasure: &Erasure) -> Result<Option<Copy>, Fault> {
         let after = erasure.until;
         let Some(mut stretch) = self.database.stretch(draft, after)? else {
             return Ok(None);
@@ -216,8 +216,8 @@ impl History {
         erasure: &mut Erasure,
         written: &HashSet<String>,
     ) -> Result<(), Fault> {
-        let is_written = |draft: &DraftId| written.contains(&draft.to_string());
-        let kept: Vec<DraftId> = erasure.forget.iter().copied().filter(is_written).collect();
+        let is_written = |draft: &PartId| written.contains(&draft.to_string());
+        let kept: Vec<PartId> = erasure.forget.iter().copied().filter(is_written).collect();
         for draft in kept {
             if let Some(copy) = self.copy_at_end(draft, erasure)? {
                 erasure.to.put(&copy)?;
@@ -294,7 +294,7 @@ impl History {
     fn bring_the_rest(&self, erasure: &mut Erasure, open: &[SessionId]) -> Result<(), Fault> {
         let until = erasure.until;
         let is_left_out = |draft: &Option<String>| {
-            let mut forget = erasure.forget.iter().map(DraftId::to_string);
+            let mut forget = erasure.forget.iter().map(PartId::to_string);
             forget.any(|forgotten| Some(forgotten) == *draft)
         };
         let mut copies = vec![];
@@ -338,7 +338,7 @@ impl History {
 
     /// The rows about script files. A title page can hold erased words too, so only the newest frame of
     /// each draft stays.
-    fn files_without_words(&self, until: u64, forget: &[DraftId]) -> Result<Vec<FileRow>, Fault> {
+    fn files_without_words(&self, until: u64, forget: &[PartId]) -> Result<Vec<FileRow>, Fault> {
         let mut rows = self.database.all::<FileRow>(0, u64::MAX)?;
         let mut newest = HashMap::new();
         for row in &mut rows {
@@ -362,7 +362,7 @@ impl History {
         Ok(rows)
     }
 
-    fn versions_in(&self, erasure: &Erasure) -> Result<Vec<(DraftId, u64)>, Fault> {
+    fn versions_in(&self, erasure: &Erasure) -> Result<Vec<(PartId, u64)>, Fault> {
         let mut versions = vec![];
         for draft in erasure.to.drafts()? {
             if let Some(stretch) = erasure.to.stretch(draft, erasure.until)? {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{DraftId, NEAR_THE_OLDEST, Past};
+use ecrit_core::{NEAR_THE_OLDEST, PartId, Past};
 
 use super::Fault;
 use super::database::{Database, Made, about};
@@ -447,7 +447,7 @@ impl History {
     ///
     /// Ten thousand edits take some tens of milliseconds. In a paragraph as long as a novel it can be a second, and
     /// then no older ones are read than undo and redo need next.
-    pub fn recall(&self, draft: DraftId, least: usize) -> Result<Option<Recalled>, Fault> {
+    pub fn recall(&self, draft: PartId, least: usize) -> Result<Option<Recalled>, Fault> {
         self.recall_while(draft, least, &|| true)
     }
 
@@ -455,7 +455,7 @@ impl History {
     /// has made to do harm can keep a computer busy for days.
     pub(super) fn recall_while(
         &self,
-        draft: DraftId,
+        draft: PartId,
         least: usize,
         goes_on: &dyn Fn() -> bool,
     ) -> Result<Option<Recalled>, Fault> {
@@ -508,7 +508,7 @@ impl History {
     /// The stretch before a full copy, and where it starts. `None` if there is none that leads up to it.
     fn older(
         &self,
-        draft: DraftId,
+        draft: PartId,
         start: u64,
         is_damaged: &mut bool,
         room: &mut Room,

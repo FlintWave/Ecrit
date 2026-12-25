@@ -7,7 +7,7 @@ use std::sync::Arc;
 use common::core::{Random, Writer, long_script, para, place, small_script};
 use common::times;
 use ecrit_core::{
-    Command, Document, DraftId, Origin, ParaId, ParaKind, Paragraph, Record, Selection, Session,
+    Command, Document, Origin, ParaId, ParaKind, Paragraph, PartId, Record, Selection, Session,
     SessionId, StepId,
 };
 use ecrit_store::history::format::{
@@ -64,7 +64,7 @@ fn everything_a_writer_does_comes_back_as_it_was() {
     }
 }
 
-const DRAFT: DraftId = DraftId::from_u128(0xd4af7);
+const DRAFT: PartId = PartId::from_u128(0xd4af7);
 const SESSION: SessionId = SessionId::from_u128(0x5e5510);
 
 /// Every kind, every origin, every command, with and without a selection and a step.
@@ -101,53 +101,53 @@ fn one_of_everything() -> Vec<Record> {
     let draft = DRAFT;
     let commands = [
         Command::InsertText {
-            draft,
+            part: draft,
             at: place(1, 3),
             text: "“x” \n\u{0}</script>".to_owned(),
         },
         Command::DeleteText {
-            draft,
+            part: draft,
             para: id(1),
             start: 0,
             end: 9_000_000_000,
         },
         Command::Split {
-            draft,
+            part: draft,
             at: place(1, 0),
             new_id: id(u128::MAX),
             new_kind: ParaKind::Section(3),
         },
         Command::Join {
-            draft,
+            part: draft,
             first: id(1),
             second: id(2),
         },
         Command::ChangeKind {
-            draft,
+            part: draft,
             para: id(2),
             kind: ParaKind::CutText,
         },
         Command::InsertParas {
-            draft,
+            part: draft,
             after: None,
             paras: paras.clone(),
         },
         Command::InsertParas {
-            draft,
+            part: draft,
             after: Some(id(1)),
             paras: vec![],
         },
         Command::DeleteParas {
-            draft,
+            part: draft,
             ids: vec![id(3), id(4)],
         },
         Command::MoveParas {
-            draft,
+            part: draft,
             ids: vec![id(5)],
             after: None,
         },
         Command::MoveParas {
-            draft,
+            part: draft,
             ids: vec![id(5), id(6)],
             after: Some(id(1)),
         },
@@ -223,12 +223,12 @@ fn an_edit_is_written_like_this() {
         after: Selection::cursor(place(0xa, 2)),
         commands: vec![
             Command::Join {
-                draft: DRAFT,
+                part: DRAFT,
                 first: ParaId::from_u128(0xa),
                 second: ParaId::from_u128(0xb),
             },
             Command::InsertText {
-                draft: DRAFT,
+                part: DRAFT,
                 at: place(0xa, 1),
                 text: "é\"".to_owned(),
             },
@@ -288,7 +288,7 @@ fn crc32(data: &[u8]) -> u32 {
 fn a_record_that_no_core_makes_is_not_written() {
     let mut record = one_of_everything().remove(0);
     record.commands[0] = Command::Join {
-        draft: DraftId::from_u128(1),
+        part: PartId::from_u128(1),
         first: ParaId::from_u128(1),
         second: ParaId::from_u128(2),
     };

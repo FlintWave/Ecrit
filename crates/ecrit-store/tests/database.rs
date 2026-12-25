@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use common::{
     Scratch, Story, assert_holds, assert_script, filled, frame, known, read, times, write_later_row,
 };
-use ecrit_core::{DraftId, Origin, Past, Session, SessionId};
+use ecrit_core::{Origin, PartId, Past, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::Reach;
@@ -63,7 +63,7 @@ fn the_script_after_every_edit_can_be_had_in_every_draft() {
         for after in 0..=story.len() {
             assert_script(&database, &story, after);
         }
-        let stranger = DraftId::from_u128(1);
+        let stranger = PartId::from_u128(1);
         assert!(database.stretch(stranger, 50).unwrap().is_none());
         let mut drafts = database.drafts().unwrap();
         assert_eq!(drafts[0], story.drafts[2]);
@@ -136,7 +136,7 @@ fn a_session_goes_on_from_the_newest_stretches_as_if_it_had_never_been_closed() 
 }
 
 /// The newest stretches, until the session can go on and has so many edits to undo.
-fn read_all(database: &Database, draft: DraftId, near: usize) -> (Past, u64) {
+fn read_all(database: &Database, draft: PartId, near: usize) -> (Past, u64) {
     let mut stretch = database.stretch(draft, database.newest()).unwrap();
     let mut whole: Option<(Past, u64)> = None;
     while let Some(mut next) = stretch.take() {
@@ -390,7 +390,7 @@ fn a_number_is_never_used_twice() {
 fn script_files_are_remembered() {
     let folder = Scratch::new("files");
     let mut database = filled(&folder, &Story::of(6, 1, 3));
-    let draft = |n: u8| DraftId::from_u128(u128::from(n % 2));
+    let draft = |n: u8| PartId::from_u128(u128::from(n % 2));
     let file = |n: u8, state| known(draft(n), n / 2, state, 3, "Salt");
     for n in 0..10 {
         let id = database.add_file(&file(n, FileState::Started)).unwrap();
@@ -434,7 +434,7 @@ fn script_files_are_remembered() {
 fn what_surrounds_a_script_is_kept_for_every_file() {
     let folder = Scratch::new("frames");
     let mut database = filled(&folder, &Story::of(6, 1, 3));
-    let (one, other) = (DraftId::from_u128(1), DraftId::from_u128(2));
+    let (one, other) = (PartId::from_u128(1), PartId::from_u128(2));
     let mut expected = vec![];
     for n in 0..1_100_u32 {
         let draft = if n % 3 == 0 { other } else { one };
@@ -461,7 +461,7 @@ fn what_surrounds_a_script_is_kept_for_every_file() {
     assert!((4..10).contains(&written), "{written}");
     assert!(
         database
-            .frame_of(DraftId::from_u128(9), 50)
+            .frame_of(PartId::from_u128(9), 50)
             .unwrap()
             .is_none()
     );
@@ -501,7 +501,7 @@ fn what_surrounds_a_script_is_kept_for_every_file() {
 fn a_file_comes_with_its_draft_and_its_frame() {
     let folder = Scratch::new("bare-file");
     let mut database = filled(&folder, &Story::of(6, 1, 3));
-    let whole = known(DraftId::from_u128(1), 1, FileState::Read, 3, "A");
+    let whole = known(PartId::from_u128(1), 1, FileState::Read, 3, "A");
     let bare = [
         KnownFile {
             frame: None,
@@ -532,7 +532,7 @@ fn the_script_of_every_file_can_be_had() {
         for script in [None, Some(foreign)] {
             file.script = script.map(|script| pack_copy(script).unwrap());
             if script.is_some() {
-                file.draft = Some(foreign.draft());
+                file.draft = Some(foreign.part());
             }
             let id = database.add_file(&file).unwrap();
             let kept = database.file(id).unwrap().unwrap();
@@ -945,7 +945,7 @@ fn edits_of_megabytes_are_packed_in_small_portions() {
     }
     // The two large ones are not packed together.
     assert_eq!(packs, 2);
-    let (past, bad) = read(&database, first.draft(), 4);
+    let (past, bad) = read(&database, first.part(), 4);
     assert_eq!((past.document(), bad), (writer.session.document(), None));
 }
 

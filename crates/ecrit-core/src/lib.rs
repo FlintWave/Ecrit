@@ -21,7 +21,7 @@ pub mod undo;
 
 pub use command::{Command, Origin, RECORD_FORMAT, Record, Refusal, StepId};
 pub use document::Document;
-pub use ids::{BadId, DraftId, ParaId, SessionId};
+pub use ids::{BadId, ParaId, PartId, SessionId};
 pub use notice::Notice;
 pub use paragraph::{ParaKind, Paragraph, Place, Selection};
 pub use past::Past;

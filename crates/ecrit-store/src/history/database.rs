@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use ecrit_core::fountain::Frame;
-use ecrit_core::{Document, DraftId, SessionId};
+use ecrit_core::{Document, PartId, SessionId};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension, ToSql, ffi, params};
 
@@ -133,7 +133,7 @@ pub struct Database {
     /// The edits that are missing for good.
     lost: Numbers,
     /// The last known frame of each draft, and the row in which it is written.
-    frames: HashMap<DraftId, (Frame, u64)>,
+    frames: HashMap<PartId, (Frame, u64)>,
     /// The tables of a damaged file that are not to be found.
     gone: Vec<&'static str>,
 }
@@ -675,7 +675,7 @@ impl Database {
         Ok(query.query_row(values, |row| row.get(0))?)
     }
 
-    pub(super) fn copy_at(&self, draft: DraftId, after: u64) -> Result<Copy, Fault> {
+    pub(super) fn copy_at(&self, draft: PartId, after: u64) -> Result<Copy, Fault> {
         let (copy, _) = self.copy_until(draft, after)?;
         let copy = copy.filter(|copy| copy.after == after);
         copy.ok_or_else(damaged_row::<Copy>)
@@ -683,7 +683,7 @@ impl Database {
 
     /// Every full copy of a draft: the draft, the edit after which it is, and whether the history begins
     /// anew there. Those of one draft follow each other from the oldest.
-    pub(super) fn beginnings(&self) -> Result<Vec<(DraftId, u64, bool)>, Fault> {
+    pub(super) fn beginnings(&self) -> Result<Vec<(PartId, u64, bool)>, Fault> {
         let query = "SELECT draft, after_id, starts FROM copies WHERE draft IS NOT NULL
                      ORDER BY draft, after_id";
         let mut query = self.conn().prepare(query)?;
@@ -753,7 +753,7 @@ impl Database {
     }
 
     /// Every draft there is a full copy of, the one that was copied last coming first.
-    pub fn drafts(&self) -> Result<Vec<DraftId>, Fault> {
+    pub fn drafts(&self) -> Result<Vec<PartId>, Fault> {
         let query = "SELECT draft FROM copies WHERE draft IS NOT NULL GROUP BY draft
                      ORDER BY max(after_id) DESC, max(rowid) DESC";
         let mut query = self.conn().prepare_cached(query)?;
@@ -765,7 +765,7 @@ impl Database {
 
     /// The last full copy of a draft up to an edit that is not damaged, whether there is one before it,
     /// and how many damaged ones were passed over.
-    fn copy_until(&self, draft: DraftId, after: u64) -> Result<(Option<Copy>, usize), Fault> {
+    fn copy_until(&self, draft: PartId, after: u64) -> Result<(Option<Copy>, usize), Fault> {
         let query = format!(
             "SELECT {} FROM copies WHERE after_id <= ?1 AND draft = ?2 ORDER BY after_id DESC",
             Copy::COLUMNS
@@ -789,7 +789,7 @@ impl Database {
     /// What leads to the script after an edit: the last full copy up to there, and room for the edits
     /// since, which [`Database::fetch`] brings. `None` if there is no copy, because all of that was
     /// erased, or because the draft is not known.
-    pub fn stretch(&self, draft: DraftId, to: u64) -> Result<Option<Stretch>, Fault> {
+    pub fn stretch(&self, draft: PartId, to: u64) -> Result<Option<Stretch>, Fault> {
         let (copy, damaged_copies) = self.copy_until(draft, to)?;
         let Some(copy) = copy else {
             return if damaged_copies > 0 || self.is_hidden(draft, to)? {
@@ -802,7 +802,7 @@ impl Database {
     }
 
     /// Whether there is a full copy that the index does not know.
-    fn is_hidden(&self, draft: DraftId, to: u64) -> Result<bool, Fault> {
+    fn is_hidden(&self, draft: PartId, to: u64) -> Result<bool, Fault> {
         let mut query = self.conn().prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM copies NOT INDEXED WHERE after_id <= ?1 AND draft = ?2)",
         )?;
@@ -814,7 +814,7 @@ impl Database {
     }
 
     /// What comes before a full copy: the stretch that leads to it. `None` if the history begins there.
-    pub fn older(&self, draft: DraftId, copy_after: u64) -> Result<Option<Stretch>, Fault> {
+    pub fn older(&self, draft: PartId, copy_after: u64) -> Result<Option<Stretch>, Fault> {
         let (copy, _) = self.copy_until(draft, copy_after)?;
         if copy.is_some_and(|copy| copy.after == copy_after && copy.starts) {
             return Ok(None);
@@ -998,7 +998,7 @@ impl Database {
     /// What surrounds the script in the files of a draft, as of the row with this number, and the row
     /// that says so. `None` if that was erased or never known. If a row in between is damaged or missing,
     /// it might have said something else, and that is a fault.
-    pub fn frame_of(&self, draft: DraftId, id: u64) -> Result<Option<(Frame, u64)>, Fault> {
+    pub fn frame_of(&self, draft: PartId, id: u64) -> Result<Option<(Frame, u64)>, Fault> {
         let query = format!(
             "SELECT {} FROM files WHERE id <= ?1 ORDER BY id DESC",
             FileRow::COLUMNS
@@ -1083,7 +1083,7 @@ impl Database {
     /// The files of a draft from the newest down, `most` at a time, starting below a row.
     pub fn files_of(
         &self,
-        draft: DraftId,
+        draft: PartId,
         below: Option<u64>,
         most: u32,
     ) -> Result<Vec<FileRow>, Fault> {
@@ -1271,7 +1271,7 @@ impl Copy {
     pub fn of(document: &Document, after: u64, at_ms: i64, starts: bool) -> Result<Self, Fault> {
         Ok(Self {
             after,
-            draft: Some(document.draft().to_string()),
+            draft: Some(document.part().to_string()),
             at_ms,
             starts,
             data: pack_copy(document)?,
@@ -1576,7 +1576,7 @@ mod tests {
             session: SessionId::from_u128(1).to_string(),
             seq: id,
             at_ms: 0,
-            draft: Some(DraftId::from_u128(1).to_string()),
+            draft: Some(PartId::from_u128(1).to_string()),
             base: id,
             origin: "menu".to_owned(),
             step: None,

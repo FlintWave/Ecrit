@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ecrit_core::{
-    Command, Document, DraftId, Notice, Origin, Outcome, ParaId, ParaKind, Paragraph, Place,
+    Command, Document, Notice, Origin, Outcome, ParaId, ParaKind, Paragraph, PartId, Place,
     Refusal, Selection, Session,
 };
 
-pub const DRAFT: DraftId = DraftId::from_u128(0xd);
+pub const DRAFT: PartId = PartId::from_u128(0xd);
 
 /// A paragraph ID that is easy to recognize in a failure message.
 pub fn id(number: u128) -> ParaId {
@@ -281,7 +281,7 @@ impl Op {
     }
 
     pub fn command(&self, document: &Document) -> Command {
-        let draft = document.draft();
+        let draft = document.part();
         let paras = document.paragraphs();
         let row = self.a % paras.len();
         let run = 1 + self.b % 3;
@@ -291,37 +291,37 @@ impl Op {
         let at = self.place(document, row, self.b);
         match self.what % 16 {
             0..=3 => Command::InsertText {
-                draft,
+                part: draft,
                 at,
                 text: self.text(),
             },
             4 | 5 => {
                 let to = self.place(document, row, self.c);
                 Command::DeleteText {
-                    draft,
+                    part: draft,
                     para: at.para,
                     start: at.at.min(to.at),
                     end: at.at.max(to.at),
                 }
             }
             6 | 7 => Command::Split {
-                draft,
+                part: draft,
                 at,
                 new_id: ParaId::from_u128(self.id),
                 new_kind: self.kind(),
             },
             8 | 9 => Command::Join {
-                draft,
+                part: draft,
                 first: at.para,
                 second: paras[(row + 1) % paras.len()].id,
             },
             10 => Command::ChangeKind {
-                draft,
+                part: draft,
                 para: at.para,
                 kind: self.kind(),
             },
             11 => Command::InsertParas {
-                draft,
+                part: draft,
                 after,
                 paras: (0..run as u128)
                     .map(|n| Paragraph {
@@ -331,19 +331,23 @@ impl Op {
                     })
                     .collect(),
             },
-            12 => Command::DeleteParas { draft, ids },
-            13 | 14 => Command::MoveParas { draft, ids, after },
+            12 => Command::DeleteParas { part: draft, ids },
+            13 | 14 => Command::MoveParas {
+                part: draft,
+                ids,
+                after,
+            },
             _ => self.wrong_command(document, at, ids),
         }
     }
 
     /// A command that has to be refused.
     fn wrong_command(&self, document: &Document, at: Place, mut ids: Vec<ParaId>) -> Command {
-        let draft = document.draft();
+        let draft = document.part();
         let unknown = ParaId::from_u128(self.id);
         match self.c % 7 {
             0 => Command::InsertText {
-                draft,
+                part: draft,
                 at: Place {
                     at: usize::MAX - self.b,
                     ..at
@@ -351,36 +355,36 @@ impl Op {
                 text: "lost".to_owned(),
             },
             1 => Command::DeleteText {
-                draft,
+                part: draft,
                 para: at.para,
                 start: at.at,
                 end: at.at + 1_000_000,
             },
             2 => Command::Split {
-                draft,
+                part: draft,
                 at,
                 new_id: ids[0],
                 new_kind: ParaKind::Action,
             },
             3 => Command::Join {
-                draft,
+                part: draft,
                 first: at.para,
                 second: at.para,
             },
             4 => {
                 ids.push(unknown);
-                Command::DeleteParas { draft, ids }
+                Command::DeleteParas { part: draft, ids }
             }
             5 => {
                 ids.push(ids[0]);
                 Command::MoveParas {
-                    draft,
+                    part: draft,
                     ids,
                     after: None,
                 }
             }
             _ => Command::ChangeKind {
-                draft: DraftId::from_u128(self.id),
+                part: PartId::from_u128(self.id),
                 para: at.para,
                 kind: ParaKind::Lyric,
             },

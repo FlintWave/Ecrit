@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::core::{Random, Writer, plain, small_script};
 use common::{Scratch, times};
-use ecrit_core::{Command, DraftId, Origin, Past, Record, Refusal, Selection, Session, Step};
+use ecrit_core::{Command, Origin, PartId, Past, Record, Refusal, Selection, Session, Step};
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{self, Keeper, Pace, Resumed};
 
@@ -72,7 +72,7 @@ impl Tally {
 
 /// One draft: the writer's session, which is closed again and again, and the one that stays open.
 struct Draft {
-    id: DraftId,
+    id: PartId,
     writer: Writer,
     open: Session,
     /// The last edit, to tell whether the next one goes on with its step.

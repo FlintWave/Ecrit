@@ -116,12 +116,12 @@ fn change(writer: &mut Writer, random: &mut Random) {
     let para = &paras[row];
     let command = match random.below(12) {
         0 | 1 => Command::ChangeKind {
-            draft,
+            part: draft,
             para: para.id,
             kind: *random.pick(&ALL_KINDS),
         },
         2 | 3 => Command::InsertText {
-            draft,
+            part: draft,
             at: ecrit_core::Place {
                 para: para.id,
                 at: random.below(para.text.chars().count() + 1),
@@ -132,7 +132,7 @@ fn change(writer: &mut Writer, random: &mut Random) {
                 .unwrap_or_default(),
         },
         4 => Command::InsertParas {
-            draft,
+            part: draft,
             after: random
                 .below(paras.len() + 1)
                 .checked_sub(1)
@@ -150,7 +150,7 @@ fn change(writer: &mut Writer, random: &mut Random) {
                 .take(count)
                 .map(|para| para.id)
                 .collect();
-            Command::DeleteParas { draft, ids }
+            Command::DeleteParas { part: draft, ids }
         }
         6 => {
             let _ = writer.undo();

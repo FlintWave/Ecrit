@@ -12,7 +12,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Document, DraftId, Past, Record};
+use ecrit_core::{Document, PartId, Past, Record};
 
 use super::Fault;
 use super::erase::Erased;
@@ -135,7 +135,7 @@ pub(super) enum Older {
 #[derive(Debug)]
 pub(super) struct Own {
     pub sitting: Sitting,
-    pub draft: DraftId,
+    pub draft: PartId,
     /// The version of the script that its next edit is made to.
     pub version: u64,
     /// Nothing before its first script leads to that.
@@ -159,7 +159,7 @@ pub(super) enum Wish {
     /// Undo in the session with this place in the list is getting close to what is known.
     Older(usize),
     /// A draft gets a new full copy, so that it opens quickly.
-    Copy(DraftId),
+    Copy(PartId),
 }
 
 /// A stretch that has been taken out of the file and is still to be gone through.
@@ -179,7 +179,7 @@ pub(super) struct Erase {
     /// Nobody waits any more after that.
     pub by: Instant,
     pub until: u64,
-    pub forget: Vec<DraftId>,
+    pub forget: Vec<PartId>,
     pub answer: SyncSender<Result<Erased, Fault>>,
 }
 
@@ -449,7 +449,7 @@ impl State {
             return Err(CLOSED);
         }
         let own = &mut self.sessions[session];
-        let is_own = |command: &ecrit_core::Command| command.draft() == own.draft;
+        let is_own = |command: &ecrit_core::Command| command.part() == own.draft;
         if record.base != own.version
             || record.commands.is_empty()
             || !record.commands.iter().all(is_own)
@@ -549,7 +549,7 @@ impl Scripts {
 /// Applies an edit if it is of this script and follows from it.
 pub(super) fn apply(script: &mut Document, stored: &Stored) {
     let record = &stored.record;
-    if script.version() == record.base && record.commands[0].draft() == script.draft() {
+    if script.version() == record.base && record.commands[0].part() == script.part() {
         // It was applied to the same script before, so it cannot be refused.
         let _ = script.apply_all(&record.commands);
     }

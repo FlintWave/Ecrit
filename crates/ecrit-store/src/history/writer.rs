@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Document, DraftId, SessionId};
+use ecrit_core::{Document, PartId, SessionId};
 
 use super::Fault;
 use super::check::Check;
@@ -60,7 +60,7 @@ pub(super) struct Writer {
     second_copy_rest: Rest,
     reading: Option<(Wish, Stretch)>,
     /// The drafts that may need a new full copy.
-    stale: Vec<DraftId>,
+    stale: Vec<PartId>,
     packs: bool,
     check: Option<Check>,
     checks_structure: bool,
@@ -118,7 +118,7 @@ impl Writer {
         shared: Arc<Shared>,
         history: History,
         project: &str,
-        drafts: Vec<DraftId>,
+        drafts: Vec<PartId>,
     ) -> Result<Self, Fault> {
         let now = Instant::now();
         let database = history.database();
@@ -474,7 +474,7 @@ impl Writer {
     fn erase_until(
         &mut self,
         until: u64,
-        forget: &[DraftId],
+        forget: &[PartId],
         by: Instant,
         written: &mut Result<(), Fault>,
     ) -> Result<Erased, Fault> {

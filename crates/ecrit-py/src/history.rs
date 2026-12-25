@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use ecrit_core::{DraftId, Session as Core};
+use ecrit_core::{PartId, Session as Core};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{self, Chore, Keeper, Keeping, Pace, Resumed};
@@ -170,7 +170,7 @@ impl History {
     pub fn resume(
         &self,
         py: Python<'_>,
-        draft: DraftId,
+        draft: PartId,
         limit_ms: u64,
     ) -> PyResult<Option<Resumed>> {
         let resumed = py.detach(|| self.keeper.resume(draft, limit(limit_ms)));
@@ -252,7 +252,7 @@ impl History {
             drafts.and_then(|drafts| drafts)
         });
         let drafts = asked.map_err(|fault| raise(py, &fault))?;
-        Ok(drafts.iter().map(DraftId::to_string).collect())
+        Ok(drafts.iter().map(PartId::to_string).collect())
     }
 
     #[pyo3(signature = (limit_ms = 10_000))]

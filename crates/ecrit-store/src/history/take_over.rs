@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ecrit_core::DraftId;
+use ecrit_core::PartId;
 
 use super::Fault;
 use super::database::{Database, about, forgive_damage};
@@ -44,7 +44,7 @@ pub(super) struct TakingOver {
     /// or a number that makes no sense would keep this busy for ever.
     empty: u32,
     /// The full copies that are still to be looked at when all edits are here.
-    doubtful: Option<Vec<(DraftId, u64)>>,
+    doubtful: Option<Vec<(PartId, u64)>>,
     settling: Option<Settling>,
 }
 
@@ -717,7 +717,7 @@ impl History {
 
 /// The full copies of which it has to be found out whether the edits before them lead to them: where a
 /// history began anew because of the trouble, behind every gap, and where the one before is lost.
-fn doubtful_copies(database: &Database) -> Result<Vec<(DraftId, u64)>, Fault> {
+fn doubtful_copies(database: &Database) -> Result<Vec<(PartId, u64)>, Fault> {
     let lost = database.lost();
     let is_gap = |from: u64, to: u64| lost.missing(from, to).count() < to + 1 - from;
     let mut doubtful = vec![];
@@ -739,7 +739,7 @@ fn doubtful_copies(database: &Database) -> Result<Vec<(DraftId, u64)>, Fault> {
 
 impl Settling {
     /// `None` if it is known already.
-    fn begin(database: &mut Database, draft: DraftId, after: u64) -> Result<Option<Self>, Fault> {
+    fn begin(database: &mut Database, draft: PartId, after: u64) -> Result<Option<Self>, Fault> {
         let copy = database.copy_at(draft, after)?;
         let mut room = Room::default();
         let reading = stretch_before(database, draft, &copy).and_then(|stretch| {
@@ -801,7 +801,7 @@ fn settle_copy(
 
 fn stretch_before(
     database: &Database,
-    draft: DraftId,
+    draft: PartId,
     copy: &Copy,
 ) -> Result<Option<Stretch>, Fault> {
     let Some(before) = copy.after.checked_sub(1) else {

@@ -3,7 +3,7 @@ mod common;
 
 use common::*;
 use ecrit_core::ParaKind::*;
-use ecrit_core::{Command, Document, DraftId, Notice, ParaKind, Paragraph, Refusal, Snapshot};
+use ecrit_core::{Command, Document, Notice, ParaKind, Paragraph, PartId, Refusal, Snapshot};
 
 fn small() -> Document {
     Document::new(DRAFT, small_script())
@@ -39,7 +39,7 @@ fn refuse(command: Command, expected: Refusal) {
 
 fn insert_text(number: u128, at: usize, text: &str) -> Command {
     Command::InsertText {
-        draft: DRAFT,
+        part: DRAFT,
         at: place(number, at),
         text: text.to_owned(),
     }
@@ -47,7 +47,7 @@ fn insert_text(number: u128, at: usize, text: &str) -> Command {
 
 fn delete_text(number: u128, start: usize, end: usize) -> Command {
     Command::DeleteText {
-        draft: DRAFT,
+        part: DRAFT,
         para: id(number),
         start,
         end,
@@ -56,7 +56,7 @@ fn delete_text(number: u128, start: usize, end: usize) -> Command {
 
 fn split(number: u128, at: usize, new: u128, new_kind: ParaKind) -> Command {
     Command::Split {
-        draft: DRAFT,
+        part: DRAFT,
         at: place(number, at),
         new_id: id(new),
         new_kind,
@@ -65,7 +65,7 @@ fn split(number: u128, at: usize, new: u128, new_kind: ParaKind) -> Command {
 
 fn join(first: u128, second: u128) -> Command {
     Command::Join {
-        draft: DRAFT,
+        part: DRAFT,
         first: id(first),
         second: id(second),
     }
@@ -73,7 +73,7 @@ fn join(first: u128, second: u128) -> Command {
 
 fn change_kind(number: u128, kind: ParaKind) -> Command {
     Command::ChangeKind {
-        draft: DRAFT,
+        part: DRAFT,
         para: id(number),
         kind,
     }
@@ -81,7 +81,7 @@ fn change_kind(number: u128, kind: ParaKind) -> Command {
 
 fn insert_paras(after: Option<u128>, paras: Vec<Paragraph>) -> Command {
     Command::InsertParas {
-        draft: DRAFT,
+        part: DRAFT,
         after: after.map(id),
         paras,
     }
@@ -89,14 +89,14 @@ fn insert_paras(after: Option<u128>, paras: Vec<Paragraph>) -> Command {
 
 fn delete_paras(ids: &[u128]) -> Command {
     Command::DeleteParas {
-        draft: DRAFT,
+        part: DRAFT,
         ids: ids.iter().map(|&n| id(n)).collect(),
     }
 }
 
 fn move_paras(ids: &[u128], after: Option<u128>) -> Command {
     Command::MoveParas {
-        draft: DRAFT,
+        part: DRAFT,
         ids: ids.iter().map(|&n| id(n)).collect(),
         after: after.map(id),
     }
@@ -326,52 +326,52 @@ fn moving_to_the_same_place_or_into_itself_changes_nothing() {
 
 #[test]
 fn every_command_refuses_another_draft() {
-    let draft = DraftId::from_u128(0xbad);
+    let draft = PartId::from_u128(0xbad);
     let commands = [
         Command::InsertText {
-            draft,
+            part: draft,
             at: place(4, 0),
             text: "x".to_owned(),
         },
         Command::DeleteText {
-            draft,
+            part: draft,
             para: id(4),
             start: 0,
             end: 1,
         },
         Command::Split {
-            draft,
+            part: draft,
             at: place(4, 0),
             new_id: id(9),
             new_kind: Action,
         },
         Command::Join {
-            draft,
+            part: draft,
             first: id(1),
             second: id(2),
         },
         Command::ChangeKind {
-            draft,
+            part: draft,
             para: id(4),
             kind: Note,
         },
         Command::InsertParas {
-            draft,
+            part: draft,
             after: None,
             paras: vec![para(9, Action, "")],
         },
         Command::DeleteParas {
-            draft,
+            part: draft,
             ids: vec![id(1)],
         },
         Command::MoveParas {
-            draft,
+            part: draft,
             ids: vec![id(1)],
             after: Some(id(2)),
         },
     ];
     for command in commands {
-        refuse(command, Refusal::UnknownDraft);
+        refuse(command, Refusal::UnknownPart);
     }
 }
 
@@ -736,7 +736,7 @@ fn the_next_letter_costs_as_much_as_the_way_to_it() {
 #[test]
 fn a_refusal_explains_itself_in_plain_words() {
     for refusal in [
-        Refusal::UnknownDraft,
+        Refusal::UnknownPart,
         Refusal::UnknownParagraph,
         Refusal::OutOfRange,
         Refusal::DuplicateId,

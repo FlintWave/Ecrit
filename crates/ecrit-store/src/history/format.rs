@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ecrit_core::fountain::Frame;
 use ecrit_core::{
-    Command, Document, DraftId, Origin, ParaId, ParaKind, Paragraph, Place, Record, Selection,
+    Command, Document, Origin, ParaId, ParaKind, Paragraph, PartId, Place, Record, Selection,
     SessionId, StepId,
 };
 use serde::{Deserialize, Serialize};
@@ -182,11 +182,11 @@ impl Stored {
     /// than its first, or without any.
     pub fn to_row(&self) -> Option<Row> {
         let record = &self.record;
-        let draft = record.commands.first()?.draft();
+        let draft = record.commands.first()?.part();
         if record
             .commands
             .iter()
-            .any(|command| command.draft() != draft)
+            .any(|command| command.part() != draft)
         {
             return None;
         }
@@ -214,7 +214,7 @@ impl Stored {
         check_format(row.format)?;
         let draft = row.draft.as_deref();
         let draft = draft.ok_or(Unreadable::Damaged("An edit is of no draft."))?;
-        let draft = id::<DraftId>(draft)?;
+        let draft = id::<PartId>(draft)?;
         let edit: EditJson = parse(row.edit.as_bytes())?;
         let commands = edit.commands.into_iter();
         let commands = commands.map(|command| command_in(command, draft));
@@ -369,7 +369,7 @@ pub fn pack_copy(document: &Document) -> Parsed<Vec<u8>> {
     let paragraphs = document.paragraphs().iter();
     let copy = CopyJson {
         format: FORMAT,
-        draft: document.draft().to_string(),
+        draft: document.part().to_string(),
         version: document.version(),
         paragraphs: paragraphs.map(|para| paragraph_out(para)).collect(),
     };
@@ -627,7 +627,7 @@ fn command_out(command: &Command) -> CommandJson {
     }
 }
 
-fn command_in(command: CommandJson, draft: DraftId) -> Parsed<Command> {
+fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
     let ids = |ids: Vec<String>| {
         ids.iter()
             .map(|text| id(text))
@@ -636,7 +636,7 @@ fn command_in(command: CommandJson, draft: DraftId) -> Parsed<Command> {
     let after = |after: Option<String>| after.map(|text| id(&text)).transpose();
     Ok(match command {
         CommandJson::InsertText { at, text } => Command::InsertText {
-            draft,
+            part: draft,
             at: place_in(at)?,
             text,
         },
@@ -645,7 +645,7 @@ fn command_in(command: CommandJson, draft: DraftId) -> Parsed<Command> {
             start,
             end,
         } => Command::DeleteText {
-            draft,
+            part: draft,
             para: id(&paragraph)?,
             start,
             end,
@@ -655,13 +655,13 @@ fn command_in(command: CommandJson, draft: DraftId) -> Parsed<Command> {
             new_id,
             new_kind,
         } => Command::Split {
-            draft,
+            part: draft,
             at: place_in(at)?,
             new_id: id(&new_id)?,
             new_kind: kind(&new_kind)?,
         },
         CommandJson::Join { first, second } => Command::Join {
-            draft,
+            part: draft,
             first: id(&first)?,
             second: id(&second)?,
         },
@@ -669,7 +669,7 @@ fn command_in(command: CommandJson, draft: DraftId) -> Parsed<Command> {
             paragraph,
             kind: name,
         } => Command::ChangeKind {
-            draft,
+            part: draft,
             para: id(&paragraph)?,
             kind: kind(&name)?,
         },
@@ -677,7 +677,7 @@ fn command_in(command: CommandJson, draft: DraftId) -> Parsed<Command> {
             after: above,
             paragraphs,
         } => Command::InsertParas {
-            draft,
+            part: draft,
             after: after(above)?,
             paras: paragraphs
                 .into_iter()
@@ -685,14 +685,14 @@ fn command_in(command: CommandJson, draft: DraftId) -> Parsed<Command> {
                 .collect::<Parsed<_>>()?,
         },
         CommandJson::DeleteParagraphs { ids: gone } => Command::DeleteParas {
-            draft,
+            part: draft,
             ids: ids(gone)?,
         },
         CommandJson::MoveParagraphs {
             ids: moved,
             after: above,
         } => Command::MoveParas {
-            draft,
+            part: draft,
             ids: ids(moved)?,
             after: after(above)?,
         },

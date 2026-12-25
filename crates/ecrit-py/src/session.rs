@@ -251,7 +251,7 @@ impl Session {
 
     #[getter]
     fn draft(&self, py: Python<'_>) -> String {
-        self.read(py, |document| document.draft().to_string())
+        self.read(py, |document| document.part().to_string())
     }
 
     #[getter]

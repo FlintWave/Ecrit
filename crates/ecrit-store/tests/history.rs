@@ -12,7 +12,7 @@ use common::{
     left_behind, names, undo_all,
 };
 use ecrit_core::{
-    Command, Document, DraftId, Origin, Paragraph, Place, RECORD_FORMAT, Record, Selection,
+    Command, Document, Origin, Paragraph, PartId, Place, RECORD_FORMAT, Record, Selection,
     SessionId, StepId,
 };
 use ecrit_store::history::Fault;
@@ -536,16 +536,16 @@ fn a_script_is_recalled_as_far_as_it_is_needed() {
         assert_eq!(undone.document(), life.story.script(n, 0));
         assert_eq!(history.recall(*draft, 10_000).unwrap().unwrap().start, 0);
     }
-    let stranger = ecrit_core::DraftId::from_u128(1);
+    let stranger = ecrit_core::PartId::from_u128(1);
     assert!(history.recall(stranger, 1).unwrap().is_none());
     assert_eq!(SessionId::from_u128(1).to_string().len(), 32);
 }
 
 /// A history of one draft in which someone types one letter after another, at the end of one paragraph and
 /// then of the next, without a full copy on the way.
-fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life, DraftId, History) {
+fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life, PartId, History) {
     let life = Life::new(name, Story::new(1, 0));
-    let draft = DraftId::random();
+    let draft = PartId::random();
     let document = Document::new(draft, script);
     let scripts = [Copy::of(&document, 0, 0, true).unwrap()];
     let beginning = Beginning {
@@ -560,7 +560,7 @@ fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life,
         let place = |at| Place { para: para.id, at };
         let number = n / in_each;
         let insert = Command::InsertText {
-            draft,
+            part: draft,
             at: place(end),
             text: "a".to_owned(),
         };
