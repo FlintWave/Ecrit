@@ -1330,3 +1330,34 @@ fn a_speech_of_several_paragraphs_goes_and_moves_as_a_whole() {
     let changed = after(&|file| file.replace("No.", "Not yet."));
     assert_eq!(changed, [1, 2, 3, 4, 5, 6, 7, 8]);
 }
+
+#[test]
+fn a_heading_that_was_put_elsewhere_in_its_scene_has_not_taken_the_scene_along() {
+    // On the disk the heading stands two lines further down. So two lines went to the scene above it, and
+    // what is new here stays in the scene that it was written in.
+    let bar = [(1, "INT. BAR"), (2, "A glass breaks on the floor.")];
+    let lines = [
+        (4, "The clock ticks in the dark."),
+        (5, "Somebody coughs in the corner."),
+    ];
+    let hall = (3, "INT. HALL");
+    let rest = (6, "Rain falls on the roof.");
+    let old = known(&[&bar[..], &[hall], &lines, &[rest]].concat());
+    let disk = known(&[&bar[..], &lines, &[hall, rest]].concat());
+    let here = known(
+        &[
+            &bar[..],
+            &[hall, lines[0], (7, "A door opens slowly."), lines[1], rest],
+        ]
+        .concat(),
+    );
+    let combined = go(Some(&old), &here, &disk);
+    let wanted = [&bar[..], &lines, &[hall, (7, "A door opens slowly."), rest]].concat();
+    assert_eq!(combined.paras, known(&wanted).paras);
+    let moved = combined.findings.iter().find_map(|finding| match finding {
+        Finding::Moved { paras, .. } => Some(paras.clone()),
+        _ => None,
+    });
+    let ids = [4, 5].map(ParaId::from_u128);
+    assert_eq!(moved.as_deref(), Some(&ids[..]));
+}

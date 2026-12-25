@@ -22,7 +22,7 @@ pub fn match_paras(old: &[..], new: &[..], stop: &AtomicBool) -> Result<Matches,
 pub fn combine(shared: Option<&Version>, one: &Version, other: &Version, stop: &AtomicBool) -> Result<Combined, Stopped>;
 pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal>;   // `one` was the live script
 
-pub struct Version { pub paras: Vec<Paragraph>, pub title_page: TitlePage, pub ids_are_known: bool }
+pub struct Version { pub paras: Vec<Paragraph>, pub title_page: TitlePage, pub ids_are_known: bool, pub live: LiveScript }
 impl Version { of_script(&Snapshot, &Source), of_file(&Opened), goes_before(&Version) }
 pub struct Combined { pub paras: Vec<Paragraph>, pub title_page: TitlePage, pub findings: Vec<Finding>, .. }
 pub struct Changes { pub commands: Vec<Command>, pub findings: Vec<Finding> }        // place_after(live, place)
@@ -33,7 +33,8 @@ impl Source { with_title_page(&TitlePage) }
 
 - `commands` needs no snapshot from the start: `Combined` remembers the version that was given as `one`.
 - `Version::of_script` gives the live script as its file will be read. A file cannot say everything (a speech without a name comes back
-  as action), and without this such things would look like changes from outside. Its IDs are the ones to record beside a saved file.
+  as action), and without this such things would look like changes from outside. Its IDs are the ones to record beside a saved file. It also
+  carries the script itself where the two differ, and `commands` translates the result back, so that this difference is never a change.
 - The library `similar` is not used. It would have helped only in gaps of more than 250,000 pairs. Those are cut into pieces, and only
   equal paragraphs are paired in them, which took about 20 lines. Two scripts of 21,000 paragraphs with nothing in common take 0.2 seconds.
 - The order is not worked out from anchors, as in the prototype. The second version is woven into the first in a single row, so nothing

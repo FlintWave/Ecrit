@@ -163,13 +163,15 @@ fn said(script: &[Paragraph]) -> Vec<(ParaId, String, &str)> {
 /// Lines that stand under a name that they had on neither side.
 pub fn under_other_names(script: &[Paragraph], sides: [&[Paragraph]; 2]) -> Vec<String> {
     let mut before: HashMap<ParaId, Vec<String>> = HashMap::new();
-    let mut by_text: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut by_text: HashMap<Vec<String>, Vec<String>> = HashMap::new();
     for (id, name, text) in sides.into_iter().flat_map(said) {
-        by_text.entry(text).or_default().push(name.clone());
+        by_text.entry(words(text)).or_default().push(name.clone());
         before.entry(id).or_default().push(name);
     }
     let is_wrong = |(id, name, text): &(ParaId, String, &str)| {
-        let had = [before.get(id), by_text.get(text)].into_iter().flatten();
+        let had = [before.get(id), by_text.get(&words(text))]
+            .into_iter()
+            .flatten();
         let mut had = had.flatten().peekable();
         let is_new = name.split(' ').any(is_new_name);
         had.peek().is_some() && !is_new && !had.any(|before| before == name)
