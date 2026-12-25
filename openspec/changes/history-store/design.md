@@ -57,8 +57,9 @@ flushing thread calls `sync_data` on the `-wal` file at most every 500 ms while 
 `flush` returns when everything handed over before it is on the disk, or says that it is not. It looks whether the file is still in
 its place, because what is flushed into a deleted file is gone after a power cut all the same.
 It never says that something is safe that is not. Once the history is closed, and once a session has left out an edit, it says so every
-time. When edits had to make room before they were flushed, it says that once. After trouble it counts only when the new file has the
-rows about script files too.
+time. When edits had to make room before they were flushed, everyone who asks waits until the rest has come over from the old file.
+If some of them are gone then, `flush` and `close` say so to everyone, until the app has shown which ones (D13). After trouble it counts
+only when the new file has the rows about script files too.
 The lock that handing over takes is held only for a few moves in memory. Of what is waiting, everything is written at once.
 
 ### D4. How things stand

@@ -433,14 +433,17 @@ class History:
         """Puts every edit on the disk that was made before, and returns the number of the last one.
         No power cut loses them after that. Otherwise it is a `HistoryFault`. After trouble with the
         disk the edits are still in memory, and it can be asked again. Edits that were made after
-        the history was closed, or that had to make room because too many were waiting, are not
-        kept."""
+        the history was closed are not kept.
+
+        If so many were waiting that some had to make room and are gone, the reason is `too_many`,
+        every time until `acknowledge()` was called with them. All others are on the disk then."""
 
     def close(self, limit_ms: int = ...) -> tuple[str, ...]:
         """Ends all sessions and closes the history. Edits that are made later are not kept.
 
-        If the edits cannot be put on the disk in time, that is a `HistoryFault`, and nothing is
-        closed: the history goes on, and closing can be tried again. When they are safe, it returns
+        If the edits cannot be put on the disk in time, or if some are gone as `flush()` says, that
+        is a `HistoryFault`, and nothing is closed: the history goes on, and closing can be tried
+        again. When they are safe, it returns
         what there was no time for: `end_sessions`, `pack`, `second_copy` or `close_file`. The next
         opening makes up for it. A history that is not closed looks like a crash the next time.
         """

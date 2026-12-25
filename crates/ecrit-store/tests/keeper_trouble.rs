@@ -14,7 +14,7 @@ use common::{Life, Scratch, Story, known, left_behind, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said};
 use ecrit_store::history::keeper::{Keeping, Pace};
-use ecrit_store::history::open::{Beginning, History};
+use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::rows::{Copy, FileState};
 
 const FULL: ErrorKind = ErrorKind::StorageFull;
@@ -550,10 +550,13 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
         if hangs {
             assert_eq!(desk.standing().last_trouble, Some(Fault::TooMany));
         }
-        // Whoever relies on a flush learns that it was not for all of them, and then it counts again.
+        // Whoever relies on a flush learns that it was not for all of them, and when the writer knows that
+        // too, it counts again.
         assert_eq!(desk.flush(), Err(Fault::TooMany));
+        let found = desk.keeper.found().findings;
+        desk.keeper.acknowledge(&found).unwrap();
         assert_eq!(desk.flush(), Ok(handed));
-        let lost = desk.keeper.found().findings.lost;
+        let lost = found.lost;
         assert!(lost.last().unwrap() < handed - 900, "{lost}");
         assert!(lost.count() > 1_000 && lost.count() <= 4_200, "{lost}");
         desk.writes(10);
@@ -568,6 +571,110 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
         let rows = history.database().all_rows().unwrap();
         assert_eq!(rows.len() as u64 + lost.count(), desk.handed.len() as u64);
     }
+}
+
+/// A desk whose disk has refused for so long that some of its edits are nowhere any more.
+fn with_dropped_edits(name: &str) -> Desk {
+    let pace = Pace {
+        most: 1_000,
+        ..quick()
+    };
+    let mut desk = Desk::new(name, 24, pace);
+    desk.writes(100);
+    desk.flush().unwrap();
+    desk.disk.does(Does::Refuses(BROKEN));
+    desk.writes(5_000);
+    desk
+}
+
+/// Several can wait for a flush, such as a save and the page. Each of them relies on the answer that it gets.
+#[test]
+fn everyone_who_waits_for_a_flush_hears_that_edits_are_gone() {
+    let desk = with_dropped_edits("all-hear");
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let ask = || {
+            // While there is trouble a flush waits for one attempt only.
+            loop {
+                match desk.flush() {
+                    Err(Fault::Disk(_)) => std::thread::sleep(Duration::from_millis(1)),
+                    other => return other,
+                }
+            }
+        };
+        let asks: Vec<_> = (0..3).map(|_| scope.spawn(ask)).collect();
+        std::thread::sleep(Duration::from_millis(20));
+        desk.disk.does(Does::Works);
+        asks.into_iter().map(|ask| ask.join().unwrap()).collect()
+    });
+    assert_eq!(answers, vec![Err(Fault::TooMany); 3]);
+    // By then it is known which ones, and that is what the writer has to see.
+    let found = desk.keeper.found().findings;
+    assert!(found.lost.count() > 1_000, "{found:?}");
+    assert_eq!(desk.flush(), Err(Fault::TooMany));
+    // The first of them alone is not all.
+    let some = Findings {
+        lost: "1-500".parse().unwrap(),
+        ..Findings::default()
+    };
+    desk.keeper.acknowledge(&some).unwrap();
+    assert_eq!(desk.flush(), Err(Fault::TooMany));
+    desk.keeper.acknowledge(&found).unwrap();
+    assert_eq!(desk.flush(), Ok(desk.standing().handed_over));
+}
+
+/// Closing says that every edit is on the disk, so it must not hide that some are not.
+#[test]
+fn closing_says_that_edits_are_gone() {
+    let desk = with_dropped_edits("close-hears");
+    desk.disk.does(Does::Works);
+    let closed = loop {
+        match desk.keeper.close(LONG) {
+            Err(Fault::Disk(_)) => std::thread::sleep(Duration::from_millis(1)),
+            other => break other,
+        }
+    };
+    assert_eq!(closed, Err(Fault::TooMany));
+    let found = desk.keeper.found().findings;
+    assert!(found.lost.count() > 1_000, "{found:?}");
+    // Nothing is closed, and everything else is there.
+    assert_eq!(desk.standing().keeping, Keeping::Kept);
+    assert_eq!(desk.keeper.close(LONG), Err(Fault::TooMany));
+    desk.keeper.acknowledge(&found).unwrap();
+    desk.keeper.close(LONG).unwrap();
+    let (history, findings) = History::open(&desk.folder).unwrap().unwrap();
+    assert_eq!(findings, Findings::default());
+    assert_eq!(history.database().lost(), &found.lost);
+}
+
+/// The file could be written all the time, only never flushed. So all that had to make room is still in it.
+#[test]
+fn edits_that_made_room_and_came_back_are_no_reason_to_worry() {
+    let pace = Pace {
+        most: 1_000,
+        ..quick()
+    };
+    let mut desk = Desk::new("came-back", 25, pace);
+    desk.writes(100);
+    desk.flush().unwrap();
+    desk.disk.flushes(Does::Hangs);
+    for _ in 0..30 {
+        desk.writes(100);
+        desk.until("they are written", |now| now.committed == now.handed_over);
+    }
+    assert_eq!(desk.standing().flushed, 100);
+    desk.disk.flushes(Does::Refuses(BROKEN));
+    desk.until("there is trouble", |now| now.troubles == 1);
+    desk.disk.does(Does::Works);
+    let flushed = loop {
+        match desk.flush() {
+            Err(Fault::Disk(_)) => std::thread::sleep(Duration::from_millis(1)),
+            other => break other,
+        }
+    };
+    assert_eq!(flushed, Ok(desk.standing().handed_over));
+    assert_eq!(desk.standing().flushed, desk.standing().handed_over);
+    assert_eq!(desk.keeper.found().findings, Findings::default());
+    desk.close_and_check();
 }
 
 /// The disk does whatever it likes, and in the end everything is there.

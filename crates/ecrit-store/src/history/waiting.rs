@@ -18,6 +18,7 @@ use super::Fault;
 use super::erase::Erased;
 use super::folder::{Reach, now_ms};
 use super::format::Stored;
+use super::numbers::Numbers;
 use super::open::{Findings, Flusher, History};
 use super::rows::{Copy, KnownFile, Sitting};
 use super::stretch::Stretch;
@@ -249,9 +250,9 @@ pub(super) struct State {
     pub failures: u64,
     /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app.
     pub out_of_step: Option<Fault>,
-    /// Edits had to make room before they were flushed, and then the file was given up. The next flush has to
-    /// say so once.
-    pub has_dropped: bool,
+    /// The edits that had to make room before they were flushed, when the file was given up after that. As soon
+    /// as everything has come over, only those are left of them that are gone and were not shown yet.
+    pub dropped: Numbers,
     /// Somebody waits, so it is tried again at once.
     pub is_urgent: bool,
     pub does_not_answer: bool,
@@ -305,7 +306,7 @@ impl State {
             troubles: 0,
             failures: 0,
             out_of_step: None,
-            has_dropped: false,
+            dropped: Numbers::default(),
             is_urgent: false,
             does_not_answer: false,
             is_behind: false,
@@ -326,9 +327,31 @@ impl State {
         self.committed.reaches(self.handed)
     }
 
-    /// Whether everything up to a point is on the disk, with all that was in the file before.
-    pub fn is_safe(&self, goal: At) -> bool {
-        self.flushed.reaches(goal) && self.was_flushed.is_none()
+    /// Whether everything up to a point is on the disk, with all that was in the file before. The fault says
+    /// that some of it is gone, or that nobody can tell now.
+    pub fn is_safe(&self, goal: At) -> Result<bool, Fault> {
+        if !self.flushed.reaches(goal) {
+            return Ok(false);
+        }
+        let is_all_flushed = self.was_flushed.is_none();
+        if self.has_dropped(goal) && (is_all_flushed || self.takes_over_later) {
+            return Err(Fault::TooMany);
+        }
+        Ok(is_all_flushed)
+    }
+
+    /// Whether an edit up to a point had to make room, and is not known to be on the disk.
+    pub fn has_dropped(&self, goal: At) -> bool {
+        let mut dropped = self.dropped.runs().iter();
+        dropped.next().is_some_and(|(first, _)| *first <= goal.edit)
+    }
+
+    /// Everything that was in the files before has come over and is flushed. So whatever had to make room and
+    /// is not lost is on the disk.
+    pub fn is_all_flushed(&mut self) {
+        self.was_flushed = None;
+        let is_here = self.dropped.without(&self.found.findings.lost);
+        self.dropped = self.dropped.without(&is_here);
     }
 
     /// Why nothing is kept at the moment, if so.

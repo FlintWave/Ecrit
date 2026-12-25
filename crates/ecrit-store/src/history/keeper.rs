@@ -193,7 +193,7 @@ impl Keeper {
 
     fn recall(&self, draft: DraftId, by: Instant) -> Result<Option<Recalled>, Fault> {
         // An earlier session of the draft may still have edits in memory.
-        self.flush_until(by, |state, goal| state.flushed.reaches(goal))?;
+        self.flush_until(by, |state, goal| Ok(state.flushed.reaches(goal)))?;
         let least = self.shared().pace.known;
         let question = move |history: &History| {
             let recalled = history.recall(draft, least);
@@ -374,6 +374,7 @@ impl Keeper {
         }
         let found = std::mem::take(&mut state.found.findings);
         state.found.findings = found.without(shown);
+        state.dropped = state.dropped.without(&shown.lost);
         state.add_note(What::Found);
         self.shared().wake_writer(state);
         Ok(())
@@ -419,21 +420,22 @@ impl Keeper {
     ///
     /// An edit that was refused is in no memory of the keeper. After one, this is never `Ok` again: not once
     /// the history is closed, and not when a session has left out an edit. When so many edits were waiting
-    /// that some had to make room, the first flush after that says [`Fault::TooMany`], and the next ones
-    /// count again.
+    /// that some had to make room and are gone, this says [`Fault::TooMany`] to everyone, until the app has
+    /// shown which ones: see [`Keeper::found`] and [`Keeper::acknowledge`]. All others are on the disk then.
     pub fn flush(&self, limit: Duration) -> Result<u64, Fault> {
         self.shared().check_process()?;
         if let Some(refused) = self.shared().lock().refuses() {
             return Err(refused);
         }
-        let flushed = self.flush_until(Instant::now() + limit, State::is_safe)?;
-        let mut state = self.shared().lock();
-        let has_dropped = std::mem::take(&mut state.has_dropped);
-        (!has_dropped).then_some(flushed).ok_or(Fault::TooMany)
+        self.flush_until(Instant::now() + limit, State::is_safe)
     }
 
     /// Has everything flushed that was handed over, until that is so.
-    fn flush_until(&self, by: Instant, is_so: impl Fn(&State, At) -> bool) -> Result<u64, Fault> {
+    fn flush_until(
+        &self,
+        by: Instant,
+        is_so: impl Fn(&State, At) -> Result<bool, Fault>,
+    ) -> Result<u64, Fault> {
         let shared = self.shared();
         shared.check_process()?;
         let mut state = shared.lock();
@@ -442,7 +444,7 @@ impl Keeper {
         state.wanted.notes = state.wanted.notes.max(goal.notes);
         state.is_urgent = state.trouble.is_some();
         shared.wake_all();
-        while !is_so(&state, goal) {
+        while !is_so(&state, goal)? {
             if state.life == Life::Over {
                 return Err(CLOSED);
             }
@@ -450,7 +452,9 @@ impl Keeper {
                 return Err(fault);
             }
             let Some(left) = by.checked_duration_since(Instant::now()) else {
-                return Err(state.why_not().unwrap_or(Fault::NoAnswer));
+                let has_dropped = state.has_dropped(goal).then_some(Fault::TooMany);
+                let why_not = state.why_not().or(has_dropped);
+                return Err(why_not.unwrap_or(Fault::NoAnswer));
             };
             state = wait(&shared.done, state, Some(left));
         }
@@ -516,7 +520,7 @@ impl Keeper {
     pub fn erase(&self, until: u64, forget: &[DraftId], limit: Duration) -> Result<Erased, Fault> {
         let by = Instant::now() + limit;
         // None of those edits may be in memory any more. If there is trouble, they would come back.
-        self.flush_until(by, |state, goal| state.flushed.reaches(goal))?;
+        self.flush_until(by, |state, goal| Ok(state.flushed.reaches(goal)))?;
         let (answer, answered) = mpsc::sync_channel(1);
         let shared = self.shared();
         let mut state = shared.lock();
@@ -539,7 +543,8 @@ impl Keeper {
     }
 
     /// Closes the history. Every edit is put on the disk first. If that does not work in time, the fault says
-    /// why, nothing is closed, and the keeper goes on.
+    /// why, nothing is closed, and the keeper goes on. That is so too when edits are gone that nobody has told
+    /// the writer about, as [`Keeper::flush`] says.
     ///
     /// Then the sessions are ended, edits are packed and the second copy is made, as far as there is time.
     /// What is left of that comes back. None of it is needed: the next opening makes up for it.
@@ -549,7 +554,7 @@ impl Keeper {
         shared.check_process()?;
         let mut state = shared.lock();
         // Someone may go on writing meanwhile.
-        while state.life == Life::Going && !state.is_safe(state.handed) {
+        while state.life == Life::Going && !state.is_safe(state.handed)? {
             drop(state);
             self.flush_until(by, State::is_safe)?;
             state = shared.lock();

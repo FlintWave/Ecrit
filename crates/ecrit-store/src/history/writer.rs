@@ -479,7 +479,7 @@ impl Writer {
         {
             let mut state = self.shared.lock();
             state.flushed.edit = at;
-            state.was_flushed = None;
+            state.is_all_flushed();
         }
         self.shared.wake_all();
         Ok(erased)
@@ -828,7 +828,12 @@ impl Writer {
         self.use_file(|state| {
             state.committed = at;
             state.trouble = None;
-            state.has_dropped |= state.flushed.edit < before;
+            if state.flushed.edit < before {
+                // They may be in the old file. What becomes of them is known when it has come over.
+                let flushed = state.flushed.edit;
+                state.dropped.add(flushed + 1, before);
+                state.was_flushed.get_or_insert(flushed);
+            }
             state.flushed.edit = at.edit;
             if files.is_empty() {
                 let done = (at.notes - state.flushed.notes) as usize;
