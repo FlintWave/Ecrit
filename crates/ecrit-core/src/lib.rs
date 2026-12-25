@@ -7,6 +7,7 @@ mod document;
 pub mod edit;
 pub mod fountain;
 mod ids;
+mod names;
 mod notice;
 mod paragraph;
 mod past;

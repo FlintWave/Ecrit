@@ -114,7 +114,8 @@ impl FromPyObject<'_, '_> for Kind {
 
     fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
         let name: PyBackedStr = value.extract()?;
-        let kind = kind_in(&name).ok_or_else(|| Refused::UnknownKind.raise(value.py()))?;
+        let kind =
+            ParaKind::from_name(&name).ok_or_else(|| Refused::UnknownKind.raise(value.py()))?;
         Ok(Self(kind))
     }
 }
@@ -202,55 +203,10 @@ pub fn text_out(text: &str) -> Cow<'_, str> {
     }
 }
 
-const KINDS: [(ParaKind, &str); 14] = [
-    (ParaKind::SceneHeading, "scene_heading"),
-    (ParaKind::Action, "action"),
-    (ParaKind::Character, "character"),
-    (ParaKind::Dialogue, "dialogue"),
-    (ParaKind::Parenthetical, "parenthetical"),
-    (ParaKind::Transition, "transition"),
-    (ParaKind::Lyric, "lyric"),
-    (ParaKind::Centered, "centered"),
-    (ParaKind::Synopsis, "synopsis"),
-    (ParaKind::Note, "note"),
-    (ParaKind::PageBreak, "page_break"),
-    (ParaKind::CutText, "cut_text"),
-    (ParaKind::ComicPage, "comic_page"),
-    (ParaKind::ComicPanel, "comic_panel"),
-];
-
-fn kind_in(name: &str) -> Option<ParaKind> {
-    if let Some((kind, _)) = KINDS.iter().find(|(_, known)| *known == name) {
-        return Some(*kind);
-    }
-    let kind = ParaKind::Section(name.strip_prefix("section_")?.parse().ok()?);
-    // Each kind has one name, so "section_02" and "section_+2" are not names.
-    (kind_out(kind) == name).then_some(kind)
-}
-
-pub fn kind_out(kind: ParaKind) -> Cow<'static, str> {
-    if let ParaKind::Section(depth) = kind {
-        return Cow::Owned(format!("section_{depth}"));
-    }
-    let known = KINDS.iter().find(|(known, _)| *known == kind);
-    Cow::Borrowed(known.expect("every kind but sections is in the table").1)
-}
-
 /// Undo and redo are missing, because only the core itself may use them.
 fn origin_in(name: &str) -> Option<Origin> {
-    Some(match name {
-        "typing" => Origin::Typing,
-        "paste" => Origin::Paste,
-        "drop" => Origin::Drop,
-        "input_method" => Origin::InputMethod,
-        "menu" => Origin::Menu,
-        "story_map" => Origin::StoryMap,
-        "outside_file" => Origin::OutsideFile,
-        "restore" => Origin::Restore,
-        "dictation" => Origin::Dictation,
-        "co_writer" => Origin::CoWriter,
-        _ => return None,
-    })
+    let origin = Origin::from_name(name);
+    origin.filter(|origin| !matches!(origin, Origin::Undo | Origin::Redo))
 }
 
 /// A place as `(id, position)`.
@@ -260,7 +216,7 @@ pub fn place_out(py: Python<'_>, place: WidePlace) -> PyResult<Bound<'_, PyTuple
 
 /// A paragraph as `(id, kind, text)`.
 pub fn para_out<'py>(py: Python<'py>, para: &Paragraph) -> PyResult<Bound<'py, PyTuple>> {
-    let (kind, text) = (kind_out(para.kind), text_out(&para.text));
+    let (kind, text) = (para.kind.name(), text_out(&para.text));
     (para.id.to_string(), kind, text).into_pyobject(py)
 }
 
@@ -309,7 +265,7 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
             second,
         } => ("joined", id(first), at + wide_before, id(second)).into_pyobject(py),
         Notice::KindChanged { para, kind } => {
-            ("kind_changed", id(para), kind_out(*kind)).into_pyobject(py)
+            ("kind_changed", id(para), kind.name()).into_pyobject(py)
         }
         Notice::ParasInserted { after, paras } => {
             let paras = tuple(py, paras.iter(), |para| para_out(py, para))?;

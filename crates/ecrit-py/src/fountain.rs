@@ -7,7 +7,7 @@ use ecrit_core::fountain::{Opened, Source, Unreadable, Written, read, write};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
-use crate::convert::{Refused, kind_out, para_out, tuple};
+use crate::convert::{Refused, para_out, tuple};
 use crate::session::{Session, said};
 
 /// How a script was spelled in a file.
@@ -89,7 +89,7 @@ pub fn write_fountain(
     } = detached(py, || Ok(write(&script, source)))?;
     let differ = stored_differently.iter();
     let differ = tuple(py, differ, |(id, from, to)| {
-        (id.to_string(), kind_out(*from), kind_out(*to)).into_pyobject(py)
+        (id.to_string(), from.name(), to.name()).into_pyobject(py)
     })?;
     Ok(WrittenScript {
         file: PyBytes::new(py, &file).unbind(),
