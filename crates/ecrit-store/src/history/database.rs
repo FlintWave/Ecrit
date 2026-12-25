@@ -52,6 +52,7 @@ pub(super) mod about {
     pub const FOLLOWS: &str = "follows";
     pub const TAKES_OVER: &str = "takes_over";
     pub const CLEARS: &str = "clears";
+    pub const CLEARS_TOLD: &str = "clears_told";
     pub const FIRST: &str = "first";
     pub const LOST: &str = "lost";
     pub const LOST_FILES: &str = "lost_files";
@@ -74,6 +75,7 @@ const FRAME_AGAIN: u64 = 500;
 
 /// So many numbers in a row are tried one by one behind a damaged page, and then ever fewer. One page of the tree
 /// above the edits leads to about so many of them, and one above the packs to millions.
+/// With a million edits and half of all pages damaged, opening took two seconds when they were packed, and six when not.
 const ONE_BY_ONE: u64 = 5_000;
 
 /// After so many steps SQLite asks whether to go on.

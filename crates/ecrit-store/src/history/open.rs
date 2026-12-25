@@ -149,23 +149,27 @@ impl History {
             }
         }
         let asked = history.database.clears();
-        let asked = asked.and_then(|clears| Ok((clears.is_some(), history.database.found()?)));
-        let (clears, mut findings) = match asked {
+        let asked = asked.and_then(|clears| {
+            let told = history.database.number_in(about::CLEARS_TOLD)?;
+            Ok((clears, told, history.database.found()?))
+        });
+        let (clears, told, mut findings) = match asked {
             Err(Fault::Damaged(what)) => return history.rebuild_after(what),
             asked => asked?,
         };
         findings.is_mark_lost |= !matches!(said, Said::Flushed(..));
-        if clears {
+        // It is no news any more when only a file is left that cannot be removed.
+        if clears.is_some() && told != clears {
             findings.erasing = Some(Erasing::Finished);
         } else if listing.was_erasing {
             findings.erasing = Some(Erasing::NotDone);
         }
         // Before anything goes that says the same.
-        let is_written = match history.remember(&findings) {
+        let is_written = match history.remember(&findings, clears) {
             Err(Fault::Damaged(what)) => return history.rebuild_later(what, findings),
             is_written => is_written?,
         };
-        if clears {
+        if clears.is_some() {
             // There may be something to take over first from a file that was begun since.
             history.finish_taking_over(&mut findings);
             findings.left = history.clear()?;
@@ -200,12 +204,15 @@ impl History {
         Ok((history, findings))
     }
 
-    /// Writes down what was found, until the app has shown it. Says whether there was room for that. On a full
-    /// disk it is found once more at the next opening.
-    fn remember(&mut self, findings: &Findings) -> Result<bool, Fault> {
-        let written = self
-            .database
-            .at_once(|database| database.add_found(findings));
+    /// Writes down what was found, until the app has shown it, and which erasing that is about. Says whether there
+    /// was room for that. On a full disk it is found once more at the next opening.
+    fn remember(&mut self, findings: &Findings, clears: Option<u64>) -> Result<bool, Fault> {
+        let written = self.database.at_once(|database| {
+            if let Some(first) = clears {
+                database.set_meta(about::CLEARS_TOLD, &first.to_string())?;
+            }
+            database.add_found(findings)
+        });
         match written {
             Err(Fault::Full) => Ok(false),
             written => written.map(|()| true),

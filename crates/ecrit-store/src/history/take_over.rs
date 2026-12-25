@@ -44,6 +44,8 @@ pub(super) struct TakingOver {
     first: u64,
     /// The first file since something was erased. What is in older ones must not come back.
     clears: Option<u64>,
+    /// The erasing that the app was told about.
+    clears_told: Option<u64>,
     /// The highest number that an edit from there can have.
     newest: u64,
     known: Known,
@@ -260,6 +262,7 @@ impl TakingOver {
             unusable: Numbers::default(),
             first: 1,
             clears: None,
+            clears_told: None,
             newest,
             known: Known::default(),
             has_begun: false,
@@ -283,8 +286,10 @@ impl TakingOver {
                 continue;
             };
             let clears = remains.database.clears().ok().flatten();
+            let told = remains.database.number_in(about::CLEARS_TOLD);
             if taking.add(remains, is_other, to.as_ref())? && !is_other {
                 taking.clears = taking.clears.max(clears);
+                taking.clears_told = taking.clears_told.max(told.ok().flatten());
             }
         }
         if listing.has_second_copy {
@@ -474,6 +479,9 @@ impl TakingOver {
         to.set_sessions(&sessions)?;
         if let Some(first) = self.clears {
             to.set_meta(about::CLEARS, &first.to_string())?;
+            if self.clears_told == self.clears {
+                to.set_meta(about::CLEARS_TOLD, &first.to_string())?;
+            }
         }
         if self.first > 1 {
             to.set_meta(about::FIRST, &self.first.to_string())?;

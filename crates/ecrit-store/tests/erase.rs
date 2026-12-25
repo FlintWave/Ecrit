@@ -517,6 +517,72 @@ fn erased_words_do_not_come_back_from_a_file_that_was_left() {
     }
 }
 
+/// A file that cannot be removed is told at every opening, because it still holds the words. That erasing is finished
+/// is no news any more once the app has shown it.
+#[test]
+fn that_erasing_was_finished_is_told_once() {
+    let (words, history) = words(27);
+    let path = history.abandon().path().to_owned();
+    let is_held = Arc::new(AtomicBool::new(true));
+    let held = Arc::clone(&is_held);
+    let is_first = |path: &Path| path.to_str().unwrap().ends_with("history-1.db");
+    let watch = Arc::new(move |step: &Step| match step {
+        Step::Remove(path) if held.load(Ordering::Relaxed) && is_first(path) => {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        }
+        _ => Ok(()),
+    });
+    let folder = Folder::watched(&path, watch);
+    let (mut history, _) = History::open(&folder).unwrap().unwrap();
+    assert_eq!(erase(&mut history, 100, 60).unwrap(), [folder.history(1)]);
+    history.close().unwrap();
+    // It gets another name after trouble.
+    let opens = |erasing, left| {
+        let (history, findings) = History::open(&folder).unwrap().unwrap();
+        let are_first = findings.left.iter().all(|path| is_first(path));
+        assert!(are_first, "{:?}", findings.left);
+        assert_eq!((findings.erasing, findings.left.len()), (erasing, left));
+        history
+    };
+    // The app may be killed before it has shown it.
+    drop(opens(Some(Erasing::Finished), 1));
+    let mut history = opens(Some(Erasing::Finished), 1);
+    acknowledge(&mut history);
+    drop(history);
+    drop(opens(None, 1));
+    let history = opens(None, 1);
+
+    // A new file after trouble knows it too.
+    history.abandon();
+    let newest = words.life.story.len();
+    let scripts: Vec<_> = (0..2)
+        .map(|draft| words.life.story.copy(draft, newest, true))
+        .collect();
+    let beginning = Beginning {
+        scripts: &scripts,
+        reach: Reach {
+            edit: newest,
+            file: 24,
+        },
+        ..Beginning::default()
+    };
+    let mut history = History::begin_again(&folder, &beginning).unwrap();
+    while history.take_over_some(50).unwrap().is_some() {}
+    history.close().unwrap();
+    let mut history = opens(None, 1);
+
+    // Erasing once more is something new.
+    assert_eq!(erase(&mut history, 110, 60).unwrap().len(), 1);
+    drop(history);
+    let mut history = opens(Some(Erasing::Finished), 1);
+    acknowledge(&mut history);
+    drop(history);
+    is_held.store(false, Ordering::Relaxed);
+    assert_eq!(check(&mut opens(None, 0)), Ok(()));
+    let listing = Folder::new(&path).list().unwrap();
+    assert_eq!((listing.histories.len(), listing.set_aside.len()), (1, 0));
+}
+
 /// Whatever erasing does not bring over is gone with the old files. So when a page cannot be read, or an edit is
 /// missing that nobody has told, it has to stop before that, and say so.
 #[test]

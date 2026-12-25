@@ -149,6 +149,7 @@ when nobody waits for it any more.
 | `follows` | The number of the file whose place it took, or nothing |
 | `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed |
 | `clears` | Only after erasing, and only until it is done: the number of the file that was begun then. All files with lower numbers, and a second copy of one, still hold what was erased. They are to be removed, and nothing is taken from them any more |
+| `clears_told` | Only together with `clears`, and with the same number, when an opening has told the writer that this erasing was finished. As long as a file cannot be removed, that is not said again |
 | `first` | Only after erasing: the number of the first edit that has to be there. Those before it were erased. In a history from which nothing was ever erased, it is 1 |
 | `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage |
 | `lost_files` | The same for rows in `files` |

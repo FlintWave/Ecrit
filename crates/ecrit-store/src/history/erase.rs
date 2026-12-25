@@ -408,7 +408,11 @@ impl History {
         }
         self.folder.flush_names()?;
         if left.is_empty() {
-            match self.database.remove_meta(about::CLEARS) {
+            let removed = self.database.at_once(|database| {
+                database.remove_meta(about::CLEARS_TOLD)?;
+                database.remove_meta(about::CLEARS)
+            });
+            match removed {
                 // Then it is done once more at the next opening.
                 Err(Fault::Full) => return Ok(left),
                 removed => removed?,
