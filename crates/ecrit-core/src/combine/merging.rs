@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::likeness::{
     ONE_WORD, OTHER_VERSION, is_blank, is_other_version, is_spoken, size_of, without_automatic,
+    without_continued,
 };
 use super::lines::Lines;
 use super::names::NewNames;
@@ -708,8 +709,25 @@ impl<'a> Merging<'a> {
         next.is_some_and(|para| is_spoken(para.kind))
     }
 
+    /// The names over speeches in the shared version, also as they are called now.
+    fn known_names(&self) -> HashSet<String> {
+        let names = self.old.iter().filter(|p| p.kind == ParaKind::Character);
+        let ways = names.flat_map(|name| {
+            let [first, second] = [0, 1].map(|side| self.names[side].put_into(&name.text));
+            let both = self.names[1].put_into(&first).into_owned();
+            [
+                name.text.clone(),
+                second.into_owned(),
+                first.into_owned(),
+                both,
+            ]
+        });
+        ways.map(|name| plain(without_continued(&name))).collect()
+    }
+
     /// The lines that stand, in their order. A line that would come to stand under another name gets its
-    /// own above it. A name whose words are all gone is gone, too.
+    /// own above it. A name whose words are all gone is gone, too, unless somebody wrote something into it,
+    /// such as the speech itself.
     fn with_names_over_speeches(&self, order: &Order) -> Vec<Out> {
         let lines = order.row.iter().filter_map(|line| {
             let standing = self.stands[*line].as_ref()?;
@@ -722,6 +740,16 @@ impl<'a> Merging<'a> {
             Some(Out { line, para })
         });
         let lines: Vec<Out> = lines.collect();
+        let known_names = self.known_names();
+        // How often each name stands there.
+        let mut names: HashMap<String, usize> = HashMap::new();
+        for out in lines
+            .iter()
+            .filter(|out| out.para.kind == ParaKind::Character)
+        {
+            let name = plain(without_continued(&out.para.text));
+            *names.entry(name).or_default() += 1;
+        }
         let mut script: Vec<Out> = Vec::with_capacity(lines.len());
         let mut name: Option<(usize, String)> = None;
         for (n, out) in lines.iter().enumerate() {
@@ -736,7 +764,12 @@ impl<'a> Merging<'a> {
                         ))
                     });
                     if !Self::is_followed_by_speech(below()) && had_words.all(|had| had) {
-                        continue;
+                        let own = plain(without_continued(&out.para.text));
+                        let count = names.entry(own.clone()).or_default();
+                        if known_names.contains(&own) || *count > 1 {
+                            *count -= 1;
+                            continue;
+                        }
                     }
                     name = Some((line, out.para.text.clone()));
                 }

@@ -1040,6 +1040,38 @@ fn known(lines: &[(u128, &str)]) -> Version {
 }
 
 #[test]
+fn a_speech_that_was_joined_to_its_name_is_not_dropped_with_it() {
+    let script = |lines: &[(u128, ParaKind, &str)]| Version {
+        paras: lines
+            .iter()
+            .map(|(number, kind, text)| Paragraph {
+                id: ParaId::from_u128(*number),
+                kind: *kind,
+                text: (*text).to_owned(),
+            })
+            .collect(),
+        ids_are_known: true,
+        ..Version::default()
+    };
+    let hall = (1, ParaKind::SceneHeading, "INT. HALL");
+    let name = (2, ParaKind::Character, "VICTOR");
+    let speech = (3, ParaKind::Dialogue, "You can't get rid of Sparky.");
+    let beat = (4, ParaKind::Parenthetical, "(leaves)");
+    let old = script(&[hall, name, speech, beat]);
+    // Backspace at the start of the speech. The other side removed what was still said under the name.
+    let joined = (
+        2,
+        ParaKind::Character,
+        "VICTOR You can't get rid of Sparky.",
+    );
+    let one = script(&[hall, joined, beat]);
+    let other = script(&[hall, name, speech]);
+    let combined = go(Some(&old), &one, &other);
+    let wanted = "INT. HALL\nVICTOR You can't get rid of Sparky.";
+    assert_eq!(short(&combined.paras).replace(": ", ""), wanted);
+}
+
+#[test]
 fn a_join_is_known_even_if_the_first_line_was_written_anew() {
     let hall = (1, "INT. HALL");
     let old = known(&[
