@@ -2,17 +2,15 @@
 //! What is stored, and that it can be read for good.
 mod common;
 
-use std::path::Path;
-
 use common::core::{Random, Writer, long_script, para, place, small_script};
-use common::{Scratch, times};
+use common::times;
 use ecrit_core::{
     Command, Document, DraftId, Origin, ParaId, ParaKind, Paragraph, Record, Selection, Session,
     SessionId, StepId,
 };
-use ecrit_store::history::database::{Database, FileState, KnownFile, Made};
 use ecrit_store::history::format::{
-    FORMAT, Stored, checksum, pack, pack_copy, unpack, unpack_copy,
+    FORMAT, Row, Stored, Unreadable, checksum, pack, pack_copy, unpack, unpack_copy, unpack_frame,
+    unpack_rest,
 };
 
 fn round_trip(stored: &Stored) {
@@ -298,14 +296,41 @@ fn a_record_that_no_core_makes_is_not_written() {
 #[test]
 fn what_is_not_format_1_is_refused() {
     let good = stored(1, &one_of_everything()[0]).to_row().unwrap();
-    let spoil = |change: fn(&mut ecrit_store::history::format::Row)| {
+    let spoil = |change: fn(&mut Row)| {
         let mut row = good.clone();
         change(&mut row);
-        assert!(Stored::from_row(&row).is_err(), "{row:?}");
+        let read = Stored::from_row(&row);
+        assert!(matches!(read, Err(Unreadable::Damaged(_))), "{row:?}");
     };
-    spoil(|row| row.format = 2);
+    let mut newer = good.clone();
+    newer.format = 2;
+    newer.edit = "{}".to_owned();
+    assert_eq!(Stored::from_row(&newer), Err(Unreadable::Newer(2)));
+    let packed = |json: &str| zstd::encode_all(json.as_bytes(), 3).unwrap();
+    let newer = packed(r#"{"format":3,"scenes":1}"#);
+    assert_eq!(unpack_copy(&newer), Err(Unreadable::Newer(3)));
+    assert_eq!(unpack_frame(&newer), Err(Unreadable::Newer(3)));
+    for wrong in [
+        r#"{"format":0}"#,
+        r#"{"scenes":1}"#,
+        r#"{"format":1,"top":"","end":"","line_ending":"\n\n"}"#,
+        r#"{"format":1,"draft":"0000000000000000000000000000000a","version":1,"paragraphs":[]}"#,
+        "",
+    ] {
+        let is_damaged = |unreadable| matches!(unreadable, Unreadable::Damaged(_));
+        assert!(
+            unpack_copy(&packed(wrong)).is_err_and(is_damaged),
+            "{wrong}"
+        );
+        assert!(
+            unpack_frame(&packed(wrong)).is_err_and(is_damaged),
+            "{wrong}"
+        );
+    }
+    spoil(|row| row.format = 0);
+    spoil(|row| row.draft = None);
     spoil(|row| row.session = "x".to_owned());
-    spoil(|row| row.draft = row.draft.to_uppercase());
+    spoil(|row| row.draft = row.draft.as_ref().map(|draft| draft.to_uppercase()));
     spoil(|row| row.origin = "Typing".to_owned());
     spoil(|row| row.step = Some((String::new(), 0)));
     spoil(|row| row.edit = "{}".to_owned());
@@ -351,147 +376,92 @@ fn a_large_edit_is_no_problem() {
     }
 }
 
-// The stored sample.
-
-const SAMPLE: &str = "tests/samples/format-1.db";
-const PROJECT: &str = "0000000000000000000000000000cafe";
-
-/// Two sessions: a closed one in a pack, and one in rows with one of everything.
-fn sample_records() -> Vec<Stored> {
-    let mut writer = Writer::new(small_script());
-    writer.types("Fog. ");
-    writer.erases(1);
-    writer.undo().unwrap();
-    writer.redo().unwrap();
-    writer.types("\n");
-    let first = SessionId::from_u128(0xf1457);
-    let mut stored_records: Vec<Stored> = (1..)
-        .zip(writer.session.records())
-        .map(|(id, record)| {
-            let mut record = Record::clone(record);
-            record.session = first;
-            record.step = record.step.map(|step| StepId {
-                session: first,
-                ..step
-            });
-            for command in &mut record.commands {
-                set_draft(command);
-            }
-            stored(id, &record)
-        })
-        .collect();
-    let next = stored_records.len() as u64 + 1;
-    stored_records.extend(
-        (next..)
-            .zip(&one_of_everything())
-            .map(|(id, r)| stored(id, r)),
-    );
-    stored_records
-}
-
-/// The writer of the tests has a random draft.
-fn set_draft(command: &mut Command) {
-    match command {
-        Command::InsertText { draft, .. }
-        | Command::DeleteText { draft, .. }
-        | Command::Split { draft, .. }
-        | Command::Join { draft, .. }
-        | Command::ChangeKind { draft, .. }
-        | Command::InsertParas { draft, .. }
-        | Command::DeleteParas { draft, .. }
-        | Command::MoveParas { draft, .. } => *draft = DRAFT,
-    }
-}
-
-fn sample_document() -> Document {
-    Document::new(DRAFT, small_script())
-}
-
-fn sample_files() -> [KnownFile; 4] {
-    let file = |n: u8, state, script| KnownFile {
-        draft: DRAFT,
-        sha256: [n; 32],
-        size: 1_000 + u64::from(n),
-        at_ms: 1_798_126_212_000 + i64::from(n),
-        state,
-        after: u64::from(n),
-        saves: "{}".to_owned(),
-        script,
+/// The example in the description, worked out with nothing but the description.
+#[test]
+fn the_checksum_is_made_as_described() {
+    let described = include_str!("../FORMAT.md").replace("\r\n", "\n");
+    let (said, example) = described.split_once("```\n9\n1\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+    let crc = crc32(format!("9\n1\n{example}").as_bytes());
+    assert!(said.ends_with(&format!("is `{crc}`,\nin hexadecimal `{crc:08x}`:\n\n")));
+    let lines: Vec<&str> = example.lines().collect();
+    let row = Row {
+        id: 9,
+        format: 1,
+        session: lines[0].to_owned(),
+        seq: lines[1].parse().unwrap(),
+        at_ms: lines[2].parse().unwrap(),
+        draft: Some(lines[3].to_owned()),
+        base: lines[4].parse().unwrap(),
+        origin: lines[5].to_owned(),
+        step: Some((lines[6].to_owned(), lines[7].parse().unwrap())),
+        edit: lines[8].to_owned(),
     };
-    [
-        file(1, FileState::Finished, None),
-        file(2, FileState::Read, None),
-        file(
-            3,
-            FileState::Combined,
-            Some(pack_copy(&sample_document()).unwrap()),
-        ),
-        file(4, FileState::Started, None),
-    ]
-}
-
-/// Makes the sample. It is made once and then kept as it is, so this runs only when it is asked for.
-fn make_sample(path: &Path) {
-    let records = sample_records();
-    let mut database = Database::create(path, 1, PROJECT, Made::New, None, |database| {
-        database.put_copy(&sample_document(), 0, 1_798_126_212_000, true)
-    })
-    .unwrap();
-    for record in &records {
-        database.append(record).unwrap();
-    }
-    while database.pack_some(Some(SESSION), 5_000).unwrap() {}
-    for file in sample_files() {
-        database.add_file(&file).unwrap();
-    }
-    database.close().unwrap();
+    assert_eq!(row.checksum(), crc);
+    assert!(Stored::from_row(&row).is_ok());
 }
 
 #[test]
-fn the_sample_of_format_1_is_read_for_good() {
-    if let Some(path) = std::env::var_os("ECRIT_MAKE_SAMPLE") {
-        make_sample(Path::new(&path));
-    }
-    // Opening changes a file, so a copy is read.
-    let scratch = Scratch::new("sample");
-    let path = scratch.path().join("history-1.db");
-    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLE), &path).unwrap();
-    let database = Database::open(&path, 1).unwrap().unwrap();
-    assert_eq!(database.meta("project").unwrap().as_deref(), Some(PROJECT));
-    assert_eq!(database.meta("made").unwrap().as_deref(), Some("new"));
-
-    let expected = sample_records();
-    assert_eq!(database.newest(), expected.len() as u64);
-    let rows = database.all_rows().unwrap();
-    assert_eq!(rows.len(), expected.len());
-    for (row, expected) in rows.iter().zip(&expected) {
-        let read = Stored::from_row(row).unwrap();
-        // Random IDs of new paragraphs differ from run to run, so what is made by chance is left out.
-        assert_eq!((read.id, read.at_ms), (expected.id, expected.at_ms));
-        assert_eq!(read.record.origin, expected.record.origin);
-        assert_eq!(read.record.step, expected.record.step);
-        assert_eq!(read.record.before, expected.record.before);
-        if read.id != 9 {
-            assert_eq!(
-                read.record.commands, expected.record.commands,
-                "{}",
-                read.id
-            );
-            assert_eq!(read.record.after, expected.record.after);
+fn every_name_is_described() {
+    let described = include_str!("../FORMAT.md");
+    for record in one_of_everything() {
+        assert!(described.contains(&format!("`{}`", record.origin.name())));
+        let row = stored(1, &record).to_row().unwrap();
+        let edit: serde_json::Value = serde_json::from_str(&row.edit).unwrap();
+        for command in edit["commands"].as_array().unwrap() {
+            let (name, fields) = command.as_object().unwrap().iter().next().unwrap();
+            let line = described
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{name}`")))
+                .unwrap();
+            for field in fields.as_object().unwrap().keys() {
+                assert!(line.contains(&format!("`{field}`")), "{name} {field}");
+            }
+        }
+        for command in &record.commands {
+            if let Command::InsertParas { paras, .. } = command {
+                for para in paras {
+                    assert!(described.contains(&format!("`{}`", para.kind.name())));
+                }
+            }
         }
     }
-    let first = rows
-        .iter()
-        .take_while(|row| !row.session.ends_with("5e5510"));
-    let last = first.count() as u64;
-    let stretch = database.stretch(DRAFT, last).unwrap().unwrap();
-    let (past, bad) = stretch.read().unwrap();
-    assert_eq!(bad, None);
-    assert_eq!(past.document().paragraphs().last().unwrap().text, "");
-    let files: Vec<_> = database.files_of(DRAFT, None, 10).unwrap();
-    let expected = (1..).zip(sample_files());
-    assert_eq!(
-        files.into_iter().rev().collect::<Vec<_>>(),
-        expected.collect::<Vec<_>>()
-    );
+}
+
+/// Every frame of a pack stands for itself. A changed byte in one costs only the edits in that one, and
+/// what comes back is always what was written.
+#[test]
+fn what_is_left_of_a_damaged_pack_is_right() {
+    let mut writer = Writer::new(small_script());
+    writer.types(&"Rain. ".repeat(42));
+    let rows: Vec<Row> = (1..)
+        .zip(writer.session.records())
+        .map(|(id, record)| stored(id, record).to_row().unwrap())
+        .collect();
+    assert_eq!(rows.len(), 252);
+    let packed = pack(&rows).unwrap();
+    assert_eq!(unpack_rest(&packed), rows);
+    let start = [0x28, 0xb5, 0x2f, 0xfd];
+    let is_start = |at: &usize| packed[*at..].starts_with(&start);
+    let frames: Vec<usize> = (0..packed.len()).filter(is_start).collect();
+    assert_eq!(frames.len(), 3);
+    let mut costs = 0;
+    for at in (0..packed.len()).step_by(7) {
+        let mut spoiled = packed.clone();
+        spoiled[at] ^= 0x81;
+        let rest = unpack_rest(&spoiled);
+        let frame = frames.iter().filter(|start| **start <= at).count() - 1;
+        let others = |row: &&Row| (row.id - 1) / 100 != frame as u64;
+        if rest != rows {
+            assert_eq!(
+                rest,
+                rows.iter().filter(others).cloned().collect::<Vec<_>>()
+            );
+            costs += 1;
+        }
+    }
+    assert!(costs > packed.len() / 7 - 10, "{costs}");
+    // Cut off in the middle, the frames before that are left.
+    assert_eq!(unpack_rest(&packed[..frames[1] + 50]), rows[..100]);
+    assert!(unpack(&packed[..frames[1] + 50]).is_err());
 }

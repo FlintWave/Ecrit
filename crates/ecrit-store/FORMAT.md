@@ -4,6 +4,15 @@
 version of it. What is written here does not change any more. A change that an older reader must not overlook gets a new
 format number. Fields that a reader does not know are ignored.
 
+## Reading a script without Écrit
+
+1. Close Écrit and copy the whole folder. Work with the copy. Of `history-1.db`, `history-2.db` and so on take the one with the
+   highest number, and keep the file beside it that ends in `-wal`.
+2. Open it with any SQLite. In `copies`, find the row of the draft with the highest `after_id` that is not above the edit you want.
+   Its `data`, unpacked with `zstd -d`, is the script at that point.
+3. Apply the edits of that draft with higher numbers, in the order of their numbers. They are in `records`, and older ones in
+   `packs`.
+
 ## The folder
 
 | File | What it is |
@@ -11,44 +20,113 @@ format number. Fields that a reader does not know are ignored.
 | `history-3.db` | The history, an SQLite database. The one with the highest number counts. The number goes up when a new file takes the place of the old one: after erasing, or after trouble with the disk |
 | `history-3.db-wal` | Belongs to it. The newest edits may be only in here. Never move or copy one without the other |
 | `second-copy.db` | A copy from when the project was last closed |
-| `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault. It is kept until its edits have been taken over |
-| `flushed` | One line of text: which file, the number of the last edit that was flushed to the disk, and a checksum |
-| `*.new` | The rest of something that was interrupted. It can be deleted |
+| `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault, with the time in UTC when that was found. It may have a `-wal` file too. It is removed when all of its edits have been taken over, and kept if some could not be read |
+| `flushed` | How far the history was flushed to the disk |
+| `*.new`, `*.new-wal`, `*.new-journal` | The rest of something that was interrupted. It can be deleted |
 
 While Écrit has a project open, no other program can read its history.
 
-## What every row has
+`flushed` holds one line, filled up with spaces to 99 characters before the line feed:
 
-- **`crc`**, a CRC-32 (the one of zip and PNG) over all columns before it, in their order. Each column is followed by one line
-  feed. Whole numbers are written in decimal, blobs as they are, and `NULL` as nothing.
-- **IDs** of paragraphs, drafts, sessions and projects are random: 32 lowercase hexadecimal characters.
-- **Times** are milliseconds since 1970 in UTC, by the clock of the computer. That clock can be set back. The order of edits is
-  the order of their numbers.
-- **Packed data** is a zstd frame with a checksum. `zstd -d` reads it.
+```
+history 3 edit 48210 file 96 crc32 935d8646
+```
+
+That is the number of the history file, the number of the last edit and of the last row in `files` that were flushed, and the CRC-32
+of the text before ` crc32 ` in hexadecimal. If the history ends before that edit, something was lost. The line itself is not
+always flushed, so after a power cut it may name an older edit or be missing.
+
+## The tables
+
+```sql
+CREATE TABLE meta(
+  key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, crc INTEGER NOT NULL);
+CREATE TABLE sessions(
+  session TEXT PRIMARY KEY NOT NULL, app TEXT NOT NULL, opened_ms INTEGER NOT NULL,
+  closed_ms INTEGER, crc INTEGER NOT NULL);
+CREATE TABLE records(
+  id INTEGER PRIMARY KEY, format INTEGER NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL,
+  at_ms INTEGER NOT NULL, draft TEXT, base INTEGER NOT NULL, origin TEXT NOT NULL,
+  step_session TEXT, step INTEGER, edit TEXT NOT NULL, crc INTEGER NOT NULL);
+CREATE TABLE packs(
+  first_id INTEGER PRIMARY KEY, last_id INTEGER NOT NULL, session TEXT NOT NULL,
+  first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, data BLOB NOT NULL, crc INTEGER NOT NULL);
+CREATE TABLE copies(
+  after_id INTEGER NOT NULL, draft TEXT, at_ms INTEGER NOT NULL, starts INTEGER NOT NULL,
+  data BLOB NOT NULL, crc INTEGER NOT NULL, PRIMARY KEY(after_id, draft));
+CREATE TABLE files(
+  id INTEGER PRIMARY KEY, draft TEXT, sha256 BLOB NOT NULL, size INTEGER NOT NULL,
+  at_ms INTEGER NOT NULL, state TEXT NOT NULL, after_id INTEGER NOT NULL, saves TEXT NOT NULL,
+  data BLOB, frame BLOB, crc INTEGER NOT NULL);
+CREATE INDEX files_by_hash ON files(sha256);
+```
 
 `PRAGMA user_version` is 1, and `PRAGMA application_id` is `0x45637274` ("Ecrt").
 
+- **IDs** of paragraphs, drafts, sessions and projects are random: 32 lowercase hexadecimal characters.
+- **Times** are milliseconds since 1970 in UTC, by the clock of the computer. That clock can be set back. The order of edits is
+  the order of their numbers.
+- **Packed data** is one zstd frame with a checksum, or several that follow each other. `zstd -d` reads both.
+- **`draft`** is `NULL` in rows that belong to no draft. Format 1 writes no such rows. Later formats may.
+
+### Later formats
+
+Rows of a later format can stand in a file of format 1. In `records` and in the lines of a pack `format` tells, and in packed JSON the
+field `format`. All columns but `edit` keep their meaning. An app that does not know the format reads everything that does
+not need those rows, and refuses the rest. When a later version of Écrit writes something that an older one must not overlook, it raises
+`user_version`. An older one then refuses the whole file and changes nothing about it.
+
+### Checksums
+
+`crc` is a CRC-32, the one of zip and PNG, over all columns before it, in their order. Each column is followed by one line feed. Whole
+numbers are written in decimal, blobs as they are, and `NULL` as nothing. The checksum of an edit with these columns is `3491088058`,
+in hexadecimal `d015c6ba`:
+
+```
+9
+1
+000000000000000000000000005e5510
+4
+1798126212009
+000000000000000000000000000d4af7
+17
+typing
+000000000000000000000000005e5510
+2
+{"before":["0000000000000000000000000000000a",1],"after":["0000000000000000000000000000000a",2],"commands":[{"insert_text":{"at":["0000000000000000000000000000000a",1],"text":"é"}}]}
+```
+
+The last line has its line feed too. The text is UTF-8, so `é` counts as two bytes. For an edit without a step, the lines for
+`step_session` and `step` are empty.
+
 ## `meta`: about the file
 
-`key`, `value`, `crc`
-
-| Key | Value |
+| `key` | `value` |
 |---|---|
 | `format` | `1` |
 | `project` | The ID of the project, or nothing |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
 | `follows` | The number of the file whose place it took, or nothing |
-| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the file that was set aside |
+| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy |
+| `clears` | Only after erasing, and only until it is done: `1`. All other files in the folder are from before, and are still to be removed |
+| `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing after the first full copy means damage |
 
-## `records`: edits, one in a row
-
-`id`, `format`, `session`, `seq`, `at_ms`, `draft`, `base`, `origin`, `step_session`, `step`, `edit`, `crc`
+## `sessions`: when the project was open
 
 | Column | Meaning |
 |---|---|
-| `id` | The number of the edit, from 1, one more for each edit as long as the project exists. A number is missing only where edits were lost. The next full copy then has `starts` = 1 |
+| `session` | The sitting: from opening a draft to closing it |
+| `app` | The version of Écrit |
+| `opened_ms` | When it began |
+| `closed_ms` | When it ended. `NULL` while it goes on, and for good when it ended in a crash |
+
+## `records`: edits, one in a row
+
+| Column | Meaning |
+|---|---|
+| `id` | The number of the edit, from 1, one more for each edit as long as the project exists, whatever draft it is of. After erasing, the numbers before that point are gone |
 | `format` | 1 |
-| `session` | The sitting in which it was made: from opening the project to closing it |
+| `session` | The sitting in which it was made |
 | `seq` | Its number in that session, from 0 |
 | `at_ms` | When it was made |
 | `draft` | The draft it changed. Everything in the row is about this draft |
@@ -86,26 +164,24 @@ While Écrit has a project open, no other program can read its history.
 
 ## `packs`: the edits of closed sessions
 
-`first_id`, `last_id`, `session`, `first_ms`, `last_ms`, `data`, `crc`
+`data` holds the edits from `first_id` to `last_id` in their order, all of one session. `first_ms` and `last_ms` are the earliest and
+the latest time among them. An edit is either in `records` or in one pack. A long session is in several packs.
 
-`data` is packed. Inside is one JSON object in each line, for the edits from `first_id` to `last_id` in their order:
+Inside is one JSON object in each line. Every zstd frame holds up to 100 whole lines, so that damage to one frame costs only those:
 
 ```json
 {"id": 1, "format": 1, "session": "…", "seq": 0, "at_ms": 1798123456789, "draft": "…", "base": 0, "origin": "typing", "step": ["…", 0], "edit": {…}}
 ```
 
-The fields are the columns of `records`. `step` holds `step_session` and `step`, or is `null`. A long session is in several packs.
-An edit is either in `records` or in one pack.
+The fields are the columns of `records`. `step` holds `step_session` and `step`, or is `null`.
 
 ## `copies`: full scripts
-
-`after_id`, `draft`, `at_ms`, `starts`, `data`, `crc`
 
 The draft as it was after the edit `after_id`, and before the next one. To get the script after any edit, take the last copy
 before it and apply the edits of that draft that follow.
 
-`starts` is 1 where the history begins anew: at its first copy, after erasing, and after trouble. Edits with lower numbers do not
-lead to such a copy. Otherwise it is 0.
+`starts` is 1 where the history of the draft begins anew: at its first copy, after erasing, and where edits were lost. Edits with lower
+numbers do not lead to such a copy. Otherwise it is 0.
 
 `data` is packed JSON:
 
@@ -116,8 +192,6 @@ lead to such a copy. Otherwise it is 0.
 `version` is the `base` of the next edit of the draft.
 
 ## `files`: script files on the disk
-
-`id`, `draft`, `sha256`, `size`, `at_ms`, `state`, `after_id`, `saves`, `data`, `crc`
 
 Every script file that Écrit has written, read or combined, so that a file can be recognized later.
 
@@ -131,6 +205,16 @@ Every script file that Écrit has written, read or combined, so that a file can 
 | `after_id` | The number of the last edit that is in the file |
 | `saves` | JSON: an object with the save counts of other computers. So far always `{}` |
 | `data` | `NULL` when the script in the file is the draft exactly as it was after that edit. Otherwise a full copy, packed as in `copies` |
+| `frame` | What surrounds the script in the file, packed. `NULL` when it is the same as in the last row before it that is of the same draft |
 
-After erasing, rows from before the chosen point have no `data` any more, and the edit they name is gone. Only that the file was
-known is left.
+The frame is JSON:
+
+```json
+{"format": 1, "top": "Title: Saltwater\n\n", "end": "\n", "line_ending": "\n"}
+```
+
+`top` is all text before the first paragraph: a byte order mark, the title page and blank lines. `end` is all text after the last one:
+line endings, and settings that other programs put there. `line_ending` is the one used most in the file: `"\n"`, `"\r\n"` or `"\r"`.
+
+After erasing, rows with an `after_id` up to the chosen point have no `data` any more, and the edit they name is gone. Only that the file
+was known is left. Their `frame` is gone too, except in the newest row of each draft.

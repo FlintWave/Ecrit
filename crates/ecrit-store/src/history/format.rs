@@ -7,6 +7,7 @@
 use std::fmt;
 use std::io::Read;
 
+use ecrit_core::fountain::Frame;
 use ecrit_core::{
     Command, Document, DraftId, Origin, ParaId, ParaKind, Paragraph, Place, Record, Selection,
     SessionId, StepId,
@@ -18,11 +19,18 @@ pub const FORMAT: u16 = 1;
 
 /// Something on the disk cannot be read as format 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unreadable(pub &'static str);
+pub enum Unreadable {
+    /// It is whole, and of a later format, the one with this number.
+    Newer(u16),
+    Damaged(&'static str),
+}
 
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
+        match self {
+            Self::Newer(format) => write!(f, "This is of format {format}, which is not known."),
+            Self::Damaged(what) => f.write_str(what),
+        }
     }
 }
 
@@ -50,7 +58,8 @@ pub struct Row {
     pub session: String,
     pub seq: u64,
     pub at_ms: i64,
-    pub draft: String,
+    /// Nothing in rows of later formats that belong to no draft.
+    pub draft: Option<String>,
     pub base: u64,
     pub origin: String,
     /// The session and the number of the step.
@@ -150,6 +159,20 @@ struct CopyJson {
     paragraphs: Vec<ParagraphJson>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct FrameJson {
+    format: u16,
+    top: String,
+    end: String,
+    line_ending: String,
+}
+
+/// All that is looked at before it is clear that the rest can be understood.
+#[derive(Deserialize)]
+struct FormatJson {
+    format: u16,
+}
+
 impl Stored {
     /// The columns to store. `None` for a record that no core makes: one with commands for another draft
     /// than its first, or without any.
@@ -175,7 +198,7 @@ impl Stored {
             session: record.session.to_string(),
             seq: record.seq,
             at_ms: self.at_ms,
-            draft: draft.to_string(),
+            draft: Some(draft.to_string()),
             base: record.base,
             origin: record.origin.name().to_owned(),
             step: step.map(|step| (step.session.to_string(), step.number)),
@@ -184,10 +207,10 @@ impl Stored {
     }
 
     pub fn from_row(row: &Row) -> Parsed<Self> {
-        if row.format != FORMAT {
-            return Err(Unreadable("An edit is of a format that is not known."));
-        }
-        let draft = id::<DraftId>(&row.draft)?;
+        check_format(row.format)?;
+        let draft = row.draft.as_deref();
+        let draft = draft.ok_or(Unreadable::Damaged("An edit is of no draft."))?;
+        let draft = id::<DraftId>(draft)?;
         let edit: EditJson = parse(row.edit.as_bytes())?;
         let commands = edit.commands.into_iter();
         let commands = commands.map(|command| command_in(command, draft));
@@ -204,7 +227,7 @@ impl Stored {
             session: id::<SessionId>(&row.session)?,
             seq: row.seq,
             base: row.base,
-            origin: origin.ok_or(Unreadable("An edit is of an origin that is not known."))?,
+            origin: origin.ok_or(Unreadable::Damaged("An edit has no known origin."))?,
             now_ms: u64::try_from(row.at_ms).unwrap_or_default(),
             step,
             before: selection_in(edit.before)?,
@@ -232,7 +255,7 @@ impl Row {
             self.session.as_bytes(),
             self.seq.to_string().as_bytes(),
             self.at_ms.to_string().as_bytes(),
-            self.draft.as_bytes(),
+            self.draft.as_deref().unwrap_or_default().as_bytes(),
             self.base.to_string().as_bytes(),
             self.origin.as_bytes(),
             session.as_bytes(),
@@ -253,21 +276,49 @@ pub fn checksum(columns: &[&[u8]]) -> u32 {
     hasher.finalize()
 }
 
-/// Packs edits: one JSON object in a line, compressed.
+/// How many edits are compressed together. Damage costs all of them, and with fewer the packs would
+/// become larger.
+const TOGETHER: usize = 100;
+
+/// Packs edits: one JSON object in a line, and up to 100 lines in each frame.
 pub fn pack(rows: &[Row]) -> Parsed<Vec<u8>> {
-    let mut lines = Vec::new();
-    for row in rows {
-        serde_json::to_writer(&mut lines, row).map_err(|_| Unreadable("An edit is no JSON."))?;
-        lines.push(b'\n');
+    let mut data = vec![];
+    for rows in rows.chunks(TOGETHER) {
+        let mut lines = vec![];
+        for row in rows {
+            let written = serde_json::to_writer(&mut lines, row);
+            written.map_err(|_| Unreadable::Damaged("An edit is no JSON."))?;
+            lines.push(b'\n');
+        }
+        data.append(&mut compress(&lines)?);
     }
-    compress(&lines)
+    Ok(data)
 }
 
 pub fn unpack(data: &[u8]) -> Parsed<Vec<Row>> {
-    let lines = decompress(data)?;
+    rows_in(&decompress(data, false)?)
+}
+
+fn rows_in(lines: &[u8]) -> Parsed<Vec<Row>> {
     let lines = lines.split(|byte| *byte == b'\n');
     lines.filter(|line| !line.is_empty()).map(parse).collect()
 }
+
+/// What can still be read of a damaged pack: the edits of every frame that is whole.
+pub fn unpack_rest(data: &[u8]) -> Vec<Row> {
+    let starts = data.windows(FRAME_START.len()).enumerate();
+    let starts = starts.filter(|(_, start)| *start == FRAME_START);
+    let frames = starts.filter_map(|(at, _)| {
+        // Without its checksum a frame says nothing about what it holds.
+        let has_checksum = data.get(at + FRAME_START.len())? & 4 != 0;
+        let lines = has_checksum.then(|| decompress(&data[at..], true))?;
+        rows_in(&lines.ok()?).ok()
+    });
+    frames.flatten().collect()
+}
+
+/// The first bytes of every zstd frame.
+const FRAME_START: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
 /// A full copy of the script with its IDs, compressed.
 pub fn pack_copy(document: &Document) -> Parsed<Vec<u8>> {
@@ -282,19 +333,38 @@ pub fn pack_copy(document: &Document) -> Parsed<Vec<u8>> {
 }
 
 pub fn unpack_copy(data: &[u8]) -> Parsed<Document> {
-    let copy: CopyJson = parse(&decompress(data)?)?;
-    if copy.format != FORMAT {
-        return Err(Unreadable("A full copy is of a format that is not known."));
-    }
+    let copy: CopyJson = parse_whole(&decompress(data, false)?)?;
     let paragraphs = copy.paragraphs.into_iter().map(paragraph_in);
     let paragraphs = paragraphs.collect::<Parsed<_>>()?;
     let document = Document::restore(id(&copy.draft)?, copy.version, paragraphs);
-    document.ok_or(Unreadable("A full copy is no script."))
+    document.ok_or(Unreadable::Damaged("A full copy is no script."))
+}
+
+/// What surrounds the script in a file, compressed.
+pub fn pack_frame(frame: &Frame) -> Parsed<Vec<u8>> {
+    let frame = FrameJson {
+        format: FORMAT,
+        top: frame.top.clone(),
+        end: frame.end.clone(),
+        line_ending: frame.line_ending.to_owned(),
+    };
+    compress(json(&frame).as_bytes())
+}
+
+pub fn unpack_frame(data: &[u8]) -> Parsed<Frame> {
+    let frame: FrameJson = parse_whole(&decompress(data, false)?)?;
+    let mut known = ["\n", "\r\n", "\r"].into_iter();
+    let line_ending = known.find(|known| *known == frame.line_ending);
+    Ok(Frame {
+        top: frame.top,
+        end: frame.end,
+        line_ending: line_ending.ok_or(Unreadable::Damaged("A line ending is none."))?,
+    })
 }
 
 /// Level 3 packs a session of 3,000 edits in a few milliseconds. The frame has a checksum of its own.
 fn compress(data: &[u8]) -> Parsed<Vec<u8>> {
-    let failed = |_| Unreadable("Compressing failed.");
+    let failed = |_| Unreadable::Damaged("Compressing failed.");
     let mut encoder = zstd::Encoder::new(Vec::new(), 3).map_err(failed)?;
     encoder.include_checksum(true).map_err(failed)?;
     encoder.include_contentsize(true).map_err(failed)?;
@@ -305,13 +375,17 @@ fn compress(data: &[u8]) -> Parsed<Vec<u8>> {
 /// Nothing that Écrit packs is larger than this. A damaged number must not fill the memory.
 const LARGEST: u64 = 1 << 30;
 
-fn decompress(data: &[u8]) -> Parsed<Vec<u8>> {
-    let failed = |_| Unreadable("Packed data is damaged.");
+/// Unpacks all frames that follow each other, or only the first one.
+fn decompress(data: &[u8], only_first: bool) -> Parsed<Vec<u8>> {
+    let failed = |_| Unreadable::Damaged("Packed data is damaged.");
     let mut decoder = zstd::Decoder::new(data).map_err(failed)?;
+    if only_first {
+        decoder = decoder.single_frame();
+    }
     let mut out = Vec::new();
     let read = decoder.by_ref().take(LARGEST).read_to_end(&mut out);
     if read.map_err(failed)? as u64 >= LARGEST {
-        return Err(Unreadable(
+        return Err(Unreadable::Damaged(
             "Packed data is larger than anything Écrit packs.",
         ));
     }
@@ -325,15 +399,30 @@ fn json<T: Serialize>(value: &T) -> String {
 
 fn parse<'a, T: Deserialize<'a>>(text: &'a [u8]) -> Parsed<T> {
     serde_json::from_slice(text)
-        .map_err(|_| Unreadable("An edit or a copy is not what was written."))
+        .map_err(|_| Unreadable::Damaged("Something is not what was written."))
+}
+
+/// Reads JSON that says its own format. A later one may hold anything else, so that is looked at first.
+fn parse_whole<'a, T: Deserialize<'a>>(text: &'a [u8]) -> Parsed<T> {
+    check_format(parse::<FormatJson>(text)?.format)?;
+    parse(text)
+}
+
+fn check_format(format: u16) -> Parsed<()> {
+    match format {
+        FORMAT => Ok(()),
+        0 => Err(Unreadable::Damaged("There is no format 0.")),
+        newer => Err(Unreadable::Newer(newer)),
+    }
 }
 
 fn id<T: std::str::FromStr>(text: &str) -> Parsed<T> {
-    text.parse().map_err(|_| Unreadable("An ID is none."))
+    text.parse()
+        .map_err(|_| Unreadable::Damaged("An ID is none."))
 }
 
 fn kind(name: &str) -> Parsed<ParaKind> {
-    ParaKind::from_name(name).ok_or(Unreadable("A paragraph is of a kind that is not known."))
+    ParaKind::from_name(name).ok_or(Unreadable::Damaged("A paragraph is of no known kind."))
 }
 
 fn place_out(place: Place) -> PlaceJson {

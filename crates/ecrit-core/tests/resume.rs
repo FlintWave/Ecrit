@@ -449,6 +449,14 @@ fn how_early_older_steps_are_wanted_can_be_chosen() {
     assert!(!session.wants_older());
     session.undo(0).unwrap();
     assert!(session.wants_older());
+
+    // One long step, of which only the end is known.
+    let mut kept = Kept::new(vec![para(1, Action, "")]);
+    kept.does(|writer| writer.types("Fog over the harbor"));
+    let mut past = kept.stretch(5, 19);
+    past.set_near(5);
+    assert!(!past.is_settled());
+    assert!(Session::resume(past).wants_older());
 }
 
 #[test]

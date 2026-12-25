@@ -2,41 +2,27 @@
 //! One history file. All of this is used by one thread at a time, and none of it by the thread that the
 //! writer types on.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use ecrit_core::{Document, DraftId, Misfit, Past, SessionId};
+use ecrit_core::fountain::Frame;
+use ecrit_core::{Document, DraftId, SessionId};
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, params};
 
 use super::Fault;
-use super::format::{
-    FORMAT, Row, Stored, Unreadable, checksum, pack, pack_copy, unpack, unpack_copy,
+use super::folder::{Reach, wal_of};
+use super::format::{FORMAT, Row, Stored, Unreadable, pack, pack_copy, unpack_frame, unpack_rest};
+use super::numbers::Numbers;
+use super::rows::{
+    Copy, FileRow, FileState, Kept, KnownFile, Meta, Pack, SCHEMA, Sitting, number_out,
 };
+use super::stretch::Stretch;
 
 const APPLICATION: i32 = 0x4563_7274;
-
-/// Described in `FORMAT.md`.
-const SCHEMA: &str = "
-CREATE TABLE meta(
-  key TEXT PRIMARY KEY, value TEXT NOT NULL, crc INTEGER NOT NULL);
-CREATE TABLE records(
-  id INTEGER PRIMARY KEY, format INTEGER NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL,
-  at_ms INTEGER NOT NULL, draft TEXT NOT NULL, base INTEGER NOT NULL, origin TEXT NOT NULL,
-  step_session TEXT, step INTEGER, edit TEXT NOT NULL, crc INTEGER NOT NULL);
-CREATE TABLE packs(
-  first_id INTEGER PRIMARY KEY, last_id INTEGER NOT NULL, session TEXT NOT NULL,
-  first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, data BLOB NOT NULL, crc INTEGER NOT NULL);
-CREATE TABLE copies(
-  after_id INTEGER NOT NULL, draft TEXT NOT NULL, at_ms INTEGER NOT NULL, starts INTEGER NOT NULL,
-  data BLOB NOT NULL, crc INTEGER NOT NULL, PRIMARY KEY(after_id, draft));
-CREATE TABLE files(
-  id INTEGER PRIMARY KEY, draft TEXT NOT NULL, sha256 BLOB NOT NULL, size INTEGER NOT NULL,
-  at_ms INTEGER NOT NULL, state TEXT NOT NULL, after_id INTEGER NOT NULL, saves TEXT NOT NULL,
-  data BLOB, crc INTEGER NOT NULL);
-CREATE INDEX files_by_hash ON files(sha256);
-";
 
 /// Why a file was begun.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,182 +42,22 @@ impl Made {
     }
 }
 
-/// What happened to a script file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileState {
-    /// It is about to be written.
-    Started,
-    Finished,
-    /// It was found on the disk and opened.
-    Read,
-    /// It was found on the disk, and its changes were taken in.
-    Combined,
+/// The keys of what a file says about itself.
+pub(super) mod about {
+    pub const FORMAT: &str = "format";
+    pub const PROJECT: &str = "project";
+    pub const MADE: &str = "made";
+    pub const FOLLOWS: &str = "follows";
+    pub const TAKES_OVER: &str = "takes_over";
+    pub const LOST: &str = "lost";
 }
 
-impl FileState {
-    const ALL: [Self; 4] = [Self::Started, Self::Finished, Self::Read, Self::Combined];
+/// After so many rows about files the frame is written again, even when it is the same. Then it is found
+/// quickly, and damage to one row does not reach far.
+const FRAME_AGAIN: u64 = 500;
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Started => "started",
-            Self::Finished => "finished",
-            Self::Read => "read",
-            Self::Combined => "combined",
-        }
-    }
-}
-
-/// A script file that the history knows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KnownFile {
-    pub draft: DraftId,
-    pub sha256: [u8; 32],
-    pub size: u64,
-    pub at_ms: i64,
-    pub state: FileState,
-    /// The number of the last edit that is in it.
-    pub after: u64,
-    /// The save counts of other computers, as a JSON object.
-    pub saves: String,
-    /// The script in the file, when it is not exactly the draft after that edit.
-    pub script: Option<Vec<u8>>,
-}
-
-impl KnownFile {
-    fn checksum(&self, id: u64) -> u32 {
-        checksum(&[
-            id.to_string().as_bytes(),
-            self.draft.to_string().as_bytes(),
-            &self.sha256,
-            self.size.to_string().as_bytes(),
-            self.at_ms.to_string().as_bytes(),
-            self.state.name().as_bytes(),
-            self.after.to_string().as_bytes(),
-            self.saves.as_bytes(),
-            self.script.as_deref().unwrap_or_default(),
-        ])
-    }
-}
-
-/// A full copy as it lies in the file.
-#[derive(Clone, Debug)]
-pub struct Copy {
-    pub after: u64,
-    pub draft: String,
-    pub at_ms: i64,
-    pub starts: bool,
-    pub data: Vec<u8>,
-}
-
-impl Copy {
-    fn checksum(&self) -> u32 {
-        checksum(&[
-            self.after.to_string().as_bytes(),
-            self.draft.as_bytes(),
-            self.at_ms.to_string().as_bytes(),
-            u8::from(self.starts).to_string().as_bytes(),
-            &self.data,
-        ])
-    }
-}
-
-/// A pack as it lies in the file.
-#[derive(Clone, Debug)]
-pub struct Pack {
-    pub first: u64,
-    pub last: u64,
-    pub session: String,
-    pub first_ms: i64,
-    pub last_ms: i64,
-    pub data: Vec<u8>,
-}
-
-impl Pack {
-    fn checksum(&self) -> u32 {
-        checksum(&[
-            self.first.to_string().as_bytes(),
-            self.last.to_string().as_bytes(),
-            self.session.as_bytes(),
-            self.first_ms.to_string().as_bytes(),
-            self.last_ms.to_string().as_bytes(),
-            &self.data,
-        ])
-    }
-
-    /// The edits in it, if they are what its columns say.
-    pub fn rows(&self) -> Result<Vec<Row>, Unreadable> {
-        let rows = unpack(&self.data)?;
-        let numbers = self.first..=self.last;
-        let is_whole = rows.iter().map(|row| row.id).eq(numbers);
-        is_whole
-            .then_some(rows)
-            .ok_or(Unreadable("A pack does not hold the edits it should."))
-    }
-}
-
-/// A full copy and the edits after it, taken out of the file but not looked at yet. Going through them
-/// takes longer than fetching them, and can be done on another thread.
-#[derive(Debug)]
-pub struct Stretch {
-    pub copy: Copy,
-    /// The number of the last edit in it.
-    pub to: u64,
-    packs: Vec<Pack>,
-    rows: Vec<Row>,
-}
-
-/// An edit that is missing, damaged, or does not fit to the ones before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BadEdit {
-    pub id: u64,
-    pub misfit: Option<Misfit>,
-}
-
-impl Stretch {
-    /// Goes through it. When an edit is bad, the stretch up to the one before it is still good and comes
-    /// back too. `Err` means that the full copy itself cannot be read.
-    pub fn read(self) -> Result<(Past, Option<BadEdit>), Unreadable> {
-        let document = unpack_copy(&self.copy.data)?;
-        let draft = document.draft().to_string();
-        if draft != self.copy.draft {
-            return Err(Unreadable("A full copy is of another draft."));
-        }
-        let mut past = Past::new(document, self.copy.starts);
-        let mut next = self.copy.after + 1;
-        let mut rows = self.rows;
-        for pack in &self.packs {
-            // A pack that cannot be read leaves a gap, which is found below.
-            rows.extend(pack.rows().unwrap_or_default());
-        }
-        rows.retain(|row| (next..=self.to).contains(&row.id));
-        rows.sort_unstable_by_key(|row| row.id);
-        for row in &rows {
-            let mut bad = BadEdit {
-                id: next,
-                misfit: None,
-            };
-            if row.id != next {
-                return Ok((past, Some(bad)));
-            }
-            next += 1;
-            if row.draft != draft {
-                continue;
-            }
-            let Ok(stored) = Stored::from_row(row) else {
-                return Ok((past, Some(bad)));
-            };
-            if let Err(misfit) = past.add(stored.record) {
-                bad.misfit = Some(misfit);
-                return Ok((past, Some(bad)));
-            }
-        }
-        let missing = (next <= self.to).then_some(BadEdit {
-            id: next,
-            misfit: None,
-        });
-        Ok((past, missing))
-    }
-}
+/// Packing stops at this many bytes. A few edits can be very large.
+const PACK_BYTES: usize = 8 << 20;
 
 /// An open history file.
 #[derive(Debug)]
@@ -239,60 +65,69 @@ pub struct Database {
     conn: Connection,
     path: PathBuf,
     number: u32,
-    /// The number of the last edit, or of the last full copy if that is later.
+    /// The number of the last edit, or of the last full copy or lost edit if that is later.
     newest: u64,
     /// The number that the next script file gets.
     next_file: u64,
-    /// Something more urgent than what the database is doing.
-    hurry: Arc<AtomicBool>,
+    /// The edits that are missing for good.
+    lost: Numbers,
+    /// The last known frame of each draft, and the row in which it is written.
+    frames: HashMap<DraftId, (Frame, u64)>,
 }
 
 impl Database {
-    /// Makes a new history file. Everything that `fill` does is in one write with the tables, so the file
-    /// is either complete or none.
+    /// Makes a new history file with nothing in it but what it says about itself.
     pub fn create(
         path: &Path,
         number: u32,
         project: &str,
         made: Made,
         follows: Option<u32>,
-        fill: impl FnOnce(&mut Self) -> Result<(), Fault>,
     ) -> Result<Self, Fault> {
         let conn = connect(path, true)?;
+        settle_in(&conn)?;
         let mut database = Self::with(conn, path, number);
-        database.conn.execute_batch("BEGIN IMMEDIATE")?;
-        database.conn.execute_batch(SCHEMA)?;
-        let versions =
-            format!("PRAGMA application_id={APPLICATION}; PRAGMA user_version={FORMAT};");
-        database.conn.execute_batch(&versions)?;
-        database.set_meta("format", &FORMAT.to_string())?;
-        database.set_meta("project", project)?;
-        database.set_meta("made", made.name())?;
-        let follows = follows.map(|number| number.to_string());
-        database.set_meta("follows", &follows.unwrap_or_default())?;
-        fill(&mut database)?;
-        database.conn.execute_batch("COMMIT")?;
+        database.at_once(|database| {
+            database.conn.execute_batch(SCHEMA)?;
+            database.conn.execute_batch(&format!(
+                "PRAGMA application_id={APPLICATION}; PRAGMA user_version={FORMAT};"
+            ))?;
+            let follows = follows.map(|number| number.to_string());
+            for (key, value) in [
+                (about::FORMAT, FORMAT.to_string()),
+                (about::PROJECT, project.to_owned()),
+                (about::MADE, made.name().to_owned()),
+                (about::FOLLOWS, follows.unwrap_or_default()),
+            ] {
+                database.set_meta(key, &value)?;
+            }
+            Ok(())
+        })?;
         Ok(database)
     }
 
-    /// Opens a history file. `None` if it was never finished.
-    pub fn open(path: &Path, number: u32) -> Result<Option<Self>, Fault> {
-        let conn = connect(path, false)?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version == 0 {
-            return Ok(None);
-        }
-        if version != i64::from(FORMAT) {
-            return Err(Fault::Newer(version));
-        }
+    /// Opens a history file. One of a later version of Écrit is refused, and nothing about it changes.
+    /// So is a damaged one, as far as the first looks tell.
+    pub fn open(path: &Path, number: u32) -> Result<Self, Fault> {
+        let conn = look_into(path)?;
+        settle_in(&conn)?;
         let mut database = Self::with(conn, path, number);
-        let newest = "SELECT max(
-            ifnull((SELECT max(id) FROM records), 0),
-            ifnull((SELECT max(last_id) FROM packs), 0),
-            ifnull((SELECT max(after_id) FROM copies), 0))";
-        database.newest = database.number_of(newest)?;
-        database.next_file = database.number_of("SELECT ifnull(max(id), 0) + 1 FROM files")?;
-        Ok(Some(database))
+        if let Some(lost) = database.meta(about::LOST)? {
+            let lost = lost.parse();
+            database.lost = lost.map_err(|_| damaged("The list of lost edits is damaged."))?;
+        }
+        // The newest of everything is read with its checksum. What follows is built on it.
+        let last = [
+            database.last::<Row>("id")?.map(|row| row.id),
+            database.last::<Pack>("first_id")?.map(|pack| pack.last),
+            database.last::<Copy>("after_id")?.map(|copy| copy.after),
+            database.lost.last(),
+        ];
+        database.newest = last.into_iter().flatten().max().unwrap_or(0);
+        let last = database.last::<FileRow>("id")?;
+        database.next_file = last.map_or(1, |row| row.id + 1);
+        database.set_writing(true)?;
+        Ok(database)
     }
 
     fn with(conn: Connection, path: &Path, number: u32) -> Self {
@@ -302,13 +137,21 @@ impl Database {
             number,
             newest: 0,
             next_file: 1,
-            hurry: Arc::default(),
+            lost: Numbers::default(),
+            frames: HashMap::new(),
         }
     }
 
-    fn number_of(&self, query: &str) -> Result<u64, Fault> {
-        let number: i64 = self.conn.query_row(query, [], |row| row.get(0))?;
-        u64::try_from(number).map_err(|_| Fault::Damaged("A number is negative.".to_owned()))
+    /// Whether closing puts everything into the one file. It is off until the file is known to be good.
+    fn set_writing(&self, writing: bool) -> Result<(), Fault> {
+        keep_wal(&self.conn, !writing)
+    }
+
+    fn last<T: Kept>(&self, by: &str) -> Result<Option<T>, Fault> {
+        let (table, columns) = (T::TABLE, T::COLUMNS);
+        let query = format!("SELECT {columns} FROM {table} ORDER BY {by} DESC LIMIT 1");
+        let row = self.conn.query_row(&query, [], T::read).optional()?;
+        row.map(|row| row.ok_or_else(damaged_row::<T>)).transpose()
     }
 
     pub fn path(&self) -> &Path {
@@ -319,66 +162,63 @@ impl Database {
         self.number
     }
 
+    /// The number of the last edit. The next one gets a higher one.
     pub fn newest(&self) -> u64 {
         self.newest
     }
 
-    pub fn next_file(&self) -> u64 {
-        self.next_file
+    /// The number of the last row about a script file.
+    pub fn newest_file(&self) -> u64 {
+        self.next_file - 1
     }
 
-    pub fn set_next_file(&mut self, id: u64) {
-        self.next_file = self.next_file.max(id);
+    /// How far everything is written that was handed over so far.
+    pub fn reach(&self) -> Reach {
+        Reach {
+            edit: self.newest,
+            file: self.newest_file(),
+        }
     }
 
-    /// Lets long work give way as soon as this is set. That work then ends with [`Fault::Interrupted`].
-    pub fn give_way_to(&mut self, hurry: Arc<AtomicBool>) -> Result<(), Fault> {
-        self.hurry = Arc::clone(&hurry);
-        let asked = move || hurry.load(Ordering::Relaxed);
-        self.conn.progress_handler(10_000, Some(asked))?;
-        Ok(())
-    }
-
-    /// Never gives way any more.
-    pub fn take_time(&mut self) -> Result<(), Fault> {
-        self.conn.progress_handler(0, None::<fn() -> bool>)?;
-        Ok(())
+    /// Goes on with higher numbers than these.
+    pub fn go_on_after(&mut self, reach: Reach) {
+        self.newest = self.newest.max(reach.edit);
+        self.next_file = self.next_file.max(reach.file + 1);
     }
 
     /// Closes the file without touching it once more. After a failed flush nobody knows what of it is on
     /// the disk, and moving that from one file into the other could only do harm.
     pub fn abandon(self) {
-        let _ = self
-            .conn
-            .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+        let _ = self.set_writing(false);
     }
 
-    /// Puts everything into the one file and closes it.
+    /// Puts everything into the one file, onto the disk, and closes it.
     pub fn close(self) -> Result<(), Fault> {
-        self.checkpoint()?;
+        let done = self.checkpoint();
+        if let Err(fault) = done {
+            self.abandon();
+            return Err(fault);
+        }
         self.conn.close().map_err(|(_, error)| error)?;
         Ok(())
     }
 
-    pub fn checkpoint(&self) -> Result<(), Fault> {
-        let busy = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                row.get::<_, i64>(0)
-            })?;
+    fn checkpoint(&self) -> Result<(), Fault> {
+        let query = "PRAGMA wal_checkpoint(TRUNCATE)";
+        let busy: i64 = self.conn.query_row(query, [], |row| row.get(0))?;
         if busy != 0 {
             return Err(Fault::Disk("The history is busy.".to_owned()));
         }
         Ok(())
     }
 
-    /// Does several writes as one.
+    /// Does several writes as one: all of them are there afterwards, or none.
     pub fn at_once<T>(
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        let (newest, next_file) = (self.newest, self.next_file);
+        let (newest, next_file, lost) = (self.newest, self.next_file, self.lost.clone());
         let done = work(self).and_then(|done| {
             self.conn.execute_batch("COMMIT")?;
             Ok(done)
@@ -386,252 +226,335 @@ impl Database {
         if done.is_err() {
             // After some faults SQLite has rolled back by itself, and then this only says so.
             let _ = self.conn.execute_batch("ROLLBACK");
-            (self.newest, self.next_file) = (newest, next_file);
+            (self.newest, self.next_file, self.lost) = (newest, next_file, lost);
+            self.frames.clear();
         }
         done
     }
 
+    /// What the file says about itself.
     pub fn meta(&self, key: &str) -> Result<Option<String>, Fault> {
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT value, crc FROM meta WHERE key = ?1")?;
-        let found = query
-            .query_row([key], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        let Some((value, crc)): Option<(String, u32)> = found else {
-            return Ok(None);
-        };
-        if checksum(&[key.as_bytes(), value.as_bytes()]) != crc {
-            return Err(damaged("What the history says about itself is damaged."));
+        let query = "SELECT key, value, crc FROM meta WHERE key = ?1";
+        let mut query = self.conn.prepare_cached(query)?;
+        let found = query.query_row([key], Meta::read).optional()?;
+        found
+            .map(|meta| meta.ok_or_else(damaged_row::<Meta>))
+            .transpose()
+            .map(|meta| meta.map(|meta| meta.value))
+    }
+
+    /// The ID of the project, or nothing.
+    pub fn project(&self) -> Result<String, Fault> {
+        Ok(self.meta(about::PROJECT)?.unwrap_or_default())
+    }
+
+    pub fn set_project(&mut self, project: &str) -> Result<(), Fault> {
+        self.set_meta(about::PROJECT, project)
+    }
+
+    pub(super) fn set_meta(&mut self, key: &str, value: &str) -> Result<(), Fault> {
+        if self.conn.is_autocommit() {
+            return self.at_once(|database| database.set_meta(key, value));
         }
-        Ok(Some(value))
-    }
-
-    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), Fault> {
-        let crc = checksum(&[key.as_bytes(), value.as_bytes()]);
-        self.conn.execute(
-            "INSERT OR REPLACE INTO meta VALUES(?1, ?2, ?3)",
-            params![key, value, crc],
-        )?;
-        Ok(())
-    }
-
-    pub fn remove_meta(&self, key: &str) -> Result<(), Fault> {
-        self.conn
-            .execute("DELETE FROM meta WHERE key = ?1", [key])?;
-        Ok(())
-    }
-
-    /// Writes one edit. When this returns, a crash of the app does not lose it any more.
-    pub fn append(&mut self, stored: &Stored) -> Result<(), Fault> {
-        let row = stored.to_row();
-        let row = row.ok_or_else(|| Fault::Disk("An edit cannot be written down.".to_owned()))?;
-        self.insert_row(&row)
-    }
-
-    pub(super) fn insert_row(&mut self, row: &Row) -> Result<(), Fault> {
-        let (session, step) = match &row.step {
-            Some((session, step)) => (Some(session), Some(number_out(*step)?)),
-            None => (None, None),
-        };
-        let mut insert = self.conn.prepare_cached(
-            "INSERT INTO records VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        )?;
-        insert.execute(params![
-            number_out(row.id)?,
-            row.format,
-            row.session,
-            number_out(row.seq)?,
-            row.at_ms,
-            row.draft,
-            number_out(row.base)?,
-            row.origin,
-            session,
-            step,
-            row.edit,
-            row.checksum(),
-        ])?;
-        self.newest = self.newest.max(row.id);
-        Ok(())
-    }
-
-    /// Keeps a full copy of the script as it is after an edit.
-    pub fn put_copy(
-        &mut self,
-        document: &Document,
-        after: u64,
-        at_ms: i64,
-        starts: bool,
-    ) -> Result<(), Fault> {
-        self.insert_copy(&Copy {
-            after,
-            draft: document.draft().to_string(),
-            at_ms,
-            starts,
-            data: pack_copy(document)?,
+        self.remove_meta(key)?;
+        self.insert(&Meta {
+            key: key.to_owned(),
+            value: value.to_owned(),
         })
     }
 
-    pub(super) fn insert_copy(&mut self, copy: &Copy) -> Result<(), Fault> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO copies VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                number_out(copy.after)?,
-                copy.draft,
-                copy.at_ms,
-                copy.starts,
-                copy.data,
-                copy.checksum(),
-            ],
-        )?;
+    pub(super) fn remove_meta(&self, key: &str) -> Result<(), Fault> {
+        let mut query = self
+            .conn
+            .prepare_cached("DELETE FROM meta WHERE key = ?1")?;
+        query.execute([key])?;
+        Ok(())
+    }
+
+    /// The edits that are missing for good.
+    pub fn lost(&self) -> &Numbers {
+        &self.lost
+    }
+
+    /// Writes down that edits are missing for good. Any other number that is missing means damage.
+    pub fn add_lost(&mut self, lost: &Numbers) -> Result<(), Fault> {
+        if lost.is_empty() {
+            return Ok(());
+        }
+        let mut all = self.lost.clone();
+        for &(first, last) in lost.runs() {
+            all.add(first, last);
+        }
+        self.set_meta(about::LOST, &all.to_string())?;
+        self.newest = self.newest.max(all.last().unwrap_or(0));
+        self.lost = all;
+        Ok(())
+    }
+
+    pub(super) fn insert<T: Kept>(&self, row: &T) -> Result<(), Fault> {
+        row.insert(&self.conn)
+    }
+
+    /// Writes one edit. When this returns, a crash of the app does not lose it any more, and after the
+    /// next flush a power cut does not either.
+    pub fn append(&mut self, stored: &Stored) -> Result<(), Fault> {
+        let row = stored.to_row();
+        self.append_row(&row.ok_or(Fault::Misuse("An edit is of several drafts, or of none."))?)
+    }
+
+    /// As [`Database::append`], for an edit that another thread has already written as JSON.
+    pub fn append_row(&mut self, row: &Row) -> Result<(), Fault> {
+        if row.id <= self.newest {
+            return Err(Fault::Misuse("There is already an edit with that number."));
+        }
+        self.insert(row)?;
+        self.newest = row.id;
+        Ok(())
+    }
+
+    /// Keeps a full copy. It takes the place of one of the same draft after the same edit.
+    pub fn put(&mut self, copy: &Copy) -> Result<(), Fault> {
+        if self.conn.is_autocommit() {
+            return self.at_once(|database| database.put(copy));
+        }
+        let query = "DELETE FROM copies WHERE after_id = ?1 AND draft IS ?2";
+        let mut remove = self.conn.prepare_cached(query)?;
+        remove.execute(params![number_out(copy.after)?, copy.draft])?;
+        drop(remove);
+        self.insert(copy)?;
         self.newest = self.newest.max(copy.after);
         Ok(())
     }
 
-    pub(super) fn insert_pack(&mut self, pack: &Pack) -> Result<(), Fault> {
-        self.conn.execute(
-            "INSERT INTO packs VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                number_out(pack.first)?,
-                number_out(pack.last)?,
-                pack.session,
-                pack.first_ms,
-                pack.last_ms,
-                pack.data,
-                pack.checksum(),
-            ],
-        )?;
-        self.newest = self.newest.max(pack.last);
+    /// Goes through the rows of a table whose keys are in a range. A row that is not what was written
+    /// comes as `None`. It ends when `each` says so.
+    pub(super) fn walk<T: Kept>(
+        &self,
+        from: u64,
+        to: u64,
+        mut each: impl FnMut(u64, Option<T>) -> bool,
+    ) -> Result<(), Fault> {
+        let (table, columns, key) = (T::TABLE, T::COLUMNS, T::KEY);
+        let mut query = self.conn.prepare_cached(&format!(
+            "SELECT {columns}, {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
+        ))?;
+        let last = query.column_count() - 1;
+        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
+        let mut rows = query.query([highest(from), highest(to)])?;
+        while let Some(row) = rows.next()? {
+            let number: i64 = row.get(last)?;
+            let number = u64::try_from(number).map_err(|_| damaged("A number is negative."))?;
+            if !each(number, T::read(row)?) {
+                break;
+            }
+        }
         Ok(())
     }
 
-    /// The edits with numbers in a range that lie there one by one, with their checksums compared.
-    pub(super) fn rows(&self, from: u64, to: u64) -> Result<Vec<Row>, Fault> {
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT * FROM records WHERE id BETWEEN ?1 AND ?2 ORDER BY id")?;
-        let rows = query.query_map([number_out(from)?, number_out(to)?], row_in)?;
-        rows.map(|row| row?.ok_or_else(|| damaged("An edit is damaged.")))
+    /// The rows with keys in a range. One that is damaged is a fault.
+    pub(super) fn all<T: Kept>(&self, from: u64, to: u64) -> Result<Vec<T>, Fault> {
+        let (mut all, mut is_whole) = (vec![], true);
+        self.walk(from, to, |_, row| {
+            is_whole = row.is_some();
+            all.extend(row);
+            is_whole
+        })?;
+        is_whole.then_some(all).ok_or_else(damaged_row::<T>)
+    }
+
+    /// The first and last edits of the packs that hold any of these edits.
+    pub(super) fn packs_with(&self, from: u64, to: u64) -> Result<Vec<(u64, u64)>, Fault> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT first_id, last_id FROM packs WHERE first_id <= ?2 AND last_id >= ?1
+             ORDER BY first_id",
+        )?;
+        let packs = query.query_map([number_out(from)?, number_out(to)?], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        packs
+            .map(|pack| {
+                let (first, last) = pack?;
+                let number = |n| u64::try_from(n).map_err(|_| damaged("A number is negative."));
+                Ok((number(first)?, number(last)?))
+            })
             .collect()
     }
 
-    /// Every edit there is, in order.
+    /// Every edit there is, in order. For tests and tools: it holds all of it in memory.
     pub fn all_rows(&self) -> Result<Vec<Row>, Fault> {
         let mut rows = vec![];
-        for pack in self.packs_with(0, self.newest)? {
+        for pack in self.all::<Pack>(0, u64::MAX)? {
             rows.extend(pack.rows()?);
         }
-        rows.extend(self.rows(0, self.newest)?);
+        rows.extend(self.all::<Row>(0, u64::MAX)?);
         rows.sort_unstable_by_key(|row| row.id);
         Ok(rows)
     }
 
-    pub(super) fn packs_with(&self, from: u64, to: u64) -> Result<Vec<Pack>, Fault> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT * FROM packs WHERE last_id >= ?1 AND first_id <= ?2 ORDER BY first_id",
-        )?;
-        let packs = query.query_map([number_out(from)?, number_out(to)?], pack_in)?;
-        packs
-            .map(|pack| pack?.ok_or_else(|| damaged("A pack of edits is damaged.")))
+    /// Every draft there is a full copy of, the one that was copied last coming first.
+    pub fn drafts(&self) -> Result<Vec<DraftId>, Fault> {
+        let query = "SELECT draft FROM copies WHERE draft IS NOT NULL GROUP BY draft
+                     ORDER BY max(after_id) DESC, max(rowid) DESC";
+        let mut query = self.conn.prepare_cached(query)?;
+        let drafts = query.query_map([], |row| row.get::<_, String>(0))?;
+        drafts
+            .map(|draft| draft?.parse().map_err(|_| damaged("A draft has no ID.")))
             .collect()
     }
 
-    /// The last full copy of a draft that was made after an edit or before it.
-    pub(super) fn copy_until(&self, draft: DraftId, after: u64) -> Result<Option<Copy>, Fault> {
-        let mut query = self.conn.prepare_cached(
-            "SELECT * FROM copies WHERE after_id <= ?1 AND draft = ?2 ORDER BY after_id DESC LIMIT 1",
-        )?;
-        let copy = query
-            .query_row(params![number_out(after)?, draft.to_string()], copy_in)
-            .optional()?;
-        copy.map(|copy| copy.ok_or_else(|| damaged("A full copy is damaged.")))
-            .transpose()
+    /// The last full copy of a draft up to an edit that is not damaged, whether there is one before it,
+    /// and how many damaged ones were passed over.
+    fn copy_until(&self, draft: DraftId, after: u64) -> Result<(Option<Copy>, usize), Fault> {
+        let query = format!(
+            "SELECT {} FROM copies WHERE after_id <= ?1 AND draft = ?2 ORDER BY after_id DESC",
+            Copy::COLUMNS
+        );
+        let mut query = self.conn.prepare_cached(&query)?;
+        let mut found = query.query(params![number_out(after)?, draft.to_string()])?;
+        let mut damaged = 0;
+        while let Some(row) = found.next()? {
+            if let Some(copy) = Copy::read(row)? {
+                return Ok((Some(copy), damaged));
+            }
+            damaged += 1;
+        }
+        Ok((None, damaged))
     }
 
-    /// The draft that was written to last.
-    pub fn newest_draft(&self) -> Result<Option<DraftId>, Fault> {
-        let query = "SELECT draft FROM copies ORDER BY after_id DESC, rowid DESC LIMIT 1";
-        let draft: Option<String> = self
-            .conn
-            .query_row(query, [], |row| row.get(0))
-            .optional()?;
-        let draft = draft.map(|draft| draft.parse().map_err(|_| damaged("A draft has no ID.")));
-        draft.transpose()
-    }
-
-    /// What leads to the script after an edit: the last full copy before it and the edits since. `None`
-    /// if there is no copy, because all of that was erased or lost.
-    ///
-    /// Bad rows are left out. That leaves a gap, and [`Stretch::read`] says where.
+    /// What leads to the script after an edit: the last full copy up to there, and room for the edits
+    /// since, which [`Database::fetch`] brings. `None` if there is no copy, because all of that was
+    /// erased, or because the draft is not known.
     pub fn stretch(&self, draft: DraftId, to: u64) -> Result<Option<Stretch>, Fault> {
-        let Some(copy) = self.copy_until(draft, to)? else {
+        let (copy, damaged_copies) = self.copy_until(draft, to)?;
+        let Some(copy) = copy else {
+            return if damaged_copies > 0 {
+                Err(damaged_row::<Copy>())
+            } else {
+                Ok(None)
+            };
+        };
+        let query = "SELECT EXISTS(SELECT 1 FROM copies WHERE after_id < ?1 AND draft = ?2)";
+        let mut query = self.conn.prepare_cached(query)?;
+        let values = params![number_out(copy.after)?, draft.to_string()];
+        let has_older: bool = query.query_row(values, |row| row.get(0))?;
+        let is_first = copy.starts || !has_older;
+        Ok(Some(Stretch::new(copy, is_first, to, damaged_copies)))
+    }
+
+    /// What comes before a full copy: the stretch that leads to it. `None` if the history begins there.
+    pub fn older(&self, draft: DraftId, copy_after: u64) -> Result<Option<Stretch>, Fault> {
+        let (copy, _) = self.copy_until(draft, copy_after)?;
+        if copy.is_some_and(|copy| copy.after == copy_after && copy.starts) {
+            return Ok(None);
+        }
+        let Some(before) = copy_after.checked_sub(1) else {
             return Ok(None);
         };
-        let from = copy.after + 1;
-        Ok(Some(Stretch {
-            packs: self.packs_with(from, to).or_else(forgive_damage)?,
-            rows: self.good_rows(from, to)?,
-            copy,
-            to,
-        }))
+        let stretch = self.stretch(draft, before)?;
+        Ok(stretch.map(|stretch| stretch.up_to(copy_after)))
     }
 
-    /// As [`Database::rows`], up to the first one that is damaged.
-    fn good_rows(&self, from: u64, to: u64) -> Result<Vec<Row>, Fault> {
-        let mut query = self
-            .conn
-            .prepare_cached("SELECT * FROM records WHERE id BETWEEN ?1 AND ?2 ORDER BY id")?;
-        let mut found = query.query([number_out(from)?, number_out(to)?])?;
-        let mut rows = vec![];
-        loop {
-            match found.next().and_then(|row| row.map(row_in).transpose()) {
-                Ok(Some(Some(row))) => rows.push(row),
-                Ok(_) => return Ok(rows),
-                Err(error) => {
-                    forgive_damage::<Row>(error.into())?;
-                    return Ok(rows);
+    /// Gives the stretch about as many more edits as asked for, and says whether there are more. Damage
+    /// leaves something out, and [`Stretch::read`] says where.
+    pub fn fetch(&self, stretch: &mut Stretch, most: u64) -> Result<bool, Fault> {
+        let Some((from, mut to)) = stretch.next(most) else {
+            return Ok(false);
+        };
+        match self.packs_with(from, to) {
+            Ok(packs) => {
+                for (first, last) in packs {
+                    // A pack is taken whole. The next edits are those after it.
+                    to = to.max(last.min(stretch.to()));
+                    let taken = self.walk::<Pack>(first, first, |_, pack| {
+                        if let Some(pack) = pack {
+                            stretch.add_pack(pack);
+                        }
+                        false
+                    });
+                    forgive_damage(taken)?;
+                    if !stretch.has_pack(first) {
+                        stretch.add_damaged(self.rest_of_pack(first)?);
+                    }
                 }
+            }
+            damaged => {
+                forgive_damage(damaged.map(|_| ()))?;
+                stretch.add_damaged(vec![]);
+            }
+        }
+        let mut is_whole = true;
+        let taken = self.walk::<Row>(from, to, |_, row| {
+            is_whole &= row.is_some();
+            if let Some(row) = row {
+                stretch.add_row(row);
+            }
+            true
+        });
+        if !is_whole || taken.is_err() {
+            stretch.add_damaged(vec![]);
+        }
+        forgive_damage(taken)?;
+        Ok(stretch.fetched_up_to(to))
+    }
+
+    /// The edits of a damaged pack that can still be read.
+    pub(super) fn rest_of_pack(&self, first: u64) -> Result<Vec<Row>, Fault> {
+        let query = "SELECT data FROM packs WHERE first_id = ?1";
+        let data = self
+            .conn
+            .query_row(query, [number_out(first)?], |row| row.get::<_, Vec<u8>>(0));
+        match data {
+            Ok(data) => Ok(unpack_rest(&data)),
+            Err(error) => {
+                let nothing = matches!(
+                    error,
+                    rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::QueryReturnedNoRows
+                );
+                if !nothing {
+                    forgive_damage(Err(error.into()))?;
+                }
+                Ok(vec![])
             }
         }
     }
 
+    /// The number of the last edit that is packed.
+    pub fn packed(&self) -> Result<u64, Fault> {
+        Ok(self.last::<Pack>("first_id")?.map_or(0, |pack| pack.last))
+    }
+
     /// Packs edits of sessions that are closed: the oldest ones that still lie there one by one, `most`
-    /// at a time. Says whether it found any.
-    pub fn pack_some(&mut self, open: Option<SessionId>, most: u64) -> Result<bool, Fault> {
-        let open = open.map(|session| session.to_string());
-        let query = "SELECT id, session FROM records ORDER BY id LIMIT 1";
-        let oldest: Option<(i64, String)> = self
-            .conn
-            .query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        let Some((first, session)) = oldest.filter(|(_, session)| Some(session) != open.as_ref())
-        else {
-            return Ok(false);
-        };
-        let first = number_in(first)?;
-        let mut rows = self.rows(first, first + most - 1)?;
-        let is_next =
-            |(n, row): (usize, &Row)| row.id == first + n as u64 && row.session == session;
-        let same = rows.iter().enumerate().take_while(|&row| is_next(row));
-        let same = same.count();
-        rows.truncate(same);
-        let (Some(oldest), Some(newest)) = (rows.first(), rows.last()) else {
-            return Ok(false);
-        };
-        let packed = Pack {
-            first,
-            last: newest.id,
-            session,
-            first_ms: oldest.at_ms,
-            last_ms: newest.at_ms,
-            data: pack(&rows)?,
-        };
-        // The rows go for good, so it is worth looking whether they are really in there.
-        if packed.rows()? != rows {
-            return Err(Fault::Disk("Packing edits failed.".to_owned()));
+    /// at a time. Says whether it found any. A thousand take a few milliseconds.
+    pub fn pack_some(&mut self, open: &[SessionId], most: u64) -> Result<bool, Fault> {
+        let mut rows: Vec<Row> = vec![];
+        let (mut is_whole, mut size) = (true, 0);
+        let open: Vec<String> = open.iter().map(SessionId::to_string).collect();
+        self.walk::<Row>(0, u64::MAX, |_, row| {
+            is_whole = row.is_some();
+            let Some(row) = row else {
+                return false;
+            };
+            size += row.size();
+            let belongs = match rows.last() {
+                None => !open.contains(&row.session),
+                Some(last) => {
+                    let follows = last.id + 1 == row.id && last.session == row.session;
+                    follows && size <= PACK_BYTES
+                }
+            };
+            if belongs {
+                rows.push(row);
+            }
+            belongs && (rows.len() as u64) < most
+        })?;
+        if !is_whole {
+            return Err(damaged_row::<Row>());
         }
+        let Some(packed) = pack_up(&rows)? else {
+            return Ok(false);
+        };
         self.at_once(|database| {
-            database.insert_pack(&packed)?;
+            database.insert(&packed)?;
             database.conn.execute(
                 "DELETE FROM records WHERE id BETWEEN ?1 AND ?2",
                 [number_out(packed.first)?, number_out(packed.last)?],
@@ -640,53 +563,99 @@ impl Database {
         })
     }
 
-    /// Remembers a script file and gives the number of the row.
+    /// Remembers a script file and gives the number of the row. The frame always has to come along. It is
+    /// left out here when it has not changed.
     pub fn add_file(&mut self, file: &KnownFile) -> Result<u64, Fault> {
         let id = self.next_file;
-        self.insert_file(id, file)?;
+        let mut row = FileRow {
+            id,
+            file: file.clone(),
+        };
+        let (Some(draft), Some(frame)) = (file.draft, &file.frame) else {
+            return Err(Fault::Misuse("A file comes with its draft and its frame."));
+        };
+        let frame = unpack_frame(frame)?;
+        if !self.frames.contains_key(&draft) {
+            // What cannot be read is written again.
+            if let Ok(Some(known)) = self.frame_of(draft, id - 1) {
+                self.frames.insert(draft, known);
+            }
+        }
+        let known = self.frames.get(&draft);
+        if known.is_some_and(|(known, at)| *known == frame && id - at < FRAME_AGAIN) {
+            row.file.frame = None;
+        }
+        self.insert(&row)?;
+        if row.file.frame.is_some() {
+            self.frames.insert(draft, (frame, id));
+        }
         self.next_file = id + 1;
         Ok(id)
     }
 
-    pub(super) fn insert_file(&self, id: u64, file: &KnownFile) -> Result<(), Fault> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO files VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                number_out(id)?,
-                file.draft.to_string(),
-                file.sha256,
-                number_out(file.size)?,
-                file.at_ms,
-                file.state.name(),
-                number_out(file.after)?,
-                file.saves,
-                file.script,
-                file.checksum(id),
-            ],
-        )?;
-        Ok(())
+    /// What surrounds the script in the files of a draft, as of the row with this number, and the row
+    /// that says so. `None` if that was erased or never known. If a row in between is damaged or missing,
+    /// it might have said something else, and that is a fault.
+    pub fn frame_of(&self, draft: DraftId, id: u64) -> Result<Option<(Frame, u64)>, Fault> {
+        let query = format!(
+            "SELECT {} FROM files WHERE id <= ?1 ORDER BY id DESC",
+            FileRow::COLUMNS
+        );
+        let mut query = self.conn.prepare_cached(&query)?;
+        let mut found = query.query([number_out(id)?])?;
+        let mut next = id;
+        while let Some(row) = found.next()? {
+            let row = FileRow::read(row)?.ok_or_else(damaged_row::<FileRow>)?;
+            if row.id != next {
+                return Err(damaged("A row about a script file is missing."));
+            }
+            next = row.id.saturating_sub(1);
+            if let Some(frame) = row.file.frame.filter(|_| row.file.draft == Some(draft)) {
+                return Ok(Some((unpack_frame(&frame)?, row.id)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What leads to the script in a known file, ready to be read or fetched. `None` if it was erased.
+    pub fn script_in(&self, file: &KnownFile) -> Result<Option<Stretch>, Fault> {
+        let Some(draft) = file.draft else {
+            return Ok(None);
+        };
+        let Some(script) = &file.script else {
+            let stretch = self.stretch(draft, file.after)?;
+            return Ok(stretch.filter(|_| file.after <= self.newest));
+        };
+        let copy = Copy {
+            after: file.after,
+            draft: Some(draft.to_string()),
+            at_ms: file.at_ms,
+            starts: true,
+            data: script.clone(),
+        };
+        Ok(Some(Stretch::new(copy, true, file.after, 0)))
     }
 
     /// Turns a save that was started into one that is finished. Says whether there was such a save.
     pub fn finish_file(&mut self, id: u64) -> Result<bool, Fault> {
-        let Some(mut file) = self.file(id)?.filter(|f| f.state == FileState::Started) else {
+        let row = self.all::<FileRow>(id, id)?.pop();
+        let Some(mut row) = row.filter(|row| row.file.state == FileState::Started) else {
             return Ok(false);
         };
-        file.state = FileState::Finished;
+        row.file.state = FileState::Finished;
         self.conn.execute(
             "UPDATE files SET state = ?2, crc = ?3 WHERE id = ?1",
-            params![number_out(id)?, file.state.name(), file.checksum(id)],
+            params![number_out(id)?, row.file.state.name(), row.checksum()],
         )?;
         Ok(true)
     }
 
     pub fn file(&self, id: u64) -> Result<Option<KnownFile>, Fault> {
-        let files = self.files("WHERE id = ?1", params![number_out(id)?])?;
-        Ok(files.into_iter().next().map(|(_, file)| file))
+        Ok(self.all::<FileRow>(id, id)?.pop().map(|row| row.file))
     }
 
-    /// Every file with this hash, the newest first, each with the number of its row.
-    pub fn files_with_hash(&self, sha256: &[u8; 32]) -> Result<Vec<(u64, KnownFile)>, Fault> {
+    /// Every file with this hash, the newest first.
+    pub fn files_with_hash(&self, sha256: &[u8; 32]) -> Result<Vec<FileRow>, Fault> {
         self.files("WHERE sha256 = ?1 ORDER BY id DESC", params![sha256])
     }
 
@@ -696,7 +665,7 @@ impl Database {
         draft: DraftId,
         below: Option<u64>,
         most: u32,
-    ) -> Result<Vec<(u64, KnownFile)>, Fault> {
+    ) -> Result<Vec<FileRow>, Fault> {
         self.files(
             "WHERE draft = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
             params![
@@ -707,19 +676,127 @@ impl Database {
         )
     }
 
-    fn files(
-        &self,
-        which: &str,
-        values: &[&dyn rusqlite::ToSql],
-    ) -> Result<Vec<(u64, KnownFile)>, Fault> {
-        let mut query = self
-            .conn
-            .prepare_cached(&format!("SELECT * FROM files {which}"))?;
-        let files = query.query_map(values, file_in)?;
+    fn files(&self, which: &str, values: &[&dyn ToSql]) -> Result<Vec<FileRow>, Fault> {
+        let query = format!("SELECT {} FROM files {which}", FileRow::COLUMNS);
+        let mut query = self.conn.prepare_cached(&query)?;
+        let files = query.query_map(values, FileRow::read)?;
         files
-            .map(|file| file?.ok_or_else(|| damaged("What is known of a script file is damaged.")))
+            .map(|file| file?.ok_or_else(damaged_row::<FileRow>))
             .collect()
     }
+
+    /// Writes down that a session has begun.
+    pub fn open_session(&self, sitting: &Sitting) -> Result<(), Fault> {
+        self.insert(sitting)
+    }
+
+    /// Writes down that a session has ended. Says whether it was known and open.
+    pub fn close_session(&self, session: SessionId, at_ms: i64) -> Result<bool, Fault> {
+        let known = self.sessions()?;
+        let known = known.into_iter().find(|known| known.session == session);
+        let Some(mut sitting) = known.filter(|known| known.closed_ms.is_none()) else {
+            return Ok(false);
+        };
+        sitting.closed_ms = Some(at_ms);
+        self.conn.execute(
+            "UPDATE sessions SET closed_ms = ?2, crc = ?3 WHERE session = ?1",
+            params![session.to_string(), at_ms, sitting.checksum()],
+        )?;
+        Ok(true)
+    }
+
+    /// Every session, in the order in which they began.
+    pub fn sessions(&self) -> Result<Vec<Sitting>, Fault> {
+        self.all(0, u64::MAX)
+    }
+
+    /// Runs one long piece of work in SQLite that ends as soon as something more urgent comes up. Then
+    /// nothing has changed, and it ends with [`Fault::Interrupted`].
+    fn giving_way(&mut self, hurry: &Arc<AtomicBool>, work: &str, values: &[&dyn ToSql]) -> Work {
+        let asked = Arc::clone(hurry);
+        let asked = move || asked.load(Ordering::Relaxed);
+        self.conn.progress_handler(2_000, Some(asked))?;
+        let said = self
+            .conn
+            .query_row(work, values, |row| row.get::<_, String>(0));
+        self.conn.progress_handler(0, None::<fn() -> bool>)?;
+        Ok(said.optional()?)
+    }
+
+    /// Looks through the structure of the whole file. This can take seconds, but it gives way.
+    pub fn check_structure(&mut self, hurry: &Arc<AtomicBool>) -> Result<(), Fault> {
+        match self.giving_way(hurry, "PRAGMA integrity_check(1)", &[])? {
+            Some(said) if said != "ok" => Err(Fault::Damaged(said)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes all of it into a new file. This can take a second, but it gives way.
+    pub fn copy_into(&mut self, path: &Path, hurry: &Arc<AtomicBool>) -> Result<(), Fault> {
+        #[cfg(unix)]
+        let name = {
+            use std::os::unix::ffi::OsStrExt;
+            rusqlite::types::ValueRef::Text(path.as_os_str().as_bytes())
+        };
+        #[cfg(not(unix))]
+        let name = path.to_str().ok_or(Fault::Misuse("The path is no text."))?;
+        self.giving_way(hurry, "VACUUM INTO ?1", &[&name])?;
+        Ok(())
+    }
+}
+
+type Work = Result<Option<String>, Fault>;
+
+impl Copy {
+    /// A full copy of a script after an edit. Packing takes some milliseconds for a long script, and can
+    /// be done on any thread.
+    pub fn of(document: &Document, after: u64, at_ms: i64, starts: bool) -> Result<Self, Fault> {
+        Ok(Self {
+            after,
+            draft: Some(document.draft().to_string()),
+            at_ms,
+            starts,
+            data: pack_copy(document)?,
+        })
+    }
+}
+
+/// One pack of edits that follow each other. `None` if there are none.
+pub(super) fn pack_up(rows: &[Row]) -> Result<Option<Pack>, Fault> {
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Ok(None);
+    };
+    let times = rows.iter().map(|row| row.at_ms);
+    let packed = Pack {
+        first: first.id,
+        last: last.id,
+        session: first.session.clone(),
+        first_ms: times.clone().min().unwrap_or_default(),
+        last_ms: times.max().unwrap_or_default(),
+        data: pack(rows)?,
+    };
+    // The rows go for good, so it is worth looking whether they are really in there.
+    if packed.rows()? != rows {
+        return Err(Fault::Disk("Packing edits failed.".to_owned()));
+    }
+    Ok(Some(packed))
+}
+
+/// Opens a file and looks which version of Écrit it is from, without changing anything about it.
+fn look_into(path: &Path) -> Result<Connection, Fault> {
+    let conn = connect(path, false)?;
+    // SQLite makes an empty `-wal` file if there is none, and takes only that away again.
+    let has_wal = std::fs::metadata(wal_of(path)).is_ok_and(|wal| wal.len() > 0);
+    keep_wal(&conn, has_wal)?;
+    let said = |what: &str| conn.query_row(what, [], |row| row.get::<_, i64>(0));
+    let version = said("PRAGMA user_version")?;
+    if version > i64::from(FORMAT) {
+        return Err(Fault::Newer(version));
+    }
+    if version != i64::from(FORMAT) || said("PRAGMA application_id")? != i64::from(APPLICATION) {
+        return Err(damaged("This is no history."));
+    }
+    Ok(conn)
 }
 
 fn connect(path: &Path, create: bool) -> Result<Connection, Fault> {
@@ -728,10 +805,17 @@ fn connect(path: &Path, create: bool) -> Result<Connection, Fault> {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.set_prepared_statement_cache_capacity(32);
+    // Another app that is just closing gets a moment. Nobody waits for one that stays.
+    conn.busy_timeout(Duration::from_millis(100))?;
+    conn.set_prepared_statement_cache_capacity(48);
     // First of all, before anything is read: with it there is no `-shm` file, which SQLite would map into
     // memory, and a full disk under such a file ends the process.
-    conn.execute_batch("PRAGMA locking_mode=EXCLUSIVE")?;
+    conn.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY;")?;
+    Ok(conn)
+}
+
+/// The settings for a file that is written to.
+fn settle_in(conn: &Connection) -> Result<(), Fault> {
     let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
     if mode != "wal" {
         return Err(Fault::Disk(
@@ -740,133 +824,43 @@ fn connect(path: &Path, create: bool) -> Result<Connection, Fault> {
     }
     conn.execute_batch(
         "PRAGMA synchronous=NORMAL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
-         PRAGMA secure_delete=ON; PRAGMA cell_size_check=ON; PRAGMA trusted_schema=OFF;
-         PRAGMA temp_store=MEMORY;",
+         PRAGMA secure_delete=ON; PRAGMA cell_size_check=ON; PRAGMA trusted_schema=OFF;",
     )?;
-    Ok(conn)
+    Ok(())
+}
+
+/// Whether closing leaves the `-wal` file as it is.
+fn keep_wal(conn: &Connection, keep: bool) -> Result<(), Fault> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, keep)?;
+    Ok(())
 }
 
 pub(super) fn damaged(what: &str) -> Fault {
     Fault::Damaged(what.to_owned())
 }
 
+pub(super) fn damaged_row<T: Kept>() -> Fault {
+    Fault::Damaged(format!("A row of the table {} is damaged.", T::TABLE))
+}
+
 /// Damage leaves something out. Anything else is still a fault.
-fn forgive_damage<T>(fault: Fault) -> Result<Vec<T>, Fault> {
-    match fault {
-        Fault::Damaged(_) => Ok(vec![]),
-        other => Err(other),
-    }
-}
-
-pub(super) fn number_out(number: u64) -> Result<i64, Fault> {
-    i64::try_from(number).map_err(|_| Fault::Disk("A number is too large.".to_owned()))
-}
-
-fn number_in(number: i64) -> Result<u64, Fault> {
-    u64::try_from(number).map_err(|_| damaged("A number is negative."))
-}
-
-/// Reads a row, or `None` if it is not what was written.
-type Found<T> = rusqlite::Result<Option<T>>;
-
-/// A damaged row can hold anything in any column, so a value of the wrong type is damage too.
-fn or_damaged<T>(read: rusqlite::Result<Option<T>>) -> Found<T> {
-    match read {
-        Err(
-            rusqlite::Error::InvalidColumnType(..)
-            | rusqlite::Error::IntegralValueOutOfRange(..)
-            | rusqlite::Error::FromSqlConversionFailure(..)
-            | rusqlite::Error::Utf8Error(..),
-        ) => Ok(None),
+pub(super) fn forgive_damage(result: Result<(), Fault>) -> Result<(), Fault> {
+    match result {
+        Err(Fault::Damaged(_)) => Ok(()),
         other => other,
     }
-}
-
-fn unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
-    let number: i64 = row.get(column)?;
-    u64::try_from(number).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, number))
-}
-
-pub(super) fn row_in(found: &rusqlite::Row<'_>) -> Found<Row> {
-    or_damaged((|| {
-        let session: Option<String> = found.get(8)?;
-        let step = match session {
-            Some(session) => Some((session, unsigned(found, 9)?)),
-            None => None,
-        };
-        let row = Row {
-            id: unsigned(found, 0)?,
-            format: found.get(1)?,
-            session: found.get(2)?,
-            seq: unsigned(found, 3)?,
-            at_ms: found.get(4)?,
-            draft: found.get(5)?,
-            base: unsigned(found, 6)?,
-            origin: found.get(7)?,
-            step,
-            edit: found.get(10)?,
-        };
-        let crc: u32 = found.get(11)?;
-        Ok((row.checksum() == crc).then_some(row))
-    })())
-}
-
-pub(super) fn pack_in(found: &rusqlite::Row<'_>) -> Found<Pack> {
-    or_damaged((|| {
-        let pack = Pack {
-            first: unsigned(found, 0)?,
-            last: unsigned(found, 1)?,
-            session: found.get(2)?,
-            first_ms: found.get(3)?,
-            last_ms: found.get(4)?,
-            data: found.get(5)?,
-        };
-        let crc: u32 = found.get(6)?;
-        Ok((pack.checksum() == crc).then_some(pack))
-    })())
-}
-
-pub(super) fn copy_in(found: &rusqlite::Row<'_>) -> Found<Copy> {
-    or_damaged((|| {
-        let copy = Copy {
-            after: unsigned(found, 0)?,
-            draft: found.get(1)?,
-            at_ms: found.get(2)?,
-            starts: found.get(3)?,
-            data: found.get(4)?,
-        };
-        let crc: u32 = found.get(5)?;
-        Ok((copy.checksum() == crc).then_some(copy))
-    })())
-}
-
-pub(super) fn file_in(found: &rusqlite::Row<'_>) -> Found<(u64, KnownFile)> {
-    or_damaged((|| {
-        let id = unsigned(found, 0)?;
-        let draft: String = found.get(1)?;
-        let state: String = found.get(5)?;
-        let state = FileState::ALL.into_iter().find(|s| s.name() == state);
-        let (Ok(draft), Some(state)) = (draft.parse(), state) else {
-            return Ok(None);
-        };
-        let file = KnownFile {
-            draft,
-            sha256: found.get(2)?,
-            size: unsigned(found, 3)?,
-            at_ms: found.get(4)?,
-            state,
-            after: unsigned(found, 6)?,
-            saves: found.get(7)?,
-            script: found.get(8)?,
-        };
-        let crc: u32 = found.get(9)?;
-        Ok((file.checksum(id) == crc).then_some((id, file)))
-    })())
 }
 
 impl From<rusqlite::Error> for Fault {
     fn from(error: rusqlite::Error) -> Self {
         let words = error.to_string();
+        // All tables and columns that are asked for were made with the file.
+        let is_unknown = ["no such table", "no such column", "has no column"]
+            .iter()
+            .any(|unknown| words.contains(unknown));
+        if is_unknown {
+            return Self::Damaged(words);
+        }
         match error.sqlite_error_code() {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::InUse,
             Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Self::Damaged(words),
@@ -879,6 +873,9 @@ impl From<rusqlite::Error> for Fault {
 
 impl From<Unreadable> for Fault {
     fn from(unreadable: Unreadable) -> Self {
-        Self::Damaged(unreadable.0.to_owned())
+        match unreadable {
+            Unreadable::Newer(format) => Self::Newer(i64::from(format)),
+            Unreadable::Damaged(what) => Self::Damaged(what.to_owned()),
+        }
     }
 }

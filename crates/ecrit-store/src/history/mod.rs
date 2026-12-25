@@ -4,9 +4,13 @@
 
 use std::fmt;
 
+pub mod check;
 pub mod database;
 pub mod folder;
 pub mod format;
+pub mod numbers;
+pub mod rows;
+pub mod stretch;
 
 /// Why the history could not do something.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +27,8 @@ pub enum Fault {
     Disk(String),
     /// Something more urgent came up. It can be tried again later.
     Interrupted,
+    /// The app asked for something that cannot be. Nothing is wrong with the history.
+    Misuse(&'static str),
 }
 
 impl fmt::Display for Fault {
@@ -34,6 +40,7 @@ impl fmt::Display for Fault {
             Self::Full => f.write_str("The disk is full."),
             Self::Disk(what) => write!(f, "The disk refused something. {what}"),
             Self::Interrupted => f.write_str("Something more urgent came up."),
+            Self::Misuse(what) => write!(f, "The history was used in a wrong way. {what}"),
         }
     }
 }

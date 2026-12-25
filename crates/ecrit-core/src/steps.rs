@@ -217,7 +217,8 @@ impl Steps {
             edits += step.records.len();
             edits >= self.near
         });
-        !self.is_first && !is_far
+        // However few are asked for, the rest of a step that has begun before is always wanted.
+        !self.is_first && (!is_far || self.next_undo().is_err())
     }
 
     /// Whether undo and redo can go on from here just as if all of the history were known.

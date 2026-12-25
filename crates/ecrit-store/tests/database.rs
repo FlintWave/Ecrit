@@ -2,88 +2,31 @@
 //! One history file: what goes in comes out, and what is damaged is noticed.
 mod common;
 
-use common::Scratch;
-use common::core::{Random, Writer, plain, small_script};
-use ecrit_core::{Document, Past, SessionId};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use common::{Scratch, Story, assert_holds, assert_script, filled, frame, known, read, times};
+use ecrit_core::{DraftId, Origin, Past, Session, SessionId};
 use ecrit_store::history::Fault;
-use ecrit_store::history::database::{Database, FileState, KnownFile, Made};
-use ecrit_store::history::format::Stored;
-
-/// Edits of several sessions, and the script after each.
-struct Story {
-    records: Vec<Stored>,
-    scripts: Vec<Document>,
-}
-
-fn story(seed: u64, sessions: usize, edits: usize) -> Story {
-    let mut random = Random(seed);
-    let mut writer = Writer::new(small_script());
-    let first = writer.session.document().clone();
-    let mut story = Story {
-        records: vec![],
-        scripts: vec![first.clone()],
-    };
-    for _ in 0..sessions {
-        let made = story.records.len();
-        while writer.session.records().len() < edits {
-            let _ = match random.below(8) {
-                0 => writer.undo(),
-                1 => writer.redo(),
-                _ => writer.anything(&mut random),
-            };
-        }
-        for (n, record) in writer.session.records().iter().enumerate() {
-            let mut script = story.scripts[story.scripts.len() - 1].clone();
-            script.apply_all(&record.commands).unwrap();
-            story.scripts.push(script);
-            story.records.push(Stored {
-                id: (made + n + 1) as u64,
-                at_ms: 1_000 * (made + n) as i64,
-                record: ecrit_core::Record::clone(record),
-            });
-        }
-        let records = story.records.iter().map(|stored| stored.record.clone());
-        let past = Past::read(first.clone(), true, records).unwrap();
-        writer.session = ecrit_core::Session::resume(past);
-    }
-    story
-}
-
-fn filled(folder: &Scratch, story: &Story) -> Database {
-    let path = folder.path().join("history-1.db");
-    let mut database = Database::create(&path, 1, "", Made::New, None, |database| {
-        database.put_copy(&story.scripts[0], 0, 0, true)
-    })
-    .unwrap();
-    for stored in &story.records {
-        database.append(stored).unwrap();
-    }
-    database
-}
-
-fn assert_holds(database: &Database, story: &Story) {
-    let rows = database.all_rows().unwrap();
-    let read: Vec<Stored> = rows.iter().map(|r| Stored::from_row(r).unwrap()).collect();
-    assert_eq!(read.len(), story.records.len());
-    for (read, stored) in read.iter().zip(&story.records) {
-        assert_eq!((read.id, read.at_ms), (stored.id, stored.at_ms));
-        assert_eq!(read.record.commands, stored.record.commands);
-        assert_eq!(read.record.step, stored.record.step);
-    }
-}
+use ecrit_store::history::database::{Database, Made};
+use ecrit_store::history::format::{pack_copy, pack_frame};
+use ecrit_store::history::rows::{FileState, KnownFile, Sitting};
 
 #[test]
 fn edits_come_back_packed_or_not_and_after_reopening() {
     let folder = Scratch::new("database");
-    let story = story(1, 3, 120);
+    let story = Story::of(1, 3, 120);
     let mut database = filled(&folder, &story);
-    assert_eq!(database.newest(), 360);
+    let count = story.len();
+    assert_eq!(database.newest(), count);
     assert_holds(&database, &story);
 
     // The session that is open stays as it is. The closed ones go into packs of 50.
-    let open = story.records[359].record.session;
+    let open = story.open_sessions();
     let mut packs = 0;
-    while database.pack_some(Some(open), 50).unwrap() {
+    while database.pack_some(&open, 50).unwrap() {
         packs += 1;
         assert_holds(&database, &story);
     }
@@ -91,284 +34,915 @@ fn edits_come_back_packed_or_not_and_after_reopening() {
     let path = database.path().to_owned();
     database.close().unwrap();
     assert!(!path.with_extension("db-wal").exists());
-    let mut database = Database::open(&path, 1).unwrap().unwrap();
-    assert_eq!(database.newest(), 360);
+    let mut database = Database::open(&path, 1).unwrap();
+    assert_eq!(database.newest(), count);
     assert_holds(&database, &story);
-    while database.pack_some(None, 1_000).unwrap() {}
+    while database.pack_some(&[], 1_000).unwrap() {}
     assert_holds(&database, &story);
 }
 
+/// Several drafts are written in by turns, with full copies here and there, and some of it is packed.
 #[test]
-fn the_script_after_every_edit_can_be_had() {
-    let folder = Scratch::new("scripts");
-    let story = story(2, 2, 60);
-    let mut database = filled(&folder, &story);
-    for after in [17, 40, 99] {
-        let script = &story.scripts[after as usize];
-        database.put_copy(script, after, 0, false).unwrap();
+fn the_script_after_every_edit_can_be_had_in_every_draft() {
+    for seed in 0..4 * times() {
+        let folder = Scratch::new("scripts");
+        let mut story = Story::new(seed, 3);
+        for _ in 0..3 {
+            story.goes_on(60);
+            story.reopen();
+        }
+        let mut database = filled(&folder, &story);
+        for (draft, after) in [(0, 17), (1, 40), (0, 99), (2, 100), (2, 101)] {
+            database.put(&story.copy(draft, after, false)).unwrap();
+        }
+        let packed = seed % 4 * 60;
+        while database.packs_up_to(packed) {}
+        for after in 0..=story.len() {
+            assert_script(&database, &story, after);
+        }
+        let stranger = DraftId::from_u128(1);
+        assert!(database.stretch(stranger, 50).unwrap().is_none());
+        let mut drafts = database.drafts().unwrap();
+        assert_eq!(drafts[0], story.drafts[2]);
+        drafts.sort_unstable();
+        let mut all = story.drafts.clone();
+        all.sort_unstable();
+        assert_eq!(drafts, all);
     }
-    while database.pack_some(None, 25).unwrap() {}
-    let draft = story.scripts[0].draft();
-    for (after, script) in story.scripts.iter().enumerate() {
-        let stretch = database.stretch(draft, after as u64).unwrap().unwrap();
-        assert!(stretch.copy.after <= after as u64);
-        let (past, bad) = stretch.read().unwrap();
+}
+
+trait Packs {
+    fn packs_up_to(&mut self, edit: u64) -> bool;
+}
+
+impl Packs for Database {
+    /// Packs the oldest rows as long as they are up to an edit.
+    fn packs_up_to(&mut self, edit: u64) -> bool {
+        let rows = self.all_rows().unwrap();
+        let packed = self.packed().unwrap();
+        packed < edit && !rows.is_empty() && self.pack_some(&[], 25).unwrap()
+    }
+}
+
+/// Undo after reopening: the history is read back in stretches from the newest, until undo and redo can
+/// go on, and the older ones come later. That has to be the session as it was.
+#[test]
+fn a_session_goes_on_from_the_newest_stretches_as_if_it_had_never_been_closed() {
+    for seed in 0..12 * times() {
+        let folder = Scratch::new("resume");
+        let mut story = Story::new(100 + seed, 2);
+        for _ in 0..3 {
+            story.goes_on(50);
+            story.reopen();
+        }
+        let mut database = filled(&folder, &story);
+        for after in (5..story.len()).step_by(5 + seed as usize % 30) {
+            for draft in 0..2 {
+                database.put(&story.copy(draft, after, false)).unwrap();
+            }
+        }
+        while database.pack_some(&[], 7).unwrap() {}
+        for (n, draft) in story.drafts.iter().enumerate() {
+            let mut whole = Session::resume(read_all(&database, *draft, usize::MAX).0);
+            let (past, mut start) = read_all(&database, *draft, 10);
+            let mut session = Session::resume(past);
+            loop {
+                while session.wants_older() {
+                    let mut older = database.older(*draft, start).unwrap().unwrap();
+                    while database.fetch(&mut older, 11).unwrap() {}
+                    start = older.copy_after();
+                    let (past, bad) = older.read().unwrap();
+                    assert_eq!(bad, None);
+                    session.add_older(past).unwrap();
+                }
+                assert_eq!(session.labels(), whole.labels());
+                let undone = whole.undo(0);
+                assert_eq!(session.undo(0), undone);
+                if undone.is_err() {
+                    break;
+                }
+            }
+            assert_eq!(start, 0);
+            assert_eq!(session.document(), story.script(n, 0));
+            while whole.redo(0).is_ok() {
+                session.redo(0).unwrap();
+            }
+            assert_eq!(session.document(), whole.document());
+        }
+    }
+}
+
+/// The newest stretches, until the session can go on and has so many edits to undo.
+fn read_all(database: &Database, draft: DraftId, near: usize) -> (Past, u64) {
+    let mut stretch = database.stretch(draft, database.newest()).unwrap();
+    let mut whole: Option<(Past, u64)> = None;
+    while let Some(mut next) = stretch.take() {
+        while database.fetch(&mut next, 1_000).unwrap() {}
+        let start = next.copy_after();
+        let (mut past, bad) = next.read().unwrap();
         assert_eq!(bad, None);
-        assert_eq!(past.document(), script);
-        assert_eq!(past.document().version(), script.version());
+        whole = Some(match whole {
+            None => {
+                past.set_near(near);
+                (past, start)
+            }
+            Some((mut newer, _)) => {
+                newer.put_before(past).unwrap();
+                (newer, start)
+            }
+        });
+        let is_settled = whole.as_ref().is_some_and(|(past, _)| past.is_settled());
+        if !is_settled {
+            stretch = database.older(draft, start).unwrap();
+        }
     }
-    let other = ecrit_core::DraftId::from_u128(1);
-    assert!(database.stretch(other, 50).unwrap().is_none());
-    assert_eq!(database.newest_draft().unwrap(), Some(draft));
+    whole.unwrap()
 }
 
 #[test]
 fn only_one_can_have_a_history_open() {
     let folder = Scratch::new("in-use");
-    let story = story(3, 1, 3);
+    let story = Story::of(3, 1, 3);
     let database = filled(&folder, &story);
     let path = database.path().to_owned();
+    let before = std::time::Instant::now();
     assert_eq!(Database::open(&path, 1).err(), Some(Fault::InUse));
+    assert!(before.elapsed().as_secs() < 3, "nobody waits for that");
     assert_holds(&database, &story);
     drop(database);
-    assert!(Database::open(&path, 1).unwrap().is_some());
+    assert_holds(&Database::open(&path, 1).unwrap(), &story);
+}
+
+/// Every file in a folder with its bytes and the time when it was last written.
+fn contents(folder: &Path) -> BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
+    let files = std::fs::read_dir(folder).unwrap().map(|entry| {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        (name, (std::fs::read(&path).unwrap(), written))
+    });
+    files.collect()
+}
+
+/// Changes something behind the back of the store. SQLite itself finds nothing wrong with it.
+fn change_behind(path: &Path, change: &str) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(change).unwrap();
+    let check = "PRAGMA integrity_check";
+    let check: String = conn.query_row(check, [], |row| row.get(0)).unwrap();
+    assert_eq!(check, "ok");
 }
 
 #[test]
-fn what_was_never_finished_and_what_is_newer_is_told_apart() {
+fn a_history_of_a_newer_app_is_refused_and_nothing_changes() {
+    let folder = Scratch::new("newer");
+    let path = folder.path().join("history-1.db");
+    filled(&folder, &Story::of(4, 1, 3)).close().unwrap();
+    change_behind(&path, "PRAGMA user_version=2");
+    let before = contents(folder.path());
+    assert_eq!(Database::open(&path, 1).err(), Some(Fault::Newer(2)));
+    assert_eq!(contents(folder.path()), before);
+
+    // The newer app crashed, and that it is newer is only in the `-wal` file.
+    let other = Scratch::new("newer-wal");
+    change_behind(&path, "PRAGMA user_version=1");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA user_version=3; INSERT INTO meta VALUES('new', 'thing', 0)")
+        .unwrap();
+    for name in ["history-1.db", "history-1.db-wal"] {
+        std::fs::copy(folder.path().join(name), other.path().join(name)).unwrap();
+    }
+    let before = contents(other.path());
+    assert!(!before["history-1.db-wal"].0.is_empty());
+    let path = other.path().join("history-1.db");
+    assert_eq!(Database::open(&path, 1).err(), Some(Fault::Newer(3)));
+    assert_eq!(contents(other.path()), before);
+}
+
+/// The columns of a row of a later format, with a checksum that is right.
+fn write_later_row(path: &Path, id: u64, draft: Option<DraftId>, base: u64) {
+    let draft = draft.map(|draft| draft.to_string());
+    let session = SessionId::from_u128(5).to_string();
+    let edit = r#"{"whatever":["comes",{"later":1}]}"#;
+    let columns = [
+        &id.to_string(),
+        "2",
+        &session,
+        "0",
+        "7",
+        draft.as_deref().unwrap_or_default(),
+        &base.to_string(),
+        "dream",
+        "",
+        "",
+        edit,
+    ];
+    let crc = ecrit_store::history::format::checksum(&columns.map(str::as_bytes));
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute(
+        "INSERT INTO records VALUES(?1, 2, ?2, 0, 7, ?3, ?4, 'dream', NULL, NULL, ?5, ?6)",
+        rusqlite::params![id as i64, session, draft, base as i64, edit, crc],
+    )
+    .unwrap();
+}
+
+/// Plan documents will share the numbers of the edits, in rows that this version does not know.
+#[test]
+fn rows_of_a_later_format_are_only_in_the_way_where_they_are_needed() {
+    let folder = Scratch::new("later-rows");
+    let mut story = Story::new(21, 2);
+    story.goes_on(40);
+    let database = filled(&folder, &story);
+    let path = database.path().to_owned();
+    database.close().unwrap();
+    write_later_row(&path, 41, None, 3);
+    let mut database = Database::open(&path, 1).unwrap();
+    assert_eq!(database.newest(), 41);
+    assert_script(&database, &story, 41);
+    // They are packed like all others, and stay what they are.
+    let rows = database.all_rows().unwrap();
+    while database.pack_some(&[], 100).unwrap() {}
+    assert_eq!(database.all_rows().unwrap(), rows);
+    assert_eq!((rows[40].format, &rows[40].draft), (2, &None));
+    assert_script(&database, &story, 41);
+    database.close().unwrap();
+
+    let version = story.script(0, 41).version();
+    write_later_row(&path, 42, Some(story.drafts[0]), version);
+    let mut database = Database::open(&path, 1).unwrap();
+    for _ in 0..2 {
+        let mut stretch = database.stretch(story.drafts[0], 42).unwrap().unwrap();
+        while database.fetch(&mut stretch, 100).unwrap() {}
+        let refused = stretch.read().map(|_| ()).map_err(Fault::from);
+        assert_eq!(refused, Err(Fault::Newer(2)));
+        // The other draft has nothing to do with it, and neither have the edits before it.
+        assert_script(&database, &story, 41);
+        let (past, bad) = read(&database, story.drafts[1], 42);
+        assert_eq!((past.document(), bad), (story.script(1, 42), None));
+        while database.pack_some(&[], 100).unwrap() {}
+    }
+
+    // A full copy of a later format.
+    let mut copy = story.copy(1, 42, false);
+    copy.data = zstd::encode_all(&br#"{"format":7,"scenes":[]}"#[..], 3).unwrap();
+    database.put(&copy).unwrap();
+    let stretch = database.stretch(story.drafts[1], 42).unwrap().unwrap();
+    let refused = stretch.read().map(|_| ()).map_err(Fault::from);
+    assert_eq!(refused, Err(Fault::Newer(7)));
+}
+
+#[test]
+fn what_is_no_history_is_damage() {
     let folder = Scratch::new("strange");
     let path = folder.path().join("history-1.db");
-    // Making it failed, so nothing of it is there.
-    let failed = Database::create(&path, 1, "", Made::New, None, |_| Err(Fault::Full));
-    assert_eq!(failed.err(), Some(Fault::Full));
-    assert!(Database::open(&path, 1).unwrap().is_none());
-
-    std::fs::remove_file(&path).unwrap();
-    filled(&folder, &story(4, 1, 3)).close().unwrap();
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("PRAGMA user_version=2").unwrap();
-    drop(conn);
-    assert_eq!(Database::open(&path, 1).err(), Some(Fault::Newer(2)));
-
+    let is_damaged = |path: &Path| matches!(Database::open(path, 1), Err(Fault::Damaged(_)));
+    assert!(matches!(Database::open(&path, 1), Err(Fault::Disk(_))));
+    std::fs::write(&path, "").unwrap();
+    assert!(is_damaged(&path));
     std::fs::write(&path, "Not a database at all, but long enough to look at.").unwrap();
-    assert!(matches!(Database::open(&path, 1), Err(Fault::Damaged(_))));
+    assert!(is_damaged(&path));
+    std::fs::remove_file(&path).unwrap();
+    change_behind(&path, "CREATE TABLE cats(name TEXT); PRAGMA user_version=1");
+    assert!(is_damaged(&path));
+
+    for damage in [
+        "DROP TABLE records",
+        "ALTER TABLE packs RENAME TO pucks",
+        "ALTER TABLE copies RENAME COLUMN data TO date",
+        "UPDATE meta SET value = '7-6-5' WHERE key = 'lost'",
+        "UPDATE copies SET at_ms = 1 WHERE after_id = 3",
+        "UPDATE files SET at_ms = 7 WHERE id = 1",
+        "UPDATE records SET at_ms = 1 WHERE id = (SELECT max(id) FROM records)",
+    ] {
+        let folder = Scratch::new("strange-inside");
+        let story = Story::of(4, 1, 3);
+        let mut database = filled(&folder, &story);
+        database.put(&story.copy(0, 3, false)).unwrap();
+        let file = known(story.drafts[0], 1, FileState::Read, 3, "A");
+        database.add_file(&file).unwrap();
+        let path = database.path().to_owned();
+        database.close().unwrap();
+        let lost = "INSERT OR REPLACE INTO meta VALUES('lost', '9-9', 1)";
+        change_behind(
+            &path,
+            &format!("{lost}; DELETE FROM meta WHERE key = 'lost'"),
+        );
+        assert!(Database::open(&path, 1).is_ok());
+        let first = if damage.contains("lost") { lost } else { "" };
+        change_behind(&path, &format!("{first}; {damage}"));
+        assert!(is_damaged(&path), "{damage}");
+    }
 }
 
 #[test]
 fn several_writes_at_once_are_all_or_none() {
     let folder = Scratch::new("at-once");
-    let story = story(5, 1, 10);
+    let story = Story::of(5, 1, 10);
     let mut database = filled(&folder, &story);
     let failed: Result<(), Fault> = database.at_once(|database| {
-        database.put_copy(&story.scripts[10], 11, 0, false)?;
-        assert_eq!(database.newest(), 11);
+        database.put(&story.copy(0, 10, true))?;
+        let mut copy = story.copy(0, 10, false);
+        copy.after = 11;
+        database.put(&copy)?;
+        let file = known(story.drafts[0], 1, FileState::Read, 3, "A");
+        assert_eq!(database.add_file(&file)?, 1);
+        assert_eq!((database.newest(), database.newest_file()), (11, 1));
         Err(Fault::Interrupted)
     });
     assert_eq!(failed, Err(Fault::Interrupted));
-    assert_eq!(database.newest(), 10);
-    let copy = &story.scripts[10];
-    database.put_copy(copy, 10, 0, false).unwrap();
+    assert_eq!((database.newest(), database.newest_file()), (10, 0));
+    // The frame of the row that is gone is not counted on.
+    let file = known(story.drafts[0], 1, FileState::Read, 3, "A");
+    assert_eq!(database.add_file(&file).unwrap(), 1);
+    assert!(database.frame_of(story.drafts[0], 1).unwrap().is_some());
+    database.put(&story.copy(0, 10, false)).unwrap();
+    database.put(&story.copy(0, 10, false)).unwrap();
     assert_holds(&database, &story);
 }
 
-fn known(n: u8, state: FileState, after: u64) -> KnownFile {
-    KnownFile {
-        draft: ecrit_core::DraftId::from_u128(u128::from(n % 2)),
-        sha256: [n / 2; 32],
-        size: 10 + u64::from(n),
-        at_ms: i64::from(n),
-        state,
-        after,
-        saves: "{}".to_owned(),
-        script: None,
+#[test]
+fn a_number_is_never_used_twice() {
+    let folder = Scratch::new("numbers");
+    let story = Story::of(6, 1, 10);
+    let mut database = filled(&folder, &story);
+    while database.pack_some(&[], 100).unwrap() {}
+    for n in [0, 4, 9] {
+        let again = database.append(&story.records[n]);
+        assert!(matches!(again, Err(Fault::Misuse(_))));
     }
+    assert_holds(&database, &story);
 }
 
 #[test]
 fn script_files_are_remembered() {
     let folder = Scratch::new("files");
-    let mut database = filled(&folder, &story(6, 1, 3));
+    let mut database = filled(&folder, &Story::of(6, 1, 3));
+    let draft = |n: u8| DraftId::from_u128(u128::from(n % 2));
+    let file = |n: u8, state| known(draft(n), n / 2, state, 3, "Salt");
     for n in 0..10 {
-        let id = database.add_file(&known(n, FileState::Started, 3)).unwrap();
+        let id = database.add_file(&file(n, FileState::Started)).unwrap();
         assert_eq!(id, u64::from(n) + 1);
     }
     // From started to finished, once.
     assert!(database.finish_file(4).unwrap());
     assert!(!database.finish_file(4).unwrap());
     assert!(!database.finish_file(99).unwrap());
-    let read = database.add_file(&known(3, FileState::Read, 3)).unwrap();
+    let read = database.add_file(&file(3, FileState::Read)).unwrap();
     assert!(!database.finish_file(read).unwrap());
 
     let path = database.path().to_owned();
     drop(database);
-    let mut database = Database::open(&path, 1).unwrap().unwrap();
+    let mut database = Database::open(&path, 1).unwrap();
     let same = database.files_with_hash(&[1; 32]).unwrap();
-    let ids: Vec<u64> = same.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<u64> = same.iter().map(|row| row.id).collect();
     assert_eq!(ids, [11, 4, 3]);
-    assert_eq!(same[1].1, known(3, FileState::Finished, 3));
-    assert_eq!(same[2].1, known(2, FileState::Started, 3));
-    let odd = ecrit_core::DraftId::from_u128(1);
+    let without_frame = |file: KnownFile| KnownFile {
+        frame: None,
+        ..file
+    };
+    let finished = without_frame(file(3, FileState::Finished));
+    assert_eq!(same[1].file, finished);
+    assert_eq!(same[2].file, without_frame(file(2, FileState::Started)));
     let ids = |below| {
-        let files = database.files_of(odd, below, 3).unwrap();
-        files.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        let files = database.files_of(draft(1), below, 3).unwrap();
+        files.into_iter().map(|row| row.id).collect::<Vec<_>>()
     };
     assert_eq!(ids(None), [11, 10, 8]);
     assert_eq!(ids(Some(8)), [6, 4, 2]);
     assert!(ids(Some(2)).is_empty());
     assert_eq!(database.file(12).unwrap(), None);
-    assert_eq!(
+    assert_eq!(database.newest_file(), 11);
+    let combined = file(1, FileState::Combined);
+    assert_eq!(database.add_file(&combined).unwrap(), 12);
+}
+
+/// A frame is only written when it changes, and every file still knows its own.
+#[test]
+fn what_surrounds_a_script_is_kept_for_every_file() {
+    let folder = Scratch::new("frames");
+    let mut database = filled(&folder, &Story::of(6, 1, 3));
+    let (one, other) = (DraftId::from_u128(1), DraftId::from_u128(2));
+    let mut expected = vec![];
+    for n in 0..1_100_u32 {
+        let draft = if n % 3 == 0 { other } else { one };
+        let title = if draft == one && n >= 20 {
+            "New"
+        } else {
+            "Old"
+        };
+        let file = known(draft, 1, FileState::Finished, 3, title);
+        expected.push((draft, title, database.add_file(&file).unwrap()));
+        if n == 500 {
+            let path = database.path().to_owned();
+            drop(database);
+            database = Database::open(&path, 1).unwrap();
+        }
+    }
+    let mut written = 0;
+    for (draft, title, id) in expected {
+        let (found, _) = database.frame_of(draft, id).unwrap().unwrap();
+        assert_eq!(found, frame(title), "file {id}");
+        written += u32::from(database.file(id).unwrap().unwrap().frame.is_some());
+    }
+    // Three times because it was new, and now and then again.
+    assert!((4..10).contains(&written), "{written}");
+    assert!(
         database
-            .add_file(&known(1, FileState::Combined, 3))
-            .unwrap(),
-        12
+            .frame_of(DraftId::from_u128(9), 50)
+            .unwrap()
+            .is_none()
+    );
+
+    // A damaged row may have held another frame, so what comes after it is not certain any more.
+    let path = database.path().to_owned();
+    database.close().unwrap();
+    change_behind(
+        &path,
+        "UPDATE files SET size = 0 WHERE id = 30; DELETE FROM files WHERE id = 60",
+    );
+    let mut database = Database::open(&path, 1).unwrap();
+    assert!(database.frame_of(one, 29).unwrap().is_some());
+    for id in [30, 31, 59, 60, 61] {
+        assert!(matches!(database.frame_of(one, id), Err(Fault::Damaged(_))));
+    }
+    // It is written again as soon as there is a new file.
+    let path = database.path().to_owned();
+    database
+        .add_file(&known(one, 1, FileState::Read, 3, "New"))
+        .unwrap();
+    database.close().unwrap();
+    change_behind(&path, "DELETE FROM files WHERE id = 1101");
+    let mut database = Database::open(&path, 1).unwrap();
+    let id = database.add_file(&known(one, 1, FileState::Read, 3, "New"));
+    assert_eq!(
+        database.frame_of(one, id.unwrap()).unwrap().unwrap().0,
+        frame("New")
     );
 }
 
-/// Changes one byte of a value behind the back of SQLite's own checks.
+#[test]
+fn a_file_comes_with_its_draft_and_its_frame() {
+    let folder = Scratch::new("bare-file");
+    let mut database = filled(&folder, &Story::of(6, 1, 3));
+    let whole = known(DraftId::from_u128(1), 1, FileState::Read, 3, "A");
+    let bare = [
+        KnownFile {
+            frame: None,
+            ..whole.clone()
+        },
+        KnownFile {
+            draft: None,
+            ..whole.clone()
+        },
+    ];
+    for file in bare {
+        assert!(matches!(database.add_file(&file), Err(Fault::Misuse(_))));
+    }
+    assert_eq!(database.add_file(&whole).unwrap(), 1);
+}
+
+#[test]
+fn the_script_of_every_file_can_be_had() {
+    let folder = Scratch::new("file-scripts");
+    let mut story = Story::new(31, 2);
+    story.goes_on(80);
+    let mut database = filled(&folder, &story);
+    let mut writer = common::core::Writer::new(common::core::small_script());
+    writer.types("From somewhere else.");
+    let foreign = writer.session.document();
+    for after in [0, 13, 80] {
+        let mut file = known(story.drafts[1], 1, FileState::Finished, after, "A");
+        for script in [None, Some(foreign)] {
+            file.script = script.map(|script| pack_copy(script).unwrap());
+            if script.is_some() {
+                file.draft = Some(foreign.draft());
+            }
+            let id = database.add_file(&file).unwrap();
+            let kept = database.file(id).unwrap().unwrap();
+            let mut stretch = database.script_in(&kept).unwrap().unwrap();
+            while database.fetch(&mut stretch, 100).unwrap() {}
+            let (past, bad) = stretch.read().unwrap();
+            assert_eq!(bad, None);
+            assert_eq!(past.document(), script.unwrap_or(story.script(1, after)));
+        }
+    }
+    let beyond = known(story.drafts[1], 1, FileState::Finished, 81, "A");
+    assert!(database.script_in(&beyond).unwrap().is_none());
+}
+
+#[test]
+fn sessions_are_remembered_and_a_crash_shows() {
+    let folder = Scratch::new("sessions");
+    let database = filled(&folder, &Story::of(6, 1, 3));
+    let sitting = |n: u128, closed_ms| Sitting {
+        session: SessionId::from_u128(n),
+        app: "0.1.0".to_owned(),
+        // The clock was set back in between.
+        opened_ms: 1_000 - n as i64,
+        closed_ms,
+    };
+    for n in 1..=3 {
+        database.open_session(&sitting(n, None)).unwrap();
+        if n != 2 {
+            let session = SessionId::from_u128(n);
+            assert!(database.close_session(session, 5_000).unwrap());
+            assert!(!database.close_session(session, 6_000).unwrap());
+        }
+    }
+    assert!(!database.close_session(SessionId::from_u128(4), 1).unwrap());
+    let path = database.path().to_owned();
+    database.close().unwrap();
+    let database = Database::open(&path, 1).unwrap();
+    let expected = [
+        sitting(1, Some(5_000)),
+        sitting(2, None),
+        sitting(3, Some(5_000)),
+    ];
+    assert_eq!(database.sessions().unwrap(), expected);
+}
+
+/// Changes one row behind the back of the store and opens the file again.
 fn spoil(database: Database, change: &str) -> Database {
     let (path, number) = (database.path().to_owned(), database.number());
     database.close().unwrap();
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(conn.execute(change, []).unwrap(), 1, "{change}");
-    let check: String = conn
-        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(check, "ok");
-    drop(conn);
-    Database::open(&path, number).unwrap().unwrap()
+    change_behind(&path, change);
+    Database::open(&path, number).unwrap()
 }
 
 #[test]
 fn a_changed_value_in_any_column_of_an_edit_is_noticed() {
     let columns = [
-        "id = 900",
         "format = 2",
         "session = replace(session, substr(session, 1, 1), 'z')",
         "seq = seq + 1",
         "at_ms = at_ms + 1",
+        "draft = NULL",
         "draft = 'x'",
         "base = base + 1",
         "origin = 'menu'",
         "step_session = NULL",
+        "step = NULL",
+        "step_session = NULL, step = NULL",
         "step = step + 1",
         "edit = replace(edit, 'before', 'befor3')",
+        "edit = edit || ' '",
         "crc = crc + 1",
+        "crc = -1",
         "seq = 'three'",
         "edit = x'00ff'",
         "base = -1",
     ];
     for column in columns {
         let folder = Scratch::new("spoiled");
-        let mut story = story(7, 1, 30);
-        story.records[19].record.origin = ecrit_core::Origin::Typing;
-        let database = filled(&folder, &story);
-        let database = spoil(
-            database,
-            &format!("UPDATE records SET {column} WHERE id = 20"),
-        );
-        let draft = story.scripts[0].draft();
-        let stretch = database.stretch(draft, 30).unwrap().unwrap();
+        let mut story = Story::of(7, 1, 30);
+        story.records[19].record.origin = Origin::Typing;
+        let change = format!("UPDATE records SET {column} WHERE id = 20");
+        let database = spoil(filled(&folder, &story), &change);
+        let mut stretch = database.stretch(story.drafts[0], 30).unwrap().unwrap();
+        while database.fetch(&mut stretch, 7).unwrap() {}
+        assert!(stretch.is_damaged(), "{column}");
         let (past, bad) = stretch.read().unwrap();
         assert_eq!(bad.map(|bad| bad.id), Some(20), "{column}");
         // Everything before it is still good.
-        assert_eq!(past.document(), &story.scripts[19]);
-        assert!(database.all_rows().is_err(), "{column}");
+        assert_eq!(past.document(), story.script(0, 19));
+        assert!(matches!(database.all_rows(), Err(Fault::Damaged(_))));
+        assert!(
+            matches!(check(database), Err(Fault::Damaged(_))),
+            "{column}"
+        );
+    }
+}
+
+/// Looks through all of a file, in small portions.
+fn check(mut database: Database) -> Result<(), Fault> {
+    let mut check = database.start_check();
+    while database.check_some(&mut check, 1_000)? {}
+    database.check_structure(&Arc::new(AtomicBool::new(false)))
+}
+
+/// Damage in one draft is no matter for the others, and none for the edits before it and those that a
+/// later full copy leads to.
+#[test]
+fn damage_costs_only_what_cannot_be_had_without_it() {
+    for seed in 0..6 * times() {
+        for is_gone in [false, true] {
+            let folder = Scratch::new("doubt");
+            let mut story = Story::new(200 + seed, 2);
+            story.goes_on(60);
+            let mut database = filled(&folder, &story);
+            for draft in 0..2 {
+                database.put(&story.copy(draft, 45, false)).unwrap();
+            }
+            let bad_id = 20 + seed;
+            let change = if is_gone {
+                format!("DELETE FROM records WHERE id = {bad_id}")
+            } else {
+                format!("UPDATE records SET seq = 999 WHERE id = {bad_id}")
+            };
+            let database = spoil(database, &change);
+            for (n, draft) in story.drafts.iter().enumerate() {
+                let own = story.edits_of(n);
+                let is_own = own.contains(&bad_id);
+                for after in 0..=60 {
+                    let (past, bad) = read(&database, *draft, after);
+                    let reaches_it = (bad_id..45).contains(&after);
+                    // Without an edit of this draft after it nobody knows whose it was.
+                    let is_certain = own.iter().any(|id| (bad_id + 1..=after).contains(id));
+                    let is_bad = reaches_it && (is_own || !is_certain);
+                    assert_eq!(bad.map(|b| b.id), is_bad.then_some(bad_id), "after {after}");
+                    let good = if reaches_it && is_own {
+                        bad_id - 1
+                    } else {
+                        after
+                    };
+                    assert_eq!(past.document(), story.script(n, good), "after {after}");
+                }
+            }
+            assert!(matches!(check(database), Err(Fault::Damaged(_))));
+        }
     }
 }
 
 #[test]
-fn a_changed_pack_copy_file_or_note_is_noticed() {
+fn a_damaged_copy_is_passed_over() {
+    for change in [
+        "at_ms = 9",
+        "starts = 1",
+        "starts = 2",
+        "data = x'00'",
+        "crc = 0",
+        "draft = NULL",
+    ] {
+        let folder = Scratch::new("spoiled-copy");
+        let story = Story::of(9, 1, 40);
+        let mut database = filled(&folder, &story);
+        for after in [10, 25, 30] {
+            database.put(&story.copy(0, after, false)).unwrap();
+        }
+        let database = spoil(
+            database,
+            &format!("UPDATE copies SET {change} WHERE after_id = 25"),
+        );
+        for after in 0..=40 {
+            let mut stretch = database.stretch(story.drafts[0], after).unwrap().unwrap();
+            while database.fetch(&mut stretch, 100).unwrap() {}
+            let saw_it = (25..30).contains(&after) && change != "draft = NULL";
+            assert_eq!(stretch.is_damaged(), saw_it, "{change} after {after}");
+            let (past, bad) = stretch.read().unwrap();
+            assert_eq!((past.document(), bad), (story.script(0, after), None));
+        }
+        assert!(
+            matches!(check(database), Err(Fault::Damaged(_))),
+            "{change}"
+        );
+    }
+    // Without another copy nothing leads to the script, and that is not the same as an unknown draft.
+    let folder = Scratch::new("spoiled-copies");
+    let story = Story::of(9, 1, 5);
+    let mut database = filled(&folder, &story);
+    let mut other = Story::of(9, 1, 5).copy(0, 5, true);
+    other.after = 6;
+    database.put(&other).unwrap();
+    let database = spoil(database, "UPDATE copies SET at_ms = 9 WHERE after_id = 0");
+    let stretch = database.stretch(story.drafts[0], 3);
+    assert!(matches!(stretch, Err(Fault::Damaged(_))));
+}
+
+#[test]
+fn a_changed_pack_file_session_or_note_is_noticed() {
     let changes = [
         "UPDATE packs SET last_id = last_id - 1",
         "UPDATE packs SET first_ms = 5",
+        "UPDATE packs SET last_ms = 5",
         "UPDATE packs SET session = 'x'",
-        "UPDATE packs SET data = x'28b52ffd'",
+        "UPDATE packs SET data = data || x'00'",
         "UPDATE packs SET crc = 0",
-    ];
-    for change in changes {
-        let folder = Scratch::new("spoiled-pack");
-        let story = story(8, 1, 40);
-        let mut database = filled(&folder, &story);
-        while database.pack_some(None, 1_000).unwrap() {}
-        let database = spoil(database, change);
-        assert!(
-            matches!(database.all_rows(), Err(Fault::Damaged(_))),
-            "{change}"
-        );
-        let draft = story.scripts[0].draft();
-        let (past, bad) = database
-            .stretch(draft, 40)
-            .unwrap()
-            .unwrap()
-            .read()
-            .unwrap();
-        assert_eq!(bad.map(|bad| bad.id), Some(1));
-        assert_eq!(past.document(), &story.scripts[0]);
-    }
-    for change in [
-        "UPDATE copies SET at_ms = 9",
-        "UPDATE copies SET starts = 0",
-        "UPDATE copies SET data = x'00'",
-    ] {
-        let folder = Scratch::new("spoiled-copy");
-        let story = story(9, 1, 3);
-        let database = spoil(filled(&folder, &story), change);
-        let stretch = database.stretch(story.scripts[0].draft(), 3);
-        assert!(matches!(stretch, Err(Fault::Damaged(_))), "{change}");
-    }
-    for change in [
         "UPDATE files SET size = 1",
+        "UPDATE files SET draft = NULL",
         "UPDATE files SET state = 'saved'",
         "UPDATE files SET state = 'finished'",
         "UPDATE files SET sha256 = zeroblob(32)",
         "UPDATE files SET sha256 = x'01'",
         "UPDATE files SET saves = '{\"a\":1}'",
         "UPDATE files SET data = x'01'",
-    ] {
-        let folder = Scratch::new("spoiled-file");
-        let mut database = filled(&folder, &story(10, 1, 3));
-        database.add_file(&known(5, FileState::Started, 3)).unwrap();
-        let database = spoil(database, change);
-        assert!(
-            matches!(database.file(1), Err(Fault::Damaged(_))),
-            "{change}"
-        );
+        "UPDATE files SET frame = NULL",
+        "UPDATE sessions SET app = '0.2.0'",
+        "UPDATE sessions SET opened_ms = 1",
+        "UPDATE sessions SET closed_ms = 1",
+        "UPDATE sessions SET session = 'x'",
+        "UPDATE meta SET value = 'old' WHERE key = 'made'",
+        "UPDATE meta SET key = 'follow' WHERE key = 'follows'",
+    ];
+    for change in changes {
+        let folder = Scratch::new("spoiled-rows");
+        let mut story = Story::of(8, 1, 40);
+        let mut database = filled(&folder, &story);
+        while database.pack_some(&[], 1_000).unwrap() {}
+        story.reopen();
+        story.goes_on(3);
+        for n in [40, 41, 42] {
+            database.append(&story.records[n]).unwrap();
+        }
+        for n in 0..2 {
+            let mut file = known(story.drafts[0], 1, FileState::Started, 3, "A");
+            file.size += n;
+            database.add_file(&file).unwrap();
+        }
+        let sitting = Sitting {
+            session: SessionId::from_u128(1),
+            app: "0.1.0".to_owned(),
+            opened_ms: 9,
+            closed_ms: None,
+        };
+        database.open_session(&sitting).unwrap();
+        let path = database.path().to_owned();
+        database.close().unwrap();
+        assert_eq!(check(Database::open(&path, 1).unwrap()), Ok(()));
+        let first = if change.contains("files") {
+            " WHERE id = 1"
+        } else {
+            ""
+        };
+        change_behind(&path, &format!("{change}{first}"));
+        // It is found when the file is opened, or when it is looked through.
+        let checked = Database::open(&path, 1).and_then(check);
+        assert!(matches!(checked, Err(Fault::Damaged(_))), "{change}");
     }
-    let folder = Scratch::new("spoiled-meta");
-    let database = filled(&folder, &story(11, 1, 3));
-    let database = spoil(database, "UPDATE meta SET value = 'old' WHERE key = 'made'");
-    assert!(matches!(database.meta("made"), Err(Fault::Damaged(_))));
+}
+
+/// A pack is one row, but only the frame that is damaged is lost.
+#[test]
+fn a_pack_with_a_damaged_frame_costs_the_edits_in_that_frame() {
+    let folder = Scratch::new("frame");
+    let story = Story::of(8, 1, 350);
+    let mut database = filled(&folder, &story);
+    for after in [150, 250] {
+        database.put(&story.copy(0, after, false)).unwrap();
+    }
+    while database.pack_some(&[], 300).unwrap() {}
+    let path = database.path().to_owned();
+    database.close().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let query = "SELECT data FROM packs WHERE first_id = 1";
+    let data: Vec<u8> = conn.query_row(query, [], |row| row.get(0)).unwrap();
+    let start = [0x28, 0xb5, 0x2f, 0xfd];
+    let is_start = |at: &usize| data[*at..].starts_with(&start);
+    let frames: Vec<usize> = (0..data.len()).filter(is_start).collect();
+    assert_eq!(frames.len(), 3);
+    drop(conn);
+    // Edits 101 to 200 are in the second frame. The bytes are in its start, its head, its middle and its
+    // checksum.
+    for at in [0, 4, 60, frames[2] - frames[1] - 1] {
+        let mut spoiled = data.clone();
+        spoiled[frames[1] + at] ^= 0x20;
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let change = "UPDATE packs SET data = ?1 WHERE first_id = 1";
+        conn.execute(change, [&spoiled]).unwrap();
+        drop(conn);
+        let database = Database::open(&path, 1).unwrap();
+        for after in [30, 100, 101, 149, 150, 151, 200, 249, 250, 300, 350] {
+            let mut stretch = database.stretch(story.drafts[0], after).unwrap().unwrap();
+            while database.fetch(&mut stretch, 20).unwrap() {}
+            assert_eq!(stretch.is_damaged(), !matches!(after, 150 | 250));
+            let (past, bad) = stretch.read().unwrap();
+            let bad_id = match after {
+                101..=149 => Some(101),
+                151..=249 => Some(151),
+                _ => None,
+            };
+            assert_eq!(bad.map(|bad| bad.id), bad_id, "byte {at} after {after}");
+            let good = bad_id.map_or(after, |id| id - 1);
+            assert_eq!(past.document(), story.script(0, good));
+        }
+    }
 }
 
 #[test]
 fn a_damaged_edit_is_not_packed_away() {
     let folder = Scratch::new("no-pack");
-    let story = story(12, 1, 30);
+    let story = Story::of(12, 1, 30);
     let database = filled(&folder, &story);
     let mut database = spoil(database, "UPDATE records SET at_ms = 7 WHERE id = 9");
-    assert!(matches!(
-        database.pack_some(None, 100),
-        Err(Fault::Damaged(_))
-    ));
-    let conn_rows = database
-        .stretch(story.scripts[0].draft(), 30)
-        .unwrap()
-        .unwrap();
-    assert_eq!(conn_rows.read().unwrap().0.document(), &story.scripts[8]);
+    let packed = database.pack_some(&[], 100);
+    assert!(matches!(packed, Err(Fault::Damaged(_))));
+    let (past, bad) = read(&database, story.drafts[0], 30);
+    assert_eq!(past.document(), story.script(0, 8));
+    assert_eq!(bad.map(|bad| bad.id), Some(9));
 }
 
 #[test]
 fn an_open_session_is_never_packed() {
     let folder = Scratch::new("open");
-    let story = story(13, 1, 10);
+    let story = Story::of(13, 1, 10);
     let mut database = filled(&folder, &story);
-    let open = story.records[0].record.session;
-    assert!(!database.pack_some(Some(open), 100).unwrap());
-    assert!(
-        database
-            .pack_some(Some(SessionId::from_u128(1)), 100)
-            .unwrap()
-    );
-    assert!(!database.pack_some(None, 100).unwrap());
-    assert_eq!(plain(story.scripts[0].paragraphs()), small_script());
+    let open = story.open_sessions();
+    assert!(!database.pack_some(&open, 100).unwrap());
+    let other = SessionId::from_u128(1);
+    assert!(database.pack_some(&[other], 100).unwrap());
+    assert!(!database.pack_some(&[], 100).unwrap());
+}
+
+/// Edits are packed by their size too, so that one portion never holds up the others for long.
+#[test]
+fn edits_of_megabytes_are_packed_in_small_portions() {
+    let folder = Scratch::new("large");
+    let mut story = Story::new(1, 1);
+    let mut writer = common::core::Writer::new(common::core::small_script());
+    let text = "The lamp turns. ".repeat(5_000_000 / 16);
+    let first = writer.session.document().clone();
+    writer.put(&text, Origin::Paste).unwrap();
+    writer.undo().unwrap();
+    writer.redo().unwrap();
+    writer.types("a");
+    let path = folder.path().join("history-1.db");
+    let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
+    let copy = ecrit_store::history::rows::Copy::of(&first, 0, 0, true).unwrap();
+    database.put(&copy).unwrap();
+    story.records.clear();
+    for (id, record) in (1..).zip(writer.session.records()) {
+        let stored = ecrit_store::history::format::Stored {
+            id,
+            at_ms: 0,
+            record: ecrit_core::Record::clone(record),
+        };
+        database.append(&stored).unwrap();
+    }
+    let mut packs = 0;
+    while database.pack_some(&[], 1_000).unwrap() {
+        packs += 1;
+    }
+    // The two large ones are not packed together.
+    assert_eq!(packs, 2);
+    let (past, bad) = read(&database, first.draft(), 4);
+    assert_eq!((past.document(), bad), (writer.session.document(), None));
+}
+
+/// Long work ends as soon as an edit is waiting, and nothing has changed then.
+#[test]
+fn a_check_gives_way() {
+    let folder = Scratch::new("hurry");
+    let story = Story::of(14, 1, 2_000);
+    let mut database = filled(&folder, &story);
+    let hurry = Arc::new(AtomicBool::new(true));
+    assert_eq!(database.check_structure(&hurry), Err(Fault::Interrupted));
+    // Everything else goes on as always.
+    assert_eq!(database.all_rows().unwrap().len() as u64, story.len());
+    hurry.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(database.check_structure(&hurry), Ok(()));
+    assert_holds(&database, &story);
+}
+
+/// Edits go on arriving while the file is looked through.
+#[test]
+fn a_check_goes_on_while_edits_arrive_and_are_packed() {
+    let folder = Scratch::new("check-busy");
+    let mut story = Story::of(15, 2, 100);
+    let mut database = filled(&folder, &story);
+    let mut check = database.start_check();
+    let mut portions = 0;
+    while database.check_some(&mut check, 3_000).unwrap() {
+        portions += 1;
+        story.goes_on(1);
+        while database.newest() < story.len() {
+            let next = &story.records[database.newest() as usize];
+            database.append(next).unwrap();
+        }
+        database.pack_some(&story.open_sessions(), 10).unwrap();
+        let file = known(story.drafts[0], 1, FileState::Read, 3, "A");
+        database.add_file(&file).unwrap();
+    }
+    assert!(portions > 5, "{portions}");
+    assert_holds(&database, &story);
+}
+
+#[test]
+fn a_frame_is_kept_whole() {
+    for line_ending in ["\n", "\r\n", "\r"] {
+        let frame = ecrit_core::fountain::Frame {
+            top: "\u{feff}Title: \"Salz\"\r\n\r\n".to_owned(),
+            end: "\r\n/* BEAT: {} */".to_owned(),
+            line_ending,
+        };
+        let packed = pack_frame(&frame).unwrap();
+        assert_eq!(
+            ecrit_store::history::format::unpack_frame(&packed),
+            Ok(frame)
+        );
+    }
+}
+
+/// The copy is a history like any other, and making it changes nothing.
+#[test]
+fn all_of_it_can_be_copied_into_one_file() {
+    let folder = Scratch::new("copy ü into");
+    let story = Story::of(16, 2, 200);
+    let mut database = filled(&folder, &story);
+    let other = folder.path().join("other 'file'?.db");
+    let hurry = Arc::new(AtomicBool::new(true));
+    assert_eq!(database.copy_into(&other, &hurry), Err(Fault::Interrupted));
+    std::fs::remove_file(&other).unwrap();
+    hurry.store(false, std::sync::atomic::Ordering::Relaxed);
+    database.copy_into(&other, &hurry).unwrap();
+    assert_holds(&database, &story);
+    assert_holds(&Database::open(&other, 1).unwrap(), &story);
 }
