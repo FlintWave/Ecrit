@@ -7,7 +7,9 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use common::*;
-use ecrit_core::{Document, Origin, ParaId, ParaKind, Place, Selection, Session};
+use ecrit_core::{
+    Command, Document, Fields, Origin, ParaId, ParaKind, PartId, Place, Project, Selection, Session,
+};
 
 /// Runs `work` many times and gives the median and the worst time.
 fn time(times: usize, mut work: impl FnMut()) -> (Duration, Duration) {
@@ -81,6 +83,61 @@ fn typing_a_letter() {
         );
         within(&format!("{what}, worst"), worst, Duration::from_millis(1));
     }
+}
+
+/// A project with 30 parts, each as long as a script of 120 pages. Only the part that changes may cost anything.
+#[test]
+fn typing_a_letter_in_a_large_project() {
+    let part = |number: u128| PartId::from_u128(number);
+    let script = |number| Document::new(part(number), long_script(4_200));
+    let mut one = script(15);
+    let parts = (1..=30).map(script).collect();
+    let mut project = Project::restore(PROJECT, 0, Fields::default(), parts).unwrap();
+    let letter = |n: usize| Command::InsertText {
+        part: part(15),
+        at: place(2_102, 10 + n % 50),
+        text: "e".to_owned(),
+    };
+    let calmest = |rounds: [(Duration, Duration); 5]| {
+        let calmest = rounds.into_iter().min_by_key(|(_, worst)| *worst);
+        calmest.unwrap()
+    };
+    let mut n = 0;
+    let (alone, _) = calmest([(); 5].map(|()| {
+        time(2_000, || {
+            n += 1;
+            black_box(one.apply(&letter(n)).unwrap());
+        })
+    }));
+    println!("one letter in a document alone, median: {alone:?}");
+    n = 0;
+    let (median, worst) = calmest([(); 5].map(|()| {
+        time(2_000, || {
+            n += 1;
+            black_box(project.apply(&letter(n)).unwrap());
+        })
+    }));
+    let what = "one letter in a project of 30 scripts";
+    within(
+        &format!("{what}, median"),
+        median,
+        Duration::from_micros(20),
+    );
+    within(&format!("{what}, worst"), worst, Duration::from_millis(1));
+    assert_eq!(project.document(part(15)), Some(&one));
+
+    // A refused group is rolled back in the parts it reached, without a look at the others.
+    let gone = Command::DeleteParas {
+        part: part(15),
+        ids: vec![ParaId::from_u128(77_777)],
+    };
+    let refused = [letter(1), gone];
+    let (median, _) = time(200, || {
+        black_box(project.apply_all(&refused).unwrap_err());
+    });
+    let what = "a refused group in it, median";
+    within(what, median, Duration::from_micros(200));
+    assert_eq!(project.document(part(15)), Some(&one));
 }
 
 /// The slower things a writer can do in a long script. None may be felt as a wait.
