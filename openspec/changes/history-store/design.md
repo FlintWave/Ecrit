@@ -29,9 +29,19 @@ The tables of the research note, with the draft added to records and copies:
 - `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes
 - `files`: every script file the app has written, read or combined: draft, SHA-256, size, time of day, what happened to it (`started`,
   `finished`, `read`, `combined`), the number of the last edit it contains, room for the save counts of other computers, and a full
-  copy with IDs when its script is not exactly the one after that edit. `safe-saving` and `project-folder` need it to know which
+  copy with IDs when its script is not exactly the one after that edit. Also its frame: packed JSON with what surrounds the script
+  in the file, that is `top` (byte order mark, title page, blank lines), `end` (blank lines, the settings of Beat) and `line_ending`,
+  or `NULL` when it is the same as in the row before it of that draft. `safe-saving` and `project-folder` need it to know which
   version a file on the disk is
+- `sessions`: session, version of Écrit, when it was opened and closed. Not closed means a crash
 - `meta`: format and project ID
+
+`draft` may be `NULL`: plan documents, ideas and the color key (step 12) will share the one order of undo steps, in rows with a format
+number of their own. Rows of different formats can stand in one file.
+A history made by a newer Écrit, by `user_version` or by the format of a row that is needed, is refused with a reason of its own. It is
+never set aside, repaired, packed or changed, and no new history is started in its place.
+After erasing, only the newest frame of each draft is left, because a title page can hold erased words too.
+`FORMAT.md` has the exact SQL, the exact line of the file `flushed`, and one worked checksum.
 
 The JSON is written for people too: names in place of numbers, IDs in hex. A test reads a stored history of format 1 that is kept
 in the repository, so that later versions of the app can never lose the ability.
