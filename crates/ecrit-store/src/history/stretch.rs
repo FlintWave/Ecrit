@@ -16,7 +16,6 @@ use super::rows::{Copy, Kept, Pack};
 #[derive(Debug)]
 pub struct Stretch {
     copy: Copy,
-
     /// The number of the last edit that belongs to it.
     to: u64,
     /// The number of the next edit to fetch.

@@ -206,8 +206,11 @@ fn bomb(megabytes: usize) -> Vec<u8> {
 
 /// Edits that follow the others and are all right, ten in a pack. What `pack` puts behind those that hold much
 /// more than their bytes make believe can be left out.
-fn more_edits(desk: &Desk, edits: impl Iterator<Item = Vec<Command>>, is_filled: bool) -> Spoils {
-    let document = desk.writer.session.document();
+fn more_edits(
+    document: &Document,
+    edits: impl Iterator<Item = Vec<Command>>,
+    is_filled: bool,
+) -> Spoils {
     let cursor = Selection::cursor(start_of(document));
     let (session, mut base) = (SessionId::random(), document.version());
     let mut rows = (0..).zip(edits).map(|(n, commands)| {
@@ -362,6 +365,12 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 type Case = (&'static str, &'static [Comes], Spoils);
 type Spoils = Rc<dyn Fn(&Path)>;
+
+/// What takes long to make is made when its turn comes. Most processes never need it.
+fn later(script: &Document, make: impl Fn(&Document) -> Spoils + 'static) -> Spoils {
+    let script = script.clone();
+    Rc::new(move |folder| make(&script)(folder))
+}
 
 /// What is wrong, what has to come of it, and how it is done.
 fn cases(desk: &Desk) -> Vec<Case> {
@@ -541,24 +550,22 @@ fn cases(desk: &Desk) -> Vec<Case> {
             ),
         ),
         // A little that unpacks to a great deal.
-        ("full copies of a gigabyte", &[Repaired], data("copies", bomb(1_000))),
-        ("packs of a gigabyte", &[Repaired], data("packs", bomb(1_000))),
+        ("full copies of a gigabyte", &[Repaired], later(script, move |_| data("copies", bomb(1_000)))),
+        ("packs of a gigabyte", &[Repaired], later(script, move |_| data("packs", bomb(1_000)))),
         (
             "a frame of a gigabyte",
             &[Whole, Repaired],
-            sql(
-                {
-                    let hex: String = bomb(1_000).iter().map(|b| format!("{b:02x}")).collect();
-                    format!("UPDATE files SET frame = x'{hex}' WHERE frame IS NOT NULL")
-                },
-                &["files"],
-            ),
+            later(script, move |_| {
+                let hex: String = bomb(1_000).iter().map(|b| format!("{b:02x}")).collect();
+                let change_it = format!("UPDATE files SET frame = x'{hex}' WHERE frame IS NOT NULL");
+                sql(change_it, &["files"])
+            }),
         ),
-        ("packs in which many frames follow", &[Repaired], data("packs", bomb(15).repeat(70))),
+        ("packs in which many frames follow", &[Repaired], later(script, move |_| data("packs", bomb(15).repeat(70)))),
         // Écrit makes a pack larger when so much is in it.
-        ("edits with too much text", &[Told], more_edits(desk, in_and_out(script, 80), false)),
-        ("edits with much text", &[Whole], more_edits(desk, in_and_out(script, 40), true)),
-        ("an edit that is much work", &[Whole], more_edits(desk, apart_and_together(script), true)),
+        ("edits with too much text", &[Told], later(script, |script| more_edits(script, in_and_out(script, 80), false))),
+        ("edits with much text", &[Whole], later(script, |script| more_edits(script, in_and_out(script, 40), true))),
+        ("an edit that is much work", &[Whole], later(script, |script| more_edits(script, apart_and_together(script), true))),
         // Files that are no files.
         (
             "names with numbers beyond all numbers",
@@ -669,29 +676,31 @@ fn all(desk: &Desk) -> Vec<(String, bool, Case)> {
     cases.filter(|(what, ..)| what.contains(&only)).collect()
 }
 
-/// The share of a process that the test has started: its number, and how many there are.
+/// Which share a process that the test has started is to try, and of how many, as in `3/8`.
 const SHARE: &str = "ECRIT_SHARE";
-const SHARES: usize = 8;
 
 #[test]
 fn whatever_the_files_are_nothing_runs_away() {
     let desk = good();
     let all = all(&desk);
     if let Ok(share) = std::env::var(SHARE) {
-        let share: usize = share.parse().unwrap();
-        let mine = all.into_iter().skip(share).step_by(SHARES);
+        let (share, shares) = share.split_once('/').unwrap();
+        let (share, shares) = (share.parse().unwrap(), shares.parse().unwrap());
+        let mine = all.into_iter().skip(share).step_by(shares);
         return nothing_runs_away(&desk, mine);
     }
     let this = std::thread::current().name().unwrap().to_owned();
+    // Each file has to be done in some time, so there are never more of them at once than the computer can do.
+    let shares = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(8));
     let start = |share: usize| {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([&this, "--exact", "--nocapture"])
-            .env(SHARE, share.to_string())
+            .env(SHARE, format!("{share}/{shares}"))
             .output()
             .unwrap()
     };
     let came: Vec<_> = std::thread::scope(|scope| {
-        let shares: Vec<_> = (0..SHARES).map(|n| scope.spawn(move || start(n))).collect();
+        let shares: Vec<_> = (0..shares).map(|n| scope.spawn(move || start(n))).collect();
         let came = shares.into_iter().map(|share| share.join().unwrap());
         came.collect()
     });

@@ -144,6 +144,7 @@ can be read goes into a new one. Besides:
   copy it leads to has to be the one that was asked for, and one it does not know is looked for in the table.
 - Edits that would unpack to far more than the bytes they take on the disk are not read back. Écrit makes a pack larger when so much is
   in it, so this never happens to a writer.
+- Links and pipes in the folder are neither read nor written. A history that is one is refused, and nothing is changed.
 
 **Honest work is never called damage.** Every bound in `FORMAT.md` comes with a calculation that says why no writer reaches it, and the
 closest ones with a test that writes up to them. Two things look like bounds and are none:
@@ -161,7 +162,6 @@ it between them, what is taken over after trouble lets waiting edits pass after 
 when nobody waits any more. Only one edit cannot be interrupted, and that one has a bound of its own: 2,000 times the whole script. An
 edit that would change one long paragraph in thousands of places, as replacing a word everywhere might, has to do so with one
 replacement of the paragraph.
-- Links and pipes in the folder are neither read nor written. A history that is one is refused, and nothing is changed.
 
 ### D13. What was found stays in the file
 A repair has many steps, and the app can be killed between any two of them. What a step finds, what is lost and which files have to stay
