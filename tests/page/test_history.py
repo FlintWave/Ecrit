@@ -76,15 +76,22 @@ def test_undo_goes_on_by_itself_when_older_steps_have_arrived(script, reading, s
     assert script.texts == ["one", "two", "three"]
 
 
-@pytest.mark.parametrize("does", ["types", "moves", "composes", "undoes all"])
+@pytest.mark.parametrize(
+    "does", ["types", "moves", "jumps", "composes", "gives up composing", "undoes all"]
+)
 def test_undo_does_not_come_back_after_something_else(script, reading, does: str) -> None:
     script.press(*UNDO)
     if does == "types":
         script.type("X")
     elif does == "moves":
         script.press(Qt.Key.Key_Left)
+    elif does == "jumps":
+        script.place(0, 1)  # As a search does.
     elif does == "composes":
         script.compose("ni")
+    elif does == "gives up composing":
+        script.compose("ni")
+        script.compose("")
     else:
         reading.is_there = True
         for _ in range(5):
