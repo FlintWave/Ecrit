@@ -1403,7 +1403,7 @@ fn somebody_does_whatever(rounds: std::ops::Range<u64>) {
             }
             let path = desk.folder.path().to_owned();
             if desk.random.one_in(3) {
-                desk.disk.between_writes(|| {});
+                desk.disk.is_left_alone();
                 desk.disk.does(Does::Works);
                 // It may not have been noticed yet that something is gone. Only what is there can stay there.
                 let is_there = |desk: &Desk| {
@@ -1456,7 +1456,7 @@ fn somebody_does_whatever(rounds: std::ops::Range<u64>) {
             }
         }
         // Nobody does anything after that.
-        desk.disk.between_writes(|| {});
+        desk.disk.is_left_alone();
         desk.disk.before_each(None);
         kills += u32::from(assert_survived(&desk, &killed, &format!("round {round}")));
         desk.disk.does(Does::Works);
@@ -1530,7 +1530,7 @@ fn whatever_the_disk_does_nothing_is_lost() {
             });
         }
         // Only one that has not run yet still holds on to the keeper.
-        desk.disk.between_writes(|| {});
+        desk.disk.is_left_alone();
         drop(send);
         for (committed, left) in crashes {
             let opened = History::open(&Folder::new(left.path())).unwrap();

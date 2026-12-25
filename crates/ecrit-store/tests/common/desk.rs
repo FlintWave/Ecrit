@@ -56,16 +56,19 @@ struct Now {
 
 /// Is done by the thread that writes, just before it asks for something. So it writes nothing meanwhile.
 type Between = Box<dyn FnOnce() + Send>;
+
+/// What is to be done between two writes, and before how many more of them it is not done yet.
+#[derive(Default)]
+struct Waiting {
+    work: Option<(usize, Between)>,
+    is_at_it: bool,
+}
+
 /// The same before everything that it asks for.
 type Each = Box<dyn FnMut(&Step) + Send>;
 
 /// A disk between the history and the real one.
-pub struct Disk(
-    Mutex<Now>,
-    Condvar,
-    Mutex<Option<Between>>,
-    Mutex<Option<Each>>,
-);
+pub struct Disk(Mutex<Now>, Condvar, Mutex<Waiting>, Mutex<Option<Each>>);
 
 impl Disk {
     pub fn new() -> Arc<Self> {
@@ -86,7 +89,17 @@ impl Disk {
 
     /// Does something once, between two writes. Then all files are as a crash at that moment leaves them.
     pub fn between_writes(&self, work: impl FnOnce() + Send + 'static) {
-        *self.2.lock().unwrap() = Some(Box::new(work));
+        self.before_write(0, work);
+    }
+
+    /// Nothing is done between two writes any more. If something is being done just now, that is over then.
+    pub fn is_left_alone(&self) {
+        self.2.lock().unwrap().work = None;
+        let start = Instant::now();
+        while self.2.lock().unwrap().is_at_it {
+            assert!(start.elapsed() < LONG, "it is never done");
+            std::thread::sleep(Duration::from_micros(50));
+        }
     }
 
     /// Does something before every step, or nothing any more.
@@ -95,12 +108,23 @@ impl Disk {
     }
 
     /// As [`Disk::between_writes`], before the write with this number. The next one has the number 0.
-    pub fn before_write(self: &Arc<Self>, number: usize, work: impl FnOnce() + Send + 'static) {
-        let disk = Arc::clone(self);
-        self.between_writes(move || match number.checked_sub(1) {
-            Some(number) => disk.before_write(number, work),
-            None => work(),
-        });
+    pub fn before_write(&self, number: usize, work: impl FnOnce() + Send + 'static) {
+        self.2.lock().unwrap().work = Some((number, Box::new(work)));
+    }
+
+    /// Does what is to be done before this write.
+    fn does_between(&self) {
+        let mut waiting = self.2.lock().unwrap();
+        match waiting.work.take() {
+            Some((0, work)) => {
+                waiting.is_at_it = true;
+                drop(waiting);
+                work();
+                self.2.lock().unwrap().is_at_it = false;
+            }
+            Some((number, work)) => waiting.work = Some((number - 1, work)),
+            None => {}
+        }
     }
 
     pub fn folder(self: &Arc<Self>, path: &std::path::Path) -> Folder {
@@ -111,9 +135,8 @@ impl Disk {
     fn asked(&self, step: &Step) -> io::Result<()> {
         let is_flush = matches!(step, Step::Flush(_) | Step::FlushNames);
         let is_write = !is_flush && !matches!(step, Step::ReadDeleted(_));
-        let work = is_write.then(|| self.2.lock().unwrap().take());
-        if let Some(work) = work.flatten() {
-            work();
+        if is_write {
+            self.does_between();
         }
         if let Some(work) = &mut *self.3.lock().unwrap() {
             work(step);
