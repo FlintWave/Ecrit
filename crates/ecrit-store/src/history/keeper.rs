@@ -386,7 +386,8 @@ impl Keeper {
     /// that are made meanwhile are kept. This can take a second after years of writing.
     ///
     /// Every session that is open has to [`forget_before`](ecrit_core::Session::forget_before) the version
-    /// that comes back for its draft, or undo would write the words once more. After a fault nothing is
+    /// that comes back for its draft, and must not undo anything before that, or it would write the words
+    /// once more. After a fault nothing is
     /// erased, or it is not known whether it is, and it can be tried again.
     pub fn erase(&self, until: u64, forget: &[DraftId], limit: Duration) -> Result<Erased, Fault> {
         let by = Instant::now() + limit;

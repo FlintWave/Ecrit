@@ -427,5 +427,6 @@ fn dropping_does_not_wait() {
     bell.until("the threads have ended", || {
         opens(&folder, quick(), &bell).is_ok()
     });
-    std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap()).unwrap();
+    // The last one is still being closed, and Windows does not remove what is open.
+    let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
 }

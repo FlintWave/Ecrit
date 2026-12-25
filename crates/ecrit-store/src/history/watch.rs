@@ -193,6 +193,23 @@ mod tests {
         state.does_not_answer
     }
 
+    /// The disk answers every time, and still an edit has been waiting for more than a second.
+    #[test]
+    fn a_disk_that_does_not_keep_up_is_told_from_one_that_hangs() {
+        let mut state = State::new(Reach::default(), Found::default());
+        let mut ages = Ages::default();
+        for n in 1..=8 {
+            state.handed.edit = 1_000 + n;
+            state.writing = Some(n);
+            state.committed.edit = n;
+            judge(&mut state, &mut ages, TICK, SLOW);
+            assert_eq!((state.is_behind, state.does_not_answer), (n >= 5, false));
+        }
+        state.committed.edit = state.handed.edit;
+        judge(&mut state, &mut ages, TICK, SLOW);
+        assert!(!state.is_behind);
+    }
+
     /// The computer sleeps for an hour in the middle of a write that then takes no time.
     #[test]
     fn a_disk_is_not_called_slow_after_a_sleep() {
