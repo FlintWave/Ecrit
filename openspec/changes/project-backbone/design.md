@@ -212,6 +212,31 @@ always stays.
 - **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
   `FORMAT.md` says so at its top.
 
+### D5a. The project in Python
+`ecrit._core.Project` holds the core's session of the whole project. `Session` showed one draft and is gone.
+
+- `Project(paras, fields)` is a new project with one draft. `keep(history)` has a history keep it from its first edit on. The two are apart because the program
+  writes down which file the draft came from in between, so a project in a history always has that row (D10). `Project.resume(history)` goes on with the draft that
+  was open last, or with one that is named.
+- **Reading:** `parts()` lists every part with its kind and version. `snapshot(part)` takes a moment whatever its size, and any thread may use it. It has the
+  paragraphs, the fields, the kind and the version. `write_fountain` and `count_words` work on one and let go of Python's lock. So the project itself has
+  nothing for reading paragraphs or fields: there is one way.
+- **Edits name the part first,** because a paragraph has the same ID in a draft and in its copy. Where the writer stands when a field is changed or a part is added
+  can be in another document, so these take a spot, which is a document with two places in it.
+- **An outcome** lists the changes for each part: its version before, its version after, and its notices. A part that was added goes from version 0 to 1 with one
+  notice that holds its snapshot. The selection is a spot or nothing.
+- **`run`** makes one edit of several commands for any parts. Commands are tuples like the notices, with the part behind the name. A place in a command counts from
+  the script as it is once the commands before it are done, like the notices.
+- **Refusals** have a word each. For an undo that would also change another draft, `other_draft`, the exception has the ID of that draft.
+- **After a panic** every part reads as the last good edit left it.
+- **What the history found** has the names that the store uses: lost edits, files and copies, parts that are older than they were (which can also mean that something
+  written last in them has arrived nowhere), parts that are gone, damage, a file that is still being erased, and what the store could not finish.
+- **A mistake of Écrit's own** while keeping is put right in a new file like trouble with the disk. So the standing of a history names the first one for as long as the
+  app runs. The app shows it, and a test that starts the program fails on it.
+- **A word** is a stretch without blank space that has a letter or a digit in it. Each Chinese or Japanese character counts as one, because nothing stands between
+  them. In a draft, notes, cut text, synopses, sections and page breaks do not count, nor does a note or cut text inside a paragraph. In a plan document everything
+  counts.
+
 ### D6. The live project in Python
 `ecrit/app/live.py` has the only object that holds the core's project. Everyone asks it for changes, and nobody else can.
 
