@@ -40,22 +40,36 @@ pub(super) fn put_in_order(old: &[Paragraph], sides: [&[Paragraph]; 2], lines: &
     };
     let in_old = spread(&old_row, old);
     let on = [0, 1].map(|side| spread(&lines.of[side], sides[side]));
-    // Whether a side took a line out of the speech, scene or page that a line of this level would be in.
+    // Whether a side took a line out of the speech, scene or page that a line of this level would be in, and
+    // the other side did not put it into the same one.
     let was_taken_away = |side: usize, line: usize, level: usize| {
-        moved[side][line]
-            && (level == SCENE || on[side][line].over(level) != in_old[line].over(level))
+        let other = 1 - side;
+        let is_same_move = if level == SCENE {
+            moved[other][line]
+        } else {
+            on[side][line].over(level) == on[other][line].over(level)
+        };
+        let is_out = level == SCENE || on[side][line].over(level) != in_old[line].over(level);
+        moved[side][line] && is_out && !is_same_move
     };
-    // Whether a side left a line right below the one that it stood below in the shared version.
-    let follows_its_neighbor = |side: usize, line: usize| {
-        let above = |order: &[usize], at: usize| at.checked_sub(1).map(|above| order[above]);
-        let at = lines.all[line].at[side].unwrap_or(0);
-        above(&lines.of[side], at) == above(&old_row, line)
-    };
+    // Whether each side has the lines of the shared version still below the same one of them.
+    let follows_its_neighbor =
+        [0, 1].map(|side| follow_their_neighbors(&lines.of[side], old.len()));
 
     let paras = |line: usize| {
         let on_first = lines.all[line].at[0].map(|row| &sides[0][row]);
         on_first.or(lines.all[line].old.map(|row| &old[row]))
     };
+
+    // Lines that are on both sides, and stand below the same one there.
+    let is_on_both = |line: &usize| lines.all[*line].at.iter().all(Option::is_some);
+    let above = [0, 1].map(|side| {
+        let both: Vec<usize> = lines.of[side].iter().copied().filter(is_on_both).collect();
+        lines_above(&both, count)
+    });
+    let has_same_above: Vec<bool> = (0..count)
+        .map(|line| above[0][line] == above[1][line])
+        .collect();
     let mut row = Row::new(count, &lines.of[0]);
     let level = |line| paras(line).map_or(BLOCK, level_of);
     row.level = (0..count).map(level).collect();
@@ -68,6 +82,7 @@ pub(super) fn put_in_order(old: &[Paragraph], sides: [&[Paragraph]; 2], lines: &
         was_taken_away: &|line, level| was_taken_away(0, line, level),
         was_put_here: &|line| moved[0][line],
         goes_along: &|_, _| false,
+        goes_with_above: &|_| false,
     });
     row.weave(Weave {
         other: &lines.of[1],
@@ -76,11 +91,12 @@ pub(super) fn put_in_order(old: &[Paragraph], sides: [&[Paragraph]; 2], lines: &
         stays: &|line| {
             !moved[1][line]
                 || moved[0][line]
-                    && !(follows_its_neighbor(0, line) && !follows_its_neighbor(1, line))
+                    && !(follows_its_neighbor[0][line] && !follows_its_neighbor[1][line])
         },
         was_taken_away: &|line, level| was_taken_away(0, line, level),
-        was_put_here: &|line| moved[0][line],
+        was_put_here: &|line| moved[0][line] && !moved[1][line],
         goes_along: &|line, level| level != SCENE && !was_taken_away(1, line, level),
+        goes_with_above: &|line| lines.all[line].old.is_none() && has_same_above[line],
     });
     Order {
         row: row.to_list(),
@@ -101,6 +117,9 @@ struct Weave<'a> {
     was_put_here: &'a dyn Fn(usize) -> bool,
     /// Whether something of this level that stands only in the row goes along with the line above it.
     goes_along: &'a dyn Fn(usize, usize) -> bool,
+    /// Whether a line that would stay goes along if the one above it is moved. This is for new ones that
+    /// both sides have at the same place.
+    goes_with_above: &'a dyn Fn(usize) -> bool,
 }
 
 /// Lines in a row, linked to their neighbors. One more place stands for the start and the end.
@@ -156,8 +175,12 @@ impl Row {
         with.other.iter().for_each(|line| is_other[*line] = true);
         // For each level, the last line above that something new of this level can follow.
         let mut above = [self.edge; LEVELS];
+        let mut has_stayed = true;
         for &line in with.other {
-            let stays = self.is_in[line] && (with.stays)(line);
+            let stays = self.is_in[line]
+                && (with.stays)(line)
+                && (has_stayed || !(with.goes_with_above)(line));
+            has_stayed = stays;
             if !stays {
                 let level = (with.level)(line);
                 let mut last = line;
@@ -198,6 +221,27 @@ impl Row {
             }
         }
     }
+}
+
+/// Which lines of the shared version stand below the same other one as before. New lines between them do
+/// not count, and neither do those that are gone.
+fn follow_their_neighbors(order: &[usize], olds: usize) -> Vec<bool> {
+    let now: Vec<usize> = order.iter().copied().filter(|line| *line < olds).collect();
+    let mut was = now.clone();
+    was.sort_unstable();
+    let pairs = lines_above(&was, olds)
+        .into_iter()
+        .zip(lines_above(&now, olds));
+    pairs.map(|(was, now)| was == now).collect()
+}
+
+/// For each line, the one above it in an order.
+fn lines_above(order: &[usize], count: usize) -> Vec<Option<usize>> {
+    let mut above = vec![None; count];
+    order
+        .windows(2)
+        .for_each(|pair| above[pair[1]] = Some(pair[0]));
+    above
 }
 
 /// The lines of the shared version that do not keep their order on a side: all but the heaviest of the
