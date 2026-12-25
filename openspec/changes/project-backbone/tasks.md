@@ -30,5 +30,5 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 - [ ] 4.2 The open proofs of `history-store` (its tasks 4.2 to 4.4), run on whole projects and on the real program.
 - [ ] 4.3 An Opus agent that did not write it tries to lose a word, to make two views differ, and to make undo surprise the writer. Findings fixed.
 - [ ] 4.4 The two Fountain readers agree on random texts. `tests/compare_readers.py --random` still differs on about one text in eight, for example on cut text
-  between the lines of a dialogue and on blank space beside a note in a section. Each difference is decided by D14 of the first version and the reader that is wrong is corrected.
+  between the lines of a dialogue and on blank space beside a note in a section. Each difference is decided by D14 of `fountain-file`, and the reader that is wrong is corrected.
 - [ ] 4.5 CI is green on three systems. `history-store` and this change are merged and archived, and five more parts in `BACKBONE.md` are connected. Saving stays missing until `safe-saving` and `project-folder`.

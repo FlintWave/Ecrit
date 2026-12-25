@@ -104,6 +104,7 @@ Settled while building:
 - **Steps are kept in lanes:** one for all plan documents and the project itself, one for each draft. A step that changes both kinds is in two. So undo
   looks at the end of two lists, however much was written in other drafts.
 - **Undo and redo may be twice as much work as an edit**, both when they are made and when they are read back, so that whatever was done can be taken back.
+- **After a part was added or one of Écrit's own fields was changed,** the next letter starts a new step.
 - **When the past is erased** up to some point, a step that was undone and has lost an edit cannot be redone. It is set aside with what builds on it.
 
 ### D4. An edit of several parts
