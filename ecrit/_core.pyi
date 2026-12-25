@@ -357,8 +357,8 @@ class Standing:
 
 @final
 class Found:
-    """What came to light about the history when it was opened, and since. All of it but the first two
-    is told at every opening until it was given to `History.acknowledge()`."""
+    """What came to light about the history when it was opened, and since. All of it but the first
+    two is told at every opening until it was given to `History.acknowledge()`."""
 
     @property
     def is_new(self) -> bool:
