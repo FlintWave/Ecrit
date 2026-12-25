@@ -12,6 +12,16 @@
 //! | tens of milliseconds | `recall`, `start_erasing`, `finish_erasing`, [`Stretch::read`](stretch::Stretch::read), which any thread can do |
 //! | up to a second after years of writing | `second_copy` and `check_structure`, which give way; `last_before`; `repair`, and `open` when the file is damaged |
 //! | as long as the disk takes | [`Flusher::flush`](open::Flusher::flush), `close` |
+//!
+//! These times need a full copy of a draft every ten thousand of its edits. Everything that leads from one
+//! copy to the next is read in one go. A draft that is opened after a long time is read from its last copy
+//! on, past all that was written in other drafts since. So a new copy of every draft is worth its few
+//! kilobytes whenever the project is opened.
+//!
+//! After [`Fault::Damaged`] from anything here, the history is repaired: on opening with
+//! [`History::repair`](open::History::repair), and while the writer types with
+//! [`begin_again`](open::History::begin_again) and portions of `take_over_some`. After [`Fault::Disk`] and
+//! [`Fault::Full`] from anything that writes or flushes only the second will do.
 
 use std::fmt;
 

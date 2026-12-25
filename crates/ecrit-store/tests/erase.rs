@@ -96,14 +96,18 @@ impl Words {
         self.newest[draft] = title;
     }
 
-    /// The words that have to be gone when everything up to an edit is erased: those that are not in a
-    /// script as it was then, and did not come back later.
+    /// The words that have to be gone when everything up to an edit is erased: those that are in no script
+    /// from then on, and in no later edit.
     fn gone(&self, until: u64) -> Vec<String> {
         let story = &self.life.story;
         let mut left = String::new();
-        for draft in 0..2 {
-            for para in story.script(draft, until).paragraphs() {
-                left.push_str(&para.text);
+        // A word that a line break cuts in two is whole again when that goes, so all later scripts count.
+        for after in until..=story.len() {
+            for draft in 0..2 {
+                for para in story.script(draft, after).paragraphs() {
+                    left.push_str(&para.text);
+                    left.push('\n');
+                }
             }
         }
         for stored in &story.records[until as usize..] {

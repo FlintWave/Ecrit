@@ -628,7 +628,7 @@ fn damage_costs_only_what_cannot_be_had_without_it() {
             for draft in 0..2 {
                 database.put(&story.copy(draft, 45, false)).unwrap();
             }
-            let bad_id = 20 + seed;
+            let bad_id = 20 + seed % 25;
             let change = if is_gone {
                 format!("DELETE FROM records WHERE id = {bad_id}")
             } else {

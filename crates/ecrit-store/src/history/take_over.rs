@@ -339,8 +339,8 @@ fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
 impl History {
     /// Takes over about so many edits from the file that was set aside, and returns what is lost because it
     /// is nowhere to be read. `None` when all is done. A thousand take some milliseconds.
-    /// Only the first portion takes longer, some tens of milliseconds, because all rows about files come
-    /// with it.
+    /// The first portion takes longer, because all rows about files come with it, and so do some at the end,
+    /// which look whether the edits between two full copies lead from one to the other.
     pub fn take_over_some(&mut self, most: u64) -> Result<Option<Taken>, Fault> {
         let Some(before) = self.database.takes_over()? else {
             return Ok(None);
