@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A full copy and the edits that follow it, on the way from the file to the core.
 
+use std::sync::Arc;
+
 use ecrit_core::{Misfit, Past};
 
 use super::format::{FORMAT, Row, Stored, Unreadable, unpack_copy};
@@ -207,7 +209,7 @@ impl Reading {
         let Ok(stored) = Stored::from_row(row) else {
             return Ok(Some(bad));
         };
-        bad.misfit = past.add(stored.record).err();
+        bad.misfit = past.add(Arc::unwrap_or_clone(stored.record)).err();
         Ok(bad.misfit.map(|_| bad))
     }
 }

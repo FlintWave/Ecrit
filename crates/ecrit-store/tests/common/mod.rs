@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ecrit_core::fountain::Frame;
-use ecrit_core::{Document, DraftId, Origin, Past, Record, Session, SessionId};
+use ecrit_core::{Document, DraftId, Origin, Past, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::{Folder, Reach};
@@ -116,7 +116,7 @@ impl Story {
             self.records.push(Stored {
                 id,
                 at_ms: 1_000 * id as i64,
-                record: Record::clone(record),
+                record: Arc::clone(record),
             });
         }
     }
@@ -136,7 +136,7 @@ impl Story {
     pub fn reopen(&mut self) {
         for (draft, writer) in self.writers.iter_mut().enumerate() {
             let id = self.drafts[draft];
-            let own = self.records.iter().map(|stored| &stored.record);
+            let own = self.records.iter().map(|stored| &*stored.record);
             let own = own.filter(|record| record.commands[0].draft() == id);
             let past = Past::read(self.scripts[draft][0].1.clone(), true, own.cloned()).unwrap();
             writer.session = Session::resume(past);

@@ -336,7 +336,7 @@ impl Maker {
             self.edits.push(Stored {
                 id: self.next,
                 at_ms: START_MS + 1_000 * self.next as i64,
-                record,
+                record: Arc::new(record),
             });
             self.next += 1;
         }

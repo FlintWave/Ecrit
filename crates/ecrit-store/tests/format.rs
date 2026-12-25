@@ -2,6 +2,8 @@
 //! What is stored, and that it can be read for good.
 mod common;
 
+use std::sync::Arc;
+
 use common::core::{Random, Writer, long_script, para, place, small_script};
 use common::times;
 use ecrit_core::{
@@ -17,7 +19,7 @@ fn round_trip(stored: &Stored) {
     let row = stored.to_row().unwrap();
     let mut same = stored.clone();
     // The clock of the core stays behind.
-    same.record.now_ms = u64::try_from(stored.at_ms).unwrap();
+    Arc::make_mut(&mut same.record).now_ms = u64::try_from(stored.at_ms).unwrap();
     assert_eq!(Stored::from_row(&row).as_ref(), Ok(&same), "{row:?}");
     let packed = pack(std::slice::from_ref(&row)).unwrap();
     assert_eq!(unpack(&packed).unwrap(), [row]);
@@ -27,7 +29,7 @@ fn stored(id: u64, record: &Record) -> Stored {
     Stored {
         id,
         at_ms: 1_798_126_212_000 + id as i64,
-        record: record.clone(),
+        record: Arc::new(record.clone()),
     }
 }
 

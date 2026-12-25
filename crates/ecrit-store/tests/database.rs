@@ -611,7 +611,7 @@ fn a_changed_value_in_any_column_of_an_edit_is_noticed() {
     for column in columns {
         let folder = Scratch::new("spoiled");
         let mut story = Story::of(7, 1, 30);
-        story.records[19].record.origin = Origin::Typing;
+        Arc::make_mut(&mut story.records[19].record).origin = Origin::Typing;
         let change = format!("UPDATE records SET {column} WHERE id = 20");
         let database = spoil(filled(&folder, &story), &change);
         let mut stretch = database.stretch(story.drafts[0], 30).unwrap().unwrap();
@@ -634,7 +634,7 @@ fn a_changed_value_in_any_column_of_an_edit_is_noticed() {
 fn half_a_step_is_damage() {
     let folder = Scratch::new("half-step");
     let mut story = Story::of(7, 1, 30);
-    story.records[19].record.step = None;
+    Arc::make_mut(&mut story.records[19].record).step = None;
     let database = filled(&folder, &story);
     assert_eq!(database.all_rows().unwrap()[19].step, None);
     let database = spoil(database, "UPDATE records SET step = 3 WHERE id = 20");
@@ -930,7 +930,7 @@ fn edits_of_megabytes_are_packed_in_small_portions() {
         let stored = ecrit_store::history::format::Stored {
             id,
             at_ms: 0,
-            record: ecrit_core::Record::clone(record),
+            record: Arc::clone(record),
         };
         database.append(&stored).unwrap();
     }

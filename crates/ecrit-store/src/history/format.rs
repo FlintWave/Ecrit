@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io::Read;
+use std::sync::Arc;
 
 use ecrit_core::fountain::Frame;
 use ecrit_core::{
@@ -46,8 +47,9 @@ pub struct Stored {
     pub id: u64,
     /// The time of day when it was made, in milliseconds since 1970 (UTC).
     pub at_ms: i64,
-    /// The clock of the core is not stored. A record that is read back has the time of day there.
-    pub record: Record,
+    /// As the session has it, which may be long. The clock of the core is not stored, and a record that is
+    /// read back has the time of day there.
+    pub record: Arc<Record>,
 }
 
 /// The columns of a stored edit, without its checksum. A pack holds them as JSON, one edit in a line.
@@ -237,7 +239,7 @@ impl Stored {
         Ok(Self {
             id: row.id,
             at_ms: row.at_ms,
-            record,
+            record: Arc::new(record),
         })
     }
 }
