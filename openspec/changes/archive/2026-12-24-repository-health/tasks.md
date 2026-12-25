@@ -5,4 +5,4 @@
 - [x] 1.3 The job `watch`: `cargo-deny`, `gitleaks`, `zizmor`, `pip-audit`. Each one is shown to fail when it should.
 - [x] 1.4 `tests/test_no_stand_ins.py`, shown to fail for each kind of stand-in.
 - [x] 1.5 Dependabot once a month, setuptools 84.1, pip 26.2.
-- [ ] 1.6 CI is green on three systems, and this change is archived.
+- [x] 1.6 CI is green on three systems, and this change is archived.
