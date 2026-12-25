@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use ecrit_core::{DraftId, SessionId};
 
 use super::Fault;
-use super::database::{Database, Made, about, damaged_row, pack_up};
+use super::database::{Database, Made, about, damaged, damaged_row, pack_up};
 use super::folder::{Folder, Step};
 use super::format::{Row, pack_frame};
 use super::open::History;
@@ -59,7 +59,10 @@ impl Database {
         if !is_whole {
             return Err(damaged_row::<Row>());
         }
-        let (mut keys, _) = self.keys::<Pack>("last_id")?;
+        let (mut keys, is_whole) = self.keys::<Pack>("last_id")?;
+        if !is_whole {
+            return Err(damaged_row::<Pack>());
+        }
         while let Some((first, _)) = keys.pop() {
             for pack in self.all::<Pack>(first, first)? {
                 if pack.last < found {
@@ -180,6 +183,11 @@ impl History {
             taken.iter().try_for_each(|pack| to.insert(pack))?;
             rows.iter().try_for_each(|row| to.insert(row))
         })?;
+        // Someone may still find in the old file what is missing, so it has to be told before that goes.
+        let missing = erasure.to.present(first, last)?.missing(first, last);
+        if !missing.without(self.database.lost()).is_empty() {
+            return Err(damaged("Edits are missing."));
+        }
         erasure.next = last + 1;
         Ok(last < newest)
     }
@@ -272,12 +280,20 @@ impl History {
             forget.any(|forgotten| Some(forgotten) == *draft)
         };
         let mut copies = vec![];
-        for (key, after) in self.database.keys::<Copy>("after_id")?.0 {
-            if after > until {
+        let (keys, is_whole) = self.database.keys::<Copy>("after_id")?;
+        let mut indexed = self.database.indexed_copies()?;
+        for (key, after) in keys {
+            // A number that is not to be believed may be too low.
+            let is_certain = indexed.remove(&key).is_some_and(|(own, _)| own == after);
+            if after > until || !is_certain {
                 let found = self.database.all::<Copy>(key, key)?;
                 // A draft that is to go altogether may have been opened since, and copied.
-                copies.extend(found.into_iter().filter(|copy| !is_left_out(&copy.draft)));
+                let stays = |copy: &Copy| copy.after > until && !is_left_out(&copy.draft);
+                copies.extend(found.into_iter().filter(stays));
             }
+        }
+        if !is_whole || !indexed.is_empty() {
+            return Err(damaged_row::<Copy>());
         }
         let mut sessions = self.database.sessions()?;
         sessions.retain(|sitting| {

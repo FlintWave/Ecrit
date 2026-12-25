@@ -123,6 +123,8 @@ half-way, the next opening finishes the work or finds the old file whole, and sa
 between the edits, and lets go of what it has in memory. Every open session then has to forget the same. The caller learns which files could
 not be removed, and the new file remembers that some are left, so that every opening tries again. A draft that is to be left out has to
 be closed. A session that is opened while something is erased is read again afterwards.
+What erasing does not bring over is gone with the old files. So if anything that stays cannot be read, or an edit is missing that was not
+told yet, nothing is erased. The history is repaired, the caller is told, and erasing can be tried again.
 
 ### D12. A file from a stranger
 A history can be damaged in any byte, or made by someone who means harm. Nothing in it decides how much memory or time is used.
