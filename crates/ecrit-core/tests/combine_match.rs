@@ -138,6 +138,9 @@ fn rule_2_between_the_same_neighbors_enough_words_are_enough() {
     assert_eq!(found(old, half), "0 1 2 3");
     let other = "# INT. HALL\nTwo children run up the stairs.\nBEN: I know.";
     assert_eq!(found(old, other), "0 - 2 3");
+    // A third of the words are the same by accident.
+    let third = "# INT. HALL\nThe old man behind the bar wipes a glass.\nBEN: I know.";
+    assert_eq!(found(old, third), "0 - 2 3");
     // Short lines need more. "I don't know." is not "I know."
     let short = "# INT. HALL\nThe old clock on the wall has stopped.\nBEN: You know?";
     assert_eq!(found(old, short), "0 1 - -");

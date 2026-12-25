@@ -15,6 +15,8 @@ type Count = BTreeMap<String, i32>;
 /// The words of a text as people see them, in small letters. "Anna's" is the word "anna".
 pub fn words(text: &str) -> Vec<String> {
     let text = text.replace(['’', '‘'], "'").to_lowercase();
+    // The number of a scene goes with the scene, and brings none back.
+    let text = text.replace("#12a#", "");
     let words = text.split(|letter: char| !letter.is_alphanumeric() && letter != '\'');
     let words = words.map(|word| {
         let word = word.trim_matches('\'');

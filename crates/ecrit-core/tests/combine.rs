@@ -920,6 +920,24 @@ fn two_computers_give_new_paragraphs_the_same_ids() {
 }
 
 #[test]
+fn versions_that_say_the_same_with_other_ids_have_an_order_too() {
+    let version = |number: u128| {
+        let mut version = file_version("INT. HALL\nThe clock on the wall ticks loudly.");
+        version.ids_are_known = true;
+        version.paras[0].id = ParaId::from_u128(1);
+        version.paras[1].id = ParaId::from_u128(number);
+        version
+    };
+    let mut shared = version(2);
+    shared.paras.pop();
+    let (one, other) = (version(2), version(3));
+    let combined = go(Some(&shared), &one, &other);
+    assert_eq!(combined.paras, go(Some(&shared), &other, &one).paras);
+    assert_eq!(combined.paras.len(), 2);
+    assert!(one.goes_before(&other) != other.goes_before(&one));
+}
+
+#[test]
 fn ids_from_outside_that_come_twice_do_no_harm() {
     let mut damaged = file_version("INT. HALL\nThe clock ticks.\nBEN: Yes, I heard it.");
     damaged.ids_are_known = true;
@@ -968,4 +986,176 @@ fn a_script_is_compared_as_its_file_will_be_read() {
     let combined = go(Some(&live), &live, &on_disk);
     let changes = commands(&session.snapshot(), &combined).unwrap();
     assert_eq!((changes.commands, changes.findings), (vec![], vec![]));
+}
+
+#[test]
+fn what_programs_do_by_themselves_brings_nothing_back() {
+    // Another program has numbered every scene and marked who goes on speaking. Here a scene and a speech
+    // were taken out meanwhile.
+    check(
+        Some(
+            "INT. HALL\nANNA: Is he here yet?\nThe clock on the wall ticks.\nANNA: He never is, you know.
+            INT. CELLAR\nSomething drips on the stairs.\nINT. ATTIC\nBoxes of old letters.",
+        ),
+        "INT. HALL\nANNA: Is he here yet?\nThe clock on the wall ticks.\nINT. ATTIC\nBoxes of old letters.",
+        "INT. HALL #1#\nANNA: Is he here yet?\nThe clock on the wall ticks.
+        ANNA (CONT'D): He never is, you know.\nINT. CELLAR #2#\nSomething drips on the stairs.
+        INT. ATTIC #3#\nBoxes of old letters.",
+        "INT. HALL #1#\nANNA: Is he here yet?\nThe clock on the wall ticks.
+        INT. ATTIC #3#\nBoxes of old letters.",
+        &[
+            "Other changed INT. HALL #1#",
+            "One removed ANNA | He never is, you",
+            "One removed INT. CELLAR | Something drips on the",
+            "Other changed INT. ATTIC #3#",
+        ],
+    );
+    // A note is something that somebody thought about, so the scene stays.
+    let shared =
+        "INT. HALL\nThe clock on the wall ticks.\nINT. CELLAR\nSomething drips on the stairs.";
+    let here = shared.replace("CELLAR", "CELLAR [[keep this one!]]");
+    let kept = "Other removed, but kept: INT. CELLAR [[keep this | Something drips on the";
+    let changed = "One changed INT. CELLAR [[keep this";
+    let disk = "INT. HALL\nThe clock on the wall ticks.";
+    check(Some(shared), &here, disk, &here, &[changed, kept]);
+}
+
+/// A script with IDs that the app knows: every line is a paragraph, and its number is its ID.
+fn known(lines: &[(u128, &str)]) -> Version {
+    let paras = lines.iter().map(|(number, text)| Paragraph {
+        id: ParaId::from_u128(*number),
+        kind: match *text {
+            text if text.starts_with("INT.") => ParaKind::SceneHeading,
+            text if text.ends_with("TO:") => ParaKind::Transition,
+            _ => ParaKind::Action,
+        },
+        text: (*text).to_owned(),
+    });
+    Version {
+        paras: paras.collect(),
+        ids_are_known: true,
+        ..Version::default()
+    }
+}
+
+#[test]
+fn a_join_is_known_even_if_the_first_line_was_written_anew() {
+    let hall = (1, "INT. HALL");
+    let old = known(&[
+        hall,
+        (2, "The lights go out."),
+        (3, "Somewhere below, a door slams."),
+    ]);
+    let one = "All at once it is dark in here. Somewhere below, a door slams.";
+    let one = known(&[hall, (2, one)]);
+    let other = known(&[
+        hall,
+        (2, "The lights go out."),
+        (3, "Somewhere above, a door slams."),
+    ]);
+    // Otherwise the door would slam twice.
+    let wanted = "INT. HALL\nAll at once it is dark in here. Somewhere below, a door slams.
+        [[Other version: Somewhere above, a door slams.]]";
+    let wanted = wanted.replace("        ", "");
+    assert_eq!(short(&go(Some(&old), &one, &other).paras), wanted);
+}
+
+#[test]
+fn a_line_that_both_added_goes_along_when_one_moves_the_scene() {
+    let hall = [(1, "INT. HALL"), (2, "The clock ticks in the dark.")];
+    let cellar = [(3, "INT. CELLAR"), (4, "Something drips on the stairs.")];
+    let attic = [(5, "INT. ATTIC"), (6, "Boxes of old letters everywhere.")];
+    let new = [(7, "A door opens slowly."), (8, "Somebody coughs.")];
+    let old = known(&[hall, cellar, attic].concat());
+    let changed = [
+        (5, "INT. ATTIC"),
+        (6, "Boxes of old love letters everywhere."),
+    ];
+    let one = known(&[&hall[..], &new, &cellar, &changed].concat());
+    let other = known(&[&cellar[..], &attic, &hall, &new].concat());
+    let wanted = known(&[&cellar[..], &changed, &hall, &new].concat());
+    assert_eq!(go(Some(&old), &one, &other).paras, wanted.paras);
+}
+
+#[test]
+fn what_both_sides_have_once_is_there_once() {
+    let hall = [(1, "INT. HALL"), (2, "The clock ticks in the dark.")];
+    let cellar = [(4, "INT. CELLAR"), (5, "Something drips on the stairs.")];
+    let attic = [(7, "INT. ATTIC"), (8, "Boxes of old letters everywhere.")];
+    let old = known(
+        &[
+            &hall[..],
+            &[(3, "CUT TO:")],
+            &cellar,
+            &[(6, "CUT TO:")],
+            &attic,
+        ]
+        .concat(),
+    );
+    let one = known(&[&hall[..], &cellar, &[(6, "CUT TO:")], &attic].concat());
+    let other = known(&[&hall[..], &[(3, "CUT TO:")], &cellar, &attic].concat());
+    let count = |one: &Version, other: &Version| {
+        let paras = go(Some(&old), one, other).paras.into_iter();
+        paras.filter(|para| para.text == "CUT TO:").count()
+    };
+    // With IDs it is certain that each side removed one of the two.
+    assert_eq!(count(&one, &other), 0);
+    // Without them it is not, and both sides still have one.
+    let unknown = |version: &Version| Version {
+        ids_are_known: false,
+        ..version.clone()
+    };
+    assert_eq!(count(&unknown(&one), &unknown(&other)), 1);
+}
+
+#[test]
+fn a_note_does_not_part_a_speech() {
+    let speech = |first: &str| {
+        let text = format!(
+            "INT. HALL\n\nANNA\n{first}\n(beat)\nHe never is, you know.\n\nThe clock ticks.\n"
+        );
+        Version::of_file(&read(text.as_bytes()).unwrap())
+    };
+    let old = speech("He said he would be here by noon.");
+    let one = speech("He said he would be here by noon, and he is not.");
+    let other = speech("He swore he would be here by noon.");
+    let combined = go(Some(&old), &one, &other).paras;
+    let kinds: Vec<ParaKind> = combined.iter().map(|para| para.kind).collect();
+    let wanted = [
+        ParaKind::SceneHeading,
+        ParaKind::Character,
+        ParaKind::Dialogue,
+        ParaKind::Parenthetical,
+        ParaKind::Dialogue,
+        ParaKind::Note,
+        ParaKind::Action,
+    ];
+    assert_eq!(kinds, wanted);
+}
+
+#[test]
+fn what_is_typed_now_is_not_taken_for_the_other_version_in_a_note() {
+    let hall = (1, "INT. HALL");
+    let old = known(&[hall, (2, "He said he would be here by noon.")]);
+    let one = known(&[
+        hall,
+        (2, "He said he would be here by noon, and he is not."),
+    ]);
+    let other = known(&[hall, (2, "He swore he would be here by noon.")]);
+    let combined = go(Some(&old), &one, &other);
+    assert_eq!(combined.paras.len(), 3);
+    // Meanwhile the writer types the very words that the note has.
+    let mut live = one.paras.clone();
+    live.extend(known(&[(9, "He swore he would be here by noon.")]).paras);
+    let session = Session::new(live);
+    let changes = commands(&session.snapshot(), &combined).unwrap();
+    let mut document = session.document().clone();
+    document.apply_all(&changes.commands).unwrap();
+    let now = plain(document.paragraphs());
+    assert!(
+        now.iter().any(|para| para.id == ParaId::from_u128(9)),
+        "{}",
+        short(&now)
+    );
+    assert_eq!(now.len(), 4);
 }

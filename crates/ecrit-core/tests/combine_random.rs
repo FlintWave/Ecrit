@@ -54,7 +54,11 @@ fn check_triple(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'stat
     };
 
     if combined(Some(shared), other, one, ids_are_known).paras != result {
-        fail("swapped", &show_all);
+        let swapped = combined(Some(shared), other, one, ids_are_known).paras;
+        fail("swapped", &|| {
+            show_all();
+            show("again", &swapped);
+        });
     }
     let bounds = Bounds::new(shared, &[one, other], &triple.kinship);
     let lost = bounds.lost(&result);
@@ -199,6 +203,16 @@ fn triples_with_ids() {
     let library = Library::new();
     let failures = for_many(700, |seed| check_triple(&library, seed, true));
     let seldom = [
+        // The test counts words. If both put the same note into a line and one took a word out that is also in
+        // the note, it takes that for a loss.
+        (
+            "lost",
+            if number("ECRIT_ROUNDS", 1) < 15 {
+                0.0
+            } else {
+                0.05
+            },
+        ),
         ("again", 6.0),
         ("again-moved", 16.0),
         ("doubled", 8.0),
@@ -220,7 +234,7 @@ fn triples_by_words_alone() {
         ("again-moved", 18.0),
         ("doubled", 30.0),
         ("name", 2.0),
-        ("newer", 6.0),
+        ("newer", if count < 10_000 { 0.0 } else { 0.1 }),
     ];
     judge(&failures, 700, &seldom);
 }

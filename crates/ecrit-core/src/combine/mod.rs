@@ -248,7 +248,8 @@ fn combine_paras(
     let mut merging = Merging::new(old, sides, &lines, how);
     let order = order::put_in_order(old, sides, &lines);
     merging.decide(&order, stop)?;
-    let is_later = !how.first_stands && merging.is_first_side_later();
+    let is_later =
+        !how.first_stands && order.first_knows_all_moves && merging.is_first_side_later();
     if !is_later && !how.ids_are_known {
         merging.put_back_equal_lines();
     }
@@ -286,7 +287,10 @@ fn goes_first(one: &[Paragraph], other: &[Paragraph]) -> Order {
             by_text.then_with(|| new_ids::number_of(one.kind).cmp(&new_ids::number_of(other.kind)))
         });
         let mut differing = differing.filter(|order| order.is_ne());
-        differing.next().unwrap_or(Order::Equal)
+        // Two scripts may say the same with other IDs. That decides last.
+        let ids = |paras: &[Paragraph]| paras.iter().map(|para| para.id).collect::<Vec<_>>();
+        let by_ids = || ids(one).cmp(&ids(other));
+        differing.next().unwrap_or_else(by_ids)
     })
 }
 

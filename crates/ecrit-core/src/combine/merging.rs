@@ -13,7 +13,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::likeness::{ONE_WORD, OTHER_VERSION, is_blank, is_other_version, is_spoken, size_of};
+use super::likeness::{
+    ONE_WORD, OTHER_VERSION, is_blank, is_other_version, is_spoken, size_of, without_automatic,
+};
 use super::lines::Lines;
 use super::names::NewNames;
 use super::new_ids::{Taken, made_for};
@@ -188,9 +190,8 @@ impl<'a> Merging<'a> {
     }
 
     /// Whether the second side is in the first already: all that is new there is here, and when the words
-    /// are put together nothing but the first side comes out. What was moved is no news, because nobody can
-    /// tell whether the first side has looked at a move. If moves are all that is different, neither side
-    /// is known to be the later one.
+    /// are put together nothing but the first side comes out. If moves are all that is different, neither
+    /// side is known to be the later one.
     pub fn is_first_side_later(&self) -> bool {
         if self.old.is_empty() && self.has_every_line_of_other(0) {
             return true;
@@ -425,7 +426,7 @@ impl<'a> Merging<'a> {
             })
         };
         for (side, other) in [(0, 1), (1, 0)] {
-            let is_changed = changes[side] == Change::Words
+            let is_changed = changes[side] == Change::Words && !self.is_automatic(group, side)
                 || changes[other] == Change::Gone && has_new_kind(side);
             if is_changed && matches!(changes[other], Change::Gone | Change::Less) {
                 self.stand_as_on(group, side);
@@ -449,6 +450,21 @@ impl<'a> Merging<'a> {
             [_, Change::Less] => self.stand_as_on(group, 1),
             _ => self.join_changes(group, changes),
         }
+    }
+
+    /// Whether all that a side changed is what programs do by themselves. A program that numbers every scene
+    /// must not bring back those that were removed.
+    fn is_automatic(&self, group: &Group, side: usize) -> bool {
+        let mut texts = group.parts[side].iter().zip(&group.texts[side]);
+        texts.all(|(line, text)| {
+            let kind = self
+                .para(side, *line)
+                .map_or(ParaKind::Action, |para| para.kind);
+            let words = |text| plain(without_automatic(kind, text));
+            group
+                .text_before(*line)
+                .is_some_and(|was| words(was) == words(text))
+        })
     }
 
     /// Neither side changed the words. If one laid them out in another way, that is taken.

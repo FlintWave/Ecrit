@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::likeness::{ONE_WORD, Strictness, depth_of, is_blank, size_of, without_continued};
 use super::matching::{self, Matches};
-use super::script::{SPOKEN, level_of, shelters};
+use super::script::{BLOCK, SPOKEN, Shelter, level_of, shelters};
 use super::texts::{plain, squeezed};
 use super::{How, Stop, Stopped};
 use crate::paragraph::{ParaKind, Paragraph};
@@ -103,7 +103,7 @@ impl Lines {
                 Strictness::Strict
             };
             let both = matching::find(sides[0], sides[1], &known, how, stop)?;
-            let may_be_same = MayBeSame::new(sides, &found, ids_are_known, &lines.all);
+            let may_be_same = MayBeSame::new(sides, &found, ids_are_known, &lines.all, &line_of);
             let pairs = both.pairs.iter().enumerate();
             let pairs = pairs.filter_map(|(second, first)| Some(((*first)?, second)));
             let pairs =
@@ -284,7 +284,10 @@ struct Pieces {
 struct MayBeSame<'a> {
     sides: [&'a [Paragraph]; 2],
     ids_are_known: bool,
-    names: [Vec<Option<usize>>; 2],
+    /// The rows of the name and the heading over each paragraph.
+    shelters: [Vec<Shelter>; 2],
+    /// The old line that each paragraph is.
+    line_of: [Vec<Option<usize>>; 2],
     /// Names of the first side, and those that the same characters have on the second.
     other_names: HashSet<[String; 2]>,
     /// The old paragraph that each piece was cut from.
@@ -300,6 +303,7 @@ impl<'a> MayBeSame<'a> {
         found: &[Matches; 2],
         ids_are_known: bool,
         lines: &[Line],
+        line_of: &[Vec<Option<usize>>; 2],
     ) -> Self {
         // A character may have another name on each side.
         let names = lines.iter().filter_map(|line| {
@@ -311,11 +315,11 @@ impl<'a> MayBeSame<'a> {
             other_names: names.filter(|names| names[0] != names[1]).collect(),
             sides,
             ids_are_known,
-            names: sides.map(|paras| {
+            shelters: sides.map(|paras| {
                 let rows: Vec<usize> = (0..paras.len()).collect();
-                let shelters = shelters(paras, &rows).into_iter();
-                shelters.map(|shelter| shelter.over(SPOKEN)).collect()
+                shelters(paras, &rows)
             }),
+            line_of: line_of.clone(),
             cut_from: [0, 1].map(|side| found[side].splits.iter().copied().collect()),
         }
     }
@@ -343,10 +347,14 @@ impl<'a> MayBeSame<'a> {
                 [one, other] => one == other,
             };
         }
+        let is_long = size_of(&paras[0].text) >= LONG_LINE;
+        if !is_long && !self.are_in_same_scene(rows, pairs) && !self.are_in_same_run(rows, pairs) {
+            return false;
+        }
         let is_name = paras[0].kind == ParaKind::Character;
         if is_name || level_of(paras[0]) == SPOKEN {
             let name = |side: usize| {
-                let name = self.names[side][rows[side]];
+                let name = self.shelters[side][rows[side]].over(SPOKEN);
                 name.map_or_else(String::new, |name| name_in(&self.sides[side][name]))
             };
             let names = [name(0), name(1)];
@@ -358,9 +366,48 @@ impl<'a> MayBeSame<'a> {
             return names[0] == names[1]
                 || self.other_names.contains(&names)
                 || is_name && is_same_speech()
-                || !is_name && size_of(&paras[0].text) >= LONG_LINE;
+                || !is_name && is_long;
         }
         true
+    }
+}
+
+impl MayBeSame<'_> {
+    /// Whether the lines around two short ones are the same, up to one that is long or was there before.
+    fn are_in_same_run(&self, [first, second]: [usize; 2], pairs: &[Option<usize>]) -> bool {
+        let tells = |count: usize, is_below: bool| -> Option<bool> {
+            let go = |row: usize| {
+                if is_below {
+                    Some(row + count)
+                } else {
+                    row.checked_sub(count)
+                }
+            };
+            let (first, second) = (go(first)?, go(second)?);
+            if pairs.get(second).copied().flatten() != Some(first) {
+                return Some(false);
+            }
+            let old = self.line_of[0][first];
+            let is_old = old.is_some() && old == self.line_of[1][second];
+            let is_long = size_of(&self.sides[0][first].text) >= LONG_LINE;
+            (is_old || is_long).then_some(true)
+        };
+        // A few lines are enough to look at. `None` means that the next one has to tell.
+        [false, true].into_iter().any(|is_below| {
+            let mut told = (1..=6).filter_map(|count| tells(count, is_below));
+            told.next().unwrap_or(false)
+        })
+    }
+
+    fn are_in_same_scene(&self, rows: [usize; 2], pairs: &[Option<usize>]) -> bool {
+        let heading = [0, 1].map(|side| self.shelters[side][rows[side]].over(BLOCK));
+        match heading {
+            [Some(one), Some(other)] => {
+                let old = [self.line_of[0][one], self.line_of[1][other]];
+                old[0].is_some() && old[0] == old[1] || pairs[other] == Some(one)
+            }
+            [one, other] => one == other,
+        }
     }
 }
 

@@ -7,23 +7,39 @@ owner's prototype folder (`2026-12-24-match-trial.tar.gz`). It is the model for 
 
 | File | Does |
 |---|---|
-| `crates/ecrit-core/src/combine/mod.rs` | The public face |
+| `crates/ecrit-core/src/combine/mod.rs` | The public face, and which version goes first |
 | `.../combine/likeness.rs` | How alike two paragraphs are, by their words |
 | `.../combine/matching.rs` | Which paragraph is which |
-| `.../combine/merging.rs` | One script from two versions and the one they share |
-| `.../combine/plan.rs` | The commands that turn the live script into the result, and bringing them up to date |
+| `.../combine/lines.rs` | One list of everything that is in any version |
+| `.../combine/merging.rs` | What each line says in the end |
+| `.../combine/order.rs` | Where each line stands |
+| `.../combine/plan.rs` | The commands that turn the live script into the result, and following the cursor through them |
+| `.../combine/findings.rs` | What a person has to know |
+| `.../combine/title.rs`, `names.rs`, `new_ids.rs`, `script.rs`, `texts.rs` | Title pages, new names, IDs, scenes and speeches, single texts |
 
 ```rust
-pub fn match_paras(old: &[Arc<Paragraph>], new: &[Paragraph]) -> Matches;       // the new ones have no known IDs
-pub fn combine(shared: Option<&Version>, one: &Version, other: &Version) -> Combined;
-pub fn commands(live: &Snapshot, combined: &Combined, start: &Snapshot) -> Result<Vec<Command>, Refusal>;
+pub fn match_paras(old: &[..], new: &[..], stop: &AtomicBool) -> Result<Matches, Stopped>;
+pub fn combine(shared: Option<&Version>, one: &Version, other: &Version, stop: &AtomicBool) -> Result<Combined, Stopped>;
+pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal>;   // `one` was the live script
 
-pub struct Version { pub paras: Vec<Paragraph>, pub ids_are_known: bool }
-pub struct Combined { pub paras: Vec<Paragraph>, pub findings: Vec<Finding> }
-pub enum Finding { Changed(..), Added(..), Removed(..), Moved(..), Renamed { from, to, .. }, TwoVersions { stands, note },
-                   Kept { why, .. }, Unknown(..) }
-pub struct Matches { pub pairs: .., pub splits: .., pub joins: .., pub recognized_words: f32 }
+pub struct Version { pub paras: Vec<Paragraph>, pub title_page: TitlePage, pub ids_are_known: bool }
+impl Version { of_script(&Snapshot, &Source), of_file(&Opened), goes_before(&Version) }
+pub struct Combined { pub paras: Vec<Paragraph>, pub title_page: TitlePage, pub findings: Vec<Finding>, .. }
+pub struct Changes { pub commands: Vec<Command>, pub findings: Vec<Finding> }        // place_after(live, place)
+impl Source { with_title_page(&TitlePage) }
 ```
+
+**How it differs from the first sketch**
+
+- `commands` needs no snapshot from the start: `Combined` remembers the version that was given as `one`.
+- `Version::of_script` gives the live script as its file will be read. A file cannot say everything (a speech without a name comes back
+  as action), and without this such things would look like changes from outside. Its IDs are the ones to record beside a saved file.
+- The library `similar` is not used. It would have helped only in gaps of more than 250,000 pairs. Those are cut into pieces, and only
+  equal paragraphs are paired in them, which took about 20 lines. Two scripts of 21,000 paragraphs with nothing in common take 0.2 seconds.
+- The order is not worked out from anchors, as in the prototype. The second version is woven into the first in a single row, so nothing
+  can end up twice or in a circle.
+- If one side has all that is new on the other, and putting the words together gives exactly that side, it is the result as it is.
+  So combining again changes nothing in nearly all cases, also when the app has forgotten that it did so before.
 
 ## Decisions
 
@@ -45,7 +61,8 @@ its own, and the numbers in them (40%, 60%, six words) stand in one place with t
 
 ### D5. New paragraphs get the same ID everywhere
 Their IDs come from a hash of the file and their position, so that two computers that take in the same file agree. An ID that is
-already in the script is never given twice.
+already in the script is never given twice. The hash is FNV-1a with 128 bits, and what goes into it is written down in `new_ids.rs`. A live
+script keeps the IDs that it has, so a paragraph that is new on this computer has the common ID only in the combined version.
 
 ### D6. One step, on the live script
 `combine` runs on frozen versions in the background. `commands` then compares with the live script: what the writer typed meanwhile
@@ -53,8 +70,12 @@ stands. It is repeated until nothing changed in between. The commands are one ed
 A paragraph that nothing changed gets no command, so its cursor, notes and history stay.
 
 ### D7. Titles, comics and plan documents
-The title page is combined key by key by the same principle. Comic scripts use the same rules, with a page or panel as the scene.
+The title page is combined key by key by the same principle. The other version of a key goes into a note at the top of the script. Comic scripts use the same rules, with a page or panel as the scene.
 Automatic comic numbers are left out of the comparison (step 9 adds them).
+
+### D9. A file that another program laid out anew
+If at least 8 lines and 10% of a file differ only in quotes, dashes, line breaks, capitals of headings, "(CONT'D)" or blank lines, and
+nothing says that it comes from the app, those differences are left out. Fewer are taken as changes that somebody made on purpose.
 
 ### D8. Limits
 Nothing takes more than about linear time and memory for real scripts, and a script of one line repeated 20,000 times, or two scripts

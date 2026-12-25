@@ -24,6 +24,8 @@ pub(super) struct Order {
     pub row: Vec<usize>,
     /// The lines that each side moved.
     pub moved: [Vec<bool>; 2],
+    /// Whether the first side has everything that the second moved at the same place, or moved it itself.
+    pub first_knows_all_moves: bool,
 }
 
 pub(super) fn put_in_order(old: &[Paragraph], sides: [&[Paragraph]; 2], lines: &Lines) -> Order {
@@ -44,6 +46,12 @@ pub(super) fn put_in_order(old: &[Paragraph], sides: [&[Paragraph]; 2], lines: &
     // the other side did not put it into the same one.
     let was_taken_away = |side: usize, line: usize, level: usize| {
         let other = 1 - side;
+        if lines.all[line].old.is_none() {
+            // Both have the same new line, each in a scene of its own.
+            let level = level.max(BLOCK);
+            return lines.all[line].at.iter().all(Option::is_some)
+                && on[0][line].over(level) != on[1][line].over(level);
+        }
         let is_same_move = if level == SCENE {
             moved[other][line]
         } else {
@@ -98,8 +106,12 @@ pub(super) fn put_in_order(old: &[Paragraph], sides: [&[Paragraph]; 2], lines: &
         goes_along: &|line, level| level != SCENE && !was_taken_away(1, line, level),
         goes_with_above: &|line| lines.all[line].old.is_none() && has_same_above[line],
     });
+    let is_known = |line: &usize| {
+        !moved[1][*line] || !is_on_both(line) || moved[0][*line] || has_same_above[*line]
+    };
     Order {
         row: row.to_list(),
+        first_knows_all_moves: old_row.iter().all(is_known),
         moved,
     }
 }

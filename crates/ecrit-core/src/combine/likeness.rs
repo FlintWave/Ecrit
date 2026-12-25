@@ -303,6 +303,18 @@ pub(super) fn without_continued(name: &str) -> &str {
     }
 }
 
+/// A text without what programs put in by themselves: the number of a scene, and "(CONT'D)" behind a name.
+pub(super) fn without_automatic(kind: ParaKind, text: &str) -> &str {
+    match kind {
+        ParaKind::SceneHeading => {
+            let end = scene_number(text).map_or(text.len(), |number| number.start);
+            text[..end].trim_end()
+        }
+        ParaKind::Character => without_continued(text),
+        _ => text,
+    }
+}
+
 /// Whether a heading is that of a page or panel with a number: `PAGE 4`, `PAGES 2-3`, `PANEL 1`.
 fn is_numbered_part(words: &[(String, u32)]) -> bool {
     let is_part =

@@ -21,4 +21,5 @@ Noticing that a file has changed, choosing the version to compare with, and the 
 
 ## Impact
 
-New module `combine` in `crates/ecrit-core`. The `similar` library for very large gaps. No change for the page.
+New module `combine` in `crates/ecrit-core`, and in `fountain` the script as its file will be read and a way to exchange the title page.
+No new library. No change for the page.
