@@ -643,6 +643,7 @@ impl History {
         if self.held.is_some_and(|held| !held.is_at(&path)) {
             return Err(Fault::Gone);
         }
+        self.folder.about_to(|| Step::Flush(self.folder.mark()))?;
         let mut mark = self.folder.open_mark()?;
         mark.set(number, reach)?;
         Ok(mark.flush()?)

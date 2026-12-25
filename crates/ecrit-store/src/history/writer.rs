@@ -11,6 +11,7 @@ use ecrit_core::{Document, DraftId, SessionId};
 
 use super::Fault;
 use super::check::Check;
+use super::claim::Claim;
 use super::erase::Erased;
 use super::folder::{Folder, Reach, Step, now_ms};
 use super::format::Stored;
@@ -65,6 +66,8 @@ pub(super) struct Writer {
     check: Option<Check>,
     checks_structure: bool,
     copies: bool,
+    /// The last of all, so that whatever goes wrong the files are closed before somebody else has the folder.
+    claim: Option<Claim>,
 }
 
 /// Until when some work rests, and how often it has failed in a row.
@@ -121,6 +124,7 @@ impl Writer {
         history: History,
         project: &str,
         drafts: Vec<DraftId>,
+        claim: Claim,
     ) -> Result<Self, Fault> {
         let now = Instant::now();
         let database = history.database();
@@ -149,6 +153,7 @@ impl Writer {
             copies: false,
             history: Some(history),
             shared,
+            claim: Some(claim),
         };
         writer.use_file(|_| {})?;
         Ok(writer)
@@ -1115,8 +1120,9 @@ impl Writer {
     }
 
     fn is_over(&mut self) {
-        // From here on the same history can be opened again.
+        // From here on the same history can be opened again. All of its files have to be closed before that.
         self.held.clear();
+        self.claim = None;
         let mut state = self.shared.lock();
         state.life = Life::Over;
         let requests = std::mem::take(&mut state.requests);

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use ecrit_core::{DraftId, Past, Record};
 
 use super::Fault;
+use super::claim::Claim;
 use super::erase::Erased;
 use super::findings::SPOILED;
 use super::folder::{Folder, Said, now_ms};
@@ -94,6 +95,9 @@ impl Keeper {
     ///
     /// `look_again` is called whenever [`Keeper::standing`], [`Keeper::found`] or [`Session::take_older`]
     /// have something new, from a thread of the keeper.
+    ///
+    /// [`Fault::InUse`] says that another program has the history open, or that an earlier keeper of this one is not
+    /// done with it. If that is just ending, this waits for it, but not longer than a second.
     pub fn open(
         folder: &Folder,
         project: &str,
@@ -101,6 +105,7 @@ impl Keeper {
         pace: Pace,
         look_again: impl Fn() + Send + 'static,
     ) -> Result<Self, Fault> {
+        let claim = Claim::of(folder.path())?;
         let marked = match folder.read_mark() {
             Ok(Said::Flushed(_, reach)) => reach.edit,
             _ => 0,
@@ -138,7 +143,7 @@ impl Keeper {
             state.was_flushed = Some(marked.min(newest.edit));
         }
         let shared = Arc::new(Shared::new(state, pace));
-        let writer = Writer::new(Arc::clone(&shared), history, project, drafts)?;
+        let writer = Writer::new(Arc::clone(&shared), history, project, drafts, claim)?;
         // If one of them cannot be had, this is dropped, and with it the others end.
         let keeper = Self(Arc::new(Handle {
             shared: Arc::clone(&shared),

@@ -933,6 +933,44 @@ fn no_other_process_gets_in_after_files_were_held() {
     desk.close_and_check();
 }
 
+/// Closing takes a while, and somebody opens the same history before it is over. The first keeper has closed the
+/// database by then, but still holds its files. If the second one could have them already, it would lose its lock as
+/// soon as the first one lets go of them, and another program could write into the same file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
+    let mut desk = Desk::new("ending", 88, quick());
+    desk.writes(40);
+    desk.flush().unwrap();
+    // Everything works but the last thing that is done when the database is closed.
+    desk.disk.flusher(Does::Works);
+    desk.disk.flushes(Does::Hangs);
+    let undone = desk.keeper.close(Duration::ZERO).unwrap();
+    assert!(undone.contains(&Chore::CloseFile), "{undone:?}");
+    desk.disk.is_stuck();
+    desk.kept = None;
+    assert!(!is_locked(&desk.folder));
+
+    // The same folder has other names too.
+    let link = desk.scratch.path().join("link");
+    std::os::unix::fs::symlink(desk.folder.path(), &link).unwrap();
+    for path in [desk.folder.path(), &link] {
+        let second = opens(&Folder::new(path), quick(), &desk.bell);
+        assert_eq!(second.err(), Some(Fault::InUse), "{path:?}");
+    }
+    let folder = Folder::new(desk.folder.path());
+    let bell = Arc::clone(&desk.bell);
+    let opening = std::thread::spawn(move || opens(&folder, quick(), &bell));
+    std::thread::sleep(Duration::from_millis(20));
+    desk.disk.does(Does::Works);
+    desk.keeper = opening.join().unwrap().unwrap();
+    desk.resumes();
+    desk.writes(20);
+    desk.flush().unwrap();
+    assert!(is_locked(&desk.folder));
+    desk.close_and_check();
+}
+
 /// A mistake in Écrit itself comes back every time. It is tried again now and then, and not all the time.
 #[test]
 fn a_panic_while_files_that_are_gone_are_saved_does_not_come_back_at_once() {
