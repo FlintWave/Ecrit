@@ -3,7 +3,7 @@ mod common;
 
 use common::*;
 use ecrit_core::ParaKind::*;
-use ecrit_core::{Command, Document, DraftId, Notice, ParaKind, Paragraph, Refusal, Snapshot};
+use ecrit_core::{Command, Document, Notice, ParaKind, Paragraph, PartId, Refusal, Snapshot};
 
 fn small() -> Document {
     Document::new(DRAFT, small_script())
@@ -13,7 +13,7 @@ fn small() -> Document {
 /// reverse, one new version, a copy that follows along, and an exact return.
 fn check(command: Command, expected: Vec<Paragraph>, notices: Vec<Notice>, reverse: Vec<Command>) {
     let mut document = small();
-    let mut mirror = Mirror(plain(document.paragraphs()));
+    let mut mirror = Mirror(plain(document.paragraphs()), vec![]);
 
     let (told, back) = document.apply(&command).unwrap();
     assert_eq!(plain(document.paragraphs()), expected);
@@ -39,7 +39,7 @@ fn refuse(command: Command, expected: Refusal) {
 
 fn insert_text(number: u128, at: usize, text: &str) -> Command {
     Command::InsertText {
-        draft: DRAFT,
+        part: DRAFT,
         at: place(number, at),
         text: text.to_owned(),
     }
@@ -47,7 +47,7 @@ fn insert_text(number: u128, at: usize, text: &str) -> Command {
 
 fn delete_text(number: u128, start: usize, end: usize) -> Command {
     Command::DeleteText {
-        draft: DRAFT,
+        part: DRAFT,
         para: id(number),
         start,
         end,
@@ -56,7 +56,7 @@ fn delete_text(number: u128, start: usize, end: usize) -> Command {
 
 fn split(number: u128, at: usize, new: u128, new_kind: ParaKind) -> Command {
     Command::Split {
-        draft: DRAFT,
+        part: DRAFT,
         at: place(number, at),
         new_id: id(new),
         new_kind,
@@ -65,7 +65,7 @@ fn split(number: u128, at: usize, new: u128, new_kind: ParaKind) -> Command {
 
 fn join(first: u128, second: u128) -> Command {
     Command::Join {
-        draft: DRAFT,
+        part: DRAFT,
         first: id(first),
         second: id(second),
     }
@@ -73,7 +73,7 @@ fn join(first: u128, second: u128) -> Command {
 
 fn change_kind(number: u128, kind: ParaKind) -> Command {
     Command::ChangeKind {
-        draft: DRAFT,
+        part: DRAFT,
         para: id(number),
         kind,
     }
@@ -81,7 +81,7 @@ fn change_kind(number: u128, kind: ParaKind) -> Command {
 
 fn insert_paras(after: Option<u128>, paras: Vec<Paragraph>) -> Command {
     Command::InsertParas {
-        draft: DRAFT,
+        part: DRAFT,
         after: after.map(id),
         paras,
     }
@@ -89,14 +89,14 @@ fn insert_paras(after: Option<u128>, paras: Vec<Paragraph>) -> Command {
 
 fn delete_paras(ids: &[u128]) -> Command {
     Command::DeleteParas {
-        draft: DRAFT,
+        part: DRAFT,
         ids: ids.iter().map(|&n| id(n)).collect(),
     }
 }
 
 fn move_paras(ids: &[u128], after: Option<u128>) -> Command {
     Command::MoveParas {
-        draft: DRAFT,
+        part: DRAFT,
         ids: ids.iter().map(|&n| id(n)).collect(),
         after: after.map(id),
     }
@@ -326,52 +326,52 @@ fn moving_to_the_same_place_or_into_itself_changes_nothing() {
 
 #[test]
 fn every_command_refuses_another_draft() {
-    let draft = DraftId::from_u128(0xbad);
+    let draft = PartId::from_u128(0xbad);
     let commands = [
         Command::InsertText {
-            draft,
+            part: draft,
             at: place(4, 0),
             text: "x".to_owned(),
         },
         Command::DeleteText {
-            draft,
+            part: draft,
             para: id(4),
             start: 0,
             end: 1,
         },
         Command::Split {
-            draft,
+            part: draft,
             at: place(4, 0),
             new_id: id(9),
             new_kind: Action,
         },
         Command::Join {
-            draft,
+            part: draft,
             first: id(1),
             second: id(2),
         },
         Command::ChangeKind {
-            draft,
+            part: draft,
             para: id(4),
             kind: Note,
         },
         Command::InsertParas {
-            draft,
+            part: draft,
             after: None,
             paras: vec![para(9, Action, "")],
         },
         Command::DeleteParas {
-            draft,
+            part: draft,
             ids: vec![id(1)],
         },
         Command::MoveParas {
-            draft,
+            part: draft,
             ids: vec![id(1)],
             after: Some(id(2)),
         },
     ];
     for command in commands {
-        refuse(command, Refusal::UnknownDraft);
+        refuse(command, Refusal::UnknownPart);
     }
 }
 
@@ -469,7 +469,7 @@ fn a_group_is_applied_in_order_and_its_reverse_undoes_it() {
         move_paras(&[9], None),
         join(9, 1),
     ];
-    let mut mirror = Mirror(small_script());
+    let mut mirror = Mirror(small_script(), vec![]);
     let (notices, reverse) = document.apply_all(&group).unwrap();
     assert_eq!(notices.len(), 4);
     assert_eq!(document.version(), 4);
@@ -663,10 +663,80 @@ fn a_snapshot_can_be_read_from_another_thread() {
     assert!(reader.join().unwrap());
 }
 
+/// The document remembers where it was last. Whatever happens to the paragraph since, no place may be off by a
+/// letter, or words are torn apart.
+#[test]
+fn places_in_long_paragraphs_stay_right_whatever_happens_to_them() {
+    let mut random = Random(7);
+    for _ in 0..20 {
+        let paras = (1..4).map(|n| {
+            let text: String = (0..1_500).map(|_| *random.pick(&PIECES)).collect();
+            para(n, Action, &text)
+        });
+        let paras: Vec<Paragraph> = paras.collect();
+        let mut document = Document::new(DRAFT, paras.clone());
+        let mut mirror = Mirror(paras, vec![]);
+        let mut back: Vec<Command> = vec![];
+        for _ in 0..200 {
+            let op = Op::random(&mut random);
+            let command = match back.pop().filter(|_| random.one_in(3)) {
+                Some(command) => command,
+                None => op.command(&document),
+            };
+            if let Ok((notices, reverse)) = document.apply(&command) {
+                mirror.follow(&notices);
+                assert_eq!(mirror, Mirror::of(&document), "{command:?}");
+                back.extend(reverse);
+            }
+            let _ = document.check(op.place(&document, op.a, op.c));
+        }
+    }
+}
+
+/// The same ID can come back with other words, in edits that somebody else has made.
+#[test]
+fn a_paragraph_that_comes_back_with_other_words_is_a_new_one() {
+    let other = "ééé😀é";
+    let comes_back = || insert_paras(Some(1), vec![para(2, Action, other)]);
+    for goes in [delete_paras(&[2]), join(1, 2)] {
+        let paras = vec![para(1, Action, "aaaa"), para(2, Action, "aaaaaaaa")];
+        let mut document = Document::new(DRAFT, paras);
+        // The place that is remembered is in the paragraph that goes.
+        document.check(place(2, 7)).unwrap();
+        document.apply_all(&[goes.clone(), comes_back()]).unwrap();
+        assert!(document.check(place(2, 6)).is_err(), "{goes:?}");
+        document.apply(&insert_text(2, 4, "x")).unwrap();
+        assert_eq!(document.paragraphs()[1].text, "ééé😀xé");
+    }
+}
+
+/// In a paragraph as long as a novel, every letter would otherwise take as long as all of it.
+#[test]
+fn the_next_letter_costs_as_much_as_the_way_to_it() {
+    let text = "été ".repeat(250_000);
+    let mut document = Document::new(DRAFT, vec![para(1, Action, &text)]);
+    let end = 1_000_000;
+    document.apply(&insert_text(1, end, "a")).unwrap();
+    let begun = document.work();
+    assert!(begun >= 1_500_000, "{begun}");
+    for n in 1..=1_000 {
+        document.check(place(1, end + n)).unwrap();
+        document.apply(&insert_text(1, end + n, "a")).unwrap();
+    }
+    let typed = document.work() - begun;
+    assert!((1_000..50_000).contains(&typed), "{typed}");
+    // What lies on the way counts, and so does what has to be moved.
+    document.apply(&insert_text(1, end - 1_000, "a")).unwrap();
+    let back = document.work() - begun - typed;
+    assert!((3_000..10_000).contains(&back), "{back}");
+    document.apply(&insert_text(1, 0, "a")).unwrap();
+    assert!(document.work() - begun - typed - back >= 1_500_000);
+}
+
 #[test]
 fn a_refusal_explains_itself_in_plain_words() {
     for refusal in [
-        Refusal::UnknownDraft,
+        Refusal::UnknownPart,
         Refusal::UnknownParagraph,
         Refusal::OutOfRange,
         Refusal::DuplicateId,
@@ -675,6 +745,17 @@ fn a_refusal_explains_itself_in_plain_words() {
         Refusal::WouldEmpty,
         Refusal::Nothing,
         Refusal::BadText,
+        Refusal::UnknownField,
+        Refusal::DuplicatePart,
+        Refusal::DuplicateField,
+        Refusal::BadName,
+        Refusal::NoParagraphs,
+        Refusal::WrongNeighbor,
+        Refusal::NoDraft,
+        Refusal::OtherDraft(DRAFT),
+        Refusal::TwoDrafts,
+        Refusal::NotAlone,
+        Refusal::TooMuch,
     ] {
         let words = refusal.to_string();
         assert!(words.ends_with('.') && words.contains(' '), "{words:?}");

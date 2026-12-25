@@ -11,7 +11,7 @@ mod fountain;
 
 use common::{Random, Writer};
 use ecrit_core::fountain::{Written, read, write};
-use ecrit_core::{Command, ParaId, Paragraph, Session};
+use ecrit_core::{Command, Document, ParaId, Paragraph, PartId, Session};
 use fountain::*;
 
 fn number(name: &str, usual: u64) -> u64 {
@@ -116,12 +116,12 @@ fn change(writer: &mut Writer, random: &mut Random) {
     let para = &paras[row];
     let command = match random.below(12) {
         0 | 1 => Command::ChangeKind {
-            draft,
+            part: draft,
             para: para.id,
             kind: *random.pick(&ALL_KINDS),
         },
         2 | 3 => Command::InsertText {
-            draft,
+            part: draft,
             at: ecrit_core::Place {
                 para: para.id,
                 at: random.below(para.text.chars().count() + 1),
@@ -132,7 +132,7 @@ fn change(writer: &mut Writer, random: &mut Random) {
                 .unwrap_or_default(),
         },
         4 => Command::InsertParas {
-            draft,
+            part: draft,
             after: random
                 .below(paras.len() + 1)
                 .checked_sub(1)
@@ -150,7 +150,7 @@ fn change(writer: &mut Writer, random: &mut Random) {
                 .take(count)
                 .map(|para| para.id)
                 .collect();
-            Command::DeleteParas { draft, ids }
+            Command::DeleteParas { part: draft, ids }
         }
         6 => {
             let _ = writer.undo();
@@ -187,6 +187,7 @@ fn assert_one_more_letter_changes_one_paragraph(
     random: &mut Random,
 ) {
     let mut paras: Vec<Paragraph> = common::plain(session.document().paragraphs());
+    let fields = session.document().fields().clone();
     let row = random.below(paras.len());
     let has_marks = |text: &str| text.contains(['[', ']', '/', '*', '\n']);
     if paras[row].text.trim().is_empty() || has_marks(&paras[row].text) {
@@ -212,7 +213,8 @@ fn assert_one_more_letter_changes_one_paragraph(
     let std::ops::Range { start, end } = places.nth(count).unwrap().1;
     paras[row].text.push('e');
     let changed = paras[row].clone();
-    let after = write(&Session::new(paras).snapshot(), &before.source);
+    let after = Document::new(session.draft(), paras).with_fields(fields);
+    let after = write(&after.snapshot(), &before.source);
     // Among very few words, control characters are left out of the file, and come back with more words.
     if !after.stored_differently.is_empty()
         || odd_characters(&after.file) != odd_characters(&before.file)
@@ -232,7 +234,7 @@ fn edit_at_random(file: &str, random: &mut Random, edits: usize) {
         println!("{file:?}\n");
     }
     let opened = open(file);
-    let mut writer = Writer::new(opened.paras);
+    let mut writer = Writer::of(desk(&opened));
     let mut source = opened.source;
     for _ in 0..edits {
         change(&mut writer, random);
@@ -254,7 +256,7 @@ fn edit_at_random(file: &str, random: &mut Random, edits: usize) {
         if random.one_in(40) {
             // The writer closes the script and opens it again.
             let opened = read(&written.file).unwrap();
-            writer = Writer::new(opened.paras);
+            writer = Writer::of(desk(&opened));
             source = opened.source;
             let before = written.file;
             let after = write(&writer.session.snapshot(), &source).file;
@@ -269,7 +271,7 @@ fn edit_at_random(file: &str, random: &mut Random, edits: usize) {
     let written = write(&first, &source);
     assert_eq!(written.stored_differently, []);
     let opened = read(&written.file).unwrap();
-    let untouched = write(&Session::new(opened.paras).snapshot(), &opened.source);
+    let untouched = write(&desk(&opened).snapshot(), &opened.source);
     assert_same_bytes(&untouched.file, &written.file);
 }
 
@@ -304,7 +306,8 @@ fn one_random_edit_changes_the_bytes_of_one_paragraph() {
         para.text
             .insert_str(*random.pick(&places_in_text), random.pick(&words));
         let changed = para.clone();
-        let written = assert_written(&Session::new(paras).snapshot(), &opened.source);
+        let document = Document::new(PartId::random(), paras).with_fields(opened.fields);
+        let written = assert_written(&document.snapshot(), &opened.source);
         if !written.stored_differently.is_empty() {
             // It became something else, and the next one may need a mark because of that.
             return;
@@ -366,7 +369,7 @@ fn everything_undone_is_the_file_that_was_opened() {
             return;
         }
         let opened = open(&file);
-        let mut writer = Writer::new(opened.paras);
+        let mut writer = Writer::of(desk(&opened));
         let mut source = opened.source;
         for _ in 0..random.below(12) {
             change(&mut writer, random);

@@ -6,13 +6,14 @@
 
 use std::borrow::Cow;
 
+use super::rustwell::parser::parse_lines;
 use super::rustwell::parser::scanner::{LogicalLine, Segment, is_blank, scan_from};
-use super::rustwell::parser::{parse_lines, parse_title};
 use super::rustwell::range::Range as Span;
 use super::rustwell::screenplay::{Dialogue, DialogueElement, Element};
 use super::source::{File, Kept, Space, line_ending};
 use super::spell::open_marks;
-use super::{Encoding, Opened, Source, TitleBlock, TitlePage, Unreadable};
+use super::title::Title;
+use super::{Encoding, Opened, Source, Unreadable};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::{is_foreign, without_foreign};
@@ -120,7 +121,7 @@ pub(super) struct Line {
 }
 
 pub(super) struct Script {
-    pub title_page: TitlePage,
+    pub title: Title,
     pub lines: Vec<Line>,
     /// Where the hidden block at the end starts, if there is one, and otherwise the end of the file.
     pub hidden: usize,
@@ -130,7 +131,7 @@ pub(super) struct Script {
 pub(super) fn read_lines(file: &str) -> Script {
     let view = View::new(file);
     let src: &str = &view.text;
-    let (title, start) = parse_title(src);
+    let (title, start) = Title::read(&view);
     let scanned = scan_from(src, start).lines;
     let shown = without_hidden_blocks(src, &scanned);
     let elements = parse_lines(src, &scanned);
@@ -196,50 +197,11 @@ pub(super) fn read_lines(file: &str) -> Script {
     let hidden = scanned
         .get(shown)
         .map_or(src.len(), |line| line.range.start);
-    let title_page = title.map_or_else(TitlePage::default, |title| {
-        let first = title
-            .entries
-            .first()
-            .map_or(0, |entry| entry.key.span.start);
-        let first = src[..first].rfind('\n').map_or(0, |end| end + 1);
-        let last = src[..start].strip_suffix('\n').map_or(start, str::len);
-        let entries = title.entries.iter().map(|entry| {
-            let values = entry.values.iter();
-            let values = values.map(|value| without_foreign(&src[value.span]));
-            (without_foreign(&src[entry.key.span]), values.collect())
-        });
-        TitlePage {
-            text: file[view.place(first)..view.place(last)].to_owned(),
-            entries: entries.collect(),
-        }
-    });
     Script {
-        title_page,
+        title,
         lines,
         hidden: view.place(hidden),
     }
-}
-
-/// The keys of a title page, each with its lines.
-pub(super) fn title_blocks(page: &str) -> Vec<TitleBlock> {
-    let view = View::new(page);
-    let src: &str = &view.text;
-    let (title, end) = parse_title(src);
-    let entries = title.map_or_else(Vec::new, |title| title.entries);
-    let line_start = |at: usize| src[..at].rfind('\n').map_or(0, |end| end + 1);
-    let starts = entries.iter().map(|entry| line_start(entry.key.span.start));
-    let ends = starts.clone().skip(1).chain([end]);
-    let blocks = entries.iter().zip(starts.zip(ends));
-    let blocks = blocks.map(|(entry, (start, end))| TitleBlock {
-        key: without_foreign(&src[entry.key.span]),
-        values: entry
-            .values
-            .iter()
-            .map(|value| without_foreign(&src[value.span]))
-            .collect(),
-        text: src[start..end].trim_end_matches('\n').to_owned(),
-    });
-    blocks.collect()
 }
 
 /// Every line of an element: its kind, whether it starts a paragraph for sure, and its range.
@@ -303,18 +265,20 @@ fn without_hidden_blocks(src: &str, lines: &[LogicalLine]) -> usize {
     shown
 }
 
-/// Whether cut text is what Beat keeps at the end of a file, and holds nothing else. Its settings stand
-/// between two words, behind a sentence for people who open the file elsewhere.
+/// Whether cut text is what Beat keeps at the end of a file, and holds nothing else but blank space and
+/// stars. Its settings stand between two words, behind a sentence for people who open the file elsewhere.
 pub(super) fn is_settings_of_beat(cut: &str) -> bool {
+    const SENTENCE: &str = "If you're seeing this, you can remove the following stuff -";
+    let is_edge = |letter: char| is_blank(letter) || letter == '\n' || letter == '*';
     let inside = cut
         .strip_prefix("/*")
         .and_then(|cut| cut.strip_suffix("*/"));
     let Some((before, settings)) = inside.and_then(|inside| inside.split_once("BEAT:")) else {
         return false;
     };
-    let sentence = before.trim_start_matches('*').trim().replace('’', "'");
-    let is_known = sentence.is_empty() || sentence.starts_with("If you're seeing this");
-    is_known && !sentence.contains('\n') && settings.trim_end().ends_with("END_BEAT")
+    let before = before.trim_matches(is_edge);
+    let is_known = before.is_empty() || before.replace('’', "'") == SENTENCE;
+    is_known && settings.trim_end_matches(is_edge).ends_with("END_BEAT")
 }
 
 /// The text of a line without its marks.
@@ -362,6 +326,13 @@ fn text_of(src: &str, kind: ParaKind, line: &LogicalLine) -> String {
         let start = line.range.end - rest.len();
         text.push_str(src[start.min(closer)..closer].trim_end_matches(skip));
         rest = src[closer + 1..line.range.end].trim_end_matches(skip);
+        // Without words between the marks, blank space beside a note may still be at an end.
+        if text.is_empty() {
+            rest = rest.trim_start_matches(skip);
+        }
+        if rest.is_empty() {
+            text.truncate(text.trim_end_matches(skip).len());
+        }
     }
     text.push_str(rest);
     without_foreign(&text)
@@ -434,14 +405,15 @@ fn open(file: &str) -> Opened {
     let source = Source::opened(File {
         top: file[..first.map_or(script.hidden, |place| place.start)].to_owned(),
         end: file[last.map_or(script.hidden, |place| place.end)..].to_owned(),
-        has_title_page: !script.title_page.entries.is_empty(),
+        title: script.title,
         is_bare: paras.is_empty(),
         line_ending: line_ending(file),
         paras: kept.collect(),
     });
+    let fields = source.opened.title.fields.clone();
     Opened {
         paras,
         source,
-        title_page: script.title_page,
+        fields,
     }
 }

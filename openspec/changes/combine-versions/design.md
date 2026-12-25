@@ -22,11 +22,10 @@ pub fn match_paras(old: &[..], new: &[..], stop: &AtomicBool) -> Result<Matches,
 pub fn combine(shared: Option<&Version>, one: &Version, other: &Version, stop: &AtomicBool) -> Result<Combined, Stopped>;
 pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal>;   // `one` was the live script
 
-pub struct Version { pub paras: Vec<Paragraph>, pub title_page: TitlePage, pub ids_are_known: bool, pub live: LiveScript }
+pub struct Version { pub paras: Vec<Paragraph>, pub fields: Fields, pub ids_are_known: bool, pub live: LiveScript }
 impl Version { of_script(&Snapshot, &Source), of_file(&Opened), goes_before(&Version) }
-pub struct Combined { pub paras: Vec<Paragraph>, pub title_page: TitlePage, pub findings: Vec<Finding>, .. }
+pub struct Combined { pub paras: Vec<Paragraph>, pub fields: Fields, pub findings: Vec<Finding>, .. }
 pub struct Changes { pub commands: Vec<Command>, pub findings: Vec<Finding> }        // place_after(live, place)
-impl Source { with_title_page(&TitlePage) }
 ```
 
 **How it differs from the first sketch**
@@ -53,8 +52,8 @@ the file is an older version, when `Matches::recognized` is under 40, or when it
 **After.** Work out `commands` for the script as it is now. If it changed before they are run, work them out again. Run them as one edit
 with the origin `OutsideFile`, with `place_after` for the cursor, and not while an input method is composing.
 
-- The title page is not part of the script, so undo does not bring it back. The app sets it with `Source::with_title_page` and has to
-  keep the old one for as long as the step can be undone.
+- The title page is among the commands, as `set_field`. So one undo brings back the script and the title page. The live draft has to have been
+  started with the fields of its file (`Opened::draft`), or its title page counts as removed.
 - It has to remember every version that it combined (`safe-saving`). Without that, combining the same two once more can still add a note
   or move a line again in about 1% of heavily edited scripts with known IDs, and in 3% by words alone.
 - After combining by words alone, a paragraph that is new on this computer keeps its own ID here and has the common one elsewhere, until
@@ -90,7 +89,9 @@ stands. It is repeated until nothing changed in between. The commands are one ed
 A paragraph that nothing changed gets no command, so its cursor, notes and history stay.
 
 ### D7. Titles, comics and plan documents
-The title page is combined key by key by the same principle. The other version of a key goes into a note at the top of the script. Comic scripts use the same rules, with a page or panel as the scene.
+The title page is combined field by field by the same principle (project-backbone, D2). The other version of a field goes into a note at the
+top of the script. A field that moved or has other capitals in its name is removed and added again, because no command does that. Écrit's own fields, whose
+names start with a colon, are in no file: they are left out of every version, and no command and no finding names one. Comic scripts use the same rules, with a page or panel as the scene.
 Automatic comic numbers are left out of the comparison (step 9 adds them).
 
 ### D9. A file that another program laid out anew

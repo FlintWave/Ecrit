@@ -9,10 +9,11 @@ use super::likeness::{is_blank, is_spoken};
 use super::new_ids::{Taken, made_for};
 use super::order::{Row, moved_lines};
 use super::texts::{change, cut_alike};
+use super::title::{self, TitleOf};
 use super::{Combined, Finding, How, LiveScript, Stop, combine_paras};
 use crate::command::{Command, Refusal};
 use crate::fountain::Reshaped;
-use crate::ids::{DraftId, ParaId};
+use crate::ids::{ParaId, PartId};
 use crate::paragraph::{ParaKind, Paragraph, Place};
 use crate::snapshot::Snapshot;
 use crate::text::length;
@@ -36,7 +37,7 @@ pub struct Changes {
 /// Works out how the live script becomes the combined one. The live script has to be the one that was given
 /// to [`combine`](super::combine()) as `one`, as it is now: what was typed since stands, and is joined with
 /// the combined script by the same rules. A change that both made to one paragraph ends up in a note, and
-/// the typed words stand.
+/// the typed words stand. So it is with the fields of the title page.
 ///
 /// The commands fit the script of this snapshot only. If somebody types before they are run, they have to be
 /// worked out again.
@@ -81,13 +82,32 @@ pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal
             text: String::new(),
         });
     }
-    let mut plan = Plan::new(live.draft(), live_paras, target);
+    // The title page of the live script may have been changed since, too.
+    let mut fields = combined.fields.clone();
+    if !title::are_same(live.fields(), &combined.fields_of_one) {
+        let page = |fields, paras| TitleOf { fields, paras };
+        let titles = title::combine(
+            Some(page(&combined.fields_of_one, start)),
+            [page(live.fields(), &live_paras), page(&fields, &target)],
+            true,
+        );
+        let ids = live_paras.iter().chain(&target).map(|para| para.id);
+        let (notes, changed) = titles.notes(&target, &mut ids.collect());
+        target.splice(0..0, notes);
+        let two_versions =
+            |finding: &Finding| matches!(finding, Finding::TitlePage { note: Some(_), .. });
+        findings.extend(changed.into_iter().filter(two_versions));
+        fields = titles.fields;
+    }
+    let mut plan = Plan::new(live.part(), live_paras, target);
     plan.split_what_was_cut();
     plan.join_what_was_joined();
     plan.remove_what_is_gone();
     plan.move_the_others();
     plan.insert_what_is_new();
     plan.change_words();
+    let titles = title::changes(live.part(), live.fields(), &fields);
+    plan.commands.extend(titles);
     Ok(Changes {
         commands: plan.commands,
         findings,
@@ -153,7 +173,10 @@ impl Changes {
                 Command::InsertParas { paras, .. } => {
                     lengths.extend(paras.iter().map(|para| (para.id, length(&para.text))));
                 }
-                Command::ChangeKind { .. } | Command::MoveParas { .. } => {}
+                Command::ChangeKind { .. }
+                | Command::MoveParas { .. }
+                | Command::SetField { .. }
+                | Command::AddPart { .. } => {}
             }
         }
         let is_gone = gone.contains(&now.para);
@@ -379,7 +402,7 @@ fn with_what_the_file_left_out(
 }
 
 struct Plan {
-    draft: DraftId,
+    part: PartId,
     /// The live script as it is after the commands so far, but not yet in its new order.
     now: Vec<Paragraph>,
     target: Vec<Paragraph>,
@@ -389,10 +412,10 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(draft: DraftId, now: Vec<Paragraph>, target: Vec<Paragraph>) -> Self {
+    fn new(part: PartId, now: Vec<Paragraph>, target: Vec<Paragraph>) -> Self {
         let rows = target.iter().enumerate();
         Self {
-            draft,
+            part,
             wanted: rows.map(|(row, para)| (para.id, row)).collect(),
             now,
             target,
@@ -403,7 +426,7 @@ impl Plan {
     /// Splits a paragraph that was cut in two, so that a place in the second half stays in its words.
     fn split_what_was_cut(&mut self) {
         let known: HashSet<ParaId> = self.now.iter().map(|para| para.id).collect();
-        let draft = self.draft;
+        let part = self.part;
         let mut now = Vec::with_capacity(self.now.len());
         for mut para in std::mem::take(&mut self.now) {
             let row = self.wanted.get(&para.id).copied();
@@ -422,14 +445,14 @@ impl Plan {
             };
             if gap > 0 {
                 self.commands.push(Command::DeleteText {
-                    draft,
+                    part,
                     para: para.id,
                     start: at,
                     end: at + gap,
                 });
             }
             self.commands.push(Command::Split {
-                draft,
+                part,
                 at: Place { para: para.id, at },
                 new_id: new.id,
                 new_kind: new.kind,
@@ -442,7 +465,7 @@ impl Plan {
 
     /// Joins a paragraph to the one above, where that has the words of both now.
     fn join_what_was_joined(&mut self) {
-        let draft = self.draft;
+        let part = self.part;
         let mut row = 0;
         while row + 1 < self.now.len() {
             let (first, second) = (&self.now[row], &self.now[row + 1]);
@@ -464,7 +487,7 @@ impl Plan {
             let first = &mut self.now[row];
             if !gap.is_empty() {
                 self.commands.push(Command::InsertText {
-                    draft,
+                    part,
                     at: Place {
                         para: first.id,
                         at: length(&first.text),
@@ -473,7 +496,7 @@ impl Plan {
                 });
             }
             self.commands.push(Command::Join {
-                draft,
+                part,
                 first: first.id,
                 second: second.id,
             });
@@ -486,7 +509,7 @@ impl Plan {
         let stays = |para: &Paragraph| self.wanted.contains_key(&para.id);
         if !self.now.iter().any(stays) {
             self.commands.push(Command::InsertParas {
-                draft: self.draft,
+                part: self.part,
                 after: None,
                 paras: self.target.clone(),
             });
@@ -494,7 +517,7 @@ impl Plan {
         let parts = self.now.chunk_by(|one, other| stays(one) == stays(other));
         for part in parts.filter(|part| !stays(&part[0])) {
             self.commands.push(Command::DeleteParas {
-                draft: self.draft,
+                part: self.part,
                 ids: part.iter().map(|para| para.id).collect(),
             });
         }
@@ -532,7 +555,7 @@ impl Plan {
                     row.take_out(first, last);
                     row.put(first, last, to);
                     self.commands.push(Command::MoveParas {
-                        draft: self.draft,
+                        part: self.part,
                         ids: staying[first..=last].iter().map(|para| para.id).collect(),
                         after: above.map(|above| staying[above].id),
                     });
@@ -552,7 +575,7 @@ impl Plan {
         {
             if !is_known(&part[0]) {
                 self.commands.push(Command::InsertParas {
-                    draft: self.draft,
+                    part: self.part,
                     after: above,
                     paras: part.to_vec(),
                 });
@@ -562,7 +585,7 @@ impl Plan {
     }
 
     fn change_words(&mut self) {
-        let draft = self.draft;
+        let part = self.part;
         let now: HashMap<ParaId, &Paragraph> =
             self.now.iter().map(|para| (para.id, para)).collect();
         for new in &self.target {
@@ -571,7 +594,7 @@ impl Plan {
             };
             if old.kind != new.kind {
                 self.commands.push(Command::ChangeKind {
-                    draft,
+                    part,
                     para: new.id,
                     kind: new.kind,
                 });
@@ -580,7 +603,7 @@ impl Plan {
             let start = length(&old.text[..gone.start]);
             if !gone.is_empty() {
                 self.commands.push(Command::DeleteText {
-                    draft,
+                    part,
                     para: new.id,
                     start,
                     end: start + length(&old.text[gone]),
@@ -588,7 +611,7 @@ impl Plan {
             }
             if !text.is_empty() {
                 self.commands.push(Command::InsertText {
-                    draft,
+                    part,
                     at: Place {
                         para: new.id,
                         at: start,

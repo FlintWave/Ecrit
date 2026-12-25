@@ -279,12 +279,15 @@ def mouse() -> Callable[[Writer], _Mouse]:
 
 @pytest.fixture
 def open_page(qapp: QApplication) -> Iterator[Callable[..., Writer]]:
-    """Opens a page. Give it texts, which become action, or pairs of a kind and a text."""
+    """Opens a page. Give it texts, which become action, or pairs of a kind and a text. Or give it a
+    session that is there already."""
     pages: list[ScriptPage] = []
 
-    def start(*paras: str | tuple[str, str], show: bool = True) -> Writer:
+    def start(
+        *paras: str | tuple[str, str], show: bool = True, session: Session | None = None
+    ) -> Writer:
         pairs = [("action", para) if isinstance(para, str) else para for para in paras]
-        session = Session([(None, kind, text) for kind, text in pairs])
+        session = session or Session([(None, kind, text) for kind, text in pairs])
         page = ScriptPage()
         page.resize(900, 700)
         page.set_session(session)

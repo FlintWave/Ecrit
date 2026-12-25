@@ -26,7 +26,7 @@ SCRIPT = (
 
 def opened(data: bytes) -> tuple[Session, OpenedScript]:
     script = read_fountain(data)
-    return Session(script.paragraphs), script
+    return Session(script.paragraphs, fields=script.fields), script
 
 
 def test_a_file_is_read_and_comes_back() -> None:
@@ -36,8 +36,9 @@ def test_a_file_is_read_and_comes_back() -> None:
         ("character", "JUN"),
         ("dialogue", "Hi.\u2028\u2028Ho 😀."),
     ]
-    assert script.title_page == (("Title", ("Low Water",)), ("Author", ("Ines", "Jo")))
+    assert script.fields == (("Title", "Low Water"), ("Author", "Ines\nJo"))
     assert session.paragraphs() == list(script.paragraphs)
+    assert session.fields() == script.fields
 
     written = write_fountain(session, script.source)
     assert written.file == SCRIPT
@@ -54,6 +55,21 @@ def test_an_edit_changes_its_own_bytes_and_undo_takes_them_back() -> None:
     assert written.file == SCRIPT.replace(b"\t\tJUN", b"JUNE")
     session.undo(0)
     assert write_fountain(session, written.source).file == SCRIPT
+
+
+def test_an_edited_title_page_is_written_and_undone() -> None:
+    session, script = opened(SCRIPT)
+    here = (script.paragraphs[0][0], 0)
+    session.set_field("author", "Ines", 0, here, here)
+    session.add_field("Contact", "a\u2028b", "Title", 0, here, here)
+    written = write_fountain(session, script.source).file
+    assert written == SCRIPT.replace(
+        b"Author:\r\n\tInes\r\n\tJo\r\n", b"Contact:\r\n    a\r\n    b\r\nAuthor: Ines\r\n"
+    )
+    assert read_fountain(written).fields == session.fields()
+    session.undo(0)
+    session.undo(0)
+    assert write_fountain(session, script.source).file == SCRIPT
 
 
 def test_what_fountain_cannot_say_is_named() -> None:

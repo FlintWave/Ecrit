@@ -132,6 +132,9 @@ class ScriptPage(QTextEdit):
     """The core has failed. The words can still be read and copied, but not changed."""
     tab_pressed = Signal()
     """Tab does nothing yet. The window says so, and how to leave the page."""
+    look_again = Signal()
+    """The history has something new. A `History` gets `look_again.emit`, which any thread may call,
+    and the page goes on with what had to wait for older steps."""
     key_painted = Signal(float)
     """A key press that changed something is on the screen, this many milliseconds later."""
 
@@ -174,6 +177,8 @@ class ScriptPage(QTextEdit):
         self._landed_here = False
         self._second_click = (QDeadlineTimer(0), QPoint())
         self._pressed_at: int | None = None
+        self._undos_waiting = 0
+        """So often undo was asked for since it reached steps that are still being read."""
         self._kind = ""
         self._blank = QTextEdit()
 
@@ -191,6 +196,7 @@ class ScriptPage(QTextEdit):
         self.document().contentsChange.connect(self._watch)
         self.cursorPositionChanged.connect(self._look_where)
         self.selectionChanged.connect(self._look_where)
+        self.look_again.connect(self._go_on)
 
     # The script
 
@@ -222,6 +228,7 @@ class ScriptPage(QTextEdit):
                 self._drop_composing()
         self._session = session
         self._outside = self._grabbed_at = self._pressed_at = None
+        self._undos_waiting = 0
         self._fit_column()  # A page that was never shown has not heard of its size yet.
         with self._quietly():
             self.document().clear()
@@ -262,15 +269,26 @@ class ScriptPage(QTextEdit):
             log.exception("An answer of the core could not be drawn. The page is drawn anew.")
             self._start_over(outcome.anchor, outcome.cursor)
         self._remember()
-        if outcome.label is not None:
+        if outcome.label is not None and drawing.row is not None:
             self._show_row(drawing.row)
         self.changed.emit()
 
     # What a writer can do
 
     def undo(self) -> None:
+        self._undo(1 + self._undos_waiting)
+
+    def _undo(self, times: int) -> None:
         if self._begin():
-            self._ask("undo", self.clock())
+            self._undos_waiting = times
+            while self._undos_waiting and self._ask("undo", self.clock()):
+                self._undos_waiting -= 1
+
+    def _go_on(self) -> None:
+        """Undoes what the writer has asked for and what had to be read first, unless they have gone
+        on to something else."""
+        if self._undos_waiting and self._composing_in is None:
+            self._undo(self._undos_waiting)
 
     def redo(self) -> None:
         if self._begin():
@@ -343,6 +361,7 @@ class ScriptPage(QTextEdit):
 
     def _begin(self) -> bool:
         """Puts everything in order before an edit. False if there can be none."""
+        self._undos_waiting = 0
         if self._session is None or self.isReadOnly():
             return False
         self._settle()
@@ -390,6 +409,9 @@ class ScriptPage(QTextEdit):
         return True
 
     def _refused(self, refusal: CoreRefusal) -> None:
+        if refusal.reason == "not_yet":
+            return  # The history says when it can go on.
+        self._undos_waiting = 0
         if refusal.reason == "nothing":
             return
         if refusal.reason == "stopped":
@@ -437,6 +459,7 @@ class ScriptPage(QTextEdit):
             # Something jumped away from what was being composed. It is too late to finish it, since
             # it would land here, and Qt would erase what is selected here to make room.
             self._drop_composing()
+        self._undos_waiting = 0
         self._remember()
         self._session.end_step()
 
@@ -625,6 +648,7 @@ class ScriptPage(QTextEdit):
     def _show_composing(self, event: QInputMethodEvent) -> None:
         """Lets Qt show unfinished text, which is not part of the document. The event must not hold
         any finished text, because Qt would put it in."""
+        self._undos_waiting = 0
         self._showing = True
         try:
             super().inputMethodEvent(event)
@@ -914,7 +938,7 @@ class ScriptPage(QTextEdit):
         clipboard = QGuiApplication.clipboard().mimeData()
         paste = editable and clipboard is not None and self.canInsertFromMimeData(clipboard)
         entries = (
-            (f"Undo {undo or ''}".strip(), _Key.Undo, self.undo, bool(undo)),
+            (f"Undo {undo or ''}".strip(), _Key.Undo, self.undo, undo is not None),
             (f"Redo {redo or ''}".strip(), _Key.Redo, self.redo, bool(redo)),
             None,
             ("Cut", _Key.Cut, self.cut, editable and selected),

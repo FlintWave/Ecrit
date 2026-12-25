@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::TitlePage;
-use super::read::{View, read_lines};
+use super::read::View;
 use super::rustwell::parser::scanner::holds_blank_line;
+use super::title::Title;
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::is_foreign;
@@ -20,6 +20,17 @@ pub struct Source {
     pub(super) opened: Arc<File>,
 }
 
+/// What surrounds the script in a file. The history keeps it, because no paragraph holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// Everything before the first paragraph: a byte order mark, the title page and blank lines.
+    pub top: String,
+    /// Everything after the last paragraph: line endings and the hidden blocks of other programs.
+    pub end: String,
+    /// The line ending used most: `"\n"`, `"\r\n"` or `"\r"`.
+    pub line_ending: &'static str,
+}
+
 /// What stands in a file.
 #[derive(Debug)]
 pub(super) struct File {
@@ -27,7 +38,7 @@ pub(super) struct File {
     pub top: String,
     /// Everything after the last paragraph: line endings and the hidden blocks of other programs.
     pub end: String,
-    pub has_title_page: bool,
+    pub title: Title,
     /// Whether there is no paragraph at all.
     pub is_bare: bool,
     pub line_ending: &'static str,
@@ -39,7 +50,7 @@ impl Default for File {
         Self {
             top: String::new(),
             end: String::new(),
-            has_title_page: false,
+            title: Title::default(),
             is_bare: true,
             line_ending: "\n",
             paras: HashMap::new(),
@@ -99,7 +110,7 @@ pub(super) fn is_blank_text(text: &str) -> bool {
     text.chars().all(is_nothing)
 }
 
-pub(super) fn is_nothing(letter: char) -> bool {
+fn is_nothing(letter: char) -> bool {
     matches!(letter, ' ' | '\t' | '\n' | '\r') || is_foreign(letter)
 }
 
@@ -147,35 +158,13 @@ impl Source {
         }
     }
 
-    /// The same with another title page. The space around it stays.
-    pub fn with_title_page(&self, page: &TitlePage) -> Self {
-        let old = &self.opened;
-        let was = read_lines(&old.top).title_page.text;
-        let ending = old.line_ending;
-        let text = View::new(&page.text).text.replace('\n', ending);
-        let (above, below) = match old.top.split_once(&was) {
-            Some(around) if !was.is_empty() => around,
-            _ => {
-                let mark = old.top.strip_prefix('\u{feff}').map_or("", |_| "\u{feff}");
-                (mark, &old.top[mark.len()..])
-            }
-        };
-        let below = if text.is_empty() {
-            below.trim_start_matches(['\r', '\n']).to_owned()
-        } else if was.is_empty() {
-            ending.repeat(2) + below
-        } else {
-            below.to_owned()
-        };
-        let file = File {
-            top: [above, &text, &below].concat(),
-            end: old.end.clone(),
-            has_title_page: !page.entries.is_empty(),
-            is_bare: old.is_bare,
-            line_ending: ending,
-            paras: old.paras.clone(),
-        };
-        Self::opened(file)
+    /// What stood around the script in the opened file.
+    pub fn frame(&self) -> Frame {
+        Frame {
+            top: self.opened.top.clone(),
+            end: self.opened.end.clone(),
+            line_ending: self.opened.line_ending,
+        }
     }
 
     /// How a paragraph stood in the opened file, with its marks and without the space around it.

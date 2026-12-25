@@ -188,7 +188,8 @@ fn typing_goes_on(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'st
     };
     let cursor_after = changes.place_after(&session.snapshot(), cursor);
     if is_changed {
-        let (before, after) = (Selection::cursor(cursor), Selection::cursor(cursor_after));
+        let at = |place| Selection::cursor(place).within(session.draft());
+        let (before, after) = (at(cursor), at(cursor_after));
         let origin = Origin::OutsideFile;
         if session
             .run(changes.commands, origin, 0, before, after)

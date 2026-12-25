@@ -2,14 +2,19 @@
 //! Taking in a changed file, from the bytes on disk to the live script and back. The ten hard cases are
 //! those of `openspec/research/2026-12-24-outside-changes.md`.
 mod common;
+mod edits;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
-use common::plain;
+use common::{field, plain};
 use ecrit_core::combine::{Combined, Finding, Version, combine, commands};
 use ecrit_core::fountain::{read, write};
-use ecrit_core::{Origin, ParaId, ParaKind, Paragraph, Place, Selection, Session};
+use ecrit_core::{
+    Document, Field, FieldChange, Fields, Origin, ParaId, ParaKind, Paragraph, PartId, Place,
+    Selection, Session,
+};
+use edits::triples::run;
 
 /// Writes a script the short way: a name and its line in one row, and no blank lines between rows.
 fn file(short: &str) -> String {
@@ -101,7 +106,7 @@ fn check(shared: Option<&str>, here: &str, disk: &str, wanted: &str, findings: &
         ..file_version(shared)
     });
     let opened = read(file(here).as_bytes()).unwrap();
-    let mut session = Session::new(opened.paras.clone());
+    let mut session = Session::of(opened.draft(PartId::random()));
     let start = plain(session.document().paragraphs());
     let one = Version::of_script(&session.snapshot(), &opened.source);
     assert_eq!(
@@ -132,11 +137,13 @@ fn check(shared: Option<&str>, here: &str, disk: &str, wanted: &str, findings: &
     assert_eq!(swapped.findings.len(), combined.findings.len());
 
     let changes = commands(&session.snapshot(), &combined).unwrap();
+    let draft = session.draft();
     let place = |para: &Paragraph| {
-        Selection::cursor(Place {
+        let at = Selection::cursor(Place {
             para: para.id,
             at: 0,
-        })
+        });
+        at.within(draft)
     };
     let has_changes = !changes.commands.is_empty();
     if has_changes {
@@ -461,7 +468,7 @@ fn a_note_on_one_side_does_not_hide_what_is_said_on_the_other() {
 fn a_file_that_was_only_laid_out_anew_changes_nothing() {
     let sample = include_str!("../../../tests/scripts/screenplay.fountain");
     let opened = read(sample.as_bytes()).unwrap();
-    let session = Session::new(opened.paras.clone());
+    let session = Session::of(opened.draft(PartId::random()));
     let live = Version::of_script(&session.snapshot(), &opened.source);
     assert_eq!(live.paras, opened.paras);
     let curly = |text: &str| {
@@ -826,44 +833,106 @@ fn with_title(title: &str, script: &str) -> Version {
     Version::of_file(&read(text.as_bytes()).unwrap())
 }
 
-/// Combines three title pages over one script. Gives the page, what is above the first scene, and what is told.
+/// A title page as it stands in a file.
+fn page_of(fields: &Fields) -> String {
+    let lines = fields.as_slice().iter().map(|field| {
+        let is_long = field.text.contains('\n');
+        let apart = if is_long { "\n\t" } else { " " };
+        format!("{}:{apart}{}", field.name, field.text.replace('\n', "\n\t"))
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+const UNDER_TITLES: &str = "INT. HALL\nThe clock ticks.";
+
+/// Combines three title pages over one script, and takes the result into the live script. Gives the page, what
+/// is above the first scene, and what is told.
+#[track_caller]
 fn titles(shared: Option<&str>, one: &str, other: &str) -> (String, String, Vec<String>) {
-    let script = "INT. HALL\nThe clock ticks.";
-    let shared = shared.map(|title| with_title(title, script));
-    let [one, other] = [one, other].map(|title| with_title(title, script));
-    let combined = go(shared.as_ref(), &one, &other);
-    let swapped = go(shared.as_ref(), &other, &one);
-    assert_eq!(swapped.title_page, combined.title_page);
+    let live = with_title(one, UNDER_TITLES);
+    let shared = shared.map(|title| with_title(title, UNDER_TITLES));
+    let other = with_title(other, UNDER_TITLES);
+    let combined = go(shared.as_ref(), &live, &other);
+    let swapped = go(shared.as_ref(), &other, &live);
+    assert_eq!(swapped.fields, combined.fields);
     assert_eq!(swapped.paras, combined.paras);
-    let above = short(&combined.paras).replace("INT. HALL\nThe clock ticks.", "");
+    let above = short(&combined.paras).replace(UNDER_TITLES, "");
     // The page can be read again, and combining it again changes nothing.
-    let page = &combined.title_page;
-    if !page.text.is_empty() {
-        let read_again = with_title(&page.text, script).title_page;
-        assert_eq!(&read_again, page);
+    let page = page_of(&combined.fields);
+    if !page.is_empty() {
+        assert_eq!(with_title(&page, UNDER_TITLES).fields, combined.fields);
     }
     let result = Version {
         paras: combined.paras.clone(),
-        title_page: page.clone(),
+        fields: combined.fields.clone(),
         ids_are_known: false,
         ..Version::default()
     };
-    for side in [&one, &other] {
+    for side in [&live, &other] {
         let again = go(shared.as_ref(), &result, side);
-        assert_eq!(&again.title_page, page);
+        assert_eq!(again.fields, combined.fields);
         assert_eq!(short(&again.paras), short(&combined.paras));
     }
-    (page.text.clone(), above, told(&combined, &[&one]))
+    take_in_titles(one, &combined, |_| {});
+    (page, above, told(&combined, &[&live]))
+}
+
+/// Takes a combined version into a live script that has two fields of our own, in one step that can be undone.
+/// `types` is what the writer did meanwhile. Gives the script and its file after that.
+#[track_caller]
+fn take_in_titles(
+    one: &str,
+    combined: &Combined,
+    types: impl Fn(&mut Session),
+) -> (Document, String) {
+    let text = format!("{one}\n\n{}", file(UNDER_TITLES));
+    let opened = read(text.trim_start().as_bytes()).unwrap();
+    let own = [(":name", "Second draft"), (":color", "blue")];
+    let own = own.map(|(name, text)| field(name, text));
+    let all = [opened.fields.as_slice(), &own].concat();
+    let draft = opened.draft(PartId::random());
+    let mut session = Session::of(draft.with_fields(Fields::new(all).unwrap()));
+    types(&mut session);
+    let start = session.snapshot();
+    let changes = commands(&start, combined).unwrap();
+    if !changes.commands.is_empty() {
+        assert!(run(&mut session, changes.commands));
+        let own = |fields: &Fields| -> Vec<Field> {
+            let fields = fields.as_slice().iter().filter(|field| field.is_own());
+            fields.cloned().collect()
+        };
+        assert_eq!(own(session.document().fields()), own(start.fields()));
+        // Nothing is left to do, and one step back everything is as it was.
+        let again = commands(
+            &session.snapshot(),
+            &go(None, &version_of(&session), &version_of(&session)),
+        );
+        assert_eq!(again.unwrap().commands, []);
+        session.undo(1).unwrap();
+        assert_eq!(session.snapshot().fields(), start.fields());
+        assert_eq!(session.snapshot().paragraphs(), start.paragraphs());
+        session.redo(2).unwrap();
+    }
+    let file = write(&session.snapshot(), &opened.source).file;
+    let file = String::from_utf8(file).unwrap();
+    let shown = session.document().fields().as_slice().iter();
+    let shown: Vec<_> = shown.filter(|field| !field.is_own()).cloned().collect();
+    assert_eq!(read(file.as_bytes()).unwrap().fields.as_slice(), shown);
+    (Document::from_snapshot(&session.snapshot()), file)
+}
+
+fn version_of(session: &Session) -> Version {
+    Version::of_script(&session.snapshot(), &Default::default())
 }
 
 #[test]
-fn a_title_page_is_combined_key_by_key() {
+fn a_title_page_is_combined_field_by_field() {
     let (page, above, findings) = titles(
         Some("Title: The Lamp\nAuthor: Ines Varga\nDraft date: 1 May"),
         "Title: The Lamp\nAuthor: Ines Varga\nDraft date: 2 June",
-        "Title: The Last Lamp\nAuthor: Ines Varga\nDraft date: 1 May\nContact:\n\tines@example.org",
+        "Title: The Last Lamp\nAuthor: Ines Varga\nDraft date: 1 May\nContact:\n\tines@example.org\n\tLisbon",
     );
-    let wanted = "Title: The Last Lamp\nAuthor: Ines Varga\nDraft date: 2 June\nContact:\n\tines@example.org";
+    let wanted = "Title: The Last Lamp\nAuthor: Ines Varga\nDraft date: 2 June\nContact:\n\tines@example.org\n\tLisbon";
     assert_eq!((page.as_str(), above.as_str()), (wanted, ""));
     let mut findings = findings;
     findings.sort_unstable();
@@ -888,6 +957,18 @@ fn two_versions_of_a_title_leave_a_note_at_the_top() {
 }
 
 #[test]
+fn what_was_chosen_for_a_title_stays_chosen() {
+    // The page that is longer goes first. Afterwards it is another one, because it lost its last field.
+    let (page, above, _) = titles(
+        Some("Title: The Lamp\nContact: somewhere in a street in Lisbon"),
+        "Title: The Broken Lamp\nContact: somewhere in a street in Lisbon",
+        "Title: The Very Last Lamp",
+    );
+    assert_eq!(page, "Title: The Broken Lamp");
+    assert_eq!(above, "[[Other version: Title: The Very Last Lamp]]\n");
+}
+
+#[test]
 fn title_pages_that_come_and_go() {
     let page = "Title: The Lamp\nAuthor: Ines Varga";
     let gone = |shared: Option<&str>, one: &str, other: &str| {
@@ -899,19 +980,133 @@ fn title_pages_that_come_and_go() {
     assert_eq!(gone(Some(page), page, ""), "");
     // Nobody knows whether it was taken out or put in, so it stays.
     assert_eq!(gone(None, page, ""), page);
-    // What one side removed and the other changed stays.
+    // What one side removed or emptied and the other changed stays.
     let changed = "Title: The Lamp\nAuthor: Tom Varga";
     assert_eq!(gone(Some(page), changed, "Title: The Lamp"), changed);
-    // Other quotes and line endings are no change.
-    let curly = "Title: Ines’ Lamp";
-    assert_eq!(
-        gone(Some("Title: Ines' Lamp"), curly, "Title: Ines' Lamp"),
-        curly
-    );
+    let emptied = "Title: The Lamp\nAuthor:";
+    assert_eq!(gone(Some(page), emptied, changed), changed);
+    // Other quotes, capitals and spaces are taken from the side that changed them.
+    for (old, new) in [
+        ("Title: Ines' Lamp", "Title: Ines’ Lamp"),
+        ("title: The Lamp", "Title: The Lamp"),
+    ] {
+        assert_eq!(gone(Some(old), new, old), new);
+        assert_eq!(gone(Some(old), old, new), new);
+    }
     // Without a key that is known at its top it would not be a title page.
     let odd = "Title: The Lamp\nMood: dark";
-    let (left, above, _) = titles(Some(odd), "Title: The Lamp\nMood: darker", "Mood: dark");
-    assert!((left.clone() + &above).contains("darker"), "{left} {above}");
+    let combined = go(
+        Some(&with_title(odd, UNDER_TITLES)),
+        &with_title("Title: The Lamp\nMood: darker", UNDER_TITLES),
+        &with_title(
+            &odd.replace("Title: The Lamp\n", "Author: Tom\n"),
+            UNDER_TITLES,
+        ),
+    );
+    assert_eq!(page_of(&combined.fields), "Author: Tom\nMood: darker");
+    let only_mood = Fields::new(vec![field("Mood", "darker")]).unwrap();
+    let combined = Version {
+        fields: only_mood,
+        ..with_title("", UNDER_TITLES)
+    };
+    let combined = go(
+        Some(&with_title(odd, UNDER_TITLES)),
+        &with_title(odd, UNDER_TITLES),
+        &combined,
+    );
+    let (document, file) = take_in_titles(odd, &combined, |_| {});
+    assert_eq!(document.fields().get("Mood"), Some("darker"));
+    assert_eq!(document.fields().get("Title"), None);
+    assert!(file.contains("Mood: darker"), "{file}");
+}
+
+#[test]
+fn fields_that_changed_places_stay_there() {
+    let page = "Title: The Lamp\nCredit: by\nAuthor: Ines\nContact: Lisbon";
+    let moved = "Title: The Lamp\nContact: Lisbon\nCredit: by\nAuthor: Ines";
+    let changed = page.replace("Ines", "Ines Varga of Lisbon");
+    let wanted = "Title: The Lamp\nContact: Lisbon\nCredit: by\nAuthor: Ines Varga of Lisbon";
+    for (one, other) in [(moved, changed.as_str()), (&changed, moved)] {
+        let (page, above, _) = titles(Some(page), one, other);
+        assert_eq!((page.as_str(), above.as_str()), (wanted, ""));
+    }
+    // A new one stands behind the one that it followed.
+    let new = page.replace("Author", "Source: a dream\nAuthor");
+    let (page, _, _) = titles(Some(page), moved, &new);
+    let wanted = "Title: The Lamp\nContact: Lisbon\nCredit: by\nSource: a dream\nAuthor: Ines";
+    assert_eq!(page, wanted);
+}
+
+#[test]
+fn a_title_that_is_typed_meanwhile_stands() {
+    let page = "Title: The Lamp\nAuthor: Ines\nContact: Lisbon";
+    let shared = with_title(page, UNDER_TITLES);
+    let disk = page.replace("The Lamp", "The Last Lamp") + "\nDraft date: 2 June";
+    let combined = go(Some(&shared), &shared, &with_title(&disk, UNDER_TITLES));
+    let sets = |name: &'static str, change: FieldChange| {
+        move |session: &mut Session| {
+            let para = session.document().paragraphs()[0].id;
+            let at = Selection::cursor(Place { para, at: 0 }).within(session.draft());
+            let draft = session.draft();
+            session
+                .set_field(at, draft, name, change.clone(), 0)
+                .unwrap();
+        }
+    };
+    let above = |document: &Document| document.paragraphs()[0].text.clone();
+    // Another field.
+    let types = sets("Author", FieldChange::Set("Ines Varga".to_owned()));
+    let (now, _) = take_in_titles(page, &combined, types);
+    assert_eq!(now.fields().get("Author"), Some("Ines Varga"));
+    assert_eq!(now.fields().get("Title"), Some("The Last Lamp"));
+    assert_eq!(now.fields().get("Draft date"), Some("2 June"));
+    assert_eq!(above(&now), "INT. HALL");
+    // The same one. What was typed stands, and the other version is in a note.
+    let types = sets("Title", FieldChange::Set("Lamps".to_owned()));
+    let (now, _) = take_in_titles(page, &combined, types);
+    assert_eq!(now.fields().get("Title"), Some("Lamps"));
+    assert_eq!(above(&now), "Other version: Title: The Last Lamp");
+    // One that was taken out here and changed there comes back.
+    let (now, _) = take_in_titles(page, &combined, sets("Title", FieldChange::Remove));
+    assert_eq!(now.fields().get("Title"), Some("The Last Lamp"));
+    let (now, _) = take_in_titles(page, &combined, sets("Contact", FieldChange::Remove));
+    assert_eq!(now.fields().get("Contact"), None);
+    // One of our own is nothing to the title page.
+    let (now, _) = take_in_titles(
+        page,
+        &combined,
+        sets(":name", FieldChange::Set("Third".to_owned())),
+    );
+    assert_eq!(now.fields().get("Title"), Some("The Last Lamp"));
+}
+
+#[test]
+fn fields_of_our_own_are_never_combined() {
+    let own =
+        |name: &str| Fields::new(vec![field("Title", "The Lamp"), field(":name", name)]).unwrap();
+    let version = |fields: Fields| Version {
+        fields,
+        ..with_title("", UNDER_TITLES)
+    };
+    for shared in [
+        None,
+        Some(version(own("First"))),
+        Some(version(Fields::default())),
+    ] {
+        let combined = go(
+            shared.as_ref(),
+            &version(own("Second")),
+            &version(own("Third")),
+        );
+        assert_eq!(page_of(&combined.fields), "Title: The Lamp");
+        assert_eq!(short(&combined.paras), UNDER_TITLES);
+        let about_own = |finding: &String| finding.contains(":name");
+        assert!(
+            !told(&combined, &[&version(own("Second"))])
+                .iter()
+                .any(about_own)
+        );
+    }
 }
 
 #[test]
@@ -919,28 +1114,17 @@ fn a_file_gets_the_combined_title_page_and_nothing_else_changes() {
     for (ending, mark) in [("\n", ""), ("\r\n", "\u{feff}")] {
         let sample = "Title: The Lamp\nAuthor: Ines Varga\n\n\nINT. HALL\n\n  The clock   ticks.\n";
         let sample = mark.to_owned() + &sample.replace('\n', ending);
+        let changed = sample.replace("The Lamp", "The Last Lamp");
         let opened = read(sample.as_bytes()).unwrap();
-        let session = Session::new(opened.paras.clone());
-        let written = |source: &ecrit_core::fountain::Source| {
-            String::from_utf8(write(&session.snapshot(), source).file).unwrap()
-        };
-        assert_eq!(written(&opened.source), sample);
-        let other = with_title("Title: The Last Lamp\nAuthor: Ines Varga", "INT. HALL").title_page;
-        let source = opened.source.with_title_page(&other);
-        assert_eq!(
-            written(&source),
-            sample.replace("The Lamp", "The Last Lamp")
-        );
-        assert_eq!(written(&source.with_title_page(&opened.title_page)), sample);
-        let without = source.with_title_page(&Default::default());
-        let script = &sample[sample.find("INT.").unwrap()..];
-        assert_eq!(written(&without), mark.to_owned() + script);
-        let again = written(&without.with_title_page(&other));
-        assert_eq!(
-            read(again.as_bytes()).unwrap().title_page.entries,
-            other.entries
-        );
-        assert!(again.ends_with(script));
+        let mut session = Session::of(opened.draft(PartId::random()));
+        let live = Version::of_script(&session.snapshot(), &opened.source);
+        let disk = Version::of_file(&read(changed.as_bytes()).unwrap());
+        let combined = go(Some(&live), &live, &disk);
+        let changes = commands(&session.snapshot(), &combined).unwrap();
+        assert_eq!(changes.commands.len(), 1);
+        assert!(run(&mut session, changes.commands));
+        let written = write(&session.snapshot(), &opened.source);
+        assert_eq!(String::from_utf8(written.file).unwrap(), changed);
     }
 }
 
@@ -1532,6 +1716,7 @@ fn a_speech_of_several_paragraphs_goes_and_moves_as_a_whole() {
             para: ParaId::from_u128(1),
             at: 0,
         });
+        let start = start.within(session.draft());
         let origin = Origin::OutsideFile;
         session
             .run(changes.commands, origin, 0, start, start)

@@ -269,9 +269,21 @@ pub(super) fn moved_lines(old: &[Paragraph], order: &[usize], count: usize) -> V
         .copied()
         .filter(|line| *line < old.len())
         .collect();
+    let mut moved = out_of_order(&known, old.len(), weight);
+    moved.resize(count, false);
+    moved
+}
+
+/// Which of some places, given in the order they have now, do not keep the order of their numbers: all but
+/// the heaviest row that does. Every place is under `count`.
+pub(super) fn out_of_order(
+    known: &[usize],
+    count: usize,
+    weight: impl Fn(usize) -> u32,
+) -> Vec<bool> {
     // The heaviest row that ends at or above each old place, as a tree of partial maxima: its weight, and
     // where in `known` it ends.
-    let mut heaviest: Vec<(u32, Option<usize>)> = vec![(0, None); old.len() + 1];
+    let mut heaviest: Vec<(u32, Option<usize>)> = vec![(0, None); count + 1];
     let mut before = vec![None; known.len()];
     let mut best = (0, None);
     for (n, line) in known.iter().enumerate() {
@@ -289,7 +301,7 @@ pub(super) fn moved_lines(old: &[Paragraph], order: &[usize], count: usize) -> V
             best = here;
         }
         let mut at = line + 1;
-        while at <= old.len() {
+        while at <= count {
             if here.0 > heaviest[at].0 {
                 heaviest[at] = here;
             }

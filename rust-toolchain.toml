@@ -1,0 +1,5 @@
+# The one Rust version for everybody. A newer one can bring new lints, so it is raised on purpose, in a commit of its own.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

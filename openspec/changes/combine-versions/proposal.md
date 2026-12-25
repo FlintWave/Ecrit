@@ -21,5 +21,5 @@ Noticing that a file has changed, choosing the version to compare with, and the 
 
 ## Impact
 
-New module `combine` in `crates/ecrit-core`, and in `fountain` the script as its file will be read and a way to exchange the title page.
+New module `combine` in `crates/ecrit-core`, and in `fountain` the script as its file will be read. The title page changes through `set_field`.
 No new library. No change for the page.

@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Sets of edit numbers. Nearly all of them follow each other, so a set is a list of runs.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// No number of an edit, a version or a row is higher. So one more can always be added, SQLite can hold it, and
+/// every program that reads JSON knows it exactly.
+pub const HIGHEST: u64 = (1 << 53) - 1;
+
+/// Runs of numbers, from the lowest up. No two of them touch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Numbers(Vec<(u64, u64)>);
+
+impl Numbers {
+    /// Adds every number from the first up to and including the last.
+    pub fn add(&mut self, first: u64, last: u64) {
+        if last < first {
+            return;
+        }
+        // The runs that the new one touches become one with it.
+        let from = self
+            .0
+            .partition_point(|run| run.1 < first.saturating_sub(1));
+        let to = self
+            .0
+            .partition_point(|run| run.0 <= last.saturating_add(1));
+        let touched = &self.0[from..to];
+        let first = touched.first().map_or(first, |run| run.0.min(first));
+        let last = touched.last().map_or(last, |run| run.1.max(last));
+        self.0.splice(from..to, [(first, last)]);
+    }
+
+    pub fn add_all(&mut self, others: &Self) {
+        for (first, last) in &others.0 {
+            self.add(*first, *last);
+        }
+    }
+
+    pub fn holds(&self, number: u64) -> bool {
+        let at = self.0.partition_point(|run| run.1 < number);
+        self.0.get(at).is_some_and(|run| run.0 <= number)
+    }
+
+    /// The numbers from the first up to and including the last that are not in here.
+    pub fn missing(&self, first: u64, last: u64) -> Self {
+        let mut missing = vec![];
+        let mut next = first;
+        for &(from, to) in &self.0 {
+            if to < next {
+                continue;
+            }
+            if from > last {
+                break;
+            }
+            if from > next {
+                missing.push((next, from - 1));
+            }
+            if to >= last {
+                return Self(missing);
+            }
+            next = to + 1;
+        }
+        if next <= last {
+            missing.push((next, last));
+        }
+        Self(missing)
+    }
+
+    /// Those of them that are higher than a number.
+    pub fn after(&self, number: u64) -> Self {
+        let runs = self.0.iter().filter(|run| run.1 > number);
+        Self(runs.map(|run| (run.0.max(number + 1), run.1)).collect())
+    }
+
+    /// Those that are in here and not in the other.
+    pub fn without(&self, other: &Self) -> Self {
+        let runs = self
+            .0
+            .iter()
+            .map(|(first, last)| other.missing(*first, *last));
+        Self(runs.flat_map(|runs| runs.0).collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn count(&self) -> u64 {
+        self.0.iter().map(|(first, last)| last - first + 1).sum()
+    }
+
+    pub fn last(&self) -> Option<u64> {
+        self.0.last().map(|run| run.1)
+    }
+
+    pub fn runs(&self) -> &[(u64, u64)] {
+        &self.0
+    }
+}
+
+/// As in `12-15 700-700`.
+impl fmt::Display for Numbers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let runs = self.0.iter().map(|(first, last)| format!("{first}-{last}"));
+        f.write_str(&runs.collect::<Vec<_>>().join(" "))
+    }
+}
+
+/// Text that is no list of runs, from the lowest up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoNumbers;
+
+impl FromStr for Numbers {
+    type Err = NoNumbers;
+
+    fn from_str(text: &str) -> Result<Self, NoNumbers> {
+        let mut numbers = Self::default();
+        for run in text.split_ascii_whitespace() {
+            let (first, last) = run.split_once('-').ok_or(NoNumbers)?;
+            let number = |text: &str| text.parse::<u64>().map_err(|_| NoNumbers);
+            let (first, last) = (number(first)?, number(last)?);
+            // In any other order it would take for ever to put a long list together.
+            let is_next = numbers.last().is_none_or(|before| before < first);
+            if !is_next || last < first || last > HIGHEST {
+                return Err(NoNumbers);
+            }
+            numbers.add(first, last);
+        }
+        Ok(numbers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_that_touch_become_one() {
+        let mut numbers = Numbers::default();
+        for (first, last) in [(10, 12), (20, 20), (14, 15), (9, 8), (13, 13), (1, 1)] {
+            numbers.add(first, last);
+        }
+        assert_eq!(numbers.runs(), [(1, 1), (10, 15), (20, 20)]);
+        numbers.add(0, 30);
+        assert_eq!(numbers.runs(), [(0, 30)]);
+        numbers.add(u64::MAX, u64::MAX);
+        assert_eq!(numbers.last(), Some(u64::MAX));
+        let missing = numbers.missing(25, u64::MAX);
+        assert_eq!(missing.runs(), [(31, u64::MAX - 1)]);
+    }
+
+    #[test]
+    fn they_do_what_a_plain_set_does() {
+        let mut state = 7_u64;
+        let mut random = |limit: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % limit
+        };
+        for _ in 0..300 {
+            let (mut numbers, mut plain) = (Numbers::default(), [false; 40]);
+            for _ in 0..random(8) {
+                let first = random(40);
+                let last = (first + random(9)).min(39);
+                numbers.add(first, last);
+                plain[first as usize..=last as usize].fill(true);
+            }
+            let (from, to) = (random(20), 20 + random(20));
+            let missing = numbers.missing(from, to);
+            for n in 0..40 {
+                assert_eq!(numbers.holds(n), plain[n as usize]);
+                let is_missing = (from..=to).contains(&n) && !plain[n as usize];
+                assert_eq!(missing.holds(n), is_missing);
+            }
+            assert_eq!(
+                numbers.count() as usize,
+                plain.iter().filter(|x| **x).count()
+            );
+            for (n, there) in plain.iter().enumerate() {
+                let is_after = n as u64 > from;
+                assert_eq!(numbers.after(from).holds(n as u64), *there && is_after);
+                let without = numbers.without(&missing);
+                assert_eq!(without, numbers, "nothing that is missing is there");
+            }
+            let all = Numbers(vec![(0, 39)]);
+            assert_eq!(all.without(&numbers), numbers.missing(0, 39));
+            assert_eq!(numbers.to_string().parse(), Ok(numbers));
+        }
+        assert_eq!("".parse(), Ok(Numbers::default()));
+        let highest = format!("1-{}", HIGHEST + 1);
+        for wrong in [
+            "1", "1-", "a-b", "-", "1-2,3-4", "3-4 1-2", "1-2 2-3", "2-1", &highest,
+        ] {
+            assert_eq!(wrong.parse::<Numbers>(), Err(NoNumbers));
+        }
+    }
+}

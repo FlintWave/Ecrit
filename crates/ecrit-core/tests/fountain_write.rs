@@ -19,7 +19,7 @@ impl Desk {
     fn open(file: &str) -> Self {
         let opened = open(file);
         Self {
-            session: Session::new(opened.paras),
+            session: desk(&opened),
             source: opened.source,
         }
     }
@@ -33,7 +33,7 @@ impl Desk {
             para: self.id(0),
             at: 0,
         });
-        let origin = Origin::Menu;
+        let (origin, draft) = (Origin::Menu, self.session.draft());
         let count = self.session.document().paragraphs().len();
         // The selection has to exist before and after, so the paragraph it is in may not go.
         let after = match &command {
@@ -49,7 +49,13 @@ impl Desk {
             _ => at,
         };
         self.session
-            .run(vec![command], origin, 0, at, after)
+            .run(
+                vec![command],
+                origin,
+                0,
+                at.within(draft),
+                after.within(draft),
+            )
             .unwrap();
     }
 
@@ -60,7 +66,7 @@ impl Desk {
         let at = Place { para, at: 0 };
         if !text.is_empty() {
             self.run(Command::InsertText {
-                draft,
+                part: draft,
                 at,
                 text: text.to_owned(),
             });
@@ -68,7 +74,7 @@ impl Desk {
         if end > 0 {
             let start = text.chars().count();
             self.run(Command::DeleteText {
-                draft,
+                part: draft,
                 para,
                 start,
                 end: start + end,
@@ -78,12 +84,16 @@ impl Desk {
 
     fn change_kind(&mut self, row: usize, kind: ParaKind) {
         let (draft, para) = (self.session.draft(), self.id(row));
-        self.run(Command::ChangeKind { draft, para, kind });
+        self.run(Command::ChangeKind {
+            part: draft,
+            para,
+            kind,
+        });
     }
 
     fn delete(&mut self, row: usize) {
         let (draft, ids) = (self.session.draft(), vec![self.id(row)]);
-        self.run(Command::DeleteParas { draft, ids });
+        self.run(Command::DeleteParas { part: draft, ids });
     }
 
     fn insert(&mut self, row: usize, paras: &[(ParaKind, &str)]) {
@@ -96,7 +106,7 @@ impl Desk {
         });
         let paras = paras.collect();
         self.run(Command::InsertParas {
-            draft,
+            part: draft,
             after,
             paras,
         });
@@ -106,7 +116,11 @@ impl Desk {
         let draft = self.session.draft();
         let ids = rows.map(|row| self.id(row)).collect();
         let after = to.checked_sub(1).map(|above| self.id(above));
-        self.run(Command::MoveParas { draft, ids, after });
+        self.run(Command::MoveParas {
+            part: draft,
+            ids,
+            after,
+        });
     }
 
     fn saves(&mut self) -> String {
@@ -143,7 +157,7 @@ fn one_edit_changes_the_bytes_of_one_paragraph() {
                 continue;
             }
             let mut desk = Desk {
-                session: Session::new(opened.paras.clone()),
+                session: desk(&opened),
                 source: opened.source.clone(),
             };
             let middle = para.text.chars().count().div_ceil(2);
@@ -153,7 +167,7 @@ fn one_edit_changes_the_bytes_of_one_paragraph() {
             };
             let draft = desk.session.draft();
             desk.run(Command::InsertText {
-                draft,
+                part: draft,
                 at,
                 text: "x y".to_owned(),
             });
@@ -213,7 +227,7 @@ fn a_scene_that_was_cut_and_pasted_counts_as_untouched() {
     let after = Some(desk.id(1));
     let paras = cut.iter().map(|para| para.as_ref().clone()).collect();
     desk.run(Command::InsertParas {
-        draft,
+        part: draft,
         after,
         paras,
     });

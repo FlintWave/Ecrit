@@ -1,0 +1,403 @@
+format 1
+number 1
+project 0000000000000000000000000000cafe
+made new
+follows 
+lost 15-16
+session 5e5510 of 0.1.0: 1798126212000 to Some(1798126219500)
+session 5e5511 of 0.1.0: 1798126212500 to Some(1798126219500)
+session 5e5512 of 0.1.0: 1798126213000 to None
+edit 1: typing, step 0 of 5e5510, draft d4af7 version 0, session 5e5510 number 0, at 1798126213000
+  selected 1:1, then 4:7
+  insert text at 4:5 " F"
+edit 2: typing, step 1 of 5e5510, draft d4af7 version 1, session 5e5510 number 1, at 1798126214000
+  selected 1:1, then 4:10
+  insert text at 4:7 "og."
+edit 3: typing, step 2 of 5e5510, draft d4af7 version 2, session 5e5510 number 2, at 1798126215000
+  selected 1:1, then 5:0
+  split at 4:5 into 5 action
+  delete text in 5 from 0 to 1
+edit 4: menu, step 3 of 5e5510, draft d4af7 version 4, session 5e5510 number 3, at 1798126216000
+  selected 1:1, then 4:1 to 5:2
+  change kind of 5 to scene_heading
+  change kind of 5 to action
+  change kind of 5 to character
+  change kind of 5 to dialogue
+  change kind of 5 to parenthetical
+  change kind of 5 to transition
+  change kind of 5 to lyric
+  change kind of 5 to centered
+  change kind of 5 to section_0
+  change kind of 5 to section_2
+  change kind of 5 to section_255
+  change kind of 5 to synopsis
+  change kind of 5 to note
+  change kind of 5 to page_break
+  change kind of 5 to cut_text
+  change kind of 5 to comic_page
+  change kind of 5 to comic_panel
+  change kind of 5 to action
+edit 5: dictation, step 0 of 5e5511, draft d4af8 version 0, session 5e5511 number 0, at 1798126217000
+  selected 21:1, then 21:9
+  insert text at 21:0 "Not yet: "
+edit 6: paste, step 4 of 5e5510, draft d4af7 version 22, session 5e5510 number 4, at 1798126218000
+  selected 1:1, then 20:0
+  insert after 5: 10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+edit 7: undo, step 4 of 5e5510, draft d4af7 version 23, session 5e5510 number 5, at 1798126219000
+  selected 20:0, then 1:1
+  delete 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20
+edit 8: redo, step 4 of 5e5510, draft d4af7 version 24, session 5e5512 number 0, at 1798126220000
+  selected 1:1, then 20:0
+  insert after 5: 10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+edit 9: drop, step 0 of 5e5512, draft d4af7 version 25, session 5e5512 number 1, at 1798126221000
+  selected 1:1, then 12:10
+  delete text in 11 from 0 to 20
+  insert text at 12:1 " \"quoted\""
+edit 10: input_method, step 1 of 5e5512, draft d4af7 version 27, session 5e5512 number 2, at 1798126222000
+  selected 1:1, then 4:1
+  insert text at 4:0 "漢"
+edit 11: story_map, step 2 of 5e5512, draft d4af7 version 28, session 5e5512 number 3, at 1798126223000
+  selected 1:1, then 10:0
+  move 10 11 after the start
+  move 12 after 1
+edit 12: outside_file, step 3 of 5e5512, draft d4af7 version 30, session 5e5512 number 4, at 1798126224000
+  selected 10:1, then 4:0
+  join 4 and 5
+edit 13: restore, step 4 of 5e5512, draft d4af7 version 31, session 5e5512 number 5, at 1798126225000
+  selected 10:1, then 30:0
+  delete 1f 20
+  insert after the start: 30 note ""
+edit 14: co_writer, no step, draft d4af7 version 33, session 5e5512 number 6, at 1798126226000
+  selected 30:0, then 2:11
+  insert text at 2:4 " (V.O.)"
+edit 17: typing, step 8 of 5e5512, draft d4af7 version 36, session 5e5512 number 9, at 1798126229000
+  selected 30:0, then 1:4
+  insert text at 1:0 "Not "
+draft d4af7 after 0: version 0, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+draft d4af7 after 1: version 1, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain. F"
+draft d4af7 after 2: version 2, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain. Fog."
+draft d4af7 after 3: version 4, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+  5 action "Fog."
+draft d4af7 after 4: version 22, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+  5 action "Fog."
+draft d4af7 after 5: version 22, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+  5 action "Fog."
+draft d4af7 after 6: version 23, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+  5 action "Fog."
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 7: version 24, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+  5 action "Fog."
+draft d4af7 after 8: version 25, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+  5 action "Fog."
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 9: version 27, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "Rain."
+  5 action "Fog."
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 10: version 28, missing None
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain."
+  5 action "Fog."
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 11: version 30, missing None
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain."
+  5 action "Fog."
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 12: version 31, missing None
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain.Fog."
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 13: version 33, missing None
+  30 note ""
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  2 character "MARA"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain.Fog."
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 14: version 34, missing None
+  30 note ""
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  2 character "MARA (V.O.)"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain.Fog."
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 15: version 34, missing Some(15)
+  30 note ""
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  2 character "MARA (V.O.)"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain.Fog."
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 16: version 36, missing None
+  30 note ""
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  1 scene_heading "lostlostINT. LIGHTHOUSE - NIGHT"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  2 character "MARA (V.O.)"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain.Fog."
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+draft d4af7 after 17: version 37, missing None
+  30 note ""
+  10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+  1 scene_heading "Not lostlostINT. LIGHTHOUSE - NIGHT"
+  12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  2 character "MARA (V.O.)"
+  3 dialogue "a😀e\u{301}🇨🇦z"
+  4 action "漢Rain.Fog."
+  13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+file 1 of draft d4af7: Finished at 1798126216000, 1171 bytes, a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1, after 4, saves {}
+  top "Title: Salt\n\n", end "\n", lines end with "\n"
+file 2 of draft d4af7: Read at 1798126216001, 1171 bytes, a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1, after 4, saves {}
+  top "Title: Salt\n\n", end "\n", lines end with "\n"
+file 4 of draft d4af7: Combined at 1798126224003, 1173 bytes, a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3, after 12, saves {}
+  top "\u{feff}Title: Salt\r\nAuthor: Mara\r\n\r\n", end "\r\n\r\n/* BEAT: {} END_BEAT */\r\n", lines end with "\r\n"
+  1 scene_heading "EXT. HARBOR - DAY"
+file 5 of draft d4af7: Started at 1798126229004, 1174 bytes, a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4, after 17, saves {}
+  top "\u{feff}Title: Salt\r\nAuthor: Mara\r\n\r\n", end "\r\n\r\n/* BEAT: {} END_BEAT */\r\n", lines end with "\r\n"
+draft d4af8 after 0: version 0, missing None
+  21 action "Another ending."
+draft d4af8 after 1: version 0, missing None
+  21 action "Another ending."
+draft d4af8 after 2: version 0, missing None
+  21 action "Another ending."
+draft d4af8 after 3: version 0, missing None
+  21 action "Another ending."
+draft d4af8 after 4: version 0, missing None
+  21 action "Another ending."
+draft d4af8 after 5: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 6: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 7: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 8: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 9: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 10: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 11: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 12: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 13: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 14: version 1, missing None
+  21 action "Not yet: Another ending."
+draft d4af8 after 15: version 1, missing Some(15)
+  21 action "Not yet: Another ending."
+draft d4af8 after 16: version 1, missing Some(15)
+  21 action "Not yet: Another ending."
+draft d4af8 after 17: version 1, missing Some(15)
+  21 action "Not yet: Another ending."
+file 3 of draft d4af8: Finished at 1798126217002, 1187 bytes, b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1, after 5, saves {}
+  top "Title: Salt, the other ending\n\n", end "\n", lines end with "\n"

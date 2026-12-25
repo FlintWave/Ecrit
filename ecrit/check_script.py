@@ -78,7 +78,7 @@ def _check(path: Path) -> str | None:
     except CoreRefusal as refusal:
         return str(refusal)
 
-    session = Session(script.paragraphs)
+    session = Session(script.paragraphs, fields=script.fields)
     file = write_fountain(session, script.source).file
     if file != data:
         return f"saved as it is, it differs at line {_first_difference(data, file)}"

@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ecrit_core::fountain::{Opened, Source, Written, read, write};
-use ecrit_core::{ParaId, ParaKind, Paragraph, Session, Snapshot};
+use ecrit_core::{Field, ParaId, ParaKind, Paragraph, PartId, Session, Snapshot};
 
 use crate::common::Random;
 
@@ -27,7 +27,7 @@ pub fn opens(file: &str) -> Shape {
 pub fn open(file: &str) -> Opened {
     let opened = read(file.as_bytes()).unwrap_or_else(|error| panic!("{error}\n{file:?}"));
     assert_nothing_missing(file, &opened);
-    let session = Session::new(opened.paras.clone());
+    let session = desk(&opened);
     if !opened.paras.is_empty() {
         let kept = session.document().paragraphs().iter().map(|para| &**para);
         assert_eq!(
@@ -40,6 +40,11 @@ pub fn open(file: &str) -> Opened {
     assert_same_bytes(&written.file, file.as_bytes());
     assert_eq!(written.stored_differently, [], "in {file:?}");
     opened
+}
+
+/// A new session with the draft that was in a file.
+pub fn desk(opened: &Opened) -> Session {
+    Session::of(opened.draft(PartId::random()))
 }
 
 pub fn assert_same_bytes(got: &[u8], wanted: &[u8]) {
@@ -115,17 +120,94 @@ fn assert_only_marks_are_gone(para: &Paragraph, in_file: &str) {
     );
 }
 
+/// What a line of a title page is. This knows the rules and uses none of the reader's code.
+pub enum TitleLine {
+    Blank,
+    /// A key, and the value in its line, if there is one.
+    Key(String, Option<String>),
+    Value(String),
+}
+
+pub fn title_line(line: &str, has_begun: bool) -> TitleLine {
+    let seen = |text: &str| visible(text).next().is_some();
+    if !seen(line) && !(has_begun && line.contains('\u{2060}')) {
+        return TitleLine::Blank;
+    }
+    let clean = |text: &str| -> String {
+        let letters = text.chars().filter_map(|letter| match letter {
+            '\u{b}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some('\n'),
+            _ => (!is_foreign(letter)).then_some(letter),
+        });
+        letters.collect()
+    };
+    // Blank space at an edge means nothing, unless it stands inside of a word joiner.
+    let value = |text: &str| {
+        let means_nothing = |letter: char| {
+            letter != '\u{2060}' && (letter == ' ' || letter == '\t' || is_foreign(letter))
+        };
+        let mut text = text;
+        while let Some(rest) = text.strip_prefix(means_nothing) {
+            text = rest;
+        }
+        while let Some(rest) = text.strip_suffix(means_nothing) {
+            text = rest;
+        }
+        let is_there = !text.is_empty();
+        let text = text.strip_prefix('\u{2060}').unwrap_or(text);
+        let text = text.strip_suffix('\u{2060}').unwrap_or(text);
+        is_there.then(|| clean(text))
+    };
+    let first = line.chars().find(|letter| !is_foreign(*letter));
+    match line.split_once(':') {
+        Some((key, rest)) if !first.is_some_and(|first| " \t:".contains(first)) => {
+            let key = clean(key).replace('\n', " ");
+            TitleLine::Key(key.trim_matches([' ', '\t']).to_owned(), value(rest))
+        }
+        _ => TitleLine::Value(value(line).expect("the line is not blank")),
+    }
+}
+
+/// The fields in what stands before a script. A key that comes twice is one field.
+fn title_fields(top: &str) -> Vec<Field> {
+    let mut found: Vec<(String, Vec<String>)> = vec![];
+    let mut own = 0;
+    let top = top.strip_prefix('\u{feff}').unwrap_or(top);
+    for line in top.replace("\r\n", "\n").split(['\n', '\r']) {
+        let value = match title_line(line, !found.is_empty()) {
+            // Everything below the title page is blank, or it would not stand before the script.
+            TitleLine::Blank if !found.is_empty() => break,
+            TitleLine::Blank => continue,
+            TitleLine::Key(key, value) => {
+                let is_same = |(name, _): &(String, _)| key.eq_ignore_ascii_case(name);
+                own = found.iter().position(is_same).unwrap_or_else(|| {
+                    found.push((key, vec![]));
+                    found.len() - 1
+                });
+                value
+            }
+            TitleLine::Value(value) => Some(value),
+        };
+        found[own].1.extend(value);
+    }
+    let fields = found.into_iter().map(|(name, values)| Field {
+        name,
+        text: values.join("\n"),
+    });
+    fields.collect()
+}
+
 /// Finds every paragraph in the file, in order, and checks that nothing that can be seen stands
 /// outside of them, except the title page and the hidden block of Beat at the end. Gives the place of
 /// each.
 pub fn assert_nothing_missing(file: &str, opened: &Opened) -> Vec<Range<usize>> {
     let sees_nothing = |part: &str| assert_eq!(visible(part).next(), None, "in {file:?}");
-    let title = &opened.title_page.text;
-    let mut at = file
-        .find(title.as_str())
-        .expect("the title page is in the file");
-    sees_nothing(&file[..at]);
-    at += title.len();
+    let title = title_fields(&opened.source.frame().top);
+    assert_eq!(opened.fields.as_slice(), title, "in {file:?}");
+    let mut at = if title.is_empty() {
+        0
+    } else {
+        opened.source.frame().top.len()
+    };
     let mut places = vec![];
     for para in &opened.paras {
         let in_file = opened
@@ -286,6 +368,13 @@ pub fn assert_written(script: &Snapshot, source: &Source) -> Written {
     let about = || format!("{:#?}\nwas written as\n{file:?}", shape(&paras));
     let opened = read(&written.file).unwrap_or_else(|error| panic!("{error}: {}", about()));
     assert_nothing_missing(&file, &opened);
+    let shown = script.fields().as_slice().iter();
+    let shown: Vec<_> = shown.filter(|field| !field.name.starts_with(':')).collect();
+    assert_eq!(
+        opened.fields.as_slice().iter().collect::<Vec<_>>(),
+        shown,
+        "{file:?}"
+    );
 
     // What was hidden stays hidden, and what could be seen can still be seen.
     let (got, wanted) = (words_and_hiding(&opened.paras), words_and_hiding(&paras));
@@ -323,8 +412,7 @@ pub fn assert_written(script: &Snapshot, source: &Source) -> Written {
     let again = write(script, &written.source);
     assert_same_bytes(&again.file, &written.file);
     assert_eq!(again.stored_differently, written.stored_differently);
-    let session = Session::new(opened.paras);
-    let untouched = write(&session.snapshot(), &opened.source);
+    let untouched = write(&desk(&opened).snapshot(), &opened.source);
     assert_same_bytes(&untouched.file, &written.file);
     written
 }

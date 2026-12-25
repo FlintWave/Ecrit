@@ -1,6 +1,6 @@
 # Tasks
 
-Starts when `history-store` and `combine-versions` are merged. High risk: built by Opus, attacked by another Opus agent.
+Starts when `history-store`, `project-backbone` and `combine-versions` are merged. High risk: built by Opus, attacked by another Opus agent.
 
 ## 1. Files
 
@@ -18,8 +18,8 @@ Starts when `history-store` and `combine-versions` are merged. High risk: built 
 
 ## 3. The app
 
-- [ ] 3.1 The binding `OpenScript`, and the page on top of it.
-- [ ] 3.2 `--open FILE` with a line for the state, recovered words and questions. Typing speed is as before.
+- [ ] 3.1 The live project saves by itself, and closing waits for it. The table for a changed file in `project-backbone` D10 is replaced.
+- [ ] 3.2 The plain window with a line for the state, recovered words and questions. `tests/program/` saves, and finds the words in the file. Typing speed is as before.
 
 ## 4. Proof
 

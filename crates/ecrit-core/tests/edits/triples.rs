@@ -146,6 +146,7 @@ pub fn run(session: &mut Session, commands: Vec<Command>) -> bool {
     }
     let para = document.paragraphs()[0].id;
     let after = Selection::cursor(Place { para, at: 0 });
+    let [before, after] = [before, after].map(|at| at.within(session.draft()));
     session
         .run(commands, Origin::OutsideFile, 0, before, after)
         .is_ok()

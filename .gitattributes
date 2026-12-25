@@ -4,3 +4,6 @@ tests/scripts/**/*.fountain -text
 
 # Fonts are checked byte for byte.
 *.ttf binary
+
+# A history that has to stay readable, byte for byte.
+crates/ecrit-store/tests/samples/** -text

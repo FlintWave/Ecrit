@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ast
-import importlib.machinery
-import importlib.util
 import inspect
-import json
-import os
 import random
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -60,6 +55,7 @@ class Page:
     def __init__(self, *texts: str, kind: str = "action") -> None:
         self.session = Session([(f"{n:032x}", kind, text) for n, text in enumerate(texts, 1)])
         self.copy = self.session.paragraphs()
+        self.fields = list(self.session.fields())
         self.now = 0
         self.anchor = self.cursor = (self.copy[-1][0], length(self.copy[-1][2]))
 
@@ -74,6 +70,7 @@ class Page:
         for notice in outcome.notices:
             self.follow(*notice)
         assert self.copy == self.session.paragraphs()
+        assert tuple(self.fields) == self.session.fields()
         assert outcome.version == self.session.version
         for para, at in (outcome.anchor, outcome.cursor):
             text = self.session.text(para)
@@ -93,6 +90,9 @@ class Page:
 
     def after(self, para: str | None) -> int:
         return 0 if para is None else self.row(para) + 1
+
+    def field(self, name: str) -> int:
+        return [own for own, _ in self.fields].index(name)
 
     def follow(self, name: str, *args: Any) -> None:
         match name, *args:
@@ -126,6 +126,12 @@ class Page:
                 del self.copy[row : row + len(ids)]
                 row = self.after(after)
                 self.copy[row:row] = moved
+            case "field_set", name, text:
+                self.fields[self.field(name)] = (name, text)
+            case "field_added", after, name, text:
+                self.fields.insert(0 if after is None else self.field(after) + 1, (name, text))
+            case "field_removed", name:
+                del self.fields[self.field(name)]
             case _:
                 raise AssertionError(f"unknown notice {name}")
 
@@ -524,6 +530,54 @@ def test_a_refusal_is_a_value_error_in_plain_words() -> None:
     assert (page.texts, page.session.version) == (["one"], 0)
 
 
+def test_fields_are_changed_and_undone() -> None:
+    page = Page("one")
+    assert page.fields == []
+    outcome = page.do("add_field", "Title", "Salt 😀\r\nand\u2028Water\u200b", None)
+    assert outcome.notices == (("field_added", None, "Title", "Salt 😀\nand\nWater"),)
+    page.do("add_field", "Author", "", "TITLE")
+    page.do("add_field", "Date", "3 May", None)
+    assert [name for name, _ in page.fields] == ["Date", "Title", "Author"]
+    assert page.do("set_field", "author", "Mara").notices == (("field_set", "Author", "Mara"),)
+    assert page.do("remove_field", "title").notices == (("field_removed", "Title"),)
+    assert page.session.fields() == (("Date", "3 May"), ("Author", "Mara"))
+    assert page.session.labels() == ("Change Title Page", None)
+
+    assert page.do("undo").label == "Change Title Page"
+    assert page.fields[1] == ("Title", "Salt 😀\nand\nWater")
+    for _ in range(4):
+        page.do("undo")
+    assert page.session.fields() == ()
+    for _ in range(5):
+        page.do("redo")
+    assert page.session.fields() == (("Date", "3 May"), ("Author", "Mara"))
+
+
+def test_a_field_that_cannot_be_is_refused_in_plain_words() -> None:
+    page = Page("one")
+    page.do("add_field", "Title", "Salt", None)
+    for (name, *args), reason, words in [
+        (("add_field", "TITLE", "x", None), "duplicate_field", "already a field"),
+        (("add_field", "a:b", "x", None), "bad_name", "cannot have that name"),
+        (("add_field", "", "x", None), "bad_name", "cannot have that name"),
+        (("add_field", "Date", "x", "Author"), "unknown_field", "no longer there"),
+        (("add_field", ":name", "x", "Title"), "wrong_neighbor", "title page"),
+        (("set_field", "Author", "x"), "unknown_field", "no longer there"),
+        (("set_field", "Title", "Salt"), "nothing", "nothing"),
+        (("set_field", "Title", "\ud83d"), "bad_text", ""),
+        (("remove_field", "Author"), "unknown_field", "no longer there"),
+    ]:
+        error = refusal(lambda name=name, args=args: page.do(name, *args))
+        assert (error.reason, words in str(error)) == (reason, True), name
+    assert page.session.fields() == (("Title", "Salt"),)
+    for fields, reason in [
+        ([("a", ""), ("A", "")], "duplicate_field"),
+        ([("a:b", "")], "bad_name"),
+        ([("a", "\r")], "bad_text"),
+    ]:
+        assert refusal(lambda fields=fields: Session(fields=fields)).reason == reason
+
+
 def test_the_stub_and_the_module_have_the_same_names() -> None:
     stub = ast.parse((ROOT / "ecrit" / "_core.pyi").read_text(encoding="utf-8"))
     described = {
@@ -541,7 +595,10 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
         empty = inspect.Parameter.empty
         return [(p.name, p.default is not empty) for p in found if p.name != "self"]
 
-    for name in ("FountainSource", "OpenedScript", "Outcome", "Session", "WrittenScript"):
+    for name in (
+        *("Found", "FountainSource", "History", "OpenedScript", "Outcome", "Session"),
+        *("Standing", "WrittenScript"),
+    ):
         real = getattr(_core, name)
         methods = {node.name: node for node in described[name].body if hasattr(node, "args")}
         assert {method for method in methods if method != "__new__"} == {
@@ -631,35 +688,14 @@ def test_threads_can_share_a_session() -> None:
 # A panic in the core.
 
 
-@pytest.fixture(scope="module")
-def core_that_panics() -> ModuleType:
-    """The same module, built with a method that panics. The normal build does not have it."""
-    command = ["cargo", "rustc", "--offline", "--locked", "--package", "ecrit-py", "--lib"]
-    command += ["--features", "test-panic", "--message-format", "json-render-diagnostics"]
-    if sys.platform == "darwin":
-        command += ["--", "-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
-    environment = os.environ | {"PYO3_BUILD_EXTENSION_MODULE": "1", "PYO3_PYTHON": sys.executable}
-    built = subprocess.run(
-        command, cwd=ROOT, env=environment, check=True, stdout=subprocess.PIPE, text=True
-    )
-    files = [
-        file
-        for line in built.stdout.splitlines()
-        if (message := json.loads(line)).get("target", {}).get("name") == "_core"
-        for file in message.get("filenames", [])
-        if file.endswith((".so", ".dylib", ".dll"))
-    ]
-    assert len(files) == 1
-    loader = importlib.machinery.ExtensionFileLoader("_core", files[0])
-    spec = importlib.util.spec_from_file_location("_core", files[0], loader=loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+@pytest.fixture
+def core_that_panics(core_for_tests: ModuleType) -> ModuleType:
+    return core_for_tests
 
 
 def test_the_normal_build_cannot_be_made_to_panic() -> None:
     assert not hasattr(_core, "panic_after_for_test")
+    assert not hasattr(_core, "disk_for_test")
 
 
 @pytest.mark.parametrize("after", [1, 2, 3])
@@ -727,7 +763,7 @@ def test_a_script_whose_core_stopped_is_saved_whole(
     core = core_that_panics
     data = (ROOT / "tests" / "scripts" / "odd" / "kinds-side-by-side.fountain").read_bytes()
     script = core.read_fountain(b"Title: Low Water\r\n\r\n\t" + data)
-    session = core.Session(script.paragraphs)
+    session = core.Session(script.paragraphs, fields=script.fields)
     first, last = session.paragraphs()[0][0], session.paragraphs()[-1][0]
     here = (first, 0)
     session.replace(here, here, "New words ", "typing", 0, here, here)

@@ -7,7 +7,9 @@
 use std::borrow::Cow;
 
 use ecrit_core::fountain::Unreadable;
-use ecrit_core::{Document, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal};
+use ecrit_core::{
+    Document, FieldChange, Fields, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal,
+};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
@@ -29,6 +31,7 @@ pub enum Refused {
     BadId,
     UnknownKind,
     UnknownOrigin,
+    UnknownDraft,
     Unreadable(Unreadable),
     /// The core panicked, now or earlier. The text is what it said, if that was now.
     Stopped(Option<String>),
@@ -54,6 +57,7 @@ impl Refused {
             Self::BadId => "That is not the ID of a paragraph.".to_owned(),
             Self::UnknownKind => "There is no such type of paragraph.".to_owned(),
             Self::UnknownOrigin => "There is no such origin of a change.".to_owned(),
+            Self::UnknownDraft => "That is not the ID of a draft.".to_owned(),
             Self::Unreadable(unreadable) => unreadable.to_string(),
             Self::Stopped(_) => "The script core stopped.".to_owned(),
         }
@@ -61,15 +65,27 @@ impl Refused {
 
     fn reason(&self) -> &'static str {
         match self {
-            Self::Core(Refusal::UnknownDraft) => "unknown_draft",
+            Self::Core(Refusal::UnknownPart) | Self::UnknownDraft => "unknown_draft",
             Self::Core(Refusal::UnknownParagraph) | Self::BadId => "unknown_paragraph",
+            Self::Core(Refusal::UnknownField) => "unknown_field",
             Self::Core(Refusal::OutOfRange) | Self::InsideLetter => "out_of_range",
             Self::Core(Refusal::DuplicateId) => "duplicate_id",
+            Self::Core(Refusal::DuplicatePart) => "duplicate_part",
+            Self::Core(Refusal::DuplicateField) => "duplicate_field",
             Self::Core(Refusal::NotNeighbors) => "not_neighbors",
             Self::Core(Refusal::NotTogether) => "not_together",
             Self::Core(Refusal::WouldEmpty) => "would_empty",
             Self::Core(Refusal::Nothing) => "nothing",
+            Self::Core(Refusal::NotYet) => "not_yet",
             Self::Core(Refusal::BadText) => "bad_text",
+            Self::Core(Refusal::BadName) => "bad_name",
+            Self::Core(Refusal::NoParagraphs) => "no_paragraphs",
+            Self::Core(Refusal::WrongNeighbor) => "wrong_neighbor",
+            Self::Core(Refusal::NoDraft) => "no_draft",
+            Self::Core(Refusal::OtherDraft(_)) => "other_draft",
+            Self::Core(Refusal::TwoDrafts) => "two_drafts",
+            Self::Core(Refusal::NotAlone) => "not_alone",
+            Self::Core(Refusal::TooMuch) => "too_much",
             Self::UnknownKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",
             Self::Unreadable(Unreadable::NotUtf8 { .. }) => "not_utf8",
@@ -113,7 +129,8 @@ impl FromPyObject<'_, '_> for Kind {
 
     fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
         let name: PyBackedStr = value.extract()?;
-        let kind = kind_in(&name).ok_or_else(|| Refused::UnknownKind.raise(value.py()))?;
+        let kind =
+            ParaKind::from_name(&name).ok_or_else(|| Refused::UnknownKind.raise(value.py()))?;
         Ok(Self(kind))
     }
 }
@@ -201,55 +218,10 @@ pub fn text_out(text: &str) -> Cow<'_, str> {
     }
 }
 
-const KINDS: [(ParaKind, &str); 14] = [
-    (ParaKind::SceneHeading, "scene_heading"),
-    (ParaKind::Action, "action"),
-    (ParaKind::Character, "character"),
-    (ParaKind::Dialogue, "dialogue"),
-    (ParaKind::Parenthetical, "parenthetical"),
-    (ParaKind::Transition, "transition"),
-    (ParaKind::Lyric, "lyric"),
-    (ParaKind::Centered, "centered"),
-    (ParaKind::Synopsis, "synopsis"),
-    (ParaKind::Note, "note"),
-    (ParaKind::PageBreak, "page_break"),
-    (ParaKind::CutText, "cut_text"),
-    (ParaKind::ComicPage, "comic_page"),
-    (ParaKind::ComicPanel, "comic_panel"),
-];
-
-fn kind_in(name: &str) -> Option<ParaKind> {
-    if let Some((kind, _)) = KINDS.iter().find(|(_, known)| *known == name) {
-        return Some(*kind);
-    }
-    let kind = ParaKind::Section(name.strip_prefix("section_")?.parse().ok()?);
-    // Each kind has one name, so "section_02" and "section_+2" are not names.
-    (kind_out(kind) == name).then_some(kind)
-}
-
-pub fn kind_out(kind: ParaKind) -> Cow<'static, str> {
-    if let ParaKind::Section(depth) = kind {
-        return Cow::Owned(format!("section_{depth}"));
-    }
-    let known = KINDS.iter().find(|(known, _)| *known == kind);
-    Cow::Borrowed(known.expect("every kind but sections is in the table").1)
-}
-
 /// Undo and redo are missing, because only the core itself may use them.
 fn origin_in(name: &str) -> Option<Origin> {
-    Some(match name {
-        "typing" => Origin::Typing,
-        "paste" => Origin::Paste,
-        "drop" => Origin::Drop,
-        "input_method" => Origin::InputMethod,
-        "menu" => Origin::Menu,
-        "story_map" => Origin::StoryMap,
-        "outside_file" => Origin::OutsideFile,
-        "restore" => Origin::Restore,
-        "dictation" => Origin::Dictation,
-        "co_writer" => Origin::CoWriter,
-        _ => return None,
-    })
+    let origin = Origin::from_name(name);
+    origin.filter(|origin| !matches!(origin, Origin::Undo | Origin::Redo))
 }
 
 /// A place as `(id, position)`.
@@ -259,7 +231,7 @@ pub fn place_out(py: Python<'_>, place: WidePlace) -> PyResult<Bound<'_, PyTuple
 
 /// A paragraph as `(id, kind, text)`.
 pub fn para_out<'py>(py: Python<'py>, para: &Paragraph) -> PyResult<Bound<'py, PyTuple>> {
-    let (kind, text) = (kind_out(para.kind), text_out(&para.text));
+    let (kind, text) = (para.kind.name(), text_out(&para.text));
     (para.id.to_string(), kind, text).into_pyobject(py)
 }
 
@@ -272,6 +244,12 @@ pub fn tuple<'py, T>(
 ) -> PyResult<Bound<'py, PyTuple>> {
     let items = items.map(convert).collect::<PyResult<Vec<_>>>()?;
     PyTuple::new(py, items)
+}
+
+/// The fields of a part, each as its name and its text.
+pub fn fields_out<'py>(py: Python<'py>, fields: &Fields) -> PyResult<Bound<'py, PyTuple>> {
+    let fields = fields.as_slice().iter();
+    tuple(py, fields, |own| (&own.name, &own.text).into_pyobject(py))
 }
 
 /// A notice as a tuple that starts with its name.
@@ -308,7 +286,7 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
             second,
         } => ("joined", id(first), at + wide_before, id(second)).into_pyobject(py),
         Notice::KindChanged { para, kind } => {
-            ("kind_changed", id(para), kind_out(*kind)).into_pyobject(py)
+            ("kind_changed", id(para), kind.name()).into_pyobject(py)
         }
         Notice::ParasInserted { after, paras } => {
             let paras = tuple(py, paras.iter(), |para| para_out(py, para))?;
@@ -318,5 +296,12 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
         Notice::ParasMoved { ids: moved, after } => {
             ("paras_moved", ids(moved)?, after.as_ref().map(id)).into_pyobject(py)
         }
+        Notice::FieldSet { name, change } => match change {
+            FieldChange::Set(text) => ("field_set", name, text).into_pyobject(py),
+            FieldChange::Add { text, after } => {
+                ("field_added", after.as_ref(), name, text).into_pyobject(py)
+            }
+            FieldChange::Remove => ("field_removed", name).into_pyobject(py),
+        },
     }
 }

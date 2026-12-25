@@ -32,7 +32,8 @@ pub use matching::Matches;
 pub(crate) use new_ids::made_for;
 pub use plan::{Changes, commands};
 
-use crate::fountain::{self, Opened, Reshaped, Source, TitlePage};
+use crate::fields::Fields;
+use crate::fountain::{self, Opened, Reshaped, Source};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::snapshot::Snapshot;
@@ -41,6 +42,7 @@ use lines::Lines;
 use merging::Merging;
 use names::NewNames;
 use new_ids::Taken;
+use title::TitleOf;
 
 /// The work was stopped from outside, and there is no result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +75,8 @@ impl Stop<'_> {
 pub struct Version {
     /// As they are read from a file. See [`Version::of_script`] for the live script.
     pub paras: Vec<Paragraph>,
-    pub title_page: TitlePage,
+    /// The title page. Écrit's own fields among them are not looked at.
+    pub fields: Fields,
     /// Only for the live script, and only if its file cannot say everything about it.
     pub live: LiveScript,
     /// Whether the paragraphs have the IDs that the app gave them. Those of a file that was just read say
@@ -108,7 +111,7 @@ impl Version {
         };
         Self {
             paras: saved.paras,
-            title_page: saved.title_page,
+            fields: saved.fields,
             live,
             ids_are_known: true,
         }
@@ -120,11 +123,18 @@ impl Version {
         goes_first(&self.paras, &other.paras).is_lt()
     }
 
+    fn title(&self) -> TitleOf<'_> {
+        TitleOf {
+            fields: &self.fields,
+            paras: &self.paras,
+        }
+    }
+
     /// A file that was read, about which nothing else is known.
     pub fn of_file(file: &Opened) -> Self {
         Self {
             paras: file.paras.clone(),
-            title_page: file.title_page.clone(),
+            fields: file.fields.clone(),
             live: LiveScript::default(),
             ids_are_known: false,
         }
@@ -135,11 +145,13 @@ impl Version {
 #[derive(Clone, Debug)]
 pub struct Combined {
     pub paras: Vec<Paragraph>,
-    pub title_page: TitlePage,
+    /// The title page.
+    pub fields: Fields,
     /// What a person may have to know, in the order of the script. What was removed stands where it was.
     pub findings: Vec<Finding>,
     /// The paragraphs of the first version that was given.
     one: Vec<Paragraph>,
+    fields_of_one: Fields,
     live: LiveScript,
     /// For each paragraph, the ID that it has in that version.
     ids_in_one: Vec<Option<ParaId>>,
@@ -183,7 +195,11 @@ pub fn combine(
     };
     let old = shared.map_or_else(Vec::new, |shared| paras(shared, true));
     let mut sides = [paras(one, false), paras(other, false)];
-    let titles = title::combine(shared.map(|shared| &shared.title_page), [one, other]);
+    let titles = title::combine(
+        shared.map(Version::title),
+        [one.title(), other.title()],
+        false,
+    );
     let mut combination = combine_paras(
         &old,
         &mut sides,
@@ -194,7 +210,13 @@ pub fn combine(
         },
         Stop(stop),
     )?;
-    title::add_notes(&titles, &mut combination, &sides);
+    let known = combination.paras.iter().chain(sides.iter().flatten());
+    let mut taken: Taken = known.map(|para| para.id).collect();
+    let (notes, findings) = titles.notes(&combination.paras, &mut taken);
+    let about_notes = vec![None; notes.len()];
+    combination.rows_in_one.splice(0..0, about_notes);
+    combination.paras.splice(0..0, notes);
+    combination.findings.splice(0..0, findings);
     let ids_in_one = combination.rows_in_one.iter();
     let ids_in_one = ids_in_one.map(|row| row.map(|row| one.paras[row].id));
     let gone = combination.gone_rows_in_one.iter();
@@ -202,9 +224,10 @@ pub fn combine(
         ids_in_one: ids_in_one.collect(),
         other_ids: gone.map(|(id, row)| (*id, one.paras[*row].id)).collect(),
         paras: combination.paras,
-        title_page: titles.title_page,
+        fields: titles.fields,
         findings: combination.findings,
         one: one.paras.clone(),
+        fields_of_one: one.fields.clone(),
         live: one.live.clone(),
     })
 }

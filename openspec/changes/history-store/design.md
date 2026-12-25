@@ -9,9 +9,11 @@ Measured settings, schema and faults: `openspec/research/2026-12-24-sqlite-histo
 |---|---|
 | `ecrit-core` | `Record.step` becomes optional. `Session::resume` starts a session from a full copy and the records after it |
 | `ecrit-store/src/history/format.rs` | Records and full copies as documented JSON, format 1 |
-| `.../history/database.rs` | The database: open, append, read, pack, check, repair, erase. Used by one thread at a time |
-| `.../history/keeper.rs` | The threads: one writes, one flushes. Takes edits without waiting and says how things stand |
-| `ecrit-py` | `Session.keep(history)`. Edits go from the core to the keeper without passing through Python |
+| `.../history/database.rs`, `rows.rs`, `stretch.rs`, `check.rs` | One database file: append, read back in parts, pack, check. Used by one thread at a time |
+| `.../history/folder.rs`, `open.rs`, `take_over.rs`, `erase.rs` | The folder of a history: opening, what is flushed, trouble, the second copy, erasing |
+| `.../history/keeper.rs`, `waiting.rs` | What the app uses: takes edits without waiting and says how things stand. And what the threads share |
+| `.../history/writer.rs`, `flushing.rs`, `watch.rs` | The threads: one writes, one flushes, one watches the other two |
+| `ecrit-py` | `History`, `Session(paras, history)` and `Session.resume(history, draft)`. Edits go from the core to the keeper without passing through Python |
 
 `ecrit-store` may touch the disk. The core still may not. `test_boundaries.py` checks both.
 
@@ -25,8 +27,10 @@ the caller decides what to do. The path comes from the caller; the crate knows n
 The tables of the research note, with the draft added to records and copies:
 - `records`: one row for each edit with format, session, number in the session, time of day, version it was made to, origin,
   step, draft, the edit as JSON, and a checksum over the row
-- `packs`: closed sessions, packed with zstd
-- `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes
+- `packs`: closed sessions, packed with zstd in frames of 100 edits, so that damage costs only those. Larger frames do not pack
+  better
+- `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes. An edit
+  with a great deal of text counts for several, one for about every 800 bytes
 - `files`: every script file the app has written, read or combined: draft, SHA-256, size, time of day, what happened to it (`started`,
   `finished`, `read`, `combined`), the number of the last edit it contains, room for the save counts of other computers, and a full
   copy with IDs when its script is not exactly the one after that edit. Also its frame: packed JSON with what surrounds the script
@@ -34,7 +38,8 @@ The tables of the research note, with the draft added to records and copies:
   or `NULL` when it is the same as in the row before it of that draft. `safe-saving` and `project-folder` need it to know which
   version a file on the disk is
 - `sessions`: session, version of Écrit, when it was opened and closed. Not closed means a crash
-- `meta`: format and project ID
+- `meta`: format and project ID, why the file was begun and which one it follows, what is still to be taken over or removed, and the
+  edits that are lost for good. Any other number that is missing means damage
 
 `draft` may be `NULL`: plan documents, ideas and the color key (step 12) will share the one order of undo steps, in rows with a format
 number of their own. Rows of different formats can stand in one file.
@@ -49,31 +54,66 @@ in the repository, so that later versions of the app can never lose the ability.
 ### D3. The writer never waits
 An edit is handed to the writing thread through a queue and the key press goes on. The writing thread commits each one. The
 flushing thread calls `sync_data` on the `-wal` file at most every 500 ms while something is new, and at once when asked.
-`flush` returns when everything handed over before it is on the disk, or says that it is not.
+`flush` returns when everything handed over before it is on the disk, or says that it is not. It looks whether the file is still in
+its place, because what is flushed into a deleted file is gone after a power cut all the same.
+It never says that something is safe that is not. Once the history is closed, and once a session has left out an edit, it says so every
+time. When edits had to make room before they were flushed, everyone who asks waits until the rest has come over from the old file.
+If some of them are gone then, `flush` and `close` say so to everyone, until the app has shown which ones (D13). After trouble it counts
+only when the new file has the rows about script files too.
+The lock that handing over takes is held only for a few moves in memory. Of what is waiting, everything is written at once.
 
 ### D4. How things stand
 At any time the keeper can tell: the last edit handed over, committed and flushed, and whether the history is being kept. A write
 or flush that takes longer than a second counts as trouble while it lasts. A state change reaches the caller through a
 callback, never through the typing path.
+Both threads can be stuck in the disk at the same time. So a third one, which never touches it, looks how long they take, calls the
+app, and goes through what was read for undo. It counts its own looks and not the clock, or a computer that wakes up would find every
+disk hanging. The callback comes when something changes for the page or for undo, and not for every edit.
 
 ### D5. When it goes wrong
 After any failed write or flush the file is not used any more: it is set aside under a name with the date, and a new one is started
-from a full copy of the script and the edits that are still in memory. If that fails too, the keeper tries again every few
-seconds. Edits stay in memory until they are committed. At most 200,000 wait there, then the oldest make room for a full copy.
-The keeper looks every few seconds whether the path still leads to the file it has open.
+from a full copy of the script and the edits that are still in memory. What is in the old one comes over in small portions, the newest
+first, and what is damaged there comes from the second copy. The old file goes when all of it could be read and nothing is missing
+(D13). If that fails too, the keeper tries again every few seconds. Edits stay in memory until they are flushed, not only until they
+are committed: after a failed flush nobody knows what became of the last ones. At most 200,000 wait there, then the oldest make room
+for a full copy.
+The keeper looks every few seconds whether the path still leads to the file it has open. A file that was deleted or replaced can still
+be read through the open one, so all of it is written once more before a new one is begun, byte for byte, as a file that was set aside.
+Every file that was given up stays open for that until all of it has come over, whatever its fault was. If another file stands where the
+next opening would look first, that is set aside too.
+Closing looks as well, before anything that takes long and once more when the file is closed. What is gone is saved first, however
+short the time is, and `close` is only `Ok` when the next opening finds every edit. Otherwise it says why, and the keeper goes on trying,
+also when nobody holds on to it any more, for as long as the program runs. After the last look the files are only held for some
+microseconds longer, so a deletion that nobody notices is one that could as well have come right after closing.
+The mark is only written on closing when the file it speaks of is still there.
+What reads the history while that goes on (opening a draft, older steps, a question) waits for the new file, and what was read from the
+old one is not mixed with it.
+Trouble that comes back within a few seconds waits as long before the next attempt, so that a disk that fails again and again is not
+filled with new files. The full copies come from scripts that the keeper keeps for itself, never from a live session, which may have
+stopped halfway. A mistake in one of the threads is trouble like any other. In a process that was forked off nothing is kept.
+A file is known by its number. On a network share that can change while the file is open. So when both files have other numbers, it counts
+whether what is written into the open `-wal` file is also in the one at that path. That was only tested with numbers that were noted
+wrongly, not on a share.
 
 ### D6. Opening
 In the order of the research note: settings, tables, newest number, newest copy, records after it with their checksums, then packing
-of closed sessions, and `quick_check` when nothing else is to do. Beside the database a small file holds the highest number that
-was flushed. If the database ends before it, the caller is told how many edits are missing. A damaged database is set aside,
-what can be read from it and from the second copy goes into a new one, and the caller is told.
+of closed sessions, and `quick_check` when nothing else is to do. Beside the database a small file holds the highest numbers of
+edits and of rows about files that were flushed. If the database ends before them, the caller is told how many are missing. If that file
+is missing or damaged, the caller is told that nobody knows. Where the history begins is known as well: with the first edit, or with
+the one that erasing wrote down in the file. A file that ends too early is read up to there, though SQLite refuses it otherwise, and
+packed edits are read up to the first page that cannot be. A damaged database is set aside,
+what can be read from it and from the second copy goes into a new one, and the caller is told, at every opening until the app says that
+it has shown it (D13).
 
 ### D7. Undo after reopening
 `Session::resume` takes a full copy and the records after it and gives the session as it was: the same script, steps, labels and
 selections, the same redo, the same steps set aside. The new session has its own ID and starts a new step.
 Not everything is read at once. At opening at least the last 10,000 edits are there, and everything that redo needs. Older ones are
 read in the background when undo comes within 1,000 edits of the oldest, and added in front. The writer never waits for
-that: the only sign is that undo goes on.
+that: the only sign is that undo goes on. If undo gets there first, the page asks again when they have arrived. If they are damaged, the
+history is repaired once for them. If that does not bring them back, undo ends there and the session says why.
+When a project opens, every draft that is not open gets a new full copy if more than 1,000 edits were written since its last one. A draft
+that is opened gets one when anything was written since.
 The core can tell whether the next undo step belongs to an earlier session, because step 7 pauses there.
 
 ### D8. Records without a step
@@ -85,13 +125,64 @@ The core counts a clock that only goes forward. The store adds the time of day. 
 the row number.
 
 ### D10. The second copy
-Made with `VACUUM INTO` under a temporary name when a session closes, flushed, and then renamed.
+Made with `VACUUM INTO` under a temporary name when a session closes, looked through, flushed, and then renamed. If the project stays
+open, that waits until nothing was written for some seconds, and an edit interrupts it. Without looking
+through it, a byte that has changed unnoticed would get into both copies.
+When it cannot be made because the disk is full, only the second copy waits, up to five minutes. Everything that belongs to the history
+itself goes on, above all its full copies.
 
 ### D11. Erasing
 As in the research note: a new numbered file without what is erased, flushed, before the old one, its `-wal`, the second copy and all
 files set aside are removed. What was erased cannot be undone to any more, also not in the open session. If the power goes out
-half-way, the next opening finishes the work or finds the old file whole, and says which. The caller learns which files could
-not be removed.
+half-way, the next opening finishes the work or finds the old file whole, and says which. While a project is open, the keeper does it
+between the edits, and lets go of what it has in memory. Every open session then has to forget the same. The caller learns which files could
+not be removed, and the new file remembers that some are left, so that every opening tries again. A draft that is to be left out has to
+be closed. A session that is opened while something is erased is read again afterwards.
+What erasing does not bring over is gone with the old files. So if anything that stays cannot be read, or an edit is missing that was not
+told yet, nothing is erased. The history is repaired, the caller is told, and erasing can be tried again.
+
+### D12. A file from a stranger
+A history can be damaged in any byte, or made by someone who means harm. Nothing in it decides how much memory or time is used.
+`FORMAT.md` lists the bounds of what a file may hold. What goes beyond them is damage like any other: the file is set aside, and what
+can be read goes into a new one. Besides:
+- The schema has to be the one that Écrit makes, word for word, so no trigger, view or column can run anything. Rows are only read in
+  ascending order, each query may take a number of steps that follows from the size of the file, and an index is never believed: a full
+  copy it leads to has to be the one that was asked for, and one it does not know is looked for in the table.
+- Edits that would unpack to far more than the bytes they take on the disk are not read back. Écrit makes a pack larger when so much is
+  in it, so this never happens to a writer.
+- Links and pipes in the folder are neither read nor written. A history that is one is refused, and nothing is changed.
+
+**Honest work is never called damage.** Every bound in `FORMAT.md` comes with a calculation that says why no writer reaches it, and the
+closest ones with a test that writes up to them. Two things look like bounds and are none:
+- **How much work the edits are.** Someone pastes a novel without blank lines, which is one paragraph of 5 MB, and types in it. Every
+  letter used to be looked for from the start of the paragraph, and 3,000 letters took 23 seconds to read back. A limit of some seconds
+  then called the rest damaged. Now a script remembers the last place in a paragraph, so the next letter there costs next to nothing,
+  and it counts the bytes that were moved and passed over. When going through the edits since the last full copy would move more than
+  8 GB, a new copy is due, at the earliest after 500 edits. That takes 0.1 to 1.4 seconds on a good computer, because text is counted at
+  5 GB a second and moved much faster.
+- **How much is needed for undo and redo.** When more than 32 MB or 8 GB of work have been read on opening, no older edits are read than
+  undo and redo need next. The rest comes when somebody gets there, like all older edits.
+
+What a stranger makes can still be a great deal of work. So reading back goes on in portions: the thread that watches the disk looks at
+it between them, what is taken over after trouble lets waiting edits pass after a tenth of a second, and opening a draft and erasing end
+when nobody waits any more. Only one edit cannot be interrupted, and that one has a bound of its own: 2,000 times the whole script. An
+edit that would change one long paragraph in thousands of places, as replacing a word everywhere might, has to do so with one
+replacement of the paragraph.
+
+### D13. What was found stays in the file
+A repair has many steps, and the app can be killed between any two of them. What a step finds, what is lost and which files have to stay
+is therefore written in the same transaction as what the step takes over. No step relies on what an earlier one found and kept in memory
+only.
+- **What came to light** is told at every opening until the app says that it has shown it. That is one call, and it takes back exactly
+  what was shown: what came to light in between is still told. Every new file begins with what the one before it had not told yet.
+- **What is lost** is stored for good: edits, rows about script files, and full copies. So it is told once and not after every later
+  trouble.
+- **A file that was set aside stays for good if anything in it could not be read,** also when the second copy had it, until the writer
+  erases the history. Its number is stored, so no later repair, trouble or kill lets go of it. If something is missing and every file can
+  be read, all of them stay: rows can vanish from a table without a sign of damage. Someone with better tools may still find it. The
+  second copy is set aside then too, before a new one takes its place.
+- If a file cannot say which earlier ones have to stay, all earlier ones do. If it cannot say what was already told, everything is told
+  again.
 
 ## Risks
 
