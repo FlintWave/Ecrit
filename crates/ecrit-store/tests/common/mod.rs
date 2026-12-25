@@ -5,6 +5,7 @@
 #[path = "../../../ecrit-core/tests/common/mod.rs"]
 pub mod core;
 pub mod desk;
+pub mod search;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -4,11 +4,12 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use common::search::found;
 use common::{
     Life, Scratch, Story, assert_script, calm, check, flush, known, left_behind, names, read,
     times, undo_all,
@@ -128,68 +129,6 @@ impl Words {
         let all = self.pasted.iter().chain(&self.in_files);
         all.map(|(_, word)| word.clone()).collect()
     }
-}
-
-/// The words of a list that are in any file of a folder, with the names of the files. It looks at the
-/// bytes, into everything that is packed, and at all that SQLite finds.
-fn found(folder: &Path, words: &[String]) -> BTreeSet<(String, String)> {
-    let mut found = BTreeSet::new();
-    let copy = left_behind(folder);
-    for name in names(folder) {
-        let bytes = std::fs::read(folder.join(&name)).unwrap();
-        let mut texts = unpacked(&bytes);
-        texts.push(bytes);
-        if name.ends_with(".db") {
-            texts.extend(values(&copy.path().join(&name)));
-        }
-        let texts: Vec<_> = texts
-            .iter()
-            .map(|text| String::from_utf8_lossy(text))
-            .collect();
-        for word in words {
-            if texts.iter().any(|text| text.contains(word)) {
-                found.insert((name.clone(), word.clone()));
-            }
-        }
-    }
-    found
-}
-
-/// Everything that is packed somewhere in some bytes, as far as it can be read.
-fn unpacked(bytes: &[u8]) -> Vec<Vec<u8>> {
-    let start = [0x28, 0xb5, 0x2f, 0xfd];
-    let starts = (0..bytes.len()).filter(|at| bytes[*at..].starts_with(&start));
-    let unpack = |at: usize| {
-        let mut out = vec![];
-        let mut decoder = zstd::Decoder::new(&bytes[at..]).unwrap();
-        let mut buffer = [0; 512];
-        while let Ok(count @ 1..) = decoder.read(&mut buffer) {
-            out.extend_from_slice(&buffer[..count]);
-        }
-        out
-    };
-    starts.map(unpack).collect()
-}
-
-/// Every value in every table, and what is packed in it.
-fn values(path: &Path) -> Vec<Vec<u8>> {
-    let conn = rusqlite::Connection::open(path).unwrap();
-    let mut values = vec![];
-    for table in ["meta", "sessions", "records", "packs", "copies", "files"] {
-        let mut query = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-        let count = query.column_count();
-        let mut rows = query.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            for n in 0..count {
-                if let rusqlite::types::Value::Blob(blob) = row.get(n).unwrap() {
-                    values.extend(unpacked(&blob));
-                } else if let rusqlite::types::Value::Text(text) = row.get(n).unwrap() {
-                    values.push(text.into_bytes());
-                }
-            }
-        }
-    }
-    values
 }
 
 fn erase(history: &mut History, until: u64, most: u64) -> Result<Vec<PathBuf>, Fault> {

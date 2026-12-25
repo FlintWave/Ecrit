@@ -230,8 +230,9 @@ impl Desk {
         let session = self.writer.session.id();
         let own = |(_, record): &&(u64, Arc<Record>)| record.session == session;
         let last = self.handed.iter().rev().find(own);
-        let next = last.map_or(0, |(_, record)| record.seq as usize + 1);
-        for record in &self.writer.session.records()[next..] {
+        let next = last.map_or(0, |(_, record)| record.seq + 1);
+        let records = self.writer.session.records().iter();
+        for record in records.filter(|record| record.seq >= next) {
             let number = kept.hand_over(record).unwrap();
             self.handed.push((number, Arc::clone(record)));
         }

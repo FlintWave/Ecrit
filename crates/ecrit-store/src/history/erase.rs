@@ -34,7 +34,7 @@ pub struct Erasure {
 }
 
 /// What came of erasing.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Erased {
     /// Files that could not be removed and still hold what was erased, for example because another program
     /// has them open. It is tried again at every opening.

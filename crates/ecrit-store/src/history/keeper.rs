@@ -18,11 +18,12 @@ use std::time::{Duration, Instant};
 use ecrit_core::{DraftId, Past, Record};
 
 use super::Fault;
+use super::erase::Erased;
 use super::folder::{Folder, now_ms};
 use super::open::{Beginning, Findings, History, Recalled};
 use super::rows::{FileState, KnownFile, Sitting};
 pub use super::waiting::{Chore, Found, Pace};
-use super::waiting::{Life, Older, Own, Shared, State, What, wait};
+use super::waiting::{Erase, Life, Older, Own, Shared, State, What, wait};
 use super::writer::Writer;
 use super::{flushing, watch};
 
@@ -364,6 +365,10 @@ impl Keeper {
         }));
         shared.hurry.store(true, Ordering::Relaxed);
         shared.wake_writer(state);
+        self.wait_for(&answered, by)
+    }
+
+    fn wait_for<T>(&self, answered: &mpsc::Receiver<T>, by: Instant) -> Result<T, Fault> {
         let left = by.saturating_duration_since(Instant::now());
         match answered.recv_timeout(left) {
             Ok(answer) => Ok(answer),
@@ -375,6 +380,32 @@ impl Keeper {
                 Err(self.shared().lock().why_not().unwrap_or_else(stopped))
             }
         }
+    }
+
+    /// Erases every edit up to one with this number for good, as [`History::start_erasing`] says. The edits
+    /// that are made meanwhile are kept. This can take a second after years of writing.
+    ///
+    /// Every session that is open has to [`forget_before`](ecrit_core::Session::forget_before) the version
+    /// that comes back for its draft, or undo would write the words once more. After a fault nothing is
+    /// erased, or it is not known whether it is, and it can be tried again.
+    pub fn erase(&self, until: u64, forget: &[DraftId], limit: Duration) -> Result<Erased, Fault> {
+        let by = Instant::now() + limit;
+        // None of those edits may be in memory any more. If there is trouble, they would come back.
+        self.flush_until(by)?;
+        let (answer, answered) = mpsc::sync_channel(1);
+        let shared = self.shared();
+        let mut state = shared.lock();
+        if state.life != Life::Going || state.erase.is_some() {
+            return Err(Fault::Misuse("Nothing can be erased now."));
+        }
+        state.erase = Some(Erase {
+            until,
+            forget: forget.to_vec(),
+            answer,
+        });
+        shared.hurry.store(true, Ordering::Relaxed);
+        shared.wake_writer(state);
+        self.wait_for(&answered, by)?
     }
 
     /// Closes the history. Every edit is put on the disk first. If that does not work in time, the fault says

@@ -316,6 +316,8 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
     for hangs in [true, false] {
         let pace = Pace {
             most: 1_000,
+            // One is due as soon as the disk answers, before anything else is written.
+            copy_every: 1,
             ..quick()
         };
         let mut desk = Desk::new("many", 24, pace);
@@ -339,6 +341,9 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
             let taken = desk.keeper.ask(LONG, |h| h.database().takes_over());
             taken == Ok(Ok(None))
         });
+        if hangs {
+            assert_eq!(desk.standing().last_trouble, Some(Fault::TooMany));
+        }
         let lost = desk.keeper.found().findings.lost;
         assert!(lost.last().unwrap() < handed - 900, "{lost}");
         assert!(lost.count() > 1_000 && lost.count() <= 4_200, "{lost}");

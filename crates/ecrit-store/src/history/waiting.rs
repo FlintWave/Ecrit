@@ -8,12 +8,14 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ecrit_core::{Document, DraftId, Past, Record};
 
 use super::Fault;
+use super::erase::Erased;
 use super::folder::{Reach, now_ms};
 use super::format::Stored;
 use super::open::{Findings, Flusher, History};
@@ -155,6 +157,14 @@ pub(super) struct Fetched {
 
 pub(super) type Request = Box<dyn FnOnce(&mut History) + Send>;
 
+/// Somebody wants everything up to an edit erased, and some drafts altogether.
+#[derive(Debug)]
+pub(super) struct Erase {
+    pub until: u64,
+    pub forget: Vec<DraftId>,
+    pub answer: SyncSender<Result<Erased, Fault>>,
+}
+
 /// What still has to be done when a history is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chore {
@@ -202,6 +212,7 @@ pub(super) struct State {
     pub sessions: Vec<Own>,
     pub next_file: u64,
     pub requests: VecDeque<Request>,
+    pub erase: Option<Erase>,
 
     pub flusher: Option<Flusher>,
     /// The thread that flushes has one in its hands, of this file or of an earlier one.
@@ -260,6 +271,7 @@ impl State {
             sessions: vec![],
             next_file: newest.file + 1,
             requests: VecDeque::new(),
+            erase: None,
             flusher: None,
             is_flusher_out: false,
             epoch: 0,

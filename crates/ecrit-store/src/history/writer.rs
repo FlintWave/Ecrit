@@ -11,13 +11,14 @@ use ecrit_core::{Document, DraftId, SessionId};
 
 use super::Fault;
 use super::check::Check;
+use super::erase::Erased;
 use super::folder::{Folder, Reach, Step, now_ms};
 use super::format::Stored;
 use super::open::{Beginning, History};
 use super::rows::{Copy, KnownFile};
 use super::stretch::Stretch;
 use super::waiting::{
-    At, Chore, Fetched, Job, Life, Older, Request, Shared, State, What, Wish, apply, wait,
+    At, Chore, Erase, Fetched, Job, Life, Older, Request, Shared, State, What, Wish, apply, wait,
 };
 
 /// So many edits come over from an earlier file at a time, or are fetched for undo. It takes some
@@ -64,6 +65,7 @@ enum Next {
     Trouble(Fault),
     Begin,
     Answer(Request),
+    Erase(Erase),
     Look,
     TakeOver,
     Put(Copy),
@@ -124,6 +126,7 @@ impl Writer {
                     Ok(())
                 }
                 Next::Write(job) => self.write(job),
+                Next::Erase(erase) => self.erase(erase),
                 Next::Answer(request) => {
                     self.answer(request);
                     Ok(())
@@ -162,9 +165,10 @@ impl Writer {
             } else {
                 // Whoever asks for something from the file learns that there is none.
                 let requests = std::mem::take(&mut state.requests);
-                if !requests.is_empty() {
+                let erase = state.erase.take();
+                if !requests.is_empty() || erase.is_some() {
                     drop(state);
-                    drop(requests);
+                    drop((requests, erase));
                     state = shared.lock();
                     continue;
                 }
@@ -205,6 +209,11 @@ impl Writer {
             && let Some(request) = state.requests.pop_front()
         {
             return Ok(Next::Answer(request));
+        }
+        if !state.takes_over
+            && let Some(erase) = state.erase.take()
+        {
+            return Ok(Next::Erase(erase));
         }
         if self.look_at <= now {
             return Ok(Next::Look);
@@ -346,13 +355,17 @@ impl Writer {
 
     /// A full copy of the script of a session after the last edit that is written.
     fn copy_script(&self, session: usize, starts: bool) -> Result<Option<Copy>, Fault> {
+        let scripts = self.shared.scripts();
         let after = {
             let mut state = self.shared.lock();
+            if state.committed.edit < state.before {
+                // Edits that were not written have made room, and the scripts are past this point.
+                return Err(Fault::TooMany);
+            }
             let own = &mut state.sessions[session];
             own.copied = own.written;
             state.committed.edit
         };
-        let scripts = self.shared.scripts();
         let script = scripts.0.iter().find(|(n, _)| *n == session);
         let Some(mut script) = script.map(|(_, script)| script.clone()) else {
             return Ok(None);
@@ -374,6 +387,79 @@ impl Writer {
         if answered.is_err() {
             self.shared.lock().writing = None;
         }
+    }
+
+    /// Erases for good. What is handed over meanwhile is written between the portions.
+    fn erase(&mut self, erase: Erase) -> Result<(), Fault> {
+        let Erase {
+            until,
+            forget,
+            answer,
+        } = erase;
+        let mut written = Ok(());
+        let erased = self.erase_until(until, &forget, &mut written);
+        // Then nobody knows which file counts, or something in this one has to be repaired first.
+        if let Err(fault @ (Fault::Disk(_) | Fault::Damaged(_))) = &erased {
+            written = written.and(Err(fault.clone()));
+        }
+        // Nobody may be waiting any more.
+        let _ = answer.send(erased);
+        written
+    }
+
+    /// `written` says whether anything went wrong with the file that is in use.
+    fn erase_until(
+        &mut self,
+        until: u64,
+        forget: &[DraftId],
+        written: &mut Result<(), Fault>,
+    ) -> Result<Erased, Fault> {
+        let mut erasure = self.on_disk(|history| history.start_erasing(until, forget))?;
+        // What comes later than now is brought over at the end. Someone who writes fast does not hold it up.
+        let mut left = self.shared.lock().committed.edit.saturating_sub(until) / PORTION;
+        let brought = loop {
+            match self.on_disk(|history| history.erase_some(&mut erasure, PORTION)) {
+                Ok(true) if left > 0 => left -= 1,
+                Ok(_) => break Ok(()),
+                Err(fault) => break Err(fault),
+            }
+            let job = self.shared.lock().next_job();
+            *written = self.write(job);
+            if written.is_err() {
+                break written.clone();
+            }
+        };
+        if let Err(fault) = brought {
+            self.on_disk(|history| {
+                history.stop_erasing(erasure);
+                Ok(())
+            })?;
+            return Err(fault);
+        }
+        self.take_back_file();
+        let open = self.open_sessions();
+        let erased = self.on_disk(|history| history.finish_erasing(erasure, &open));
+        self.use_file()?;
+        let erased = erased?;
+        // What was read for undo holds the words too. Nobody will ask for it any more.
+        self.reading = None;
+        self.copies = true;
+        let at = {
+            let mut state = self.shared.lock();
+            state.stretches.clear();
+            state.copies.clear();
+            for own in &mut state.sessions {
+                own.older = Older::Unasked;
+            }
+            state.found.findings.left = erased.left.clone();
+            state.news += 1;
+            state.committed.edit
+        };
+        // All of it is on the disk now, so nothing of before stays in memory either.
+        self.shared.let_go(at);
+        self.shared.lock().flushed.edit = at;
+        self.shared.wake_all();
+        Ok(erased)
     }
 
     fn do_chore(&mut self, chore: Next) -> Result<(), Fault> {
@@ -780,8 +866,9 @@ impl Writer {
         let mut state = self.shared.lock();
         state.life = Life::Over;
         let requests = std::mem::take(&mut state.requests);
+        let erase = state.erase.take();
         drop(state);
-        drop(requests);
+        drop((requests, erase));
         self.shared.wake_all();
     }
 }
