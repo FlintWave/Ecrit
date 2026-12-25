@@ -129,7 +129,10 @@ pub(super) fn with_both_changes(
     };
     let between = &old[above.0.end..below.0.start];
     let text = [&old[..above.0.start], above.1, between, below.1];
-    Some(text.concat() + &old[below.0.end..])
+    let text = text.concat() + &old[below.0.end..];
+    // Where the two meet, words may have grown together. Apart from the mark it has to say what the side
+    // with the other words says.
+    (counts(&text) == counts(worded)).then_some(text)
 }
 
 /// Cuts a changed text at the places where `pieces` cut the old one. `None` if the change goes across
@@ -264,6 +267,14 @@ mod tests {
         // One that is there already is not put in again.
         let done = "INT. HALL - NIGHT #12A#";
         assert_eq!(both(old, done, numbered).unwrap(), done);
+        // Where two changes meet, no two words may grow together.
+        let old_line = "Through the lobby to the desk.  The woman smiles.";
+        let nilsen = "Through the to the desk.  Nilsen The woman smiles.";
+        let marked = "Through the lobby to the desk. The woman smiles. [[who?]]";
+        let action = |one, other| with_both_changes(ParaKind::Action, old_line, one, other);
+        for text in [action(nilsen, marked), action(marked, nilsen)] {
+            assert!(text.is_none_or(|text| text.contains("Nilsen The")));
+        }
         // Words on both sides are not for us to mix.
         assert_eq!(both(old, "EXT. HALL - DAY", night), None);
         // The note goes around the word that the other side changed.
