@@ -25,6 +25,8 @@ pub(super) struct TakingOver {
     remains: Vec<Remains>,
     /// The files with their numbers. Those that need not stay go when everything has come over.
     old: Vec<(u32, PathBuf)>,
+    /// The number of the second copy, if there is one.
+    second_copy: Option<u32>,
     /// The files that stay because one of them, or a table in it, cannot be read at all. It might have said
     /// that earlier ones have to stay, so all of those do.
     unusable: Numbers,
@@ -70,6 +72,15 @@ struct Remains {
     drafts: HashMap<u64, Option<String>>,
 }
 
+/// No file has this number. Among the files that stay it means the second copy, which has none in its name.
+const SECOND_COPY: u64 = 0;
+
+fn second_copy() -> Numbers {
+    let mut number = Numbers::default();
+    number.add(SECOND_COPY, SECOND_COPY);
+    number
+}
+
 impl TakingOver {
     /// Looks at all files older than one with this number, and at the second copy. `newest` is the
     /// highest number that an edit can have.
@@ -84,6 +95,7 @@ impl TakingOver {
         let mut taking = Self {
             remains: vec![],
             old: old.clone(),
+            second_copy: None,
             unusable: Numbers::default(),
             first: 1,
             clears: None,
@@ -108,15 +120,19 @@ impl TakingOver {
 
             let is_usable = |remains: &Remains| remains.database.has_all_tables();
             if !remains.as_ref().is_some_and(is_usable) {
-                taking.unusable.add(0, u64::from(*number));
+                taking.unusable.add(1, u64::from(*number));
             }
             taking.remains.extend(remains);
         }
         if listing.has_second_copy {
             let remains = Remains::of(&folder.second_copy(), None, newest)?;
             let number = |remains: &Remains| remains.database.number_in(about::NUMBER).ok()?;
-            let is_newer = |remains: &Remains| number(remains) >= taking.clears;
-            taking.remains.extend(remains.filter(is_newer));
+            let own = remains.as_ref().and_then(number);
+            if own >= taking.clears {
+                let own = own.and_then(|own| u32::try_from(own).ok());
+                taking.second_copy = Some(own.unwrap_or(1).max(1));
+                taking.remains.extend(remains);
+            }
         }
         let mut first = None;
         for remains in &taking.remains {
@@ -186,10 +202,12 @@ impl TakingOver {
             ] {
                 known.add_all(&remains.numbers_in(key)?);
             }
+            // That was another second copy.
+            known.keeps = known.keeps.without(&second_copy());
             let is_whole = from.walk_rest::<Meta>(0, u64::MAX, |_, _| {})?;
             remains.notes(is_whole);
             if let Some(number) = remains.number.filter(|_| !is_whole) {
-                self.unusable.add(0, u64::from(number));
+                self.unusable.add(1, u64::from(number));
             }
             let is_whole = from.walk_rest::<Sitting>(0, u64::MAX, |_, sitting| {
                 let is_known = |s: &Sitting| sessions.iter().any(|k| k.session == s.session);
@@ -310,8 +328,8 @@ impl TakingOver {
     /// Writes down what was found, and which files stay because of that. This has to be there as soon as what
     /// came over, or it would be forgotten when the app is killed.
     ///
-    /// A file stays for good if something in it cannot be read. If something is missing and no file says why,
-    /// all of them do.
+    /// A file stays for good if something in it cannot be read. If something is missing, all of them do, because
+    /// it may have vanished from any of them without a sign.
     fn write_down(&self, to: &mut Database, found: &mut Findings) -> Result<(), Fault> {
         let mut known = to.numbers_in(about::KEEPS)?;
         known.add_all(&self.known.keeps);
@@ -330,7 +348,9 @@ impl TakingOver {
             found.damaged = Some(SPOILED.to_owned());
         }
         if found.is_missing_something() {
+            let numbers = numbers.chain(self.second_copy.map(u64::from));
             numbers.for_each(|number| keeps.add(number, number));
+            keeps.add_all(&second_copy());
         }
         keeps.add_all(&known);
         to.add_numbers(about::KEEPS, &keeps)?;
@@ -614,6 +634,10 @@ impl History {
         // disk.
         taking.remains.clear();
         self.flusher()?.finish(self.database.reach())?;
+        // The next one would take its place.
+        if let Some(number) = taking.second_copy.filter(|_| keeps.holds(SECOND_COPY)) {
+            self.folder.set_second_copy_aside(number)?;
+        }
         let old = taking.old.iter();
         for (_, path) in old.filter(|(number, _)| !keeps.holds(u64::from(*number))) {
             // What stays behind does no harm, and erasing removes it.

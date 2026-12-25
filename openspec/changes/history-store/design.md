@@ -148,7 +148,8 @@ only.
   trouble.
 - **A file that was set aside stays for good if anything in it could not be read,** also when the second copy had it, until the writer
   erases the history. Its number is stored, so no later repair, trouble or kill lets go of it. If something is missing and every file can
-  be read, all of them stay: rows can vanish from a table without a sign of damage. Someone with better tools may still find it.
+  be read, all of them stay: rows can vanish from a table without a sign of damage. Someone with better tools may still find it. The
+  second copy is set aside then too, before a new one takes its place.
 - If a file cannot say which earlier ones have to stay, all earlier ones do. If it cannot say what was already told, everything is told
   again.
 

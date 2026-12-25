@@ -200,6 +200,13 @@ impl Folder {
         Ok(to)
     }
 
+    /// The same for the second copy, which was made from the history with this number.
+    pub fn set_second_copy_aside(&self, number: u32) -> io::Result<()> {
+        let (from, to) = (self.second_copy(), self.name_aside(number));
+        self.rename_if_there(&from, &to)?;
+        self.flush_names()
+    }
+
     /// A free name for a history that is set aside now.
     pub(super) fn name_aside(&self, number: u32) -> PathBuf {
         let time = compact_time(now_ms());

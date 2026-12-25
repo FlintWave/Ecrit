@@ -919,6 +919,100 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
     }
 }
 
+/// The history is gone, and the second copy is all that there is of it. When something in that cannot be read,
+/// the next second copy must not take its place.
+#[test]
+fn a_damaged_second_copy_that_is_the_only_file_stays_too() {
+    let (life, history) = long_life("only-second", 38);
+    history.close().unwrap();
+    std::fs::remove_file(life.folder.history(1)).unwrap();
+    let conn = rusqlite::Connection::open(life.folder.second_copy()).unwrap();
+    let change = "UPDATE packs SET data = zeroblob(500) WHERE first_id > 80";
+    assert!(conn.execute(change, []).unwrap() > 0);
+    drop(conn);
+    let is_kept = |folder: &Folder| {
+        let mut data = set_aside(folder).into_iter().map(|name| {
+            let conn = rusqlite::Connection::open(folder.path().join(name)).unwrap();
+            let query = "SELECT count(*) FROM packs WHERE data = zeroblob(500)";
+            conn.query_row(query, [], |row| row.get::<_, u32>(0))
+                .unwrap()
+        });
+        data.any(|damaged| damaged > 0)
+    };
+    // The app can be killed at any step of it.
+    let left: Arc<std::sync::Mutex<Vec<(Step, Scratch)>>> = Arc::default();
+    let (own, kept) = (life.folder.path().to_owned(), Arc::clone(&left));
+    let watch = Arc::new(move |step: &Step| {
+        kept.lock().unwrap().push((step.clone(), left_behind(&own)));
+        Ok(())
+    });
+    let opened = History::open(&Folder::watched(life.folder.path(), watch));
+    let (mut history, findings) = opened.unwrap().unwrap();
+    assert!(findings.damaged.is_some() && !findings.lost.is_empty());
+    history.second_copy(&calm()).unwrap();
+    history.close().unwrap();
+    assert!(is_kept(&life.folder));
+    let left = std::mem::take(&mut *left.lock().unwrap());
+    assert!(left.len() > 8, "{}", left.len());
+    for (step, scratch) in left {
+        let folder = Folder::new(scratch.path());
+        let (mut history, again) = History::open(&folder).unwrap().unwrap();
+        assert_eq!(again.lost, findings.lost, "{step:?}");
+        history.second_copy(&calm()).unwrap();
+        history.abandon();
+        assert!(is_kept(&folder), "{step:?}");
+    }
+}
+
+/// The findings are written before anything is taken away. If the page for them is damaged in a way that only
+/// writing notices, the history is repaired like any other.
+#[test]
+fn a_page_that_cannot_be_written_does_not_keep_the_history_shut() {
+    let life = Life::new("no-writing", Story::of(39, 1, 60));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    std::fs::remove_file(life.folder.mark()).unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    let query = "SELECT rootpage FROM sqlite_schema WHERE name = 'meta'";
+    let page: u32 = conn.query_row(query, [], |row| row.get(0)).unwrap();
+    drop(conn);
+    // Where the first free part of the page begins: inside its last bytes, where none can be.
+    spoil(&life.folder.history(1), |bytes| {
+        bytes[(page as usize - 1) * 4_096 + 1..][..2].copy_from_slice(&[0x0f, 0xff]);
+    });
+    let (mut history, findings) = life.opens();
+    assert_eq!(history.database().number(), 2);
+    assert!(findings.damaged.is_some() && findings.is_mark_lost);
+    assert_holds(history.database(), &life.story);
+    assert_eq!(check(&mut history), Ok(()));
+}
+
+/// A table of full copies that has lost its index, as only another program can leave it.
+#[test]
+fn a_table_without_its_index_can_still_be_read() {
+    let life = Life::new("no-index", Story::of(40, 1, 60));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    std::fs::remove_file(life.folder.mark()).unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE copies RENAME TO old;
+         CREATE TABLE copies(after_id INTEGER, draft TEXT, at_ms INTEGER, starts INTEGER, data BLOB,
+           crc INTEGER);
+         INSERT INTO copies SELECT * FROM old;
+         DROP TABLE old;",
+    )
+    .unwrap();
+    drop(conn);
+    let (mut history, findings) = life.opens();
+    assert!(findings.damaged.is_some());
+    assert!(findings.lost.is_empty() && findings.lost_copies.is_empty());
+    assert_holds(history.database(), &life.story);
+    assert_eq!(check(&mut history), Ok(()));
+}
+
 const REPAIRS: &str = "ECRIT_REPAIRS_HISTORY";
 
 /// Not a test of its own: the other process of the one below. It repairs a history, and once more after
@@ -1038,7 +1132,8 @@ fn a_damaged_history_without_its_mark_is_kept() {
     assert!(findings.damaged.is_some() && findings.is_mark_lost);
     assert!(findings.lost.is_empty() && findings.lost_files.is_empty());
     assert_holds(history.database(), &life.story);
-    assert_eq!(set_aside(&life.folder).len(), 1);
+    // The other one is what was the second copy.
+    assert_eq!(set_aside(&life.folder).len(), 2);
     drop(history);
     let left = std::mem::take(&mut *left.lock().unwrap());
     assert!(left.len() > 8, "{}", left.len());
@@ -1047,7 +1142,7 @@ fn a_damaged_history_without_its_mark_is_kept() {
         let (_, findings) = History::open(&folder).unwrap().unwrap();
         assert!(findings.damaged.is_some(), "{step:?}");
         assert!(findings.is_mark_lost, "{step:?}");
-        assert_eq!(set_aside(&folder).len(), 1, "{step:?}");
+        assert_eq!(set_aside(&folder).len(), 2, "{step:?}");
     }
 }
 
