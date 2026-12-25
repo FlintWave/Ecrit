@@ -2,6 +2,7 @@
 //! The script document at the heart of Écrit.
 #![forbid(unsafe_code)]
 
+pub mod combine;
 mod command;
 mod document;
 pub mod edit;

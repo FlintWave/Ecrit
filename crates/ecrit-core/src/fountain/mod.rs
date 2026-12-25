@@ -14,6 +14,7 @@ mod source;
 mod spell;
 mod write;
 
+use std::borrow::Cow;
 use std::fmt;
 
 pub(crate) use paste::as_script;
@@ -129,4 +130,14 @@ pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
 /// else, and [`Written::stored_differently`] names it.
 pub fn write(script: &Snapshot, source: &Source) -> Written {
     write::write(script.paragraphs(), source)
+}
+
+/// The text of a paragraph without the notes and cut text inside it.
+pub(crate) fn without_notes(text: &str) -> Cow<'_, str> {
+    if !text.contains("[[") && !text.contains("/*") {
+        return Cow::Borrowed(text);
+    }
+    let lines = rustwell::parser::scanner::scan_from(text, 0).lines;
+    let lines: Vec<_> = lines.iter().map(|line| line.text(text)).collect();
+    Cow::Owned(lines.join("\n"))
 }
