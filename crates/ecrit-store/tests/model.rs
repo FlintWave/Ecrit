@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A draft that is closed and opened again after every few edits, through the keeper and the database,
-//! with a full copy every 5 edits and packs of 3, beside a session of the core that is never closed. After
-//! each round everything is the same: script, every undo and redo down to the first edit, labels,
-//! selections, and the steps that were set aside.
+//! A project that is closed and opened again after every few edits, through the keeper and the database,
+//! with a point every 5 edits and packs of 3, beside a session of the core that is never closed. After
+//! each round everything is the same: all parts, every undo and redo in every draft down to the first edit,
+//! labels, selections, and the steps that were set aside. One project in two has several drafts, a plan and
+//! fields of its own, and edits that change several parts at once.
 //!
 //! `ECRIT_TIMES=100` is a million rounds. `ECRIT_PART=3` takes other random numbers, so that several
 //! can run beside each other.
@@ -12,14 +13,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::core::{Mirror, Random, Writer, small_script};
-use common::{Scratch, times};
-use ecrit_core::{Command, Origin, PartId, Past, Record, Refusal, Selection, Session, Spot, Step};
+use common::{Scratch, Undoing, before_all, does_something, drafts_of, film, times, without_own};
+use ecrit_core::{
+    Command, Origin, PartId, Project, Record, Refusal, Selection, Session, Spot, Step,
+};
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{self, Keeper, Pace, Resumed};
 
 const LONG: Duration = Duration::from_secs(60);
 /// So many rounds, then a new history is begun, or the walks to the first edit would take for ever.
-const LIFE: u64 = 16;
+const LIFE: u64 = 10;
 const ROUNDS: u64 = 10_000;
 
 fn pace() -> Pace {
@@ -60,16 +63,21 @@ impl Tally {
         self.set_aside += other.set_aside;
         self.reopened += other.reopened;
         self.packed += other.packed;
+        self.several += other.several;
     }
 }
 
-/// One draft: the writer's session, which is closed again and again, and the one that stays open.
-struct Draft {
-    id: PartId,
+/// One project: the writer's session, which is closed again and again, and the one that stays open.
+struct Work {
+    /// As it began.
+    first: Project,
+    added: Vec<Command>,
     writer: Writer,
     open: Session,
     /// The last edit, to tell whether the next one goes on with its step.
     last: Option<Arc<Record>>,
+    /// The draft that was open last, as far as the disk can know it.
+    draft: PartId,
 }
 
 #[derive(Default)]
@@ -82,14 +90,55 @@ struct Tally {
     set_aside: u64,
     reopened: u64,
     packed: u64,
+    /// Edits of several parts.
+    several: u64,
 }
 
-impl Draft {
+impl Work {
+    fn new(seed: u64) -> Self {
+        // Each of the tests below takes every eighth number.
+        let writer = match (seed / SHARES).is_multiple_of(2) {
+            true => Writer::new(small_script()),
+            false => {
+                let film = film(seed, 3);
+                let open = drafts_of(&film)[0];
+                Writer::of(Session::of_project(film, open).unwrap())
+            }
+        };
+        let (first, draft) = (writer.session.project().clone(), writer.session.draft());
+        Self {
+            open: Session::of_project(first.clone(), draft).unwrap(),
+            first,
+            added: vec![],
+            writer,
+            last: None,
+            draft,
+        }
+    }
+
+    /// Hands an edit over, all records of it.
+    fn hand_over(&mut self, kept: &keeper::Session, edit: &[Arc<Record>], tally: &mut Tally) {
+        for record in edit {
+            kept.hand_over(record).unwrap();
+            let is_part = |command: &&Command| matches!(command, Command::AddPart { .. });
+            self.added
+                .extend(record.commands.iter().filter(is_part).cloned());
+        }
+        tally.edits += 1;
+        tally.several += u64::from(edit.len() > 1);
+        self.last = edit.last().cloned();
+        self.draft = edit[0].open;
+    }
+
     /// Hands over what the writer's session has made since `from`, and does the same in the open one.
     fn follow(&mut self, kept: &keeper::Session, from: usize, tally: &mut Tally) {
-        for record in &self.writer.session.records()[from..] {
-            kept.hand_over(record).unwrap();
-            tally.edits += 1;
+        let mut records = &self.writer.session.records().to_vec()[from..];
+        while let [record, ..] = records {
+            let (edit, others) = records.split_at(record.rest as usize + 1);
+            records = others;
+            if self.open.draft() != record.open {
+                self.open.open_draft(record.open).unwrap();
+            }
             let now = record.now_ms;
             let done = match record.origin {
                 Origin::Undo => self.open.undo(now),
@@ -103,13 +152,24 @@ impl Draft {
                     if !joins {
                         self.open.end_step();
                     }
-                    let commands = record.commands.clone();
+                    let commands = edit.iter().flat_map(|own| own.commands.clone()).collect();
                     self.open
                         .run(commands, origin, now, record.before, record.after)
                 }
             };
             done.unwrap();
-            self.last = Some(Arc::clone(record));
+            self.hand_over(kept, edit, tally);
+        }
+        // The writer may have gone to another draft since.
+        self.opens(self.writer.session.draft());
+    }
+
+    /// Opens a draft in both, if it is not open.
+    fn opens(&mut self, draft: PartId) {
+        for session in [&mut self.writer.session, &mut self.open] {
+            if session.draft() != draft {
+                session.open_draft(draft).unwrap();
+            }
         }
     }
 
@@ -141,6 +201,7 @@ impl Draft {
     ) -> Result<(), Refusal> {
         let now = self.writer.now;
         let session = &mut self.writer.session;
+        let from = session.records().len();
         let one = if undo {
             session.undo(now)
         } else {
@@ -152,22 +213,47 @@ impl Draft {
             self.open.redo(now)
         };
         assert_eq!(one, two);
-        assert_eq!(self.writer.session.document(), self.open.document());
-        match one {
-            Ok(_) => {
-                for record in
-                    &self.writer.session.records()[self.writer.session.records().len() - 1..]
-                {
-                    kept.hand_over(record).unwrap();
-                    self.last = Some(Arc::clone(record));
-                    tally.edits += 1;
+        assert_eq!(self.writer.session.project(), self.open.project());
+        one?;
+        let edit = self.writer.session.records()[from..].to_vec();
+        self.hand_over(kept, &edit, tally);
+        Ok(())
+    }
+
+    /// Undoes or redoes as far as it goes, in every draft. Returns in which one each step was.
+    fn goes_all_the_way(
+        &mut self,
+        kept: &keeper::Session,
+        undo: bool,
+        tally: &mut Tally,
+    ) -> Vec<PartId> {
+        let (mut steps, mut undoing) = (vec![], Undoing::of(&self.writer.session));
+        loop {
+            // Another draft may have older steps.
+            self.read_older(kept, tally);
+            match self.replay(kept, undo, tally) {
+                Ok(()) => steps.push(self.writer.session.draft()),
+                Err(refusal) => {
+                    if !undoing.goes_on(&mut self.writer.session, refusal) {
+                        return steps;
+                    }
+                    self.opens(self.writer.session.draft());
                 }
-                Ok(())
             }
-            Err(refusal) => {
-                assert_eq!(refusal, Refusal::Nothing);
-                Err(refusal)
-            }
+        }
+    }
+
+    /// Takes those steps back, the last one first.
+    fn goes_back(
+        &mut self,
+        kept: &keeper::Session,
+        undo: bool,
+        steps: &[PartId],
+        tally: &mut Tally,
+    ) {
+        for draft in steps.iter().rev() {
+            self.opens(*draft);
+            self.replay(kept, undo, tally).unwrap();
         }
     }
 
@@ -175,34 +261,29 @@ impl Draft {
     fn walk(&mut self, kept: &keeper::Session, tally: &mut Tally) {
         self.writer.session.end_step();
         self.open.end_step();
-        let mut down = 0;
-        while self.replay(kept, true, tally).is_ok() {
-            down += 1;
-        }
-        tally.undone += down;
-        tally.deepest = tally.deepest.max(down);
+        let (project, draft) = (self.open.project().clone(), self.open.draft());
+        let down = self.goes_all_the_way(kept, true, tally);
+        tally.undone += down.len() as u64;
+        tally.deepest = tally.deepest.max(down.len() as u64);
         // All steps have been read now.
         self.assert_same();
-        let start = Mirror::without_own(self.writer.session.document());
-        assert_eq!(start.0.len(), small_script().len());
-        assert_eq!(start, Mirror(small_script(), vec![]));
-        for _ in 0..down {
-            self.replay(kept, false, tally).unwrap();
-        }
-        let mut up = 0;
-        while self.replay(kept, false, tally).is_ok() {
-            up += 1;
-        }
-        for _ in 0..up {
-            self.replay(kept, true, tally).unwrap();
-        }
+        let start = without_own(self.writer.session.project());
+        let expected = before_all(&self.first, self.added.iter());
+        assert_eq!(start, without_own(&expected));
+        self.goes_back(kept, false, &down, tally);
+        assert_eq!(self.writer.session.project(), &project);
+        let up = self.goes_all_the_way(kept, false, tally);
+        self.goes_back(kept, true, &up, tally);
+        assert_eq!(self.writer.session.project(), &project);
+        self.opens(draft);
         self.assert_same();
     }
 
     fn assert_same(&self) {
         let (one, two) = (&self.writer.session, &self.open);
-        assert_eq!(one.document(), two.document());
-        assert_eq!(one.version(), two.version());
+        assert_eq!(one.project(), two.project());
+        assert_eq!(one.project().versions(), two.project().versions());
+        assert_eq!(one.draft(), two.draft());
         assert_eq!(one.labels(), two.labels());
         let (one, two) = (one.steps(), two.steps());
         assert_eq!(one.len(), two.len());
@@ -217,25 +298,17 @@ fn life(seed: u64, tally: &mut Tally) {
     let mut random = Random(seed);
     let scratch = Scratch::new("model");
     let folder = Folder::new(scratch.path());
-    let open = || Keeper::open(&folder, "cafe", "0.1.0", pace(), || {}).unwrap();
+    let open = || Keeper::open(&folder, "0.1.0", pace(), || {}).unwrap();
     let mut keeper = open();
-    let mut drafts: Vec<Draft> = (0..2)
-        .map(|_| {
-            let writer = Writer::new(small_script());
-            let copy = writer.session.document().clone();
-            let kept = keeper.begin(&writer.session).unwrap();
-            // A session without an edit that is closed at once may not be written down at all.
-            keeper.flush(LONG).unwrap();
-            drop(kept);
-            Draft {
-                id: writer.session.draft(),
-                open: Session::resume(Past::new(copy, true)),
-                writer,
-                last: None,
-            }
-        })
-        .collect();
+    let mut work = Work::new(seed);
+    let kept = keeper.begin(&work.writer.session).unwrap();
+    // A session without an edit that is closed at once may not be written down at all.
+    keeper.flush(LONG).unwrap();
+    drop(kept);
     for _ in 0..LIFE {
+        // Whatever goes wrong is put right in a new file, and nothing but this would show it here.
+        let standing = keeper.standing();
+        assert_eq!((standing.troubles, standing.last_trouble), (0, None));
         if random.one_in(5) {
             keeper.close(LONG).unwrap();
             keeper = open();
@@ -243,45 +316,47 @@ fn life(seed: u64, tally: &mut Tally) {
             assert_eq!(keeper.found().findings, Default::default());
             tally.reopened += 1;
         }
-        let n = random.below(drafts.len());
-        let draft = &mut drafts[n];
+        // Any draft can be asked for, or the one that was open.
+        let drafts = drafts_of(work.writer.session.project());
+        let wanted = (!random.one_in(3)).then(|| *random.pick(&drafts));
+        let expected = wanted.unwrap_or(work.draft);
         let Resumed {
             session,
             kept,
             is_older,
-        } = keeper.resume(draft.id, LONG).unwrap().unwrap();
+        } = keeper.resume(wanted, LONG).unwrap().unwrap();
         assert!(!is_older);
-        draft.writer.mirror = Mirror::of(session.document());
-        draft.writer.session = session;
-        draft.open.end_step();
-        assert_eq!(draft.writer.session.document(), draft.open.document());
-        assert_eq!(draft.writer.session.version(), draft.open.version());
-        assert_eq!(draft.writer.session.labels().redo, draft.open.labels().redo);
+        assert_eq!(session.draft(), expected);
+        work.draft = expected;
+        work.writer.mirror = Mirror::of(session.document());
+        work.writer.session = session;
+        work.opens(expected);
+        work.open.end_step();
+        let (one, two) = (&work.writer.session, &work.open);
+        assert_eq!(one.project(), two.project());
+        assert_eq!(one.project().versions(), two.project().versions());
+        assert!(one.wants_older() || one.labels() == two.labels());
         // Wherever the writer was, the place may be gone.
-        let last = draft.writer.session.document().paragraphs().last().unwrap();
-        draft.writer.selection = Selection::cursor(ecrit_core::Place {
+        let last = work.writer.session.document().paragraphs().last().unwrap();
+        work.writer.selection = Selection::cursor(ecrit_core::Place {
             para: last.id,
             at: last.text.chars().count(),
         });
-        draft.read_older(&kept, tally);
-        draft.walk(&kept, tally);
-        tally.set_aside += draft
+        work.read_older(&kept, tally);
+        work.walk(&kept, tally);
+        tally.set_aside += work
             .open
             .steps()
             .iter()
             .filter(|step| step.is_set_aside())
             .count() as u64;
         for _ in 0..random.below(6) {
-            let from = draft.writer.session.records().len();
-            let _ = match random.below(9) {
-                0 | 1 => draft.writer.undo(),
-                2 => draft.writer.redo(),
-                _ => draft.writer.anything(&mut random),
-            };
+            let from = work.writer.session.records().len();
+            does_something(&mut work.writer, &mut random);
             // Everything was read above, so nothing more is wanted.
-            assert!(!draft.writer.session.wants_older());
-            draft.follow(&kept, from, tally);
-            draft.assert_same();
+            assert!(!work.writer.session.wants_older());
+            work.follow(&kept, from, tally);
+            work.assert_same();
         }
         tally.rounds += 1;
     }
@@ -344,13 +419,15 @@ fn is_as_one_that_never_was(share: u64) {
         set_aside,
         reopened,
         packed,
+        several,
     } = tally;
     println!(
-        "{rounds} rounds, {edits} edits, {undone} steps undone to the first edit (up to {deepest} at once), \
+        "{rounds} rounds, {edits} edits, {several} of them in several parts, {undone} steps undone to the first edit (up to {deepest} at once), \
          {older_reads} reads of older steps, {set_aside} steps set aside seen, {reopened} times the history \
          closed, {packed} edits packed, {:.0?}",
         start.elapsed()
     );
     // Or this would not test what it says.
     assert!(older_reads > rounds / 4 && set_aside > 0 && packed > 0 && reopened > 0);
+    assert!(several > rounds / 10);
 }

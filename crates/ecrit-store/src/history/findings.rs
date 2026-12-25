@@ -2,8 +2,10 @@
 //! What came to light about a history. The file remembers it until the app has shown it to the writer, so an
 //! app that is killed in between tells it the next time.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use ecrit_core::PartId;
 use serde::{Deserialize, Serialize};
 
 use super::Fault;
@@ -29,9 +31,13 @@ pub struct Findings {
     pub lost: Numbers,
     /// The rows about script files that are gone.
     pub lost_files: Numbers,
-    /// The edits after which there was a full copy of a script that is gone. The script can still be read if
-    /// there is an earlier copy and the edits since. If not, nothing leads to it any more.
+    /// The edits after which there was a point, or a full copy of a document, that is gone. The document can still be
+    /// read if there is an earlier copy and the edits since. If not, nothing leads to it any more.
     pub lost_copies: Numbers,
+    /// The parts of the project that are older than they were in the end, because edits in them are lost, and those
+    /// of which nothing is left. The project went on without what is missing.
+    pub older: BTreeSet<PartId>,
+    pub missing: BTreeSet<PartId>,
     /// The note of how far everything was flushed is missing or damaged. So nobody knows whether something
     /// is missing at the end.
     pub is_mark_lost: bool,
@@ -66,6 +72,10 @@ struct Written {
     lost_files: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     lost_copies: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    older: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     is_end_unknown: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,6 +97,8 @@ impl Findings {
         self.lost.add_all(&later.lost);
         self.lost_files.add_all(&later.lost_files);
         self.lost_copies.add_all(&later.lost_copies);
+        self.older.extend(later.older);
+        self.missing.extend(later.missing);
         self.is_mark_lost |= later.is_mark_lost;
         self.erasing = later.erasing.or(self.erasing);
         self.left.extend(later.left);
@@ -110,6 +122,8 @@ impl Findings {
             lost: self.lost.without(&shown.lost),
             lost_files: self.lost_files.without(&shown.lost_files),
             lost_copies: self.lost_copies.without(&shown.lost_copies),
+            older: &self.older - &shown.older,
+            missing: &self.missing - &shown.missing,
             is_mark_lost: self.is_mark_lost && !shown.is_mark_lost,
             erasing: self.erasing.filter(|now| Some(*now) != shown.erasing),
             left: (self.left.into_iter())
@@ -137,6 +151,8 @@ impl Findings {
             lost: self.lost.to_string(),
             lost_files: self.lost_files.to_string(),
             lost_copies: self.lost_copies.to_string(),
+            older: self.older.iter().map(PartId::to_string).collect(),
+            missing: self.missing.iter().map(PartId::to_string).collect(),
             is_end_unknown: self.is_mark_lost,
             erasing: self.erasing,
         };
@@ -149,11 +165,17 @@ impl Findings {
         let text = text.starts_with('{').then_some(text)?;
         let written: Written = serde_json::from_str(text).ok()?;
         let damaged = written.damaged;
+        let parts = |parts: Vec<String>| {
+            let parts = parts.iter().map(|part| part.parse().ok());
+            parts.collect::<Option<BTreeSet<PartId>>>()
+        };
         Some(Self {
             damaged: damaged.map(|what| what.chars().take(LETTERS).collect()),
             lost: written.lost.parse().ok()?,
             lost_files: written.lost_files.parse().ok()?,
             lost_copies: written.lost_copies.parse().ok()?,
+            older: parts(written.older)?,
+            missing: parts(written.missing)?,
             is_mark_lost: written.is_end_unknown,
             erasing: written.erasing,
             ..Self::default()
@@ -207,6 +229,8 @@ mod tests {
         let all = Findings {
             lost_files: "4-4".parse().unwrap(),
             lost_copies: "0-0 7-7".parse().unwrap(),
+            older: [PartId::from_u128(3), PartId::from_u128(5)].into(),
+            missing: [PartId::from_u128(4)].into(),
             is_mark_lost: true,
             erasing: Some(Erasing::NotDone),
             ..found("A row is damaged.", "12-15 700-700")
@@ -216,7 +240,14 @@ mod tests {
         }
         let described = include_str!("../../FORMAT.md");
         assert!(described.contains(&format!("`{}`", all.to_text())));
-        for wrong in ["", "[]", r#"{"lost":"5-1"}"#, r#"{"erasing":"maybe"}"#] {
+        let wrong_part = r#"{"older":["draft"]}"#;
+        for wrong in [
+            "",
+            "[]",
+            r#"{"lost":"5-1"}"#,
+            r#"{"erasing":"maybe"}"#,
+            wrong_part,
+        ] {
             assert_eq!(Findings::from_text(wrong), None, "{wrong}");
         }
         let long = found(&"é".repeat(LETTERS + 1), "");
@@ -238,5 +269,19 @@ mod tests {
         assert_eq!(now.damaged.as_deref(), Some("One. Two."));
         let rest = now.without(&shown);
         assert_eq!(rest, found("One. Two.", "6-9 20-20"));
+
+        let [one, two] = [1, 2].map(PartId::from_u128);
+        let mut now = Findings {
+            older: [one].into(),
+            ..Findings::default()
+        };
+        let shown = now.clone();
+        now.add(Findings {
+            older: [two].into(),
+            missing: [one].into(),
+            ..Findings::default()
+        });
+        let rest = now.without(&shown);
+        assert_eq!((rest.older, rest.missing), ([two].into(), [one].into()));
     }
 }

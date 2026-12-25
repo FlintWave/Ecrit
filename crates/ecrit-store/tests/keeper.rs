@@ -3,18 +3,23 @@
 //! writer never waits.
 mod common;
 
-use std::sync::Arc;
-use std::sync::mpsc;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use common::core::{cursor, place, small_script};
+use common::core::{PROJECT, Writer, add_part, cursor, fields, place, small_script};
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
-use common::{known, left_behind, names};
-use ecrit_core::{Command, Document, FieldChange, Fields, Origin, PartId, Project, Session};
+use common::{drafts_of, known, left_behind, names};
+use ecrit_core::{
+    Command, Document, DocumentKind, FieldChange, Origin, PartId, Project, RECORD_FORMAT, Record,
+    Session,
+};
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::{Folder, Reach, Said};
-use ecrit_store::history::keeper::{Chore, Keeping, Pace};
-use ecrit_store::history::open::Findings;
+use ecrit_store::history::database::Script;
+use ecrit_store::history::folder::{Folder, Reach, Said, Step};
+use ecrit_store::history::keeper::{Chore, Keeper, Keeping, Pace};
+use ecrit_store::history::open::{Findings, History};
 use ecrit_store::history::rows::FileState;
 
 const SOON: Duration = Duration::from_millis(20);
@@ -33,7 +38,7 @@ fn everything_that_was_handed_over_is_there_afterwards() {
     let path = desk.folder.path().to_owned();
     assert_eq!(names(&path), ["flushed", "history-1.db", "second-copy.db"]);
     // The session is packed, and was not a crash.
-    let history = ecrit_store::history::open::History::open(&Folder::new(&path));
+    let history = History::open(&Folder::new(&path));
     let (history, findings) = history.unwrap().unwrap();
     assert_eq!(findings, Findings::default());
     assert_eq!(history.database().packed(), Ok(700));
@@ -201,42 +206,56 @@ fn what_waits_for_a_disk_that_hangs_is_stuck() {
     assert_eq!(waits.join().unwrap(), Ok(0));
 }
 
+/// One session has the whole project, and goes from one draft to the other.
 #[test]
-fn a_second_draft_is_kept_in_the_same_history() {
-    let mut desk = Desk::new("drafts", 9, quick());
-    let mut other = common::core::Writer::new(common::core::long_script(40));
-    desk.writes(20);
-    let kept = desk.keeper.begin(&other.session).unwrap();
-    let again = desk.keeper.begin(&other.session);
-    assert!(matches!(again, Err(Fault::Misuse(_))));
-    let mut handed = 0;
+fn every_draft_is_kept_in_the_same_history() {
+    let mut desk = Desk::of_film("drafts", 9, quick());
     for round in 0..60 {
-        desk.writes(3);
-        let _ = other.anything(&mut desk.random);
-        for record in &other.session.records()[handed..] {
-            let number = kept.hand_over(record).unwrap();
-            desk.handed.push((number, Arc::clone(record)));
-        }
-        handed = other.session.records().len();
+        desk.writes(4);
         if round == 30 {
             desk.flush().unwrap();
         }
     }
-    // An edit of the other draft, or one that was handed over before, does not belong here.
+    let records = || desk.handed.iter().map(|(_, record)| record);
+    let changed: BTreeSet<PartId> = records().filter_map(|record| record.part()).collect();
+    assert!(changed.len() >= 5, "all drafts, the plan and the project");
+    assert!(records().any(|record| record.rest > 0));
+    let last_open = records().next_back().unwrap().open;
+
+    let again = desk.keeper.begin(&desk.writer.session);
+    assert!(matches!(again, Err(Fault::Misuse(_))));
+    // An edit of another session, or one that was handed over before, does not belong here.
+    let session = Session::of_project(desk.first.clone(), drafts_of(&desk.first)[0]).unwrap();
+    let mut other = Writer::of(session);
+    other.types("a");
     let own = desk.kept.as_ref().unwrap();
-    for record in &other.session.records()[handed - 1..] {
+    for record in [&other.session.records()[0], &desk.handed.last().unwrap().1] {
         assert!(matches!(own.hand_over(record), Err(Fault::Misuse(_))));
-        assert!(matches!(kept.hand_over(record), Err(Fault::Misuse(_))));
     }
     // What is refused is not kept, and nobody may miss that.
     let now = desk.standing().keeping;
     assert!(matches!(now, Keeping::NotKept(Fault::Misuse(_))));
-    drop(kept);
-    // It is over now, so it can be opened again.
-    let resumed = desk.keeper.resume(other.session.draft(), LONG);
-    let resumed = resumed.unwrap().unwrap();
-    assert_eq!(resumed.session.document(), other.session.document());
-    assert!(!resumed.is_older);
+    // It is over now, so it can be opened again, with whichever draft the writer wants.
+    desk.kept = None;
+    let project = desk.writer.session.project().clone();
+    // Without a wish it is the last one that was open.
+    let (drafts, mut last_open) = (drafts_of(&project).into_iter().map(Some), last_open);
+    for wanted in [None].into_iter().chain(drafts).chain([None]) {
+        let resumed = desk.keeper.resume(wanted, LONG).unwrap().unwrap();
+        assert!(!resumed.is_older);
+        assert_eq!(resumed.session.project(), &project);
+        assert_eq!(resumed.session.project().versions(), project.versions());
+        last_open = wanted.unwrap_or(last_open);
+        assert_eq!(resumed.session.draft(), last_open);
+    }
+    // Nobody can write in a plan as in a draft, or in something that is not there.
+    let plan = project
+        .documents()
+        .find(|own| own.kind() == DocumentKind::Plan);
+    for wanted in [plan.unwrap().part(), PROJECT, PartId::from_u128(77)] {
+        let resumed = desk.keeper.resume(Some(wanted), LONG).unwrap();
+        assert!(resumed.is_none(), "{wanted}");
+    }
     desk.close_and_check();
 }
 
@@ -253,12 +272,14 @@ fn an_edit_that_does_not_follow_is_refused() {
     // The one before it was not handed over.
     assert_eq!(kept.hand_over(&records[records.len() - 1]), refused);
     // It would follow, but it is of another draft.
-    let mut other = common::core::Writer::new(common::core::small_script());
+    let mut other = Writer::new(small_script());
     other.types("a");
-    let base = records[records.len() - 2].base;
-    let other = ecrit_core::Record {
-        base,
-        ..ecrit_core::Record::clone(&other.session.records()[0])
+    let next = &records[records.len() - 2];
+    let other = Record {
+        base: next.base,
+        seq: next.seq,
+        session: next.session,
+        ..Record::clone(&other.session.records()[0])
     };
     assert_eq!(kept.hand_over(&Arc::new(other)), refused);
     assert_eq!(desk.standing().handed_over, desk.handed.len() as u64);
@@ -268,114 +289,201 @@ fn an_edit_that_does_not_follow_is_refused() {
     desk.close_and_check();
 }
 
-/// Format 1 has no place for a part that is added. If it were left out in silence, the edits after it would be
-/// about something that nobody knows.
+/// Whoever adds a draft finds it again, with everything that was written in it.
 #[test]
-fn a_part_that_is_added_is_refused() {
-    let desk = Desk::new("adds", 18, quick());
-    let session = &desk.writer.session;
-    let at = desk.writer.spot();
-    for part in [ecrit_core::PartId::from_u128(1), session.draft()] {
-        let added = ecrit_core::Record {
-            format: ecrit_core::RECORD_FORMAT,
-            session: session.id(),
-            seq: 0,
+fn a_part_that_is_added_is_kept() {
+    let mut desk = Desk::new("adds", 18, quick());
+    let draft = desk.writer.session.draft();
+    let added = Document::new(PartId::from_u128(1), small_script());
+    let spot = desk.writer.spot();
+    let session = &mut desk.writer.session;
+    let command = vec![add_part(&added, Some(draft))];
+    session.run(command, Origin::Menu, 1, spot, spot).unwrap();
+    session.open_draft(added.part()).unwrap();
+    desk.hand_over();
+    common::looks_again(&mut desk.writer);
+    desk.writes(20);
+
+    // A part that is there cannot be added once more, and nothing can be written in one that is not.
+    let types = Command::InsertText {
+        part: PartId::from_u128(2),
+        at: place(1, 0),
+        text: "a".to_owned(),
+    };
+    let last = &desk.handed.last().unwrap().1;
+    for command in [add_part(&added, None), types] {
+        let wrong = Record {
+            format: RECORD_FORMAT,
+            seq: last.seq + 1,
             rest: 0,
             base: 0,
-            origin: ecrit_core::Origin::Menu,
-            now_ms: 0,
             step: None,
-            open: session.draft(),
-            before: at,
-            after: at,
-            commands: vec![common::core::add_part(
-                &ecrit_core::Document::new(part, common::core::small_script()),
-                None,
-            )],
+            commands: vec![command],
+            ..Record::clone(last)
         };
-        let refused = desk.kept.as_ref().unwrap().hand_over(&Arc::new(added));
+        let handed = desk.standing().handed_over;
+        let refused = desk.kept.as_ref().unwrap().hand_over(&Arc::new(wrong));
         assert!(matches!(refused, Err(Fault::Misuse(_))), "{refused:?}");
-        assert_eq!(desk.standing().handed_over, 0);
+        assert_eq!(desk.standing().handed_over, handed);
         assert_eq!(desk.flush(), refused);
     }
+    desk.kept = None;
+    let resumed = desk.keeper.resume(None, LONG).unwrap().unwrap();
+    assert_eq!(resumed.session.draft(), added.part());
+    let project = desk.writer.session.project();
+    assert_eq!(resumed.session.project(), project);
+    assert_eq!(project.documents().count(), 2);
+    desk.close_and_check();
 }
 
-/// A draft with its plan, and a session on both.
+/// A draft with its plan and a name, and a session on all of it.
 fn with_a_plan() -> (Session, PartId) {
     let [draft, plan, project] = [1, 2, 3].map(PartId::from_u128);
     let documents = vec![
         Document::new(draft, small_script()),
         Document::new_plan(plan, small_script()),
     ];
-    let project = Project::restore(project, 0, Fields::default(), documents).unwrap();
+    let named = fields(&[(":name", "Salt"), ("Genre", "Drama")]);
+    let project = Project::restore(project, 7, named, documents).unwrap();
     (Session::of_project(project, draft).unwrap(), plan)
 }
 
-/// The history has room for one draft so far. A project that has more is refused, because what was left out would be
-/// missing the next time.
+/// Nothing of a project is left out, or it would be missing the next time.
 #[test]
-fn a_project_of_several_parts_is_refused() {
-    let desk = Desk::new("project", 20, quick());
+fn a_project_of_several_parts_is_kept() {
+    let desk = Desk::new("other", 20, quick());
     let (session, _) = with_a_plan();
     let refused = desk.keeper.begin(&session).err();
     assert!(matches!(refused, Some(Fault::Misuse(_))), "{refused:?}");
-    // Nor is there room for what the project itself says, nor for its ID.
-    let draft = Document::new(PartId::from_u128(1), small_script());
-    let mut project = Project::of(draft.clone());
-    project
-        .apply(&Command::SetField {
-            part: project.part(),
-            name: "Title".to_owned(),
-            change: FieldChange::Add {
-                text: "Salt".to_owned(),
-                after: None,
-            },
-        })
-        .unwrap();
-    let other = Project::restore(
-        PartId::from_u128(3),
-        0,
-        Fields::default(),
-        vec![draft.clone()],
-    );
-    for project in [project, other.unwrap()] {
-        let session = Session::of_project(project, draft.part()).unwrap();
-        let refused = desk.keeper.begin(&session).err();
-        assert!(matches!(refused, Some(Fault::Misuse(_))), "{refused:?}");
-    }
-    desk.keeper.begin(&Session::of(draft)).unwrap();
     desk.close_and_check();
+
+    let scratch = common::Scratch::new("project");
+    let (folder, bell) = (Folder::new(scratch.path()), Arc::default());
+    let keeper = opens(&folder, quick(), &bell).unwrap();
+    assert!(keeper.resume(None, LONG).unwrap().is_none());
+    drop(keeper.begin(&session).unwrap());
+    keeper.close(LONG).unwrap();
+    // It is all there although nothing was written, and no other project can begin here.
+    let keeper = opens(&folder, quick(), &bell).unwrap();
+    let refused = keeper.begin(&Session::new(small_script())).err();
+    assert!(matches!(refused, Some(Fault::Misuse(_))), "{refused:?}");
+    let resumed = keeper.resume(None, LONG).unwrap().unwrap();
+    let (found, project) = (resumed.session.project(), session.project());
+    assert_eq!((found, found.part()), (project, project.part()));
+    assert_eq!(found.versions(), project.versions());
+    assert_eq!(resumed.session.draft(), session.draft());
+    keeper.close(LONG).unwrap();
 }
 
-/// The same for the edits of a session that a history keeps already.
+/// An edit of several parts comes in several records. Nothing of it is written, and nothing is called safe, before the
+/// last of them is here.
 #[test]
-fn an_edit_of_more_than_the_open_draft_is_refused() {
+fn an_edit_of_several_parts_is_kept_with_its_last_record() {
     let (mut session, plan) = with_a_plan();
-    let draft = session.draft();
+    let before = session.project().clone();
+    let (draft, project) = (session.draft(), session.project().part());
+    let at = cursor(1, 0).within(draft);
     let types = |part| Command::InsertText {
         part,
         at: place(1, 0),
         text: "a".to_owned(),
     };
-    let at = |part| cursor(1, 0).within(part);
-    let edits = [
-        (vec![types(plan)], at(plan)),
-        (vec![types(draft)], at(plan)),
-        (vec![types(draft), types(plan)], at(draft)),
-    ];
-    for (n, (commands, at)) in edits.into_iter().enumerate() {
-        let desk = Desk::new(&format!("parts-{n}"), 21, quick());
-        let kept = &desk.keeper;
-        let kept = kept
-            .begin(&Session::of(session.document().clone()))
-            .unwrap();
-        let made = session.records().len();
-        session.run(commands, Origin::Menu, 0, at, at).unwrap();
-        let refused = kept.hand_over(&session.records()[made]);
-        assert!(matches!(refused, Err(Fault::Misuse(_))), "{n}: {refused:?}");
-        assert_eq!(desk.standing().handed_over, 0);
-        assert_eq!(desk.flush().map(|_| ()), refused.map(|_| ()));
+    let genre = Command::SetField {
+        part: project,
+        name: "Genre".to_owned(),
+        change: FieldChange::Set("Comedy".to_owned()),
+    };
+    let several = vec![types(draft), types(plan), genre];
+    let half = Fault::Misuse("Only a part of an edit was handed over.");
+    let wrong = Err(Fault::Misuse("An edit does not follow the one before."));
+
+    let scratch = common::Scratch::new("several");
+    let (folder, bell) = (Folder::new(scratch.path()), Arc::default());
+    let keeper = opens(&folder, quick(), &bell).unwrap();
+    let kept = keeper.begin(&session).unwrap();
+    session.run(several, Origin::Menu, 0, at, at).unwrap();
+    let records = session.records().to_vec();
+    assert_eq!(records.len(), 3);
+    // Without the first one the others would fit all the same.
+    assert_eq!(kept.hand_over(&records[1]), wrong);
+    assert_eq!(kept.hand_over(&records[0]), Ok(1));
+    assert_eq!(kept.hand_over(&records[2]), wrong);
+    assert_eq!(kept.hand_over(&records[0]), wrong);
+    assert_eq!(kept.hand_over(&records[1]), Ok(2));
+    assert_eq!(keeper.standing().handed_over, 0);
+    let newest = |keeper: &Keeper| keeper.ask(LONG, |history| history.database().newest());
+    assert_eq!(newest(&keeper), Ok(0));
+    // Whoever kills the app now finds nothing of it.
+    let left = left_behind(scratch.path());
+    let project = |folder: &std::path::Path| {
+        let keeper = opens(&Folder::new(folder), quick(), &bell).unwrap();
+        let resumed = keeper.resume(None, LONG).unwrap().unwrap();
+        assert!(!resumed.is_older);
+        keeper.close(LONG).unwrap();
+        resumed.session.project().clone()
+    };
+    assert_eq!(project(left.path()), before);
+    assert_eq!(kept.hand_over(&records[2]), Ok(3));
+    assert_eq!(keeper.standing().handed_over, 3);
+    drop(kept);
+    keeper.close(LONG).unwrap();
+    drop(keeper);
+    assert_eq!(&project(scratch.path()), session.project());
+
+    // Closing does not wait for a record that never comes, and does not say that everything is safe.
+    let keeper = opens(&folder, quick(), &bell).unwrap();
+    let resumed = keeper.resume(None, LONG).unwrap().unwrap();
+    let (mut session, kept) = (resumed.session, resumed.kept);
+    session.undo(1).unwrap();
+    assert_eq!(kept.hand_over(&session.records()[0]), Ok(4));
+    assert_eq!(keeper.flush(LONG), Err(half.clone()));
+    assert_eq!(keeper.close(LONG), Err(half.clone()));
+    drop(kept);
+    assert_eq!(keeper.flush(LONG), Err(half.clone()));
+    assert_eq!(keeper.standing().keeping, Keeping::NotKept(half));
+    keeper.close(LONG).unwrap();
+    assert_eq!(newest_in(&folder), 3);
+}
+
+/// The last edit in a history that nobody has open.
+fn newest_in(folder: &Folder) -> u64 {
+    let (history, findings) = History::open(folder).unwrap().unwrap();
+    assert_eq!(findings, Findings::default());
+    history.database().newest()
+}
+
+/// All records of an edit are written at once, whatever moment the app is killed at.
+#[test]
+fn no_edit_is_ever_half_in_the_file() {
+    let mut desk = Desk::of_film("at-once", 22, quick());
+    let (path, seen) = (desk.folder.path().to_owned(), Arc::new(AtomicUsize::new(0)));
+    let looks = {
+        let seen = Arc::clone(&seen);
+        move |step: &Step| {
+            if !matches!(step, Step::Commit(path) if path.ends_with("history-1.db")) {
+                return;
+            }
+            // Before each write the files are as the one before has left them.
+            let left = left_behind(&path);
+            let conn = rusqlite::Connection::open(left.path().join("history-1.db")).unwrap();
+            let count = |query: &str| conn.query_row(query, [], |row| row.get::<_, u32>(0));
+            let half = "SELECT count(*) FROM records AS own WHERE rest > 0 AND NOT EXISTS
+                        (SELECT 1 FROM records WHERE id = own.id + 1 AND rest = own.rest - 1)";
+            assert_eq!(count(half), Ok(0));
+            let several = count("SELECT count(*) FROM records WHERE rest > 0").unwrap();
+            seen.fetch_max(several as usize, Ordering::Relaxed);
+        }
+    };
+    desk.disk.before_each(Some(Box::new(looks)));
+    for _ in 0..40 {
+        desk.writes(8);
+        let handed = desk.standing().handed_over;
+        desk.until("it is written", |now| now.committed == handed);
     }
+    desk.disk.before_each(None);
+    assert_eq!(desk.standing().troubles, 0);
+    assert!(seen.load(Ordering::Relaxed) > 10);
+    desk.close_and_check();
 }
 
 /// An edit that comes too late is nowhere, so no flush says that everything is safe.
@@ -478,9 +586,9 @@ fn a_session_goes_on_where_the_last_one_ended() {
         desk.keeper = opened.unwrap();
         let found = desk.keeper.found();
         assert_eq!(found, Default::default(), "round {round}");
-        let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
+        let resumed = desk.keeper.resume(Some(draft), LONG).unwrap().unwrap();
         assert_eq!(resumed.session.labels(), desk.writer.session.labels());
-        assert_eq!(resumed.session.document(), desk.writer.session.document());
+        assert_eq!(resumed.session.project(), desk.writer.session.project());
         desk.writer.session = resumed.session;
         desk.kept = Some(resumed.kept);
     }
@@ -523,7 +631,9 @@ fn files_are_safe_when_a_flush_says_so() {
     let found = desk.keeper.ask(LONG, move |history| {
         let database = history.database();
         let row = database.files_with_hash(&hash)?.remove(0);
-        let mut stretch = database.script_in(&row.file)?.unwrap();
+        let Some(Script::At(mut stretch)) = database.script_in(&row.file)? else {
+            panic!("its script is that of an edit");
+        };
         while database.fetch(&mut stretch, 100)? {}
         let frame = database.frame_of(draft, row.id)?.unwrap().0;
         Ok::<_, Fault>((row, stretch.read()?.0, frame))

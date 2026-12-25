@@ -24,7 +24,7 @@ const FULL: ErrorKind = ErrorKind::StorageFull;
 fn copied(desk: &mut Desk, seed: u64) -> Desk {
     desk.kept = None;
     desk.keeper.close(LONG).unwrap();
-    let mut other = Desk::new("copied", seed, quick());
+    let mut other = Desk::either("copied", seed, quick());
     other.kept = None;
     other.keeper.close(LONG).unwrap();
     for name in names(desk.folder.path()) {
@@ -39,7 +39,7 @@ fn copied(desk: &mut Desk, seed: u64) -> Desk {
     let draft = desk.writer.session.draft();
     for desk in [desk, &mut other] {
         desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
-        let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
+        let resumed = desk.keeper.resume(Some(draft), LONG).unwrap().unwrap();
         desk.writer.session = resumed.session;
         desk.kept = Some(resumed.kept);
     }
@@ -108,12 +108,12 @@ fn another_history_in_the_folder_takes_nothing_away() {
                 continue;
             }
             let what = format!("history-{number}.db, shares its beginning: {shares_its_beginning}");
-            let mut desk = Desk::new("own", 61, quick());
+            let mut desk = Desk::either("own", 61, quick());
             let mut other = if shares_its_beginning {
                 desk.writes(100);
                 copied(&mut desk, 62)
             } else {
-                Desk::new("other", 62, quick())
+                Desk::either("other", 62, quick())
             };
             desk.writes(300 - desk.handed.len());
             other.writes(340 - other.handed.len());
@@ -155,10 +155,10 @@ fn another_history_can_come_while_a_new_file_is_begun() {
             look: LONG,
             ..quick()
         };
-        let mut desk = Desk::new("own", 65, pace);
+        let mut desk = Desk::either("own", 65, pace);
         desk.writes(300);
         desk.flush().unwrap();
-        let mut other = Desk::new("other", 66, quick());
+        let mut other = Desk::either("other", 66, quick());
         other.writes(length);
         other.kept = None;
         other.keeper.close(LONG).unwrap();
@@ -443,12 +443,12 @@ fn is_killed_while(seed: u64, what: &str, way: Way, shares_its_beginning: bool) 
         pack: 10,
         ..quick()
     };
-    let mut desk = Desk::new("killed", 400 + seed, pace);
+    let mut desk = Desk::either("killed", 400 + seed, pace);
     desk.writes(60);
     let mut other = if shares_its_beginning {
         copied(&mut desk, 500 + seed)
     } else {
-        Desk::new("other", 500 + seed, pace)
+        Desk::either("other", 500 + seed, pace)
     };
     other.writes(150);
     other.kept = None;
@@ -600,7 +600,7 @@ fn new_edits_are_on_the_disk_when_there_is_no_room_for_the_old_file() {
         return;
     }
     for is_dropped in [false, true] {
-        let mut desk = Desk::new("no-room", 92, quick());
+        let mut desk = Desk::either("no-room", 92, quick());
         desk.writes(300);
         desk.flush().unwrap();
         let trash = left_behind(desk.folder.path());
@@ -640,7 +640,7 @@ fn new_edits_are_on_the_disk_when_there_is_no_room_for_the_old_file() {
             desk.writes(20);
             let (kept, keeper) = (desk.kept.take(), desk.keeper.clone());
             drop(kept);
-            desk.keeper = Desk::new("another", 1, quick()).keeper;
+            desk.keeper = Desk::either("another", 1, quick()).keeper;
             drop(keeper);
             desk.disk.once_more(Does::Works);
             desk.bell.until("it is all there", || {
@@ -665,9 +665,10 @@ fn closing_says_it_when_a_deleted_file_was_given_up() {
         return;
     }
     for has_second_copy in [false, true] {
-        let mut desk = Desk::new("unreadable", 93, quick());
+        let mut desk = Desk::either("unreadable", 93, quick());
         desk.writes(100);
         desk.flush().unwrap();
+        let before = desk.handed.len();
         if has_second_copy {
             desk.reopens(quick());
             assert!(desk.folder.second_copy().exists());
@@ -697,7 +698,7 @@ fn closing_says_it_when_a_deleted_file_was_given_up() {
         assert_eq!(found, Findings::default());
         assert_eq!(
             history.database().all_rows().unwrap().len(),
-            if has_second_copy { 120 } else { 20 }
+            desk.handed.len() - if has_second_copy { 0 } else { before }
         );
     }
 }

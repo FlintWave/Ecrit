@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Paragraph, Record, Refusal};
+use ecrit_core::{Paragraph, PartId, Project, Record, Refusal};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Step};
 use ecrit_store::history::format::Stored;
@@ -14,7 +14,7 @@ use ecrit_store::history::keeper::{Keeper, Keeping, Pace, Session, Standing};
 use ecrit_store::history::open::History;
 
 use super::core::{Random, Writer, small_script};
-use super::{Scratch, undo_all};
+use super::{Scratch, Undoing, before_all, does_something, drafts_of, film, undo_all, without_own};
 
 /// Long enough for the slowest machine. Only a test that fails waits for it.
 pub const LONG: Duration = Duration::from_secs(60);
@@ -317,14 +317,15 @@ pub struct Desk {
     pub writer: Writer,
     pub kept: Option<Session>,
     pub random: Random,
-    pub first: Vec<Paragraph>,
+    /// The project as it began.
+    pub first: Project,
     /// Every edit that was handed over, with its number.
     pub handed: Vec<(u64, Arc<Record>)>,
 }
 
 pub fn opens(folder: &Folder, pace: Pace, bell: &Arc<Bell>) -> Result<Keeper, Fault> {
     let bell = Arc::clone(bell);
-    Keeper::open(folder, "cafe", "0.1.0", pace, move || bell.ring())
+    Keeper::open(folder, "0.1.0", pace, move || bell.ring())
 }
 
 /// What the binding does before and after each undo. Says whether undo ended because of a fault.
@@ -349,13 +350,43 @@ impl Desk {
         Self::with(name, seed, pace, small_script())
     }
 
+    /// One of both kinds, which goes by the number: a project of one draft, or of several parts.
+    pub fn either(name: &str, seed: u64, pace: Pace) -> Self {
+        match seed.is_multiple_of(2) {
+            true => Self::new(name, seed, pace),
+            false => Self::of_film(name, seed, pace),
+        }
+    }
+
+    /// The last record of an edit that was handed over.
+    pub fn end(&self, number: u64) -> u64 {
+        number + u64::from(self.handed[number as usize - 1].1.rest)
+    }
+
+    /// With a project of several drafts, a plan and fields, in which some edits change more than one part.
+    pub fn of_film(name: &str, seed: u64, pace: Pace) -> Self {
+        let film = film(seed, 3);
+        let open = drafts_of(&film)[0];
+        let session = ecrit_core::Session::of_project(film, open).unwrap();
+        Self::of(name, seed, pace, Writer::of(session))
+    }
+
+    pub fn of_project(name: &str, pace: Pace, project: Project, open: PartId) -> Self {
+        let session = ecrit_core::Session::of_project(project, open).unwrap();
+        Self::of(name, 1, pace, Writer::of(session))
+    }
+
     pub fn with(name: &str, seed: u64, pace: Pace, first: Vec<Paragraph>) -> Self {
+        Self::of(name, seed, pace, Writer::new(first))
+    }
+
+    fn of(name: &str, seed: u64, pace: Pace, writer: Writer) -> Self {
         let scratch = Scratch::new(name);
         let disk = Disk::new();
         let folder = disk.folder(&scratch.path().join("projects/salt"));
         let bell = Arc::new(Bell::default());
         let keeper = opens(&folder, pace, &bell).unwrap();
-        let writer = Writer::new(first.clone());
+        let first = writer.session.project().clone();
         let kept = Some(keeper.begin(&writer.session).unwrap());
         Self {
             scratch,
@@ -389,19 +420,16 @@ impl Desk {
     pub fn writes(&mut self, edits: usize) {
         let wanted = self.handed.len() + edits;
         while self.handed.len() < wanted {
-            let _ = match self.random.below(8) {
-                0 => self.writer.undo(),
-                1 => self.writer.redo(),
-                _ => self.writer.anything(&mut self.random),
-            };
+            does_something(&mut self.writer, &mut self.random);
             self.hand_over();
         }
     }
 
-    /// Undoes everything there is, and waits only where the core says that older steps are not there yet.
+    /// Undoes everything there is in any draft, and waits only where the core says that older steps are not there yet.
     /// Returns how often that was, and why undo ended, if there was a fault.
     pub fn undoes_all(&mut self) -> (usize, Option<Fault>) {
         let (mut waited, mut why) = (0, None);
+        let mut undoing = Undoing::of(&self.writer.session);
         loop {
             let kept = self.kept.take().unwrap();
             why = older(&mut self.writer.session, &kept).or(why);
@@ -416,17 +444,34 @@ impl Desk {
             }
             self.kept = Some(kept);
             self.hand_over();
-            if undone == Err(Refusal::Nothing) {
+            if let Err(refusal @ (Refusal::Nothing | Refusal::OtherDraft(_))) = undone
+                && !undoing.goes_on(&mut self.writer.session, refusal)
+            {
                 return (waited, why);
             }
         }
+    }
+
+    /// The project as it was before an edit.
+    pub fn before(&self, number: u64) -> Project {
+        let mut project = self.first.clone();
+        for (_, record) in self.handed.iter().take_while(|(own, _)| *own < number) {
+            project.apply_all(&record.commands).unwrap();
+        }
+        project
+    }
+
+    /// Whether every part of a project is as it was before the first edit.
+    pub fn is_undone(&self, project: &Project) -> bool {
+        let commands = self.handed.iter().flat_map(|(_, record)| &record.commands);
+        without_own(project) == without_own(&before_all(&self.first, commands))
     }
 
     /// Closes the history and opens it again, with as many edits to undo as there are in one part. Returns how
     /// long it took until the script was there.
     pub fn reopens(&mut self, pace: Pace) -> Duration {
         self.kept = None;
-        self.keeper.close(LONG).unwrap();
+        self.closes();
         let begun = Instant::now();
         self.keeper = opens(&self.folder, pace, &self.bell).unwrap();
         self.resumes();
@@ -435,7 +480,7 @@ impl Desk {
 
     pub fn resumes(&mut self) {
         let draft = self.writer.session.draft();
-        let resumed = self.keeper.resume(draft, LONG).unwrap().unwrap();
+        let resumed = self.keeper.resume(Some(draft), LONG).unwrap().unwrap();
         self.writer.session = resumed.session;
         self.kept = Some(resumed.kept);
     }
@@ -477,10 +522,18 @@ impl Desk {
         self.keeper.flush(LONG)
     }
 
+    /// A mistake of Écrit itself is put right in a new file like trouble with the disk, so it has to be asked for.
+    #[track_caller]
+    fn closes(&self) {
+        self.keeper.close(LONG).unwrap();
+        let trouble = self.standing().last_trouble;
+        assert!(!matches!(trouble, Some(Fault::Misuse(_))), "{trouble:?}");
+    }
+
     /// Closes everything, and looks whether every edit is there.
     #[track_caller]
     pub fn close_and_check(self) {
-        self.keeper.close(LONG).unwrap();
+        self.closes();
         assert_eq!(
             self.problems(self.scratch.path().join("projects/salt")),
             Vec::<String>::new()
@@ -517,20 +570,18 @@ impl Desk {
                 self.handed.len()
             ));
         }
-        let draft = self.writer.session.draft();
-        match history.recall(draft, 10) {
+        match history.recall(None, 10) {
             Ok(Some(recalled)) => {
-                if recalled.bad.is_some() || recalled.is_damaged {
+                if recalled.is_older() || recalled.is_damaged {
                     problems.push(format!("It is damaged: {:?}", recalled.bad));
                 }
-                if recalled.past.document() != self.writer.session.document() {
-                    problems.push("The script is another one.".to_owned());
+                let (project, own) = (recalled.past.project(), self.writer.session.project());
+                if project != own || project.versions() != own.versions() {
+                    problems.push("The project is another one.".to_owned());
                 }
                 if problems.is_empty() {
-                    let undone = undo_all(&history, draft);
-                    let first: Vec<&Paragraph> = self.first.iter().collect();
-                    let paras = undone.document().paragraphs().iter();
-                    if paras.map(|para| &**para).ne(first) {
+                    let undone = undo_all(&history);
+                    if !self.is_undone(undone.project()) {
                         problems.push("Undo does not reach the start.".to_owned());
                     }
                 }

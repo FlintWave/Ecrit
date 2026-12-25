@@ -9,20 +9,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use common::core::{add_part, para};
 use common::search::found;
 use common::{
-    Life, Scratch, Story, acknowledge, assert_script, calm, check, flush, known, left_behind,
-    names, read, times, undo_all,
+    Life, Scratch, Story, acknowledge, assert_is, assert_script, calm, check, flush, known,
+    left_behind, names, number_of_copy, read, times, undo_all, undo_known,
 };
-use ecrit_core::{Document, ParaKind, Session};
+use ecrit_core::{Document, ParaKind, Paragraph, PartId, Project, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::Database;
 use ecrit_store::history::folder::{Folder, Reach, Step};
 use ecrit_store::history::format::pack_copy;
 use ecrit_store::history::numbers::Numbers;
 use ecrit_store::history::open::{Beginning, Erasing, Findings, History};
-use ecrit_store::history::rows::{FileState, Sitting};
-use ecrit_store::history::stretch::BadEdit;
+use ecrit_store::history::point::Point;
+use ecrit_store::history::rows::FileState;
 
 /// All that is known of the words in a history.
 struct Words {
@@ -33,11 +34,13 @@ struct Words {
     in_files: Vec<(u64, String)>,
     /// The words in the newest frame of each draft.
     newest: Vec<String>,
+    /// The edits after which there is a point.
+    points: Vec<u64>,
 }
 
-/// Three sessions in two drafts. Every tenth edit brings a word that comes nowhere else, and it does not
-/// stay for long. There are packs, rows, full copies, files with title pages, a second copy, and a file
-/// that was set aside.
+/// Three sessions in a project with two drafts. Every tenth edit brings a word that comes nowhere else, and it does
+/// not stay for long. There are packs, rows, points, files with title pages, a second copy, and a file that was set
+/// aside.
 fn words(seed: u64) -> (Words, History) {
     let life = Life::new("words", Story::new(seed, 2));
     let mut words = Words {
@@ -45,6 +48,7 @@ fn words(seed: u64) -> (Words, History) {
         pasted: vec![],
         in_files: vec![],
         newest: vec![String::new(), String::new()],
+        points: vec![0],
     };
     let mut history = words.life.begin();
     for round in 0..3 {
@@ -69,11 +73,7 @@ fn words(seed: u64) -> (Words, History) {
         history.close().unwrap();
         words.life.story.reopen();
         history = words.life.opens().0;
-        let newest = words.life.story.len();
-        for draft in 0..2 {
-            let copy = words.life.story.copy(draft, newest, false);
-            history.database_mut().put(&copy).unwrap();
-        }
+        words.puts_point(&mut history);
     }
     // As after trouble that could not be put right.
     let aside = "set-aside-20260101T000000Z-history-0.db";
@@ -84,6 +84,14 @@ fn words(seed: u64) -> (Words, History) {
 }
 
 impl Words {
+    /// As at every opening.
+    fn puts_point(&mut self, history: &mut History) {
+        let (story, last) = (&self.life.story, *self.points.last().unwrap());
+        let point = story.point(story.len(), Some(last));
+        history.database_mut().put(&point).unwrap();
+        self.points.push(story.len());
+    }
+
     fn adds_files(&mut self, history: &mut History, draft: usize, round: usize, n: usize) {
         let newest = self.life.story.len();
         let title = format!("Title{round}x{n}x");
@@ -91,7 +99,7 @@ impl Words {
         let mut file = known(id, n as u8, FileState::Combined, newest, &title);
         if n % 4 < 2 {
             let word = format!("Foreign{round}x{n}x");
-            let para = common::core::para(1, ParaKind::Action, &word);
+            let para = para(1, ParaKind::Action, &word);
             file.script = Some(pack_copy(&Document::new(id, vec![para])).unwrap());
             self.in_files.push((newest, word));
         }
@@ -100,15 +108,15 @@ impl Words {
         self.newest[draft] = title;
     }
 
-    /// The words that have to be gone when everything up to an edit is erased: those that are in no script
-    /// from then on, and in no later edit.
+    /// The words that have to be gone when everything up to an edit is erased: those that are in no part of the
+    /// project from then on, and in no later edit.
     fn gone(&self, until: u64) -> Vec<String> {
         let story = &self.life.story;
         let mut left = String::new();
-        // A word that a line break cuts in two is whole again when that goes, so all later scripts count.
-        for after in until..=story.len() {
-            for draft in 0..2 {
-                for para in story.script(draft, after).paragraphs() {
+        // A word that a line break cuts in two is whole again when that goes, so the project after every edit counts.
+        for after in [until].into_iter().chain(story.edits_from(until + 1)) {
+            for own in story.project(after).documents() {
+                for para in own.paragraphs() {
                     left.push_str(&para.text);
                     left.push('\n');
                 }
@@ -149,16 +157,9 @@ fn erase(history: &mut History, until: u64, most: u64) -> Result<Vec<PathBuf>, F
     Ok(history.finish_erasing(erasure, &[])?.left)
 }
 
-/// Undo goes back as far as something is known of. That is a script from after the line, and not always
-/// the first one: a step from before it that was taken back since cannot come again.
-#[track_caller]
-fn assert_undone(session: &Session, story: &Story, draft: usize, until: u64) {
-    let mut scripts = (until..=story.len()).map(|after| story.script(draft, after));
-    assert!(scripts.any(|script| script == session.document()));
-}
-
-/// What has to be true after everything up to an edit was erased.
+/// What has to be true after everything up to an edit was erased, and with it the rest of that edit.
 fn assert_erased(words: &Words, folder: &Path, history: &mut History, until: u64) {
+    let until = words.life.story.end(until);
     let gone = words.gone(until);
     assert_eq!(found(folder, &gone), BTreeSet::new(), "until {until}");
     let story = &words.life.story;
@@ -175,17 +176,11 @@ fn assert_erased(words: &Words, folder: &Path, history: &mut History, until: u64
     {
         assert_script(history.database(), story, after);
     }
+    let is_before = |after| history.database().stretch(after, None).unwrap().is_some();
+    assert!(until == 0 || !is_before(until - 1));
+    // Undo goes back to there and ends.
+    story.assert_undone_to(&undo_all(history), until);
     for (n, draft) in story.drafts.iter().enumerate() {
-        assert!(
-            until == 0
-                || history
-                    .database()
-                    .stretch(*draft, until - 1)
-                    .unwrap()
-                    .is_none()
-        );
-        // Undo goes back to there and ends.
-        assert_undone(&undo_all(history, *draft), story, n, until);
         let files = history.database().files_of(*draft, None, 100).unwrap();
         assert_eq!(files.len(), 12);
         let (frame, _) = history
@@ -259,7 +254,7 @@ fn a_kill_at_any_step_erases_all_or_nothing_and_says_which() {
     let (mut history, _) = History::open(&folder).unwrap().unwrap();
     moments.lock().unwrap().clear();
     let until = 100;
-    let gone = words.gone(until);
+    let gone = words.gone(words.life.story.end(until));
     let mut erasure = history.start_erasing(until, &[]).unwrap();
     let moment = || {
         let copy = left_behind(&path);
@@ -448,12 +443,13 @@ fn erased_words_do_not_come_back_from_a_file_that_was_left() {
         let (mut history, _) = History::open(&folder).unwrap().unwrap();
         let until = 100;
         assert_eq!(erase(&mut history, until, 60).unwrap().len(), 2);
-        let gone = words.gone(until);
+        let gone = words.gone(words.life.story.end(until));
+        let newest = words.life.story.len();
         is_held.store(!can_go_later, Ordering::Relaxed);
         let mut history = if is_damaged {
             history.close().unwrap();
             let conn = rusqlite::Connection::open(folder.history(2)).unwrap();
-            conn.execute_batch("UPDATE copies SET at_ms = 1").unwrap();
+            conn.execute_batch("UPDATE points SET at_ms = 1").unwrap();
             drop(conn);
             let (history, findings) = History::open(&folder).unwrap().unwrap();
             assert!(findings.damaged.is_some());
@@ -461,12 +457,8 @@ fn erased_words_do_not_come_back_from_a_file_that_was_left() {
             history
         } else {
             history.abandon();
-            let newest = words.life.story.len();
-            let scripts: Vec<_> = (0..2)
-                .map(|draft| words.life.story.copy(draft, newest, true))
-                .collect();
             let beginning = Beginning {
-                scripts: &scripts,
+                points: &[words.life.story.point(newest, None)],
                 reach: Reach {
                     edit: newest,
                     file: 24,
@@ -480,7 +472,19 @@ fn erased_words_do_not_come_back_from_a_file_that_was_left() {
             history
         };
         let rows = history.database().all_rows().unwrap();
-        assert_eq!(rows[0].id, until + 1);
+        assert_eq!(rows[0].id, words.life.story.end(until) + 1);
+        let recalled = history.recall(None, 1).unwrap().unwrap();
+        let project = words.life.story.project(newest);
+        if is_damaged {
+            // Only the points said what the project itself was.
+            assert_eq!(
+                (recalled.older, recalled.missing),
+                (vec![project.part()], vec![])
+            );
+        } else {
+            assert_is(recalled.past.project(), project, "after trouble");
+        }
+        assert!(recalled.past.project().documents().eq(project.documents()));
         assert_eq!(check(&mut history), Ok(()));
         acknowledge(&mut history);
         history.close().unwrap();
@@ -555,11 +559,8 @@ fn that_erasing_was_finished_is_told_once() {
     // A new file after trouble knows it too.
     history.abandon();
     let newest = words.life.story.len();
-    let scripts: Vec<_> = (0..2)
-        .map(|draft| words.life.story.copy(draft, newest, true))
-        .collect();
     let beginning = Beginning {
-        scripts: &scripts,
+        points: &[words.life.story.point(newest, None)],
         reach: Reach {
             edit: newest,
             file: 24,
@@ -585,51 +586,46 @@ fn that_erasing_was_finished_is_told_once() {
 
 /// Whatever erasing does not bring over is gone with the old files. So when a page cannot be read, or an edit is
 /// missing that nobody has told, it has to stop before that, and say so.
-fn erases_a_damaged_history(has_other_drafts: bool) {
+fn erases_a_damaged_history(drafts: usize) {
     let mut outcomes = [0, 0];
-    let mut life = Life::new("erase-damaged", Story::of(51, 1, 170));
+    let mut life = Life::new("erase-damaged", Story::new(51, drafts).with(1, 170));
     let mut history = life.begin();
-    life.writes(&mut history, 170);
+    let first = life.story.len();
+    life.writes_all(&mut history);
+    life.story.goes_on(5);
     let mut lost = Numbers::default();
-    lost.add(171, 175);
+    lost.add(first + 1, life.story.len());
     history.database_mut().add_lost(&lost).unwrap();
-    life.story.goes_on(70);
-    // Behind what is to be erased, nothing but these copies leads to the scripts.
-    let mut only = vec![];
-    for after in [20, 90, 140, 175, 200, 240] {
+    let begins_anew = life.story.len();
+    life.story.goes_on(65);
+    // Behind what is to be erased, nothing but the last of these points leads to the project.
+    let mut known = 0;
+    for after in [20, 90, 140, begins_anew, 200, 240] {
+        let after = life.story.whole(after);
         life.writes(&mut history, after);
-        while after < 200 && history.database_mut().pack_some(&[], 1).unwrap() {}
-        if after <= 175 {
-            let copy = life.story.copy(0, after, after == 175);
-            history.database_mut().put(&copy).unwrap();
-        }
-        if has_other_drafts {
-            let other = Story::new(after, 1);
-            let mut copy = other.copy(0, 0, true);
-            copy.after = after;
-            history.database_mut().put(&copy).unwrap();
-            only.push((after, other.drafts[0]));
-        } else if after == 175 {
-            only.push((after, life.story.drafts[0]));
+        while after < 190 && history.database_mut().pack_some(&[], 1).unwrap() {}
+        if after <= begins_anew {
+            let known = (after < begins_anew).then_some(std::mem::replace(&mut known, after));
+            let point = life.story.point(after, known);
+            history.database_mut().put(&point).unwrap();
         }
     }
     history.close().unwrap();
-    let until = 140;
-    only.retain(|(after, _)| *after > until);
-    let newest = 240;
+    let until = life.story.whole(140);
+    let newest = life.story.whole(240);
+    let project = life.story.project(newest);
     let whole = std::fs::read(life.folder.history(1)).unwrap();
     let pages = whole.len() / 4_096;
     assert!(pages > 10, "{pages}");
     let changes = [
-        "DELETE FROM records WHERE id = 190",
-        "UPDATE packs SET last_id = 5 WHERE last_id > 140",
-        "UPDATE copies SET at_ms = 5 WHERE after_id = 175",
+        "DELETE FROM records WHERE id = 195",
+        &format!("UPDATE packs SET last_id = 5 WHERE last_id > {until}"),
+        &format!("UPDATE copies SET at_ms = 5 WHERE after_id = {begins_anew}"),
+        &format!("UPDATE points SET at_ms = 5 WHERE after_id = {begins_anew}"),
     ];
-    // The row says that it is an old one, and only the index knows better. The packed script comes next.
-    let draft = life.story.drafts[0].to_string();
-    let row = [&[0, 175], draft.as_bytes(), &[0x28, 0xb5, 0x2f, 0xfd]].concat();
-    let mut rows = whole.windows(row.len()).enumerate();
-    let (number, _) = rows.find(|(_, bytes)| *bytes == row).unwrap();
+    // The row says that it is an old one, and only the index knows better.
+    let point = life.story.point(begins_anew, None);
+    let number = number_of_copy(&whole, &point.copies[0]);
     // Without the first page nothing at all can be read.
     for n in 1..pages + changes.len() + 1 {
         let left = left_behind(life.folder.path());
@@ -639,7 +635,7 @@ fn erases_a_damaged_history(has_other_drafts: bool) {
             bytes[n * 4_096..][..4_096].fill(0);
             format!("without page {n}")
         } else if n == pages {
-            bytes[number + 1] = 5;
+            bytes[number.clone()].copy_from_slice(&[0, 5]);
             "with a wrong number".to_owned()
         } else {
             changes[n - pages - 1].to_owned()
@@ -649,7 +645,7 @@ fn erases_a_damaged_history(has_other_drafts: bool) {
             let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
             assert!(conn.execute(&what, []).unwrap() > 0, "{what}");
         }
-        let what = format!("{what}, other drafts {has_other_drafts}");
+        let what = format!("{what}, {drafts} drafts");
         // Every edit was made a second after the one before.
         let last = Database::open(&folder.history(1), 1)
             .and_then(|database| database.last_before(1_000 * (until as i64 + 1)));
@@ -671,13 +667,17 @@ fn erases_a_damaged_history(has_other_drafts: bool) {
             let is_there = rows.iter().any(|row| row.id == id);
             assert!(is_there || findings.lost.holds(id), "{what}: {id} is gone");
         }
-        for (after, draft) in &only {
-            let recalled = history.recall(*draft, 1).unwrap();
-            // Edits behind it may be lost, and that was told.
-            let is_whole = |bad: BadEdit| findings.lost.holds(bad.id);
-            let is_there = recalled.is_some_and(|script| script.bad.is_none_or(is_whole));
-            let is_told = findings.lost_copies.holds(*after);
-            assert!(is_there || is_told, "{what}: the script of {after} is gone");
+        let recalled = history.recall(None, 1).unwrap().unwrap();
+        let named = || recalled.older.iter().chain(&recalled.missing);
+        for (part, version) in project.versions() {
+            let own = recalled.past.project();
+            let is_there = own.version_of(part) == Some(version)
+                && own.document(part) == project.document(part);
+            // Edits behind the point may be lost, and that was told.
+            let bad = recalled.bad;
+            let is_told = named().any(|own| *own == part)
+                || bad.is_some_and(|bad| findings.lost.holds(bad.id));
+            assert!(is_there || is_told, "{what}: {part} is gone");
         }
     }
     assert!(outcomes.iter().all(|times| *times > 2), "{outcomes:?}");
@@ -685,27 +685,23 @@ fn erases_a_damaged_history(has_other_drafts: bool) {
 
 #[test]
 fn erasing_a_damaged_history_leaves_nothing_out() {
-    erases_a_damaged_history(false);
+    erases_a_damaged_history(1);
 }
 
 #[test]
 fn erasing_a_damaged_history_with_other_drafts_leaves_nothing_out() {
-    erases_a_damaged_history(true);
+    erases_a_damaged_history(3);
 }
 
 /// The writer goes on writing while it is erased, and goes on with the session afterwards.
 #[test]
 fn edits_arrive_while_older_ones_are_erased() {
     let (mut words, mut history) = words(23);
-    let until = words.life.story.len() - 40;
+    let until = words.life.story.whole(words.life.story.len() - 40);
     let mut erasure = history.start_erasing(until, &[]).unwrap();
-    let mut sessions = vec![words.life.story.open_sessions()[0]];
-    let sitting = Sitting {
-        session: sessions[0],
-        app: "0.1.0".to_owned(),
-        opened_ms: 1,
-        closed_ms: None,
-    };
+    let sitting = words.life.sitting();
+    // Nothing is known of the other one yet.
+    let sessions = [sitting.session, SessionId::from_u128(1)];
     history.database().open_session(&sitting).unwrap();
     let mut portions = 0;
     while history.erase_some(&mut erasure, 9).unwrap() {
@@ -724,43 +720,28 @@ fn edits_arrive_while_older_ones_are_erased() {
         &words.newest[0],
     );
     let id = history.database_mut().add_file(&file).unwrap();
-    sessions.push(words.life.story.open_sessions()[1]);
     let erased = history.finish_erasing(erasure, &sessions).unwrap();
     assert!(erased.left.is_empty());
     assert_eq!(history.database().sessions().unwrap(), [sitting]);
     assert!(history.database_mut().finish_file(id).unwrap());
 
     // The session forgets the same, and what it does from then on fits.
-    for (draft, version) in &erased.versions {
-        let n = words
-            .life
-            .story
-            .drafts
-            .iter()
-            .position(|own| own == draft)
-            .unwrap();
-        assert_eq!(words.life.story.script(n, until).version(), *version);
-    }
-    assert_eq!(erased.versions.len(), 2);
+    let versions = words.life.story.project(until).versions();
+    assert_eq!(erased.versions, versions);
     words.life.story.goes_on(30);
     words.life.writes_all(&mut history);
     let gone = words.gone(until);
     assert_eq!(found(words.life.folder.path(), &gone), BTreeSet::new());
-    for (n, draft) in words.life.story.drafts.iter().enumerate() {
-        let undone = undo_all(&history, *draft);
-        assert_undone(&undone, &words.life.story, n, until);
-        assert_script(
-            history.database(),
-            &words.life.story,
-            words.life.story.len(),
-        );
-    }
+    let story = &words.life.story;
+    story.assert_undone_to(&undo_all(&history), until);
+    story.assert_undone_to(&story.forgotten(until), until);
+    assert_script(history.database(), story, story.len());
 }
 
 /// Packing goes on meanwhile, also over the place where the erasing stands.
 #[test]
 fn edits_are_packed_while_older_ones_are_erased() {
-    let life = Life::new("packed", Story::of(27, 1, 120));
+    let life = Life::new("packed", Story::new(27, 2).with(1, 120));
     let mut history = life.begin();
     life.writes_all(&mut history);
     let mut erasure = history.start_erasing(10, &[]).unwrap();
@@ -772,7 +753,8 @@ fn edits_are_packed_while_older_ones_are_erased() {
     assert!(erased.left.is_empty());
     let rows = history.database().all_rows().unwrap();
     let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
-    assert_eq!(ids, (11..=life.story.len()).collect::<Vec<_>>());
+    let first = life.story.end(10) + 1;
+    assert_eq!(ids, (first..=life.story.len()).collect::<Vec<_>>());
     assert_eq!(check(&mut history), Ok(()));
     assert_script(history.database(), &life.story, 64);
 }
@@ -791,6 +773,14 @@ fn the_new_file_never_gets_a_number_that_was_used() {
     assert_eq!(names(path), ["flushed", "history-3.db", "history-3.db-wal"]);
 }
 
+/// A project without one of its drafts.
+fn without(project: &Project, draft: PartId) -> Project {
+    let documents = project.documents().filter(|own| own.part() != draft);
+    let documents = documents.cloned().collect();
+    let (part, version, fields) = (project.part(), project.version(), project.fields());
+    Project::restore(part, version, fields.clone(), documents).unwrap()
+}
+
 /// A draft that the writer has removed can go altogether, unless something was written in it since.
 #[test]
 fn a_draft_can_be_left_out() {
@@ -805,66 +795,130 @@ fn a_draft_can_be_left_out() {
         let mut erasure = history.start_erasing(until, &[other]).unwrap();
         while history.erase_some(&mut erasure, 30).unwrap() {}
         let erased = history.finish_erasing(erasure, &[]).unwrap();
-        assert_eq!(erased.versions.len(), if until == newest { 1 } else { 2 });
+        assert_eq!(erased.versions.contains_key(&other), until < newest);
         if until < newest {
             assert_erased(&words, left.path(), &mut history, until);
             continue;
         }
-        assert_eq!(history.database().drafts().unwrap(), [story.drafts[0]]);
-        let (past, bad) = read(history.database(), story.drafts[0], newest);
-        assert_eq!((past.document(), bad), (story.script(0, newest), None));
+        let expected = without(story.project(newest), other);
+        assert_eq!(erased.versions, expected.versions());
+        assert!(!history.drafts().unwrap().contains(&other));
+        let (past, bad) = read(history.database(), newest);
+        assert_eq!(bad, None);
+        assert_is(past.project(), &expected, "without it");
         assert_eq!(found(left.path(), &words.newest[1..]), BTreeSet::new());
         assert_eq!(check(&mut history), Ok(()));
     }
 }
 
-/// Someone has looked at the draft once more before it is left out, so there is a full copy of it from after
-/// the line, and a file of it was found with a script of its own.
+/// The history has begun anew since, or the draft was changed before the last point, so there is a full copy of it from
+/// after the line. And a file of it was found with a script of its own.
 #[test]
 fn a_draft_that_is_left_out_does_not_stay_in_a_later_copy() {
-    let mut words = words(26).0;
-    let (keep, forget) = (0, words.life.story.drafts[1]);
-    let until = words.life.story.len();
-    let mut history = words.life.opens().0;
-    for n in 0..5 {
-        words.life.story.pastes(keep, &format!("later {n} "), false);
+    for begins_anew in [true, false] {
+        let mut words = words(26).0;
+        let (keep, other) = (0, words.life.story.drafts[1]);
+        for n in 0..3 {
+            words.life.story.pastes(1, &format!("Word{n}y "), false);
+        }
+        let until = words.life.story.len();
+        let mut history = words.life.opens().0;
+        words.life.writes_all(&mut history);
+        for n in 0..5 {
+            words.life.story.pastes(keep, &format!("later {n} "), false);
+        }
+        words.life.writes_all(&mut history);
+        let newest = words.life.story.len();
+        let known = words.points.last().copied();
+        let point = words
+            .life
+            .story
+            .point(newest, known.filter(|_| !begins_anew));
+        assert!(point.copies.iter().any(|copy| copy.part == other));
+        history.database_mut().put(&point).unwrap();
+        words.adds_files(&mut history, 1, 9, 0);
+        let script = words.life.story.script(1, newest).paragraphs();
+        let mut gone: Vec<String> = script.iter().map(|para| para.text.clone()).collect();
+        gone.retain(|text| text.contains("Word"));
+        gone.extend(["Foreign9x0x".to_owned(), "Title9x0x".to_owned()]);
+        assert!(gone.len() > 2, "there is nothing to look for");
+        let there = found(words.life.folder.path(), &gone);
+        let is_there = |word: &String| there.iter().any(|(_, found)| found == word);
+        assert!(gone.iter().all(is_there));
+        let erasure = history.start_erasing(until, &[other]).unwrap();
+        let erased = history.finish_erasing(erasure, &[]).unwrap();
+        assert!(!erased.versions.contains_key(&other));
+        let left = found(words.life.folder.path(), &gone);
+        assert_eq!(left, BTreeSet::new());
+        let expected = without(words.life.story.project(newest), other);
+        let recalled = history.recall(None, 1).unwrap().unwrap();
+        assert!(!recalled.is_older() && !recalled.is_damaged);
+        assert_is(recalled.past.project(), &expected, "without it");
+        assert_eq!(check(&mut history), Ok(()));
     }
-    words.life.writes_all(&mut history);
-    let newest = words.life.story.len();
-    let copy = words.life.story.copy(1, newest, false);
-    history.database_mut().put(&copy).unwrap();
-    words.adds_files(&mut history, 1, 9, 0);
-    let script = words.life.story.script(1, newest).paragraphs();
-    let mut gone: Vec<String> = script.iter().map(|para| para.text.clone()).collect();
-    gone.retain(|text| text.contains("Word"));
-    gone.extend(["Foreign9x0x".to_owned(), "Title9x0x".to_owned()]);
-    assert!(gone.len() > 2, "there is nothing to look for");
-    let there = found(words.life.folder.path(), &gone);
-    let is_there = |word: &String| there.iter().any(|(_, found)| found == word);
-    assert!(gone.iter().all(is_there));
-    let erasure = history.start_erasing(until, &[forget]).unwrap();
+}
+
+/// Later edits can name a draft without changing it, and a point says that it was open. Then it has to stay.
+#[test]
+fn a_draft_that_is_needed_later_is_not_left_out() {
+    let mut life = Life::new("needed", Story::new(29, 3).with(1, 60));
+    let until = life.story.len();
+    let [_, second, third] = life.story.drafts[..] else {
+        panic!("there are three");
+    };
+    // The one that is open has no part in it.
+    life.story.opens(0);
+    let own = life.story.project(until).document(second).unwrap();
+    let paras = own.paragraphs().iter().map(|para| Paragraph::clone(para));
+    let copy = Document::new(PartId::random(), paras.collect());
+    life.story.runs(vec![add_part(&copy, Some(second))]);
+    let newest = life.story.len();
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let story = &life.story;
+    let known = story.project(0).versions();
+    let point = Point::of(story.project(newest), third, newest, 0, Some(&known)).unwrap();
+    history.database_mut().put(&point).unwrap();
+    let folder = history.abandon();
+    for forget in [second, third] {
+        let left = left_behind(folder.path());
+        let (mut history, _) = History::open(&Folder::new(left.path())).unwrap().unwrap();
+        let erasure = history.start_erasing(until, &[forget]).unwrap();
+        let erased = history.finish_erasing(erasure, &[]).unwrap();
+        assert_eq!(erased.versions, story.project(until).versions());
+        assert_script(history.database(), story, newest);
+        assert_eq!(check(&mut history), Ok(()));
+    }
+    // Nobody could open a project without any draft.
+    let (mut history, _) = History::open(&folder).unwrap().unwrap();
+    let all = common::drafts_of(story.project(newest));
+    let erasure = history.start_erasing(newest, &all).unwrap();
     let erased = history.finish_erasing(erasure, &[]).unwrap();
-    assert_eq!(erased.versions.len(), 1);
-    let left = found(words.life.folder.path(), &gone);
-    assert_eq!(left, BTreeSet::new());
-    let known = history.database().drafts().unwrap();
-    assert_eq!(known, [words.life.story.drafts[keep]]);
+    let left: Vec<PartId> = all
+        .into_iter()
+        .filter(|part| erased.versions.contains_key(part))
+        .collect();
+    assert_eq!(
+        (history.drafts().unwrap(), left),
+        (vec![third], vec![third])
+    );
     assert_eq!(check(&mut history), Ok(()));
 }
 
 /// Undo may take back in the later part what was written in the earlier one, wherever the line is drawn.
 #[test]
 fn undo_across_the_line_stays_readable() {
-    let mut story = Story::new(40, 1);
-    let life = {
+    for (seed, drafts) in [(40, 1), (41, 2)] {
+        let mut story = Story::new(seed, drafts);
         for n in 0..12 {
-            story.pastes(0, &format!("word {n} "), false);
+            story.pastes(n % drafts, &format!("word {n} "), false);
         }
-        for _ in 0..40 {
-            story.goes_on(1);
-        }
-        Life::new("across", story)
-    };
+        story.goes_on(40);
+        undo_stays_readable(Life::new("across", story));
+    }
+}
+
+fn undo_stays_readable(life: Life) {
     let mut history = life.begin();
     life.writes_all(&mut history);
     let folder = history.abandon();
@@ -872,15 +926,18 @@ fn undo_across_the_line_stays_readable() {
         let left = left_behind(folder.path());
         let (mut history, _) = History::open(&Folder::new(left.path())).unwrap().unwrap();
         assert_eq!(erase(&mut history, until, 1_000), Ok(vec![]));
-        for after in until..=life.story.len() {
+        let until = life.story.end(until);
+        for after in [until].into_iter().chain(life.story.edits_from(until + 1)) {
             assert_script(history.database(), &life.story, after);
         }
         // The session as it was goes on in the same way when it forgets the same.
-        let recalled = history.recall(life.story.drafts[0], 10).unwrap().unwrap();
+        let recalled = history.recall(None, 10).unwrap().unwrap();
         assert_eq!(recalled.bad, None);
         let mut session = Session::resume(recalled.past);
-        while session.undo(0).is_ok() {}
-        assert_undone(&session, &life.story, 0, until);
+        undo_known(&mut session);
+        life.story.assert_undone_to(&session, until);
+        life.story
+            .assert_undone_to(&life.story.forgotten(until), until);
         while session.redo(0).is_ok() {}
     }
 }
@@ -903,9 +960,9 @@ fn what_cannot_be_erased_is_refused() {
     // Damage has to be repaired first.
     let path = words.life.folder.history(1);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    let last = "(SELECT max(id) - 5 FROM records)";
-    conn.execute_batch(&format!("UPDATE records SET seq = 999 WHERE id = {last}"))
-        .unwrap();
+    let (from, to) = words.life.story.records[newest as usize - 6].edit();
+    let spoil = format!("UPDATE records SET seq = 999 WHERE id = {from}");
+    conn.execute_batch(&spoil).unwrap();
     drop(conn);
     let (mut history, _) = words.life.opens();
     for until in [20, newest] {
@@ -918,17 +975,17 @@ fn what_cannot_be_erased_is_refused() {
         assert!(names.iter().all(|name| !name.contains(".new")));
     }
     let (mut history, findings) = history.repair().unwrap();
-    assert_eq!(findings.lost.runs(), [(newest - 5, newest - 5)]);
+    assert_eq!(findings.lost.runs(), [(from, to)]);
     // The gap stays known, and the script from before it is the last that there is.
     assert_eq!(erase(&mut history, 20, 50), Ok(vec![]));
-    assert_eq!(history.database().lost().runs(), [(newest - 5, newest - 5)]);
+    assert_eq!(history.database().lost().runs(), [(from, to)]);
     assert_eq!(check(&mut history), Ok(()));
-    assert_script(history.database(), &words.life.story, newest - 6);
+    assert_script(history.database(), &words.life.story, from - 1);
     assert_eq!(erase(&mut history, newest, 50), Ok(vec![]));
     assert!(history.database().lost().is_empty());
     assert_eq!(check(&mut history), Ok(()));
     let gone = words.gone(newest);
-    let allowed: Vec<String> = words.gone(newest - 6);
+    let allowed: Vec<String> = words.gone(from - 1);
     let both: Vec<String> = gone
         .into_iter()
         .filter(|word| allowed.contains(word))

@@ -439,7 +439,6 @@ class History:
         cls,
         folder: str | PathLike[str],
         look_again: Callable[[], object] | None = ...,
-        project: str = ...,
     ) -> History:
         """Opens the history in a folder, or begins one there. If something in it is damaged, all
         that can be read is saved first, which can take seconds. If it cannot be opened, that is a
@@ -459,7 +458,7 @@ class History:
         this `Found` was asked for still is."""
 
     def drafts(self, limit_ms: int = ...) -> list[str]:
-        """The IDs of all drafts, the one that was written in last coming first."""
+        """The IDs of all drafts, the one that was open last coming first."""
 
     def flush(self, limit_ms: int = ...) -> int:
         """Puts every edit on the disk that was made before, and returns the number of the last one.

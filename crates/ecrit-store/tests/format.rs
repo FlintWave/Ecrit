@@ -4,17 +4,20 @@ mod common;
 
 use std::sync::Arc;
 
-use common::core::{Random, Writer, add_part, fields, long_script, para, place, small_script};
-use common::times;
+use common::core::{
+    PROJECT, Random, Writer, add_part, fields, long_script, para, place, small_script,
+};
+use common::{Story, times};
 use ecrit_core::{
-    Command, Document, FieldChange, Origin, ParaId, ParaKind, Paragraph, PartId, Record, Selection,
-    Session, SessionId, StepId,
+    Command, Document, DocumentKind, FieldChange, Fields, Origin, ParaId, ParaKind, Paragraph,
+    PartId, Project, Record, Selection, Session, SessionId, StepId,
 };
 use ecrit_store::history::format::{
-    FORMAT, Row, Stored, Unreadable, checksum, pack, pack_copy, unpack, unpack_copy, unpack_frame,
-    unpack_rest,
+    FORMAT, Listed, Overview, Row, Stored, Unreadable, checksum, pack, pack_copy, pack_point,
+    unpack, unpack_copy, unpack_frame, unpack_point, unpack_rest,
 };
 use ecrit_store::history::numbers::HIGHEST;
+use ecrit_store::history::point::{Point, Versions};
 
 fn round_trip(stored: &Stored) {
     let row = stored.to_row().unwrap();
@@ -30,6 +33,7 @@ fn stored(id: u64, record: &Record) -> Stored {
     Stored {
         id,
         at_ms: 1_798_126_212_000 + id as i64,
+        parts: vec![],
         record: Arc::new(record.clone()),
     }
 }
@@ -62,6 +66,37 @@ fn everything_a_writer_does_comes_back_as_it_was() {
         assert_eq!(&copy, document);
         assert_eq!(copy.version(), document.version());
     }
+}
+
+/// The same with every part of a project, and with edits that change several.
+#[test]
+fn everything_in_a_project_comes_back_as_it_was() {
+    let (mut several, mut added, mut elsewhere) = (0, 0, 0);
+    for seed in 0..10 * times() {
+        let story = Story::new(seed, 3).with(2, 100);
+        for stored in &story.records {
+            round_trip(stored);
+            let record = &stored.record;
+            several += usize::from(!stored.parts.is_empty());
+            added += usize::from(matches!(record.commands[0], Command::AddPart { .. }));
+            elsewhere += usize::from(record.before.part != record.part().unwrap());
+        }
+        let rows: Vec<_> = story.records.iter().map(|s| s.to_row().unwrap()).collect();
+        let packed = pack(&rows).unwrap();
+        assert_eq!(unpack(&packed, 1, rows.len() as u64).unwrap(), rows);
+        let project = story.project(story.len());
+        let overview = unpack_point(&pack_point(&Overview::of(project)).unwrap()).unwrap();
+        assert_eq!(overview, Overview::of(project));
+        let documents = project.documents().map(|own| {
+            let copy = unpack_copy(&pack_copy(own).unwrap()).unwrap();
+            assert_eq!(copy.version(), own.version());
+            copy
+        });
+        let whole = overview.clone().with(documents.collect()).unwrap();
+        common::assert_is(&whole, project, "from its point");
+    }
+    let counts = (several, added, elsewhere);
+    assert!(several > 100 && added > 30 && elsewhere > 100, "{counts:?}");
 }
 
 const DRAFT: PartId = PartId::from_u128(0xd4af7);
@@ -154,6 +189,12 @@ fn one_of_everything() -> Vec<Record> {
         set_field("Author", FieldChange::Set("\"M\"\n\tJ é".to_owned())),
         set_field(":name", FieldChange::Remove),
     ];
+    let mut added = Document::new_plan(DRAFT, paras).with_fields(fields(&[("Title", "Salt")]));
+    let mut adds = vec![];
+    for copied_from in [None, Some(PartId::from_u128(3))] {
+        adds.push(add_part(&added, copied_from));
+        added = Document::new(DRAFT, small_script());
+    }
     let origins = [
         Origin::Typing,
         Origin::Paste,
@@ -195,6 +236,11 @@ fn one_of_everything() -> Vec<Record> {
             after: selected.within(DRAFT),
             commands: commands[n % commands.len()..].to_vec(),
         });
+    }
+    for command in adds {
+        let mut record = records[0].clone();
+        (record.base, record.commands) = (0, vec![command]);
+        records.push(record);
     }
     records
 }
@@ -255,12 +301,14 @@ fn an_edit_is_written_like_this() {
         "1",
         "000000000000000000000000005e5510",
         "4",
+        "0",
         "1798126212009",
         "000000000000000000000000000d4af7",
         "17",
         "typing",
         "000000000000000000000000005e5510",
         "2",
+        "",
         &edit,
     ];
     let text = columns.map(|column| format!("{column}\n")).concat();
@@ -272,11 +320,101 @@ fn an_edit_is_written_like_this() {
     assert_eq!(
         line,
         format!(
-            r#"{{"id":9,"format":1,"session":"{s}","seq":4,"at_ms":1798126212009,"draft":"{d}","base":17,"origin":"typing","step":["{s}",2],"edit":{edit}}}"#,
+            r#"{{"id":9,"format":1,"session":"{s}","seq":4,"at_ms":1798126212009,"part":"{d}","base":17,"origin":"typing","step":["{s}",2],"edit":{edit}}}"#,
             s = columns[2],
-            d = columns[5],
+            d = columns[6],
         ) + "\n"
     );
+}
+
+/// What is only there when more than the open draft is changed, or something is selected in another document.
+#[test]
+fn an_edit_of_several_parts_is_written_like_this() {
+    let (plan, other) = (PartId::from_u128(0x91a), PartId::from_u128(0x07e));
+    let mut first = one_of_everything().remove(0);
+    first.commands = vec![Command::Join {
+        part: DRAFT,
+        first: ParaId::from_u128(0xa),
+        second: ParaId::from_u128(0xb),
+    }];
+    let a = "0000000000000000000000000000000a";
+    let selected = Selection::cursor(place(0xa, 1));
+    (first.rest, first.origin) = (1, Origin::Menu);
+    (first.before, first.after) = (selected.within(plan), selected.within(DRAFT));
+    let mut second = first.clone();
+    (second.seq, second.rest) = (first.seq + 1, 0);
+    second.commands = vec![Command::Join {
+        part: plan,
+        first: ParaId::from_u128(0xa),
+        second: ParaId::from_u128(0xb),
+    }];
+    second.open = other;
+    first.open = other;
+    let edit = [first, second].map(Arc::new);
+    let stored = Stored::of_edit(9, 1_798_126_212_009, &edit);
+    assert_eq!(stored[0].edit(), (9, 10));
+    assert_eq!(stored[1].edit(), (9, 10));
+    assert_eq!(stored[1].changes(), [DRAFT, plan]);
+    let (d, p, o) = (DRAFT.to_string(), plan.to_string(), other.to_string());
+    let commands = r#""commands":[{"join":{"first":"0000000000000000000000000000000a","second":"0000000000000000000000000000000b"}}]"#;
+    let expected = [
+        format!(
+            r#"{{"before":["{a}",1],"before_in":"{p}","after":["{a}",1],"parts":["{d}","{p}"],{commands}}}"#
+        ),
+        format!(
+            r#"{{"before":["{a}",1],"after":["{a}",1],"after_in":"{d}","parts":["{d}","{p}"],{commands}}}"#
+        ),
+    ];
+    for (n, stored) in stored.iter().enumerate() {
+        round_trip(stored);
+        let row = stored.to_row().unwrap();
+        assert_eq!(row.edit, expected[n]);
+        assert_eq!((row.rest, row.open.as_ref()), (1 - n as u32, Some(&o)));
+        let packed = pack(&[row]).unwrap();
+        let line = String::from_utf8(zstd::decode_all(&packed[..]).unwrap()).unwrap();
+        let seq = if n == 0 {
+            r#""seq":0,"rest":1,"at_ms""#
+        } else {
+            r#""seq":1,"at_ms""#
+        };
+        assert!(line.contains(seq), "{line}");
+        assert!(
+            line.contains(&format!(r#"],"open":"{o}","edit":"#)),
+            "{line}"
+        );
+    }
+}
+
+/// The exact text of a part that is added.
+#[test]
+fn a_part_is_added_like_this() {
+    let paras = vec![para(0xa, ParaKind::Note, "a")];
+    let paragraphs =
+        r#""paragraphs":[{"id":"0000000000000000000000000000000a","kind":"note","text":"a"}]"#;
+    let draft = Document::new(DRAFT, paras.clone());
+    let plan = Document::new_plan(DRAFT, paras).with_fields(fields(&[("Title", "Salt")]));
+    let from = "00000000000000000000000000000003";
+    for (document, copied_from, json) in [
+        (
+            draft,
+            Some(PartId::from_u128(3)),
+            format!(r#"{{{paragraphs},"copied_from":"{from}"}}"#),
+        ),
+        (
+            plan,
+            None,
+            format!(
+                r#"{{"type":"plan","fields":[{{"name":"Title","text":"Salt"}}],{paragraphs},"copied_from":null}}"#
+            ),
+        ),
+    ] {
+        let mut record = one_of_everything().remove(0);
+        (record.base, record.commands) = (0, vec![add_part(&document, copied_from)]);
+        let row = stored(1, &record).to_row().unwrap();
+        let expected = format!(r#""commands":[{{"add_part":{json}}}]}}"#);
+        assert!(row.edit.ends_with(&expected), "{}", row.edit);
+        round_trip(&stored(1, &record));
+    }
 }
 
 fn set_field(name: &str, change: FieldChange) -> Command {
@@ -336,7 +474,7 @@ fn a_full_copy_is_written_like_this() {
     let plain = Document::new(DRAFT, paras.clone());
     assert_eq!(
         written(&plain),
-        format!(r#"{{"format":1,"draft":"{draft}","version":0,{paragraphs}}}"#)
+        format!(r#"{{"format":1,"part":"{draft}","version":0,{paragraphs}}}"#)
     );
     let of_plan = Document::new_plan(DRAFT, paras).with_fields(title);
     let fields =
@@ -344,9 +482,129 @@ fn a_full_copy_is_written_like_this() {
     assert_eq!(
         written(&of_plan),
         format!(
-            r#"{{"format":1,"draft":"{draft}","type":"plan","version":0,{fields},{paragraphs}}}"#
+            r#"{{"format":1,"part":"{draft}","type":"plan","version":0,{fields},{paragraphs}}}"#
         )
     );
+}
+
+#[test]
+fn a_point_is_written_like_this() {
+    let paras = vec![para(0xa, ParaKind::Note, "a")];
+    let mut project = Project::new(PROJECT, Fields::default());
+    let text = |project: &Project| {
+        let packed = pack_point(&Overview::of(project)).unwrap();
+        String::from_utf8(zstd::decode_all(&packed[..]).unwrap()).unwrap()
+    };
+    let p = PROJECT.to_string();
+    assert_eq!(
+        text(&project),
+        format!(r#"{{"format":1,"part":"{p}","version":0,"documents":[]}}"#)
+    );
+    let plan = PartId::from_u128(0x91a);
+    let name = Command::SetField {
+        part: PROJECT,
+        name: ":name".to_owned(),
+        change: FieldChange::Add {
+            text: "Salt".to_owned(),
+            after: None,
+        },
+    };
+    let commands = [
+        add_part(&Document::new(DRAFT, paras.clone()), None),
+        add_part(&Document::new_plan(plan, paras), None),
+        name,
+    ];
+    project.apply_all(&commands).unwrap();
+    let fields = r#""fields":[{"name":":name","text":"Salt"}]"#;
+    let documents = format!(
+        r#""documents":[{{"part":"{plan}","type":"plan","version":1}},{{"part":"{DRAFT}","version":1}}]"#
+    );
+    assert_eq!(
+        text(&project),
+        format!(r#"{{"format":1,"part":"{p}","version":1,{fields},{documents}}}"#)
+    );
+}
+
+/// A draft that nobody has touched for years does not cost anything at a point but its line in the list.
+#[test]
+fn a_point_has_copies_only_of_what_has_changed() {
+    let story = Story::new(1, 30);
+    let mut project = story.project(0).clone();
+    let first = Point::of(&project, story.drafts[0], 0, 0, None).unwrap();
+    assert!(first.row.starts && first.copies.len() == 31);
+    let known = project.versions();
+    let nothing = Point::of(&project, story.drafts[0], 1, 0, Some(&known)).unwrap();
+    assert!(!nothing.row.starts && nothing.copies.is_empty());
+    let change = |part| Command::SetField {
+        part,
+        name: "Title".to_owned(),
+        change: FieldChange::Set("Rain".to_owned()),
+    };
+    project.apply(&change(story.drafts[7])).unwrap();
+    let one = Point::of(&project, story.drafts[0], 2, 0, Some(&known)).unwrap();
+    let copied: Vec<_> = one
+        .copies
+        .iter()
+        .map(|own| (own.part, own.version))
+        .collect();
+    assert_eq!(copied, [(story.drafts[7], 2)]);
+    assert_eq!(
+        one.copies[0].document().as_ref(),
+        Ok(project.document(story.drafts[7]).unwrap())
+    );
+    let list = one.row.data.len();
+    assert!(list < 31 * 35, "{list} bytes for the list");
+    // What nobody knows of gets one too.
+    let known: Versions = known
+        .into_iter()
+        .filter(|(part, _)| *part != story.drafts[3])
+        .collect();
+    let two = Point::of(&project, story.drafts[0], 2, 0, Some(&known)).unwrap();
+    assert_eq!(two.copies.len(), 2);
+}
+
+/// A list and documents that do not belong together make no project.
+#[test]
+fn a_point_only_takes_the_documents_that_it_lists() {
+    let story = Story::new(2, 2).with(1, 60);
+    let project = story.project(story.len());
+    let overview = Overview::of(project);
+    let documents: Vec<Document> = project.documents().cloned().collect();
+    assert!(overview.clone().with(documents.clone()).is_some());
+    let spoil: [fn(&mut Vec<Document>, &Story); 4] = [
+        |documents, _| drop(documents.pop()),
+        |documents, _| documents.push(Document::new(PartId::from_u128(1), small_script())),
+        |documents, story| {
+            let changed = documents.iter_mut().find_map(|own| {
+                let old = story.project(0).document(own.part())?;
+                (old.version() != own.version()).then_some((own, old))
+            });
+            let (own, old) = changed.unwrap();
+            *own = old.clone();
+        },
+        |documents, _| {
+            let own = &documents[0];
+            let kind = match own.kind() {
+                DocumentKind::Draft => DocumentKind::Plan,
+                DocumentKind::Plan => DocumentKind::Draft,
+            };
+            let paras = own.paragraphs().iter().map(|para| (**para).clone());
+            let (part, fields) = (own.part(), own.fields().clone());
+            let other = Document::restore(part, kind, own.version(), fields, paras.collect());
+            documents[0] = other.unwrap();
+        },
+    ];
+    for (n, spoil) in spoil.into_iter().enumerate() {
+        let mut documents = documents.clone();
+        spoil(&mut documents, &story);
+        assert!(overview.clone().with(documents).is_none(), "{n}");
+    }
+    let mut twice = overview.clone();
+    twice.documents.push(Listed {
+        ..twice.documents[0]
+    });
+    let packed = pack_point(&twice).unwrap();
+    assert!(matches!(unpack_point(&packed), Err(Unreadable::Damaged(_))));
 }
 
 /// The CRC-32 of zip and PNG, written out so that the crate is not its own judge.
@@ -370,30 +628,58 @@ fn a_record_that_no_core_makes_is_not_written() {
         second: ParaId::from_u128(2),
     };
     assert_eq!(stored(1, &record).to_row(), None);
-    let itself = Document::new(DRAFT, small_script());
-    record.commands = vec![add_part(&itself, None)];
-    assert_eq!(stored(1, &record).to_row(), None);
     record.commands.clear();
     assert_eq!(stored(1, &record).to_row(), None);
 }
 
-/// Only the draft that is open has a place in format 1. A column that is left out in silence would be gone for good.
+/// A record of an edit of several parts says which one of them it is. What contradicts itself could not be put
+/// together again.
 #[test]
-fn what_is_about_more_than_the_open_draft_is_not_written() {
-    let good = one_of_everything().remove(0);
-    assert!(stored(1, &good).to_row().is_some());
-    let other = PartId::from_u128(1);
-    type Spoil = fn(&mut Record, PartId);
-    let spoil: [Spoil; 4] = [
-        |record, other| record.open = other,
-        |record, other| record.before.part = other,
-        |record, other| record.after.part = other,
-        |record, _| record.rest = 1,
-    ];
-    for (n, spoil) in spoil.iter().enumerate() {
-        let mut record = good.clone();
-        spoil(&mut record, other);
-        assert_eq!(stored(1, &record).to_row(), None, "{n}");
+fn a_record_that_does_not_fit_its_edit_is_not_written_and_not_read() {
+    let record = one_of_everything().remove(0);
+    let [one, two] = [1, 2].map(PartId::from_u128);
+    let with = |id: u64, rest: u32, parts: &[PartId]| {
+        let mut record = record.clone();
+        record.rest = rest;
+        Stored {
+            parts: parts.to_vec(),
+            ..stored(id, &record)
+        }
+    };
+    for (id, rest, parts) in [
+        (1, 0, vec![]),
+        (3, 0, vec![one, two, DRAFT]),
+        (2, 1, vec![one, DRAFT, two]),
+        (1, 2, vec![DRAFT, one, two]),
+    ] {
+        round_trip(&with(id, rest, &parts));
+    }
+    for (id, rest, parts) in [
+        // An edit of one part is one record, and does not name it.
+        (1, 1, vec![]),
+        (1, 0, vec![DRAFT]),
+        // It is another one of them, or none.
+        (3, 1, vec![one, two, DRAFT]),
+        (3, 0, vec![one, DRAFT, two]),
+        (3, 3, vec![DRAFT, one, two]),
+        (3, u32::MAX, vec![DRAFT, one, two]),
+        (3, 0, vec![one, two]),
+        // One part twice.
+        (3, 0, vec![one, one, DRAFT]),
+        (3, 0, vec![DRAFT, one, DRAFT]),
+        // There are no numbers before the first.
+        (2, 0, vec![one, two, DRAFT]),
+    ] {
+        let stored = with(id, rest, &parts);
+        assert_eq!(stored.to_row(), None, "{id} {rest} {parts:?}");
+        // The same in a file.
+        let mut row = with(1, 0, &[]).to_row().unwrap();
+        (row.id, row.rest) = (id, rest);
+        let listed: Vec<String> = parts.iter().map(|part| format!("\"{part}\"")).collect();
+        let listed = format!("\"parts\":[{}],\"commands\"", listed.join(","));
+        row.edit = row.edit.replacen("\"commands\"", &listed, 1);
+        let read = Stored::from_row(&row);
+        assert!(matches!(read, Err(Unreadable::Damaged(_))), "{row:?}");
     }
 }
 
@@ -414,17 +700,40 @@ fn what_is_not_format_1_is_refused() {
     let with = |more: &str| {
         let id = "0000000000000000000000000000000a";
         let paragraphs = format!(r#"[{{"id":"{id}","kind":"note","text":"a"}}]"#);
-        format!(r#"{{"format":1,"draft":"{id}","version":1,{more},"paragraphs":{paragraphs}}}"#)
+        format!(r#"{{"format":1,"part":"{id}","version":1,{more},"paragraphs":{paragraphs}}}"#)
     };
     assert!(unpack_copy(&packed(&with(r#""fields":[]"#))).is_ok());
     let newer = packed(r#"{"format":3,"scenes":1}"#);
     assert_eq!(unpack_copy(&newer), Err(Unreadable::Newer(3)));
     assert_eq!(unpack_frame(&newer), Err(Unreadable::Newer(3)));
+    assert_eq!(unpack_point(&newer), Err(Unreadable::Newer(3)));
+    let point = |more: &str| {
+        let project = PROJECT.to_string();
+        format!(r#"{{"format":1,"part":"{project}","version":1,{more}}}"#)
+    };
+    let listed = |part: PartId, more: &str| format!(r#""documents":[{{"part":"{part}"{more}}}]"#);
+    let good_point = point(&listed(DRAFT, r#","version":2"#));
+    assert!(unpack_point(&packed(&good_point)).is_ok());
+    for wrong in [
+        point(r#""paragraphs":[]"#),
+        point(&listed(DRAFT, "")),
+        point(&listed(DRAFT, r#","version":9007199254740992"#)),
+        point(&listed(DRAFT, r#","type":"project","version":2"#)),
+        point(&listed(PROJECT, r#","version":2"#)),
+        good_point.replace(r#""version":1,"#, r#""version":9007199254740992,"#),
+        good_point.replace(
+            r#""version":1,"#,
+            r#""version":1,"fields":[{"name":"","text":""}],"#,
+        ),
+    ] {
+        let read = unpack_point(&packed(&wrong));
+        assert!(matches!(read, Err(Unreadable::Damaged(_))), "{wrong}");
+    }
     for wrong in [
         r#"{"format":0}"#,
         r#"{"scenes":1}"#,
         r#"{"format":1,"top":"","end":"","line_ending":"\n\n"}"#,
-        r#"{"format":1,"draft":"0000000000000000000000000000000a","version":1,"paragraphs":[]}"#,
+        r#"{"format":1,"part":"0000000000000000000000000000000a","version":1,"paragraphs":[]}"#,
         &with(r#""type":"project""#),
         &with(r#""fields":[{"name":"a:b","text":""}]"#),
         &with(r#""fields":[{"name":"a","text":"\r"}]"#),
@@ -440,15 +749,23 @@ fn what_is_not_format_1_is_refused() {
             unpack_frame(&packed(wrong)).is_err_and(is_damaged),
             "{wrong}"
         );
+        assert!(
+            unpack_point(&packed(wrong)).is_err_and(is_damaged),
+            "{wrong}"
+        );
     }
     spoil(|row| row.format = 0);
     spoil(|row| row.id = HIGHEST + 1);
     spoil(|row| row.seq = HIGHEST + 1);
     spoil(|row| row.base = u64::MAX);
     spoil(|row| row.step = row.step.take().map(|(session, _)| (session, HIGHEST + 1)));
-    spoil(|row| row.draft = None);
+    spoil(|row| row.part.clear());
+    spoil(|row| row.open = Some("x".to_owned()));
+    spoil(|row| row.edit = row.edit.replacen('{', "{\"before_in\":\"x\",", 1));
+    spoil(|row| row.edit = row.edit.replacen('{', "{\"after_in\":\"x\",", 1));
+    spoil(|row| row.edit = row.edit.replacen('{', "{\"parts\":[\"x\"],", 1));
     spoil(|row| row.session = "x".to_owned());
-    spoil(|row| row.draft = row.draft.as_ref().map(|draft| draft.to_uppercase()));
+    spoil(|row| row.part = row.part.to_uppercase());
     spoil(|row| row.origin = "Typing".to_owned());
     spoil(|row| row.step = Some((String::new(), 0)));
     spoil(|row| row.edit = "{}".to_owned());
@@ -504,17 +821,20 @@ fn the_checksum_is_made_as_described() {
     let crc = crc32(format!("9\n1\n{example}").as_bytes());
     assert!(said.ends_with(&format!("is `{crc}`,\nin hexadecimal `{crc:08x}`:\n\n")));
     let lines: Vec<&str> = example.lines().collect();
+    assert_eq!(lines[9], "");
     let row = Row {
         id: 9,
         format: 1,
         session: lines[0].to_owned(),
         seq: lines[1].parse().unwrap(),
-        at_ms: lines[2].parse().unwrap(),
-        draft: Some(lines[3].to_owned()),
-        base: lines[4].parse().unwrap(),
-        origin: lines[5].to_owned(),
-        step: Some((lines[6].to_owned(), lines[7].parse().unwrap())),
-        edit: lines[8].to_owned(),
+        rest: lines[2].parse().unwrap(),
+        at_ms: lines[3].parse().unwrap(),
+        part: lines[4].to_owned(),
+        base: lines[5].parse().unwrap(),
+        origin: lines[6].to_owned(),
+        step: Some((lines[7].to_owned(), lines[8].parse().unwrap())),
+        open: None,
+        edit: lines[10].to_owned(),
     };
     assert_eq!(row.checksum(), crc);
     assert!(Stored::from_row(&row).is_ok());
@@ -625,6 +945,17 @@ fn a_few_bytes_do_not_fill_the_memory() {
     assert!(bomb.len() < 10_000);
     assert!(unpack(&bomb, 1, 0).is_err());
     assert!(unpack_copy(&bomb).is_err() && unpack_frame(&bomb).is_err());
+    // There can be thousands of copies and points, so each has less room of its own.
+    let blank = |size: usize| {
+        let mut blank = vec![b' '; size];
+        let project = PROJECT.to_string();
+        let point = format!(r#"{{"format":1,"part":"{project}","version":1,"documents":[]}}"#);
+        blank.extend(point.as_bytes());
+        frame(&blank, 1)
+    };
+    assert!(unpack_point(&blank(100)).is_ok());
+    assert!(blank(mebi).len() * 32 < mebi);
+    assert!(unpack_point(&blank(mebi)).is_err());
     // Many that stand behind each other count together, also when it is tried to save what is left.
     let line = serde_json::to_string(&row_with(&"a".repeat(200_000))).unwrap() + "\n";
     let many = frame(line.as_bytes(), 1).repeat(400);

@@ -45,8 +45,13 @@ impl Numbers {
     }
 
     pub fn holds(&self, number: u64) -> bool {
-        let at = self.0.partition_point(|run| run.1 < number);
-        self.0.get(at).is_some_and(|run| run.0 <= number)
+        self.holds_any(number, number)
+    }
+
+    /// Whether any number from the first up to and including the last is in here.
+    pub fn holds_any(&self, first: u64, last: u64) -> bool {
+        let at = self.0.partition_point(|run| run.1 < first);
+        self.0.get(at).is_some_and(|run| run.0 <= last)
     }
 
     /// The numbers from the first up to and including the last that are not in here.
@@ -222,6 +227,8 @@ mod tests {
                 let is_missing = (from..=to).contains(&n) && !plain[n as usize];
                 assert_eq!(missing.holds(n), is_missing);
             }
+            let is_any = plain[from as usize..=to as usize].contains(&true);
+            assert_eq!(numbers.holds_any(from, to), is_any);
             assert_eq!(
                 numbers.count() as usize,
                 plain.iter().filter(|x| **x).count()

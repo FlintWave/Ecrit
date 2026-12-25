@@ -1,0 +1,619 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Reading back a history of which something is damaged or missing. Everything that can be read is gone through in
+//! order, and each part of the project is brought as far as it can be had. What is wrong with one of them never keeps
+//! the others back, and every part that is not as it was in the end is named.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::iter::Peekable;
+use std::sync::Arc;
+use std::vec::IntoIter;
+
+use ecrit_core::{
+    Command, Document, DocumentKind, Fields, Paragraph, PartId, Past, Project, Record,
+};
+
+use super::Fault;
+use super::database::Database;
+use super::format::{Row, Stored, Unreadable};
+use super::rows::{Copy, Kept, Pack, PointRow};
+use super::stretch::{BadEdit, Room, WORK, work_in, work_of_noting};
+
+/// Undo steps are kept for at most about so many edits behind the last place where something was put right. They take
+/// far more room than the project.
+const STEPS: u64 = 10_000;
+
+/// So much work at most is to note where they begin. Only in a file that someone has made to do harm are there so many
+/// places where something has to be put right. Then the project is brought to its end without steps.
+const NOTING: u64 = WORK / 4;
+
+/// The project as far as it can be read back.
+#[derive(Debug)]
+pub(super) struct Salvaged {
+    pub past: Past,
+    /// Where the steps begin: the number of the edit before them, and the project there. If that is just what it was,
+    /// older steps lead up to it.
+    pub start: u64,
+    pub first: Project,
+    pub is_first_right: bool,
+    /// The draft that was open at the last edit that can be read.
+    pub open: Option<PartId>,
+    /// The first edit that is not in the project, or may not be.
+    pub bad: Option<BadEdit>,
+    pub older: Vec<PartId>,
+    pub missing: Vec<PartId>,
+}
+
+/// What stands in the file, with the number of the edit where it belongs. After an edit comes what was copied there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Item {
+    Pack,
+    Row,
+    /// With the key of its row.
+    Copy(u64),
+    Point,
+}
+
+/// The project while it is put together. It has no steps for as long as there is no draft in it.
+#[derive(Debug)]
+enum Now {
+    Bare(Project),
+    Past(Box<Past>),
+}
+
+struct Salvage<'a> {
+    database: &'a Database,
+    goes_on: &'a dyn Fn() -> bool,
+    room: &'a mut Room,
+    now: Now,
+    start: u64,
+    first: Project,
+    is_first_right: bool,
+    /// How much work it was to note what the project was where its steps begin.
+    noted: u64,
+    /// The parts that something is missing of. Later edits of them are of no use, also when the version fits again by
+    /// accident.
+    behind: BTreeSet<PartId>,
+    /// The version that a point lists of a draft that cannot be read.
+    lost_drafts: BTreeMap<PartId, u64>,
+    bad: Option<BadEdit>,
+    /// The number of the next record, and that of the last one that counts.
+    next: u64,
+    to: u64,
+    /// What is left of the pack that was opened last.
+    pack: Peekable<IntoIter<Row>>,
+    /// The records of an edit of several parts whose last one has not come yet.
+    pieces: Vec<Stored>,
+    /// The drafts that were open, from the first to the last by these numbers.
+    open: BTreeMap<PartId, u64>,
+    opened: u64,
+    /// The full copies that were made where it stands now, until the point there is read.
+    copies: Vec<Copy>,
+    /// What the index says of every copy: its document, also if the row cannot be read.
+    indexed: HashMap<u64, (String, u64)>,
+    /// No point was read that says what the project itself was, with its fields.
+    is_project_unknown: bool,
+    has_anything: bool,
+}
+
+/// Goes through all that can be read up to an edit, after a point that is given with the project and the open draft, or
+/// from the beginning. `None` if there is nothing.
+pub(super) fn salvage(
+    database: &Database,
+    from: Option<(u64, Project, PartId)>,
+    to: u64,
+    room: &mut Room,
+    goes_on: &dyn Fn() -> bool,
+) -> Result<Option<Salvaged>, Fault> {
+    let start = from.as_ref().map(|(start, ..)| *start);
+    let first_edit = match start {
+        Some(start) => start + 1,
+        None => database.first().unwrap_or(1),
+    };
+    let (project, open) = match from {
+        Some((_, project, open)) => (project, Some(open)),
+        None => {
+            let part = database.project().ok().and_then(|part| part.parse().ok());
+            let part = part.unwrap_or_else(PartId::random);
+            (Project::new(part, Fields::default()), None)
+        }
+    };
+    let mut salvage = Salvage {
+        database,
+        goes_on,
+        room,
+        now: Now::Bare(project.clone()),
+        start: 0,
+        first: project,
+        is_first_right: false,
+        noted: 0,
+        behind: BTreeSet::new(),
+        lost_drafts: BTreeMap::new(),
+        bad: None,
+        next: first_edit,
+        to,
+        pack: vec![].into_iter().peekable(),
+        pieces: vec![],
+        open: BTreeMap::new(),
+        opened: 0,
+        copies: vec![],
+        indexed: database.indexed_copies()?,
+        is_project_unknown: start.is_none(),
+        has_anything: start.is_some(),
+    };
+    open.into_iter().for_each(|open| salvage.opens(open));
+    salvage.begin_steps(start.unwrap_or(0), start.is_some());
+    let items = items_between(database, start.map_or(0, |start| start + 1), to)?;
+    let mut items = items.into_iter().peekable();
+    while let Some((number, item)) = items.next() {
+        salvage.take(number, item)?;
+        if items.peek().is_none_or(|(next, _)| *next != number) {
+            salvage.take_loose_copies(number)?;
+        }
+    }
+    salvage.catch_up(to)?;
+    salvage.pass(to + 1);
+    // The last edit there may be one that nobody knows the end of.
+    salvage.drop_pieces();
+    Ok(salvage.end())
+}
+
+/// All that stands in the file between two numbers, in order. What a row says of itself may be damaged, so it is looked
+/// at again when it is read.
+fn items_between(database: &Database, after: u64, to: u64) -> Result<Vec<(u64, Item)>, Fault> {
+    let mut items = vec![];
+    let numbered = |(number, _), item| (number, item);
+    let (rows, _) = database.keys::<Row>(Row::KEY)?;
+    items.extend(rows.into_iter().map(|row| numbered(row, Item::Row)));
+    let (points, _) = database.keys::<PointRow>(PointRow::KEY)?;
+    items.extend(points.into_iter().map(|row| numbered(row, Item::Point)));
+    let (copies, _) = database.keys::<Copy>("after_id")?;
+    let copies = copies.into_iter();
+    items.extend(copies.map(|(key, after)| (after, Item::Copy(key))));
+    items.retain(|(number, _)| *number >= after);
+    // One that began before may reach into it.
+    let (packs, _) = database.keys::<Pack>("last_id")?;
+    let packs = packs.into_iter();
+    let packs = packs.filter(|(first, last)| (*first).max(*last) >= after);
+    items.extend(packs.map(|pack| numbered(pack, Item::Pack)));
+    items.retain(|(number, _)| *number <= to);
+    items.sort_unstable();
+    Ok(items)
+}
+
+impl Salvage<'_> {
+    fn project(&self) -> &Project {
+        match &self.now {
+            Now::Bare(project) => project,
+            Now::Past(past) => past.project(),
+        }
+    }
+
+    /// Takes note of the draft that is open from here on.
+    fn opens(&mut self, draft: PartId) {
+        self.opened += 1;
+        self.open.insert(draft, self.opened);
+    }
+
+    /// Of the drafts that were open and can be had, or cannot, the last one.
+    fn last_open(&self, is_there: bool) -> Option<PartId> {
+        let is_one = |part: PartId| match self.project().document(part) {
+            Some(own) => is_there && own.kind() == DocumentKind::Draft,
+            None => !is_there && part != self.project().part(),
+        };
+        let open = self.open.iter().filter(|(part, _)| is_one(**part));
+        open.max_by_key(|(_, opened)| **opened)
+            .map(|(part, _)| *part)
+    }
+
+    /// Goes on from the project as it is now, with no steps before that. `is_right` says that nothing is missing in it.
+    fn begin_steps(&mut self, start: u64, is_right: bool) {
+        self.noted += work_of_noting(self.project());
+        if self.noted <= NOTING {
+            self.note_steps(start, is_right);
+        } else if let Now::Past(past) = &self.now {
+            self.now = Now::Bare(past.project().clone());
+        }
+    }
+
+    fn note_steps(&mut self, start: u64, is_right: bool) {
+        let first = self.project().clone();
+        let mut drafts = first
+            .documents()
+            .filter(|own| own.kind() == DocumentKind::Draft);
+        let draft = self
+            .last_open(true)
+            .or_else(|| drafts.next().map(Document::part));
+        drop(drafts);
+        let past = draft.and_then(|draft| Past::of_project(first.clone(), draft, false).ok());
+        self.now = match past {
+            Some(past) => Now::Past(Box::new(past)),
+            None => Now::Bare(first.clone()),
+        };
+        (self.start, self.first, self.is_first_right) = (start, first, is_right);
+    }
+
+    /// Puts the project together anew: these documents take the place of what they were, and of the others only those
+    /// stay for which that is said.
+    fn restore(
+        &mut self,
+        (part, version, fields): (PartId, u64, Fields),
+        changed: BTreeMap<PartId, Document>,
+        stays: impl Fn(PartId) -> bool,
+    ) {
+        let own = match &mut self.now {
+            Now::Bare(own) => std::mem::replace(own, Project::new(part, Fields::default())),
+            Now::Past(past) => past.project().clone(),
+        };
+        let own = own.into_documents();
+        let own = own.filter(|own| stays(own.part()) && !changed.contains_key(&own.part()));
+        let documents = own.collect::<Vec<_>>().into_iter();
+        let documents = documents.chain(changed.into_values()).collect();
+        // None of them has the ID of the project itself, and no version in a file is too high for it.
+        let now = Project::restore(part, version, fields, documents);
+        self.now = Now::Bare(now.unwrap_or_else(|| Project::new(part, Fields::default())));
+    }
+
+    /// These parts are not what they were after this edit.
+    fn falls_behind(&mut self, parts: &[PartId], bad: BadEdit) {
+        self.behind.extend(parts);
+        self.bad.get_or_insert(bad);
+    }
+
+    fn take(&mut self, number: u64, item: Item) -> Result<(), Fault> {
+        if !(self.goes_on)() {
+            return Err(Fault::Interrupted);
+        }
+        match item {
+            Item::Row => {
+                self.catch_up(number.saturating_sub(1))?;
+                if let Some(row) = self.database.readable::<Row>(number)? {
+                    self.room.packed += row.size() as u64;
+                    self.take_row(&row)?;
+                }
+            }
+            Item::Pack => {
+                self.catch_up(u64::MAX)?;
+                let pack = self.database.readable::<Pack>(number)?;
+                self.room.packed += pack.as_ref().map_or(0, |pack| pack.data.len() as u64);
+                let rows = pack.and_then(|pack| pack.rows().ok());
+                let rows = match rows {
+                    Some(rows) => rows,
+                    None => {
+                        let mut rest = self.database.rest_of_pack(number)?;
+                        self.room.packed += rest.iter().map(|row| row.size() as u64).sum::<u64>();
+                        rest.sort_unstable_by_key(|row| row.id);
+                        rest
+                    }
+                };
+                self.pack = rows.into_iter().peekable();
+            }
+            Item::Copy(key) => {
+                self.catch_up(number)?;
+                match self.database.readable::<Copy>(key)? {
+                    Some(copy) => self.copies.extend(Some(copy).filter(|c| c.after == number)),
+                    None => self.names_lost_copy(key),
+                }
+            }
+            Item::Point => {
+                self.catch_up(number)?;
+                if let Some(point) = self.database.readable::<PointRow>(number)? {
+                    self.take_point(&point)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A copy cannot be read. If nothing else is known of its document either, that is missing.
+    fn names_lost_copy(&mut self, key: u64) {
+        let part = self.indexed.get(&key);
+        let part = part.and_then(|(part, _)| part.parse::<PartId>().ok());
+        let is_unknown = |part: &PartId| self.project().version_of(*part).is_none();
+        if let Some(part) = part.filter(is_unknown) {
+            self.behind.insert(part);
+        }
+    }
+
+    /// Goes through the open pack up to an edit.
+    fn catch_up(&mut self, to: u64) -> Result<(), Fault> {
+        while let Some(row) = self.pack.next_if(|row| row.id <= to) {
+            self.take_row(&row)?;
+        }
+        Ok(())
+    }
+
+    /// Goes on to a record. Those before it that were not seen are missing, and nobody knows of which parts they were.
+    fn pass(&mut self, to: u64) {
+        if to > self.next {
+            let id = self.pieces.first().map_or(self.next, |piece| piece.id);
+            self.bad.get_or_insert(BadEdit { id, misfit: None });
+            self.drop_pieces();
+            self.next = to;
+        }
+    }
+
+    /// The last record of an edit is missing, so nothing of the edit has happened.
+    fn drop_pieces(&mut self) {
+        if let Some(first) = self.pieces.first() {
+            let bad = BadEdit {
+                id: first.id,
+                misfit: None,
+            };
+            let parts = first.changes();
+            self.pieces.clear();
+            self.falls_behind(&parts, bad);
+        }
+    }
+
+    fn take_row(&mut self, row: &Row) -> Result<(), Fault> {
+        if !(self.goes_on)() {
+            return Err(Fault::Interrupted);
+        }
+        if row.id < self.next || row.id > self.to {
+            return Ok(());
+        }
+        self.room.taken += row.size() as u64;
+        // What cannot be read or is too much counts as missing.
+        let stored = match Stored::from_row(row) {
+            Err(Unreadable::Damaged(_)) => return Ok(()),
+            stored => stored?,
+        };
+        if self.room.is_full() {
+            return Ok(());
+        }
+        self.has_anything = true;
+        self.pass(row.id);
+        self.next = row.id + 1;
+        let (first, last) = stored.edit();
+        let follows = self.pieces.last().is_some_and(|piece| {
+            let session = piece.record.session;
+            piece.edit() == (first, last)
+                && (&piece.parts, session) == (&stored.parts, stored.record.session)
+        });
+        if !follows {
+            self.drop_pieces();
+        }
+        if !follows && first != row.id {
+            // Its first records are missing.
+            let bad = BadEdit {
+                id: first,
+                misfit: None,
+            };
+            self.falls_behind(&stored.changes(), bad);
+            return Ok(());
+        }
+        self.pieces.push(stored);
+        if last == row.id {
+            let edit = std::mem::take(&mut self.pieces);
+            self.apply(edit);
+        }
+        Ok(())
+    }
+
+    /// Applies an edit of which everything is there. A part that is not what it was before this edit stays as it is. The
+    /// others lose nothing by that: whoever wrote in them has nothing to do with what is wrong with this one.
+    fn apply(&mut self, edit: Vec<Stored>) {
+        let (id, last) = edit[0].edit();
+        let parts = edit[0].changes();
+        self.opens(edit[0].record.open);
+        let records: Vec<Arc<Record>> = edit.into_iter().map(|stored| stored.record).collect();
+        let before = work_in(self.project(), &parts);
+        let mut are_behind = parts.iter().map(|part| self.behind.contains(part));
+        if are_behind.clone().all(|is_behind| is_behind) {
+            return self.falls_behind(&parts, BadEdit { id, misfit: None });
+        }
+        if !are_behind.any(|is_behind| is_behind)
+            && let Now::Past(past) = &mut self.now
+        {
+            let mut records = records.iter();
+            if records
+                .try_for_each(|record| past.add(Record::clone(record)))
+                .is_ok()
+            {
+                self.room.work += work_in(self.project(), &parts) - before;
+                return;
+            }
+            past.drop_waiting();
+        }
+        // It may go back to a step that is missing, or something was selected in a part that is behind. Neither keeps
+        // it from being done, but there are no steps before it then.
+        let itself = self.project().part();
+        let mut project = match &mut self.now {
+            Now::Bare(own) => std::mem::replace(own, Project::new(itself, Fields::default())),
+            Now::Past(past) => past.project().clone(),
+        };
+        let (mut is_changed, mut behind, mut misfit) = (false, vec![], None);
+        for (part, record) in parts.iter().zip(records) {
+            if self.behind.contains(part) {
+                behind.push(*part);
+                continue;
+            }
+            match project.take_in(&[without_origin(record, &project)]) {
+                Ok(()) => is_changed = true,
+                Err(why) => {
+                    behind.push(*part);
+                    misfit.get_or_insert(why);
+                }
+            }
+        }
+        if is_changed {
+            self.now = Now::Bare(project);
+            self.begin_steps(last, false);
+        } else if let Now::Bare(own) = &mut self.now {
+            *own = project;
+        }
+        if !behind.is_empty() {
+            self.falls_behind(&behind, BadEdit { id, misfit });
+        }
+        self.room.work += work_in(self.project(), &parts).saturating_sub(before);
+    }
+
+    /// A point says what the project was, and has what has changed since the one before.
+    fn take_point(&mut self, point: &PointRow) -> Result<(), Fault> {
+        let overview = match point.overview() {
+            Err(Unreadable::Damaged(_)) => return Ok(()),
+            overview => overview?,
+        };
+        self.has_anything = true;
+        self.pass(point.after + 1);
+        self.drop_pieces();
+        self.opens(point.open);
+        let copies = std::mem::take(&mut self.copies).into_iter();
+        let mut copies: BTreeMap<PartId, Copy> = copies.map(|copy| (copy.part, copy)).collect();
+        let (mut changed, mut behind) = (BTreeMap::new(), BTreeSet::new());
+        let (own, mut there) = (self.project(), 0);
+        for listed in &overview.documents {
+            let is_it =
+                |own: &Document| (own.kind(), own.version()) == (listed.kind, listed.version);
+            let known = own.document(listed.part);
+            // Where something is missing the version may fit by accident.
+            let is_known = known.is_some_and(is_it) && !self.behind.contains(&listed.part);
+            let copy = copies.remove(&listed.part);
+            let copy = copy.filter(|_| !is_known || point.starts);
+            let copy = copy.and_then(|copy| copy.document().ok()).filter(is_it);
+            if copy.is_none() && !is_known {
+                behind.insert(listed.part);
+            }
+            there += usize::from(copy.is_some() || known.is_some());
+            changed.extend(copy.map(|copy| (listed.part, copy)));
+        }
+        let is_changed = !changed.is_empty()
+            || (own.part(), own.version(), own.fields())
+                != (overview.part, overview.version, &overview.fields)
+            || own.documents().count() != there;
+        let lost = overview.documents.iter();
+        let lost = lost.filter(|own| own.kind == DocumentKind::Draft && behind.contains(&own.part));
+        self.lost_drafts = lost.map(|own| (own.part, own.version)).collect();
+        let is_right = behind.is_empty();
+        self.behind = behind;
+        self.is_project_unknown = false;
+        let is_first_right = self.is_first_right;
+        if is_changed {
+            let listed: BTreeSet<PartId> = overview.documents.iter().map(|own| own.part).collect();
+            let itself = (overview.part, overview.version, overview.fields);
+            self.restore(itself, changed, |part| listed.contains(&part));
+        }
+        if is_right {
+            self.bad = None;
+        }
+        // Older steps are read again when they are needed, if they lead here.
+        if is_changed || (is_right && !is_first_right) || point.after - self.start > STEPS {
+            self.begin_steps(point.after, is_right);
+        }
+        Ok(())
+    }
+
+    /// The point where these copies were made cannot be read. Each of them says all the same what its document was.
+    fn take_loose_copies(&mut self, after: u64) -> Result<(), Fault> {
+        if self.copies.is_empty() {
+            return Ok(());
+        }
+        let mut documents: BTreeMap<PartId, Document> = BTreeMap::new();
+        let itself = self.project().part();
+        let copies = std::mem::take(&mut self.copies).into_iter();
+        for copy in copies.filter(|copy| copy.part != itself) {
+            let own = self.project().document(copy.part);
+            let is_known = own.is_some_and(|own| own.version() == copy.version);
+            if is_known && !self.behind.contains(&copy.part) {
+                continue;
+            }
+            match copy.document() {
+                Err(Unreadable::Damaged(_)) => {}
+                document => drop(documents.insert(copy.part, document?)),
+            }
+        }
+        self.pass(after + 1);
+        self.drop_pieces();
+        if documents.is_empty() {
+            return Ok(());
+        }
+        self.has_anything = true;
+        self.behind.retain(|part| !documents.contains_key(part));
+        let own = self.project();
+        let itself = (own.part(), own.version(), own.fields().clone());
+        self.restore(itself, documents, |_| true);
+        self.begin_steps(after, false);
+        Ok(())
+    }
+
+    /// Nobody could open the other documents without a draft. So an empty one takes the place of the last one that was
+    /// open. Returns its ID.
+    fn put_empty_draft(&mut self) -> PartId {
+        let other = self.lost_drafts.keys().next().copied();
+        let part = self.last_open(false).or(other);
+        let part = part.unwrap_or_else(PartId::random);
+        let version = self.lost_drafts.get(&part).copied().unwrap_or(0);
+        let empty = Document::new(part, vec![]);
+        let paras = empty.paragraphs().iter();
+        let paras = paras.map(|para| Paragraph::clone(para)).collect();
+        let fields = Fields::default();
+        let draft = Document::restore(part, DocumentKind::Draft, version, fields, paras);
+        let own = self.project();
+        let itself = (own.part(), own.version(), own.fields().clone());
+        self.restore(
+            itself,
+            draft.map(|draft| (part, draft)).into_iter().collect(),
+            |_| true,
+        );
+        part
+    }
+
+    fn end(mut self) -> Option<Salvaged> {
+        if !self.has_anything {
+            return None;
+        }
+        let behind = std::mem::take(&mut self.behind).into_iter();
+        let (mut missing, mut older): (Vec<_>, Vec<_>) =
+            behind.partition(|part| self.project().version_of(*part).is_none());
+        let project = self.project().part();
+        if self.is_project_unknown && !older.contains(&project) {
+            older.push(project);
+        }
+        // No part is ever taken out of a project, so one that was open is there or missing.
+        missing.extend(self.open.keys().filter(|part| {
+            self.project().version_of(**part).is_none() && self.project().part() != **part
+        }));
+        let is_draft = |own: &Document| own.kind() == DocumentKind::Draft;
+        if !self.project().documents().any(is_draft) {
+            missing.push(self.put_empty_draft());
+        }
+        if matches!(self.now, Now::Bare(_)) {
+            self.note_steps(self.next - 1, false);
+        }
+        missing.sort_unstable();
+        missing.dedup();
+        let last_there = self.last_open(true);
+        let Now::Past(mut past) = self.now else {
+            return None;
+        };
+        if let Some(draft) = last_there {
+            // It is one, so this is never refused.
+            let _ = past.open_draft(draft);
+        }
+        let open = self.open.into_iter().max_by_key(|(_, opened)| *opened);
+        Some(Salvaged {
+            past: *past,
+            start: self.start,
+            first: self.first,
+            is_first_right: self.is_first_right,
+            open: open.map(|(part, _)| part),
+            bad: self.bad,
+            older,
+            missing,
+        })
+    }
+}
+
+/// A new part can be a copy of one that is gone. Everything in it is there all the same.
+fn without_origin(mut record: Arc<Record>, project: &Project) -> Arc<Record> {
+    let is_there = |from: &PartId| project.document(*from).is_some();
+    let is_copy = |command: &Command| matches!(command, Command::AddPart { copied_from: Some(from), .. } if !is_there(from));
+    if record.commands.iter().any(is_copy) {
+        for command in &mut Arc::make_mut(&mut record).commands {
+            if let Command::AddPart { copied_from, .. } = command {
+                *copied_from = copied_from.filter(is_there);
+            }
+        }
+    }
+    record
+}

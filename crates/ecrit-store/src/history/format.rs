@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Format 1: how edits and full copies are written down. `FORMAT.md` describes it for people.
+//! Format 1: how edits, points and full copies are written down. `FORMAT.md` describes it for people.
 //!
 //! What was written once has to be read for good. So nothing here follows from the types of the core:
 //! they are spelled out again, and a change there does not reach the disk by itself.
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use ecrit_core::fountain::Frame;
 use ecrit_core::{
     Command, Document, DocumentKind, Field, FieldChange, Fields, Origin, ParaId, ParaKind,
-    Paragraph, PartId, Place, Record, Selection, SessionId, StepId,
+    Paragraph, PartId, Place, Project, Record, Selection, SessionId, StepId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +41,7 @@ impl std::error::Error for Unreadable {}
 
 type Parsed<T> = Result<T, Unreadable>;
 
-/// An edit as it is stored.
+/// An edit as it is stored, or the piece of one that is about one part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stored {
     /// Its number in the history, from 1. Numbers go up by one with every edit, for as long as the
@@ -49,6 +49,8 @@ pub struct Stored {
     pub id: u64,
     /// The time of day when it was made, in milliseconds since 1970 (UTC).
     pub at_ms: i64,
+    /// The parts of an edit that changes several, in the order of its records. Nothing for any other.
+    pub parts: Vec<PartId>,
     /// As the session has it, which may be long. The clock of the core is not stored, and a record that is
     /// read back has the time of day there.
     pub record: Arc<Record>,
@@ -61,15 +63,24 @@ pub struct Row {
     pub format: u16,
     pub session: String,
     pub seq: u64,
+    /// So many records of the same edit come after this one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rest: u32,
     pub at_ms: i64,
-    /// Nothing in rows of later formats that belong to no draft.
-    pub draft: Option<String>,
+    pub part: String,
     pub base: u64,
     pub origin: String,
     /// The session and the number of the step.
     pub step: Option<(String, u64)>,
+    /// The draft that was open, if it was not this part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
     #[serde(with = "raw")]
     pub edit: String,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 /// JSON that stands in other JSON as it is.
@@ -150,6 +161,15 @@ enum CommandJson {
         name: String,
         change: ChangeJson,
     },
+    AddPart {
+        /// Left out for a draft.
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<FieldJson>,
+        paragraphs: Vec<ParagraphJson>,
+        copied_from: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,14 +189,22 @@ struct FieldJson {
 #[derive(Serialize, Deserialize)]
 struct EditJson {
     before: SelectionJson,
+    /// The documents that the selections are in, where that is not the part of the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_in: Option<String>,
     after: SelectionJson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_in: Option<String>,
+    /// See [`Stored::parts`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<String>,
     commands: Vec<CommandJson>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct CopyJson {
     format: u16,
-    draft: String,
+    part: String,
     /// Left out for a draft.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
@@ -184,6 +212,25 @@ struct CopyJson {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fields: Vec<FieldJson>,
     paragraphs: Vec<ParagraphJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PointJson {
+    format: u16,
+    part: String,
+    version: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<FieldJson>,
+    documents: Vec<ListedJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ListedJson {
+    part: String,
+    /// Left out for a draft.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    version: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -200,32 +247,54 @@ struct FormatJson {
     format: u16,
 }
 
-/// What the app is told when an edit [has no place](has_place_for).
-pub const NO_PLACE: &str = "Only edits of the open draft can be kept so far.";
-
-/// Whether a record can be stored. Format 1 has a place for edits of the open draft and for nothing else: not for
-/// a part that is added, nor for an edit of the plan, of the project itself or of several parts.
-pub fn has_place_for(record: &Record) -> bool {
-    let Some(draft) = record.part() else {
-        return false;
-    };
-    let is_own =
-        |command: &Command| command.part() == draft && !matches!(command, Command::AddPart { .. });
-    record.rest == 0
-        && [record.open, record.before.part, record.after.part] == [draft; 3]
-        && record.commands.iter().all(is_own)
-}
-
 impl Stored {
-    /// The columns to store. `None` for a record that [has no place](has_place_for) in this format.
+    /// The records of one edit, which get numbers from `first` on.
+    pub fn of_edit(first: u64, at_ms: i64, edit: &[Arc<Record>]) -> Vec<Self> {
+        let parts: Vec<PartId> = match edit {
+            [_] => vec![],
+            pieces => pieces.iter().filter_map(|piece| piece.part()).collect(),
+        };
+        let numbered = edit.iter().zip(first..);
+        let stored = numbered.map(|(record, id)| Self {
+            id,
+            at_ms,
+            parts: parts.clone(),
+            record: Arc::clone(record),
+        });
+        stored.collect()
+    }
+
+    /// The numbers of the first and the last record of the edit that this one belongs to.
+    pub fn edit(&self) -> (u64, u64) {
+        let rest = u64::from(self.record.rest);
+        let before = (self.parts.len() as u64).saturating_sub(1 + rest);
+        (self.id.saturating_sub(before), self.id + rest)
+    }
+
+    /// The parts that the whole edit changes.
+    pub fn changes(&self) -> Vec<PartId> {
+        match self.parts.is_empty() {
+            true => self.record.part().into_iter().collect(),
+            false => self.parts.clone(),
+        }
+    }
+
+    /// The columns to store. `None` for a record that no session makes, because it could not be read again.
     pub fn to_row(&self) -> Option<Row> {
         let record = &self.record;
-        let draft = record.part().filter(|_| has_place_for(record))?;
-        let commands = record.commands.iter().map(command_out);
+        let part = record.part()?;
+        let is_of_it = |command: &Command| command.part() == part;
+        if !record.commands.iter().all(is_of_it) || !self.is_piece_of(part, record.rest) {
+            return None;
+        }
+        let other = |own: PartId| Some(own).filter(|own| *own != part);
         let edit = EditJson {
             before: selection_out(record.before.selection),
+            before_in: other(record.before.part).map(|part| part.to_string()),
             after: selection_out(record.after.selection),
-            commands: commands.collect::<Option<_>>()?,
+            after_in: other(record.after.part).map(|part| part.to_string()),
+            parts: self.parts.iter().map(PartId::to_string).collect(),
+            commands: record.commands.iter().map(command_out).collect(),
         };
         let step = record.step;
         Some(Row {
@@ -233,23 +302,39 @@ impl Stored {
             format: record.format,
             session: record.session.to_string(),
             seq: record.seq,
+            rest: record.rest,
             at_ms: self.at_ms,
-            draft: Some(draft.to_string()),
+            part: part.to_string(),
             base: record.base,
             origin: record.origin.name().to_owned(),
             step: step.map(|step| (step.session.to_string(), step.number)),
+            open: other(record.open).map(|open| open.to_string()),
             edit: json(&edit),
         })
     }
 
+    /// Whether this can be the record about a part in an edit of these parts, with so many still to come. An edit of
+    /// one part does not name it.
+    fn is_piece_of(&self, part: PartId, rest: u32) -> bool {
+        if self.parts.is_empty() {
+            return rest == 0;
+        }
+        let mut sorted = self.parts.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let before = self.parts.len().checked_sub(1 + rest as usize);
+        let fits = |before: usize| self.parts[before] == part && self.id > before as u64;
+        sorted.len() == self.parts.len() && sorted.len() > 1 && before.is_some_and(fits)
+    }
+
     pub fn from_row(row: &Row) -> Parsed<Self> {
         check_format(row.format)?;
-        let draft = row.draft.as_deref();
-        let draft = draft.ok_or(Unreadable::Damaged("An edit is of no draft."))?;
-        let draft = id::<PartId>(draft)?;
+        let part = id::<PartId>(&row.part)?;
         let edit: EditJson = parse(row.edit.as_bytes())?;
+        let named = |name: &Option<String>| name.as_deref().map_or(Ok(part), id::<PartId>);
+        let parts = edit.parts.iter().map(|part| id::<PartId>(part));
         let commands = edit.commands.into_iter();
-        let commands = commands.map(|command| command_in(command, draft));
+        let commands = commands.map(|command| command_in(command, part));
         let step = match &row.step {
             Some((session, step)) => Some(StepId {
                 session: id(session)?,
@@ -262,21 +347,25 @@ impl Stored {
             format: row.format,
             session: id::<SessionId>(&row.session)?,
             seq: number(row.seq)?,
-            rest: 0,
+            rest: row.rest,
             base: number(row.base)?,
             origin: origin.ok_or(Unreadable::Damaged("An edit has no known origin."))?,
             now_ms: u64::try_from(row.at_ms).unwrap_or_default(),
             step,
-            open: draft,
-            before: selection_in(edit.before)?.within(draft),
-            after: selection_in(edit.after)?.within(draft),
+            open: named(&row.open)?,
+            before: selection_in(edit.before)?.within(named(&edit.before_in)?),
+            after: selection_in(edit.after)?.within(named(&edit.after_in)?),
             commands: commands.collect::<Parsed<_>>()?,
         };
-        Ok(Self {
+        let stored = Self {
             id: number(row.id)?,
             at_ms: row.at_ms,
+            parts: parts.collect::<Parsed<_>>()?,
             record: Arc::new(record),
-        })
+        };
+        let is_piece = stored.is_piece_of(part, row.rest);
+        let torn = Unreadable::Damaged("The records of an edit do not fit.");
+        is_piece.then_some(stored).ok_or(torn)
     }
 }
 
@@ -292,12 +381,14 @@ impl Row {
             self.format.to_string().as_bytes(),
             self.session.as_bytes(),
             self.seq.to_string().as_bytes(),
+            self.rest.to_string().as_bytes(),
             self.at_ms.to_string().as_bytes(),
-            self.draft.as_deref().unwrap_or_default().as_bytes(),
+            self.part.as_bytes(),
             self.base.to_string().as_bytes(),
             self.origin.as_bytes(),
             session.as_bytes(),
             number.as_bytes(),
+            self.open.as_deref().unwrap_or_default().as_bytes(),
             self.edit.as_bytes(),
         ])
     }
@@ -331,10 +422,7 @@ pub fn pack(rows: &[Row]) -> Parsed<Vec<u8>> {
         size += lines.len();
         data.append(&mut compress_some(&lines)?);
     }
-    Ok(filled_up(
-        data,
-        least_for(size).max(size.div_ceil(PACK_TIMES)),
-    ))
+    Ok(filled_up(data, least_for(size)))
 }
 
 /// The edits of a pack, which have to be just those from the first up to and including the last.
@@ -398,37 +486,121 @@ fn next_frame(data: &[u8]) -> Option<usize> {
 /// The first bytes of every zstd frame.
 const FRAME_START: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
-/// A full copy of the script with its IDs, compressed.
+/// A full copy of a document with its IDs, compressed.
 pub fn pack_copy(document: &Document) -> Parsed<Vec<u8>> {
     let paragraphs = document.paragraphs().iter();
-    let fields = document.fields().as_slice().iter();
-    let kind = Some(document.kind()).filter(|kind| *kind != DocumentKind::Draft);
     let copy = CopyJson {
         format: FORMAT,
-        draft: document.part().to_string(),
-        kind: kind.map(|kind| kind.name().to_owned()),
+        part: document.part().to_string(),
+        kind: type_out(document.kind()),
         version: document.version(),
-        fields: fields.map(field_out).collect(),
+        fields: fields_out(document.fields()),
         paragraphs: paragraphs.map(|para| paragraph_out(para)).collect(),
     };
     compress(json(&copy).as_bytes())
 }
 
 pub fn unpack_copy(data: &[u8]) -> Parsed<Document> {
-    let copy: CopyJson = parse_whole(&decompress(data)?)?;
+    let copy: CopyJson = parse_whole(&decompress_alone(data)?)?;
     number(copy.version)?;
     let paragraphs = copy.paragraphs.into_iter().map(paragraph_in);
     let paragraphs = paragraphs.collect::<Parsed<_>>()?;
-    let kind = copy.kind.map_or(Some(DocumentKind::Draft), |name| {
-        DocumentKind::from_name(&name)
+    let (kind, fields) = (type_in(copy.kind)?, fields_in(copy.fields)?);
+    let document = Document::restore(id(&copy.part)?, kind, copy.version, fields, paragraphs);
+    document.ok_or(Unreadable::Damaged("A full copy is no document."))
+}
+
+/// What a point says of the whole project: all of the project itself, and which documents there are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overview {
+    /// The ID, the version and the fields of the project itself.
+    pub part: PartId,
+    pub version: u64,
+    pub fields: Fields,
+    pub documents: Vec<Listed>,
+}
+
+/// A document in the list of a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub part: PartId,
+    pub kind: DocumentKind,
+    pub version: u64,
+}
+
+impl Overview {
+    pub fn of(project: &Project) -> Self {
+        let documents = project.documents().map(|own| Listed {
+            part: own.part(),
+            kind: own.kind(),
+            version: own.version(),
+        });
+        Self {
+            part: project.part(),
+            version: project.version(),
+            fields: project.fields().clone(),
+            documents: documents.collect(),
+        }
+    }
+
+    /// Whether there is a draft with this ID.
+    pub fn has_draft(&self, part: PartId) -> bool {
+        let mut documents = self.documents.iter();
+        documents.any(|own| own.part == part && own.kind == DocumentKind::Draft)
+    }
+
+    /// The project with these documents. `None` if they are not those of the list.
+    pub fn with(self, documents: Vec<Document>) -> Option<Project> {
+        let project = Project::restore(self.part, self.version, self.fields, documents)?;
+        let is_there = |listed: &Listed| {
+            let own = project.document(listed.part);
+            own.is_some_and(|own| (own.kind(), own.version()) == (listed.kind, listed.version))
+        };
+        let is_same = self.documents.len() == project.documents().count();
+        (is_same && self.documents.iter().all(is_there)).then_some(project)
+    }
+}
+
+/// What a point says, compressed.
+pub fn pack_point(overview: &Overview) -> Parsed<Vec<u8>> {
+    let documents = overview.documents.iter().map(|own| ListedJson {
+        part: own.part.to_string(),
+        kind: type_out(own.kind),
+        version: own.version,
     });
-    let fields = Fields::new(copy.fields.into_iter().map(field_in).collect());
-    let no_script = Unreadable::Damaged("A full copy is no script.");
-    let (Some(kind), Ok(fields)) = (kind, fields) else {
-        return Err(no_script);
+    let point = PointJson {
+        format: FORMAT,
+        part: overview.part.to_string(),
+        version: overview.version,
+        fields: fields_out(&overview.fields),
+        documents: documents.collect(),
     };
-    let document = Document::restore(id(&copy.draft)?, kind, copy.version, fields, paragraphs);
-    document.ok_or(no_script)
+    compress(json(&point).as_bytes())
+}
+
+pub fn unpack_point(data: &[u8]) -> Parsed<Overview> {
+    let point: PointJson = parse_whole(&decompress_alone(data)?)?;
+    let documents = point.documents.into_iter().map(|own| {
+        Ok(Listed {
+            part: id(&own.part)?,
+            kind: type_in(own.kind)?,
+            version: number(own.version)?,
+        })
+    });
+    let overview = Overview {
+        part: id(&point.part)?,
+        version: number(point.version)?,
+        fields: fields_in(point.fields)?,
+        documents: documents.collect::<Parsed<_>>()?,
+    };
+    let listed = overview.documents.iter().map(|own| own.part);
+    let mut parts: Vec<PartId> = listed.chain([overview.part]).collect();
+    parts.sort_unstable();
+    parts.dedup();
+    if parts.len() != overview.documents.len() + 1 {
+        return Err(Unreadable::Damaged("A point names a part twice."));
+    }
+    Ok(overview)
 }
 
 /// What surrounds the script in a file, compressed.
@@ -443,7 +615,7 @@ pub fn pack_frame(frame: &Frame) -> Parsed<Vec<u8>> {
 }
 
 pub fn unpack_frame(data: &[u8]) -> Parsed<Frame> {
-    let frame: FrameJson = parse_whole(&decompress(data)?)?;
+    let frame: FrameJson = parse_whole(&decompress_alone(data)?)?;
     let mut known = ["\n", "\r\n", "\r"].into_iter();
     let line_ending = known.find(|known| *known == frame.line_ending);
     Ok(Frame {
@@ -487,8 +659,8 @@ const SKIPPED: [u8; 4] = [0x50, 0x2a, 0x4d, 0x18];
 const ROOM: u64 = 16 << 20;
 const TIMES: u64 = 16;
 
-/// As many packs as there are come together when a script is read back, so what they unpack to has to be
-/// bounded by the size of each. Typing packs to a twentieth or a thirtieth.
+/// Many packs and copies come together when a project is read back, so nothing is ever packed to less than this part
+/// of its size. Typing packs to a twentieth or a thirtieth, and a script to about a fifth.
 pub(super) const PACK_TIMES: usize = 32;
 
 /// How many bytes data of this size has to be packed into.
@@ -496,7 +668,7 @@ fn least_for(size: usize) -> usize {
     if size as u64 > ROOM {
         size.div_ceil(TIMES as usize)
     } else {
-        0
+        size.div_ceil(PACK_TIMES)
     }
 }
 
@@ -513,6 +685,14 @@ const WINDOW: u32 = 23;
 fn decompress(data: &[u8]) -> Parsed<Vec<u8>> {
     let decoder = zstd::Decoder::with_buffer(data);
     Ok(unpacked(decoder, room_for(data.len()))?.0)
+}
+
+/// The same for what has no room in common with others: a copy, a point, or a frame. There may be thousands of
+/// them, and each of a few bytes could become megabytes.
+fn decompress_alone(data: &[u8]) -> Parsed<Vec<u8>> {
+    let own = (data.len() as u64).saturating_mul(PACK_TIMES as u64);
+    let decoder = zstd::Decoder::with_buffer(data);
+    Ok(unpacked(decoder, own.min(room_for(data.len())))?.0)
 }
 
 /// Unpacks only the first frame, and says how long it is.
@@ -641,10 +821,31 @@ fn field_in(field: FieldJson) -> Field {
     }
 }
 
-/// `None` for a command that this format has no place for.
-fn command_out(command: &Command) -> Option<CommandJson> {
+fn fields_out(fields: &Fields) -> Vec<FieldJson> {
+    fields.as_slice().iter().map(field_out).collect()
+}
+
+fn fields_in(fields: Vec<FieldJson>) -> Parsed<Fields> {
+    let fields = Fields::new(fields.into_iter().map(field_in).collect());
+    fields.map_err(|_| Unreadable::Damaged("There cannot be such fields."))
+}
+
+/// The type of a document. For a draft it is left out.
+fn type_out(kind: DocumentKind) -> Option<String> {
+    let kind = Some(kind).filter(|kind| *kind != DocumentKind::Draft);
+    kind.map(|kind| kind.name().to_owned())
+}
+
+fn type_in(name: Option<String>) -> Parsed<DocumentKind> {
+    let kind = name.map_or(Some(DocumentKind::Draft), |name| {
+        DocumentKind::from_name(&name)
+    });
+    kind.ok_or(Unreadable::Damaged("A document is of no known type."))
+}
+
+fn command_out(command: &Command) -> CommandJson {
     let ids = |ids: &[ParaId]| ids.iter().map(ParaId::to_string).collect();
-    Some(match command {
+    match command {
         Command::InsertText { at, text, .. } => CommandJson::InsertText {
             at: place_out(*at),
             text: text.clone(),
@@ -693,12 +894,22 @@ fn command_out(command: &Command) -> Option<CommandJson> {
                 FieldChange::Remove => ChangeJson::Remove,
             },
         },
-        // It belongs to no draft that is there already.
-        Command::AddPart { .. } => return None,
-    })
+        Command::AddPart {
+            kind,
+            fields,
+            paras,
+            copied_from,
+            ..
+        } => CommandJson::AddPart {
+            kind: type_out(*kind),
+            fields: fields_out(fields),
+            paragraphs: paras.iter().map(paragraph_out).collect(),
+            copied_from: copied_from.map(|from| from.to_string()),
+        },
+    }
 }
 
-fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
+fn command_in(command: CommandJson, part: PartId) -> Parsed<Command> {
     let ids = |ids: Vec<String>| {
         ids.iter()
             .map(|text| id(text))
@@ -707,7 +918,7 @@ fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
     let after = |after: Option<String>| after.map(|text| id(&text)).transpose();
     Ok(match command {
         CommandJson::InsertText { at, text } => Command::InsertText {
-            part: draft,
+            part,
             at: place_in(at)?,
             text,
         },
@@ -716,7 +927,7 @@ fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
             start,
             end,
         } => Command::DeleteText {
-            part: draft,
+            part,
             para: id(&paragraph)?,
             start,
             end,
@@ -726,13 +937,13 @@ fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
             new_id,
             new_kind,
         } => Command::Split {
-            part: draft,
+            part,
             at: place_in(at)?,
             new_id: id(&new_id)?,
             new_kind: kind(&new_kind)?,
         },
         CommandJson::Join { first, second } => Command::Join {
-            part: draft,
+            part,
             first: id(&first)?,
             second: id(&second)?,
         },
@@ -740,7 +951,7 @@ fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
             paragraph,
             kind: name,
         } => Command::ChangeKind {
-            part: draft,
+            part,
             para: id(&paragraph)?,
             kind: kind(&name)?,
         },
@@ -748,7 +959,7 @@ fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
             after: above,
             paragraphs,
         } => Command::InsertParas {
-            part: draft,
+            part,
             after: after(above)?,
             paras: paragraphs
                 .into_iter()
@@ -756,25 +967,40 @@ fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
                 .collect::<Parsed<_>>()?,
         },
         CommandJson::DeleteParagraphs { ids: gone } => Command::DeleteParas {
-            part: draft,
+            part,
             ids: ids(gone)?,
         },
         CommandJson::MoveParagraphs {
             ids: moved,
             after: above,
         } => Command::MoveParas {
-            part: draft,
+            part,
             ids: ids(moved)?,
             after: after(above)?,
         },
         CommandJson::SetField { name, change } => Command::SetField {
-            part: draft,
+            part,
             name,
             change: match change {
                 ChangeJson::Set(text) => FieldChange::Set(text),
                 ChangeJson::Add { text, after } => FieldChange::Add { text, after },
                 ChangeJson::Remove => FieldChange::Remove,
             },
+        },
+        CommandJson::AddPart {
+            kind,
+            fields,
+            paragraphs,
+            copied_from,
+        } => Command::AddPart {
+            part,
+            kind: type_in(kind)?,
+            fields: fields_in(fields)?,
+            paras: paragraphs
+                .into_iter()
+                .map(paragraph_in)
+                .collect::<Parsed<_>>()?,
+            copied_from: copied_from.map(|from| id(&from)).transpose()?,
         },
     })
 }

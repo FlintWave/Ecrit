@@ -6,24 +6,25 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use common::core::{Mirror, long_script};
+use common::core::long_script;
 use common::{
-    Life, Scratch, Story, acknowledge, assert_holds, assert_script, calm, check, flush, known,
-    left_behind, names, undo_all,
+    Life, Scratch, Story, acknowledge, assert_holds, assert_is, assert_script, assert_undone, calm,
+    check, flush, known, left_behind, names, put_points, undo_all,
 };
 use ecrit_core::{
-    Command, Document, Origin, Paragraph, PartId, Place, RECORD_FORMAT, Record, Selection,
-    SessionId, StepId,
+    Command, Document, DocumentKind, Origin, Paragraph, PartId, Place, Project, RECORD_FORMAT,
+    Record, Selection, SessionId, StepId,
 };
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Said, Step};
 use ecrit_store::history::format::{Stored, checksum};
 use ecrit_store::history::open::{Beginning, Findings, History};
-use ecrit_store::history::rows::{Copy, FileState, Sitting};
+use ecrit_store::history::point::Point;
+use ecrit_store::history::rows::{FileState, Sitting};
 
 #[test]
 fn a_history_is_closed_and_opened_again() {
-    let life = Life::new("life", Story::of(1, 2, 60));
+    let life = Life::new("life", Story::new(1, 2).with(2, 60));
     assert!(History::open(&life.folder).unwrap().is_none());
     let mut history = life.begin();
     life.writes_all(&mut history);
@@ -43,7 +44,7 @@ fn a_history_is_closed_and_opened_again() {
 
     let (mut history, findings) = life.opens();
     assert_eq!(findings, Findings::default());
-    assert_eq!(history.database().project().unwrap(), "cafe");
+    assert_eq!(history.database().project().unwrap(), life.project());
     assert_holds(history.database(), &life.story);
     assert_eq!(check(&mut history), Ok(()));
     // An empty folder is no history either.
@@ -54,7 +55,7 @@ fn a_history_is_closed_and_opened_again() {
 /// The app is killed while the history is made. Then there is none, or a whole one.
 #[test]
 fn a_kill_at_any_step_of_beginning_leaves_none_or_a_whole_one() {
-    let mut life = Life::new("begun", Story::of(16, 1, 5));
+    let mut life = Life::new("begun", Story::new(16, 2).with(1, 5));
     let path = life.folder.path().to_owned();
     std::fs::create_dir_all(&path).unwrap();
     let left: Arc<Mutex<Vec<Scratch>>> = Arc::default();
@@ -75,9 +76,8 @@ fn a_kill_at_any_step_of_beginning_leaves_none_or_a_whole_one() {
             assert_eq!(findings, Findings::default());
             assert_script(history.database(), &life.story, 0);
         } else {
-            let scripts = [life.story.copy(0, 0, true)];
             let beginning = Beginning {
-                scripts: &scripts,
+                points: &[life.story.point(0, None)],
                 ..Beginning::default()
             };
             History::begin(&folder, &beginning).unwrap();
@@ -90,7 +90,7 @@ fn a_kill_at_any_step_of_beginning_leaves_none_or_a_whole_one() {
 /// What a killed app leaves is opened without a word about it, except that the session was not closed.
 #[test]
 fn nothing_is_lost_when_the_app_is_killed() {
-    let life = Life::new("killed", Story::of(2, 1, 150));
+    let life = Life::new("killed", Story::new(2, 2).with(1, 150));
     let mut history = life.begin();
     let sitting = Sitting {
         session: life.story.records[0].record.session,
@@ -108,7 +108,7 @@ fn nothing_is_lost_when_the_app_is_killed() {
             let left = left_behind(life.folder.path());
             let (killed, findings) = History::open(&Folder::new(left.path())).unwrap().unwrap();
             assert_eq!(findings, Findings::default());
-            assert_eq!(killed.database().newest(), id);
+            assert_eq!(killed.database().newest(), life.story.whole(id));
             assert_script(killed.database(), &life.story, id);
             assert_eq!(
                 killed.database().sessions().unwrap(),
@@ -170,16 +170,14 @@ fn a_lost_wal_file_is_noticed_and_the_numbers_go_on() {
         assert_eq!(history.database().lost().runs(), [(first, newest)]);
         assert_eq!(check(&mut history), Ok(()));
 
-        // The history goes on from a new full copy, and undo goes back to it.
-        let copy = life.story.copy(0, newest, true);
-        history.database_mut().put(&copy).unwrap();
+        // The history goes on from a new point, and undo goes back to it.
+        let point = life.story.point(newest, None);
+        history.database_mut().put(&point).unwrap();
         life.story.reopen();
         life.story.goes_on(20);
         life.writes_all(&mut history);
         assert_script(history.database(), &life.story, life.story.len());
-        let draft = life.story.drafts[0];
-        let undone = undo_all(&history, draft);
-        assert_eq!(undone.document(), life.story.script(0, newest));
+        assert_undone(&undo_all(&history), &life.story, newest);
         assert_eq!(check(&mut history), Ok(()));
     }
 }
@@ -237,12 +235,13 @@ fn a_mark_without_a_history_says_that_it_is_gone() {
     let last = life.story.len();
     assert!(findings.damaged.is_some());
     assert_eq!(findings.lost.runs(), [(1, last)]);
-    assert_eq!(history.database().drafts().unwrap(), []);
+    assert_eq!(history.drafts().unwrap(), []);
+    assert!(history.recall(None, 10).unwrap().is_none());
     assert_eq!(history.database().newest(), last);
     assert_eq!(history.database().number(), 2);
     history
         .database_mut()
-        .put(&life.story.copy(0, last, true))
+        .put(&life.story.point(last, None))
         .unwrap();
     acknowledge(&mut history);
     history.close().unwrap();
@@ -393,29 +392,23 @@ fn closing_says_when_the_file_is_gone() {
     }
 }
 
-/// Someone writes in two drafts, closes one of them, and then the app is killed.
+/// A session that wrote nothing may have been killed too, and so may the one before it.
 #[test]
 fn it_shows_whether_the_last_session_crashed() {
     let mut life = Life::new("crashed", Story::new(12, 2));
     let mut history = life.begin();
     let crashed = |history: &History| history.database().ended_in_crash().unwrap();
     assert!(!crashed(&history));
-    for draft in 0..2 {
-        history
-            .database()
-            .open_session(&life.sitting(draft))
-            .unwrap();
+    let first = life.sitting().session;
+    let later = life.sitting_of(SessionId::from_u128(1));
+    for sitting in [life.sitting(), later.clone()] {
+        history.database().open_session(&sitting).unwrap();
         assert!(crashed(&history));
     }
     life.story.goes_on(30);
-    let first = life.sitting(0).session;
-    let of_first = |stored: &Stored| stored.record.session == first;
-    while !life.story.records.last().is_some_and(of_first) {
-        life.story.goes_on(1);
-    }
     life.writes_all(&mut history);
     let database = history.database();
-    assert!(database.close_session(life.sitting(1).session, 7).unwrap());
+    assert!(database.close_session(later.session, 7).unwrap());
     assert!(crashed(&history), "the one that was written in is open");
     assert!(database.close_session(first, 8).unwrap());
     assert!(!crashed(&history));
@@ -455,7 +448,7 @@ fn it_shows_when_the_files_are_moved_or_deleted() {
 
 #[test]
 fn the_second_copy_holds_everything_and_gives_way() {
-    let mut life = Life::new("copy", Story::of(10, 1, 400));
+    let mut life = Life::new("copy", Story::new(10, 2).with(1, 400));
     let mut history = life.begin();
     life.writes_all(&mut history);
     let second = life.folder.second_copy();
@@ -519,46 +512,80 @@ fn damage_does_not_get_into_the_second_copy() {
 }
 
 #[test]
-fn a_script_is_recalled_as_far_as_it_is_needed() {
-    let mut story = Story::new(12, 2);
-    for _ in 0..4 {
-        story.goes_on(100);
-        story.reopen();
-    }
+fn a_project_is_recalled_as_far_as_it_is_needed() {
+    let story = Story::new(12, 2).with(4, 100);
     let life = Life::new("recall", story);
     let mut history = life.begin();
     life.writes_all(&mut history);
     let last = life.story.len();
-    for after in (50..last).step_by(50) {
-        for draft in 0..2 {
-            let copy = life.story.copy(draft, after, false);
-            history.database_mut().put(&copy).unwrap();
-        }
-    }
-    for (n, draft) in life.story.drafts.iter().enumerate() {
-        let recalled = history.recall(*draft, 20).unwrap().unwrap();
-        assert_eq!((recalled.bad, recalled.is_damaged), (None, false));
+    let points: Vec<u64> = (50..last).step_by(50).collect();
+    put_points(history.database_mut(), &life.story, &points);
+    let drafts = history.drafts().unwrap();
+    assert_eq!(drafts[0], life.story.open(last));
+    let all = life.story.project(last).documents();
+    let all = all.filter(|own| own.kind() == DocumentKind::Draft);
+    assert_eq!(drafts.len(), all.count());
+    for draft in drafts {
+        let recalled = history.recall(draft, 20).unwrap().unwrap();
+        assert!(!recalled.is_older() && !recalled.is_damaged);
         assert!(recalled.start > 0);
-        assert_eq!(recalled.past.document(), life.story.script(n, last));
-        let undone = undo_all(&history, *draft);
-        let first = Mirror::without_own(life.story.script(n, 0));
-        assert_eq!(Mirror::without_own(undone.document()), first);
-        assert_eq!(history.recall(*draft, 10_000).unwrap().unwrap().start, 0);
+        let start = life.story.project(recalled.start);
+        assert_is(&recalled.first, start, "where it starts");
+        assert_eq!(recalled.past.document().part(), draft);
+        assert_is(recalled.past.project(), life.story.project(last), "the end");
+        assert_eq!(history.recall(draft, 10_000).unwrap().unwrap().start, 0);
     }
-    let stranger = ecrit_core::PartId::from_u128(1);
+    // Without a wish it is the draft that was open.
+    let recalled = history.recall(None, 20).unwrap().unwrap();
+    assert_eq!(recalled.past.document().part(), life.story.open(last));
+    assert_undone(&undo_all(&history), &life.story, 0);
+    let stranger = PartId::from_u128(1);
     assert!(history.recall(stranger, 1).unwrap().is_none());
-    assert_eq!(SessionId::from_u128(1).to_string().len(), 32);
+    let plan = life.story.project(0).documents();
+    let plan = plan.filter(|own| own.kind() == DocumentKind::Plan).last();
+    let plan = plan.unwrap().part();
+    assert!(history.recall(plan, 1).unwrap().is_none(), "it is no draft");
+}
+
+/// Somebody has written in one draft for a long time. The steps of the other are far back, and they are read when
+/// they are needed.
+#[test]
+fn the_steps_of_a_draft_are_found_however_long_ago_they_were() {
+    let mut story = Story::new(13, 2);
+    for n in 0..30 {
+        story.pastes(1, &format!("old {n} "), false);
+    }
+    for n in 0..200 {
+        story.pastes(0, &format!("new {n} "), false);
+    }
+    let life = Life::new("long-ago", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let points: Vec<u64> = (25..230).step_by(25).collect();
+    put_points(history.database_mut(), &life.story, &points);
+    let own = history.recall(life.story.drafts[0], 10).unwrap().unwrap();
+    assert!(own.start >= 175, "{}", own.start);
+    // Undo in the other one begins at once.
+    let other = history.recall(life.story.drafts[1], 10).unwrap().unwrap();
+    assert_eq!(other.start, 0);
+    let mut session = ecrit_core::Session::resume(other.past);
+    for n in (0..30).rev() {
+        assert_eq!(session.document(), life.story.script(1, n + 1));
+        session.undo(0).unwrap();
+    }
+    assert_eq!(session.document(), life.story.script(1, 0));
+    assert_undone(&undo_all(&history), &life.story, 0);
 }
 
 /// A history of one draft in which someone types one letter after another, at the end of one paragraph and
-/// then of the next, without a full copy on the way.
+/// then of the next, without a point on the way.
 fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life, PartId, History) {
-    let life = Life::new(name, Story::new(1, 0));
+    let life = Life::new(name, Story::new(1, 1));
     let draft = PartId::random();
     let document = Document::new(draft, script);
-    let scripts = [Copy::of(&document, 0, 0, true).unwrap()];
+    let project = Project::of(document.clone());
     let beginning = Beginning {
-        scripts: &scripts,
+        points: &[Point::of(&project, draft, 0, 0, None).unwrap()],
         ..Beginning::default()
     };
     let mut history = History::begin(&life.folder, &beginning).unwrap();
@@ -590,6 +617,7 @@ fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life,
         Stored {
             id: n + 1,
             at_ms: 0,
+            parts: vec![],
             record: Arc::new(record),
         }
     };
@@ -602,7 +630,7 @@ fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life,
 
 /// What keeps a stranger from holding up the app must never stand in the way of someone who writes a lot.
 #[test]
-fn many_edits_since_the_last_full_copy_are_all_read_back() {
+fn many_edits_since_the_last_point_are_all_read_back() {
     let (_life, draft, history) = typed("many", long_script(4_000), 30_000, 100);
     let recalled = history.recall(draft, 10_000).unwrap().unwrap();
     assert_eq!((recalled.bad, recalled.is_damaged), (None, false));

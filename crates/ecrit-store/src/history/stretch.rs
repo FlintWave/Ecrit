@@ -1,46 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A full copy and the edits that follow it, on the way from the file to the core.
+//! A point and the edits that follow it, on the way from the file to the core.
 
 use std::iter::Peekable;
 use std::sync::Arc;
 use std::vec::IntoIter;
 
-use ecrit_core::{Document, Misfit, Past};
+use ecrit_core::{Document, Misfit, PartId, Past, Project};
 
-use super::format::{FORMAT, PACK_TIMES, Row, Stored, Unreadable, unpack_copy};
-use super::numbers::{HIGHEST, Numbers};
-use super::rows::{Copy, Kept, Pack};
+use super::format::{FORMAT, Overview, PACK_TIMES, Row, Stored, Unreadable};
+use super::numbers::HIGHEST;
+use super::rows::{Copy, Kept, Pack, PointRow};
 
-/// A full copy and the edits of its draft after it, taken out of the file but not looked at yet. Going
-/// through them takes longer than fetching them, and can be done on another thread.
+/// A point and the edits after it, taken out of the file but not looked at yet. Going through them takes longer than
+/// fetching them, and can be done on another thread.
 #[derive(Debug)]
 pub struct Stretch {
-    copy: Copy,
+    point: PointRow,
+    overview: Overview,
+    /// The documents that the point lists: those that were found in the file, and those that somebody had already.
+    copies: Vec<Copy>,
+    known: Vec<Document>,
     /// The number of the last edit that belongs to it.
     to: u64,
     /// The number of the next edit to fetch.
     next: u64,
     packs: Vec<Pack>,
-    /// The edits of this draft that lie there one by one.
+    /// The edits that lie there one by one.
     rows: Vec<Row>,
-    /// The edits that lie there one by one, whatever draft they are of.
-    there: Numbers,
     is_damaged: bool,
     /// So many portions one after another had nothing in them. Each one is twice as wide as the one before,
     /// so that numbers without edits take no time.
     empty: u32,
     /// How many packs and rows there were before the last portion.
-    before: u64,
+    before: usize,
 }
 
 /// How much is read back at once. A few bytes from a stranger can unpack to a great deal.
 #[derive(Debug, Default)]
 pub(super) struct Room {
     /// The bytes that the edits took on the disk, and those that they take now.
-    packed: u64,
-    taken: u64,
+    pub packed: u64,
+    pub taken: u64,
     /// See [`Document::work`](ecrit_core::Document::work).
-    work: u64,
+    pub work: u64,
 }
 
 /// Between a tenth of a second and one and a half on a good computer: text is moved much faster than counted. Full
@@ -72,40 +74,49 @@ pub struct BadEdit {
 }
 
 impl Stretch {
-    pub(super) fn new(copy: Copy, to: u64, damaged_copies: usize) -> Self {
+    /// Only the point, with every document that it lists.
+    pub(super) fn new(
+        point: PointRow,
+        overview: Overview,
+        copies: Vec<Copy>,
+        known: Vec<Document>,
+    ) -> Self {
         Self {
-            to: to.max(copy.after),
-            next: copy.after + 1,
-            copy,
+            to: point.after,
+            next: point.after + 1,
+            point,
+            overview,
+            copies,
+            known,
             packs: vec![],
             rows: vec![],
-            there: Numbers::default(),
-            is_damaged: damaged_copies > 0,
+            is_damaged: false,
             empty: 0,
             before: 0,
         }
     }
 
-    pub(super) fn up_to(self, to: u64) -> Self {
-        Self { to, ..self }
+    /// With the edits up to one, which are to be fetched. `is_damaged` says that something was passed over on the way
+    /// to this point.
+    pub(super) fn leading_to(self, to: u64, is_damaged: bool) -> Self {
+        Self {
+            to: to.max(self.to),
+            is_damaged: self.is_damaged || is_damaged,
+            ..self
+        }
     }
 
     pub(super) fn to(&self) -> u64 {
         self.to
     }
 
-    /// The number of the last edit before its full copy. What is older leads up to there.
-    pub fn copy_after(&self) -> u64 {
-        self.copy.after
+    /// The number of the last edit before its point. What is older leads up to there.
+    pub fn start(&self) -> u64 {
+        self.point.after
     }
 
-    /// The time of its full copy.
-    pub(super) fn copied_ms(&self) -> i64 {
-        self.copy.at_ms
-    }
-
-    /// Something damaged was passed over on the way. The script may be whole all the same, by way of an
-    /// earlier copy, but the file has to be repaired.
+    /// Something damaged was passed over on the way. The project may be whole all the same, by way of an
+    /// earlier point, but the file has to be repaired.
     pub fn is_damaged(&self) -> bool {
         self.is_damaged
     }
@@ -120,7 +131,7 @@ impl Stretch {
     /// Says whether there is more to fetch.
     pub(super) fn fetched_up_to(&mut self, last: u64) -> bool {
         self.next = last + 1;
-        let now = self.packs.len() as u64 + self.there.count();
+        let now = self.packs.len() + self.rows.len();
         self.empty = if now == self.before {
             self.empty + 1
         } else {
@@ -139,56 +150,55 @@ impl Stretch {
     }
 
     pub(super) fn add_row(&mut self, row: Row) {
-        self.there.add(row.id, row.id);
-        if row.draft == self.copy.draft {
-            self.rows.push(row);
-        }
+        self.rows.push(row);
     }
 
     /// Takes note that something was damaged, with what could be read of it all the same.
     pub(super) fn add_damaged(&mut self, rest: Vec<Row>) {
         self.is_damaged = true;
-        rest.into_iter().for_each(|row| self.add_row(row));
+        self.rows.extend(rest);
     }
 
-    /// Goes through it. When an edit is bad, the stretch up to the one before it is still good and comes
-    /// back too. An edit that is missing is only bad if it was of this draft, which the edits after it
-    /// tell. If none come after it, that is not known, and it counts as bad.
+    /// Goes through it. When an edit is bad or missing, the stretch up to the one before it is still good and comes back
+    /// too. An edit of several parts is there with all of its records or not at all.
     ///
-    /// `Err` means that the full copy itself cannot be read, or that some of it is of a later format.
+    /// `Err` means that the point itself cannot be read, or that some of it is of a later format.
     pub fn read(self) -> Result<(Past, Option<BadEdit>), Unreadable> {
         let mut room = Room::default();
-        let mut reading = self.start(&mut room)?;
+        let mut reading = self.begin(&mut room)?;
         while reading.go_on(&mut room, &|| true)? {}
         Ok(reading.end())
     }
 
     /// Begins to do what [`Stretch::read`] does. What is read into the same room is to be in memory together.
-    pub(super) fn start(mut self, room: &mut Room) -> Result<Reading, Unreadable> {
-        let document = unpack_copy(&self.copy.data)?;
+    pub(super) fn begin(mut self, room: &mut Room) -> Result<Reading, Unreadable> {
+        let mut documents = self.known;
+        for copy in &self.copies {
+            documents.push(copy.document()?);
+        }
         let packs = self.packs.iter().map(|pack| pack.data.len());
         let rows = self.rows.iter().map(Kept::size);
         room.packed += (packs.sum::<usize>() + rows.sum::<usize>()) as u64;
-        if Some(document.part().to_string()) != self.copy.draft {
-            return Err(Unreadable::Damaged("A full copy is of another draft."));
-        }
+        let no_project = Unreadable::Damaged("A point is no project.");
+        let first = self.overview.with(documents).ok_or(no_project.clone())?;
+        room.work += work_of_noting(&first);
+        // An undo may take back a step from before the point, even if nothing else is known of it. So it is called the
+        // first only at the end.
+        let past = Past::of_project(first.clone(), self.point.open, false);
         // A damaged pack gives all that is left of it, also from beyond the end.
         self.rows.retain(|row| row.id <= self.to);
         self.rows.sort_unstable_by_key(|row| row.id);
         Ok(Reading {
-            // An undo may take back a step from before the copy, even if nothing else is known of it. So it
-            // is called the first only at the end.
-            past: Past::new(document, false),
-            draft: self.copy.draft,
-            starts: self.copy.starts,
+            past: past.map_err(|_| no_project)?,
+            first,
+            open: self.point.open,
+            starts: self.point.starts,
             rows: self.rows.into_iter().peekable(),
             packs: self.packs.into_iter().peekable(),
             pack: vec![].into_iter(),
-            there: self.there,
-            after: self.copy.after,
+            after: self.point.after,
             to: self.to,
-            next: self.copy.after + 1,
-            missing: None,
+            next: self.point.after + 1,
             bad: None,
         })
     }
@@ -198,20 +208,20 @@ impl Stretch {
 #[derive(Debug)]
 pub(super) struct Reading {
     past: Past,
-    draft: Option<String>,
+    /// The project at the point.
+    first: Project,
+    /// The draft that was open at the last edit.
+    open: PartId,
     starts: bool,
     rows: Peekable<IntoIter<Row>>,
     packs: Peekable<IntoIter<Pack>>,
     /// What is left of the pack that was opened last.
     pack: IntoIter<Row>,
-    /// The edits that lie there one by one, whatever draft they are of.
-    there: Numbers,
     /// The edits after this one and up to that one are looked at. A pack may hold others too.
     after: u64,
     to: u64,
+    /// The number of the next record that has to be there.
     next: u64,
-    /// The first of the missing edits that may have been of this draft.
-    missing: Option<u64>,
     bad: Option<BadEdit>,
 }
 
@@ -235,49 +245,51 @@ impl Reading {
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
                 (None, None) => {
-                    self.pass(self.to + 1, self.to);
-                    self.bad = self.missing.map(|id| BadEdit { id, misfit: None });
+                    let is_whole = self.next > self.to && self.past.waiting() == 0;
+                    self.bad = (!is_whole).then(|| self.bad(None));
                     break;
                 }
             };
             if row_is_next {
                 let Some(row) = self.rows.next() else { break };
-                self.pass(row.id, row.id);
                 self.bad = self.take(&row, room)?;
             } else {
                 let Some(pack) = self.packs.next() else { break };
-                let Ok(mut edits) = pack.rows() else {
-                    continue;
-                };
-                self.pass(pack.first, pack.last);
-                edits.retain(|row| row.draft == self.draft);
-                self.pack = edits.into_iter();
+                // If it is damaged, its edits are missing.
+                self.pack = pack.rows().unwrap_or_default().into_iter();
             }
         }
         Ok(false)
     }
 
-    /// The script up to where it was read.
-    pub(super) fn document(&self) -> &Document {
-        self.past.document()
+    /// The project up to where it was read.
+    pub(super) fn project(&self) -> &Project {
+        self.past.project()
     }
 
-    /// As [`Reading::document`], with the steps that lead there, and the first edit that is bad.
+    /// The project at the point.
+    pub(super) fn first(&self) -> &Project {
+        &self.first
+    }
+
+    /// The draft that was open at the last edit, or at the point if there is none.
+    pub(super) fn open(&self) -> PartId {
+        self.open
+    }
+
+    /// As [`Reading::project`], with the steps that lead there, and the first edit that is bad.
     pub(super) fn end(mut self) -> (Past, Option<BadEdit>) {
         if self.starts {
             self.past.set_first();
         }
+        self.past.drop_waiting();
         (self.past, self.bad)
     }
 
-    /// Goes on to edits that are there, and takes note of what is missing before them.
-    fn pass(&mut self, first: u64, last: u64) {
-        if first > self.next {
-            let missing = self.there.missing(self.next, first - 1);
-            let first_missing = missing.runs().first().map(|run| run.0);
-            self.missing = self.missing.or(first_missing);
-        }
-        self.next = self.next.max(last.saturating_add(1));
+    /// The edit that the next record belongs to is not good.
+    fn bad(&self, misfit: Option<Misfit>) -> BadEdit {
+        let id = self.next - self.past.waiting() as u64;
+        BadEdit { id, misfit }
     }
 
     fn take(&mut self, row: &Row, room: &mut Room) -> Result<Option<BadEdit>, Unreadable> {
@@ -287,31 +299,46 @@ impl Reading {
         if row.format > FORMAT {
             return Err(Unreadable::Newer(row.format));
         }
-        let mut bad = BadEdit {
-            id: row.id,
-            misfit: None,
-        };
-        // Every edit makes a new version. If this one goes on where the last one stopped, what is missing
-        // between them was of another draft.
-        if let Some(id) = self.missing {
-            if row.base != self.past.document().version() {
-                bad.id = id;
-                return Ok(Some(bad));
-            }
-            self.missing = None;
-        }
+        let bad = self.bad(None);
         let Ok(stored) = Stored::from_row(row) else {
             return Ok(Some(bad));
         };
         room.taken += row.size() as u64;
-        if room.is_full() {
+        if row.id != self.next || stored.edit().0 != bad.id || room.is_full() {
             return Ok(Some(bad));
         }
-        let before = self.past.document().work();
-        bad.misfit = self.past.add(Arc::unwrap_or_clone(stored.record)).err();
-        room.work += self.past.document().work() - before;
-        Ok(bad.misfit.map(|_| bad))
+        let own = stored.record.part();
+        let parts = match stored.parts.is_empty() {
+            true => own.as_slice(),
+            false => &stored.parts,
+        };
+        let before = work_in(self.past.project(), parts);
+        let open = stored.record.open;
+        let added = self.past.add(Arc::unwrap_or_clone(stored.record));
+        room.work += work_in(self.past.project(), parts) - before;
+        if let Err(misfit) = added {
+            return Ok(Some(self.bad(Some(misfit))));
+        }
+        self.next += 1;
+        if self.past.waiting() == 0 {
+            self.open = open;
+        }
+        Ok(None)
     }
+}
+
+/// See [`Document::work`](ecrit_core::Document::work).
+pub(super) fn work_in(project: &Project, parts: &[PartId]) -> u64 {
+    let documents = parts.iter().filter_map(|part| project.document(*part));
+    documents.map(Document::work).sum()
+}
+
+/// What it takes to note what a whole project is, on the same scale. Very many points of a very long script would
+/// take for ever, even if there are no edits between them.
+pub(super) fn work_of_noting(project: &Project) -> u64 {
+    let documents = project.documents();
+    let size: usize = documents.map(|own| own.paragraphs().len() + 1).sum();
+    size as u64 * 100
 }
 
 #[cfg(test)]
@@ -324,6 +351,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::history::point::Point;
 
     const DRAFT: PartId = PartId::from_u128(1);
     const LONG: ParaId = ParaId::from_u128(2);
@@ -340,9 +368,15 @@ mod tests {
         Document::new(DRAFT, paras)
     }
 
+    fn at_start() -> Stretch {
+        let point = Point::of(&Project::of(script()), DRAFT, 0, 0, None).unwrap();
+        let overview = point.row.overview().unwrap();
+        Stretch::new(point.row, overview, point.copies, vec![])
+    }
+
     /// Two edits, each of which joins the paragraphs and takes them apart again.
     fn stretch() -> Stretch {
-        let mut stretch = Stretch::new(Copy::of(&script(), 0, 0, true).unwrap(), 2, 0);
+        let mut stretch = at_start().leading_to(2, false);
         let session = SessionId::from_u128(4);
         let cursor = Selection::cursor(Place { para: SHORT, at: 0 });
         for n in 0..2 {
@@ -377,6 +411,7 @@ mod tests {
             let stored = Stored {
                 id: n + 1,
                 at_ms: 0,
+                parts: vec![],
                 record: Arc::new(record),
             };
             stretch.add_row(stored.to_row().unwrap());
@@ -390,14 +425,24 @@ mod tests {
         let mut room = Room::default();
         let whole = stretch().read().unwrap();
         assert_eq!((whole.0.document().version(), whole.1), (4, None));
-        let mut reading = stretch().start(&mut room).unwrap();
+        let mut reading = stretch().begin(&mut room).unwrap();
+        // One document of two paragraphs is noted where it begins.
+        let begun = room.work;
+        assert_eq!(begun, 300);
         for version in [0, 2] {
-            assert_eq!(reading.document().version(), version);
+            assert_eq!(
+                reading.project().document(DRAFT).unwrap().version(),
+                version
+            );
             assert!(reading.go_on(&mut room, &|| false).unwrap());
-            assert_eq!(reading.document().version(), version);
+            assert_eq!(
+                reading.project().document(DRAFT).unwrap().version(),
+                version
+            );
             // Every edit goes through the long paragraph three times, and hardly anything else.
             let work = 1_500 * version;
-            assert!((work..=work * 5 / 4).contains(&room.work), "{}", room.work);
+            let took = room.work - begun;
+            assert!((work..=work * 5 / 4).contains(&took), "{took}");
             let looked = Cell::new(0);
             let one = || looked.replace(looked.get() + 1) == 0;
             assert!(reading.go_on(&mut room, &one).unwrap());
@@ -431,7 +476,7 @@ mod tests {
                 taken: Room::BYTES - left,
                 ..Room::default()
             };
-            let mut reading = stretch().start(&mut room).unwrap();
+            let mut reading = stretch().begin(&mut room).unwrap();
             room.packed = 0;
             assert!(!reading.go_on(&mut room, &|| true).unwrap());
             let (past, bad) = reading.end();

@@ -8,11 +8,10 @@ use std::time::{Duration, Instant};
 
 use super::Fault;
 use super::findings::SPOILED;
-use super::folder::now_ms;
 use super::format::Unreadable;
-use super::rows::Copy;
+use super::open::is_same_project;
 use super::stretch::{Reading, Room};
-use super::waiting::{At, Fetched, Life, Older, Shared, State, Wish, wait};
+use super::waiting::{At, Fetched, Life, Older, Shared, State, wait};
 use super::writer::said;
 
 /// While something is going on, it looks so many times in the time that the disk has.
@@ -144,10 +143,9 @@ fn judge(state: &mut State, ages: &mut Ages, passed: Duration, slow: Duration) {
 
 /// A stretch that was fetched and is gone through, a portion at every look.
 struct Going {
-    wish: Wish,
+    session: usize,
     epoch: u64,
-    after: u64,
-    to: u64,
+    start: u64,
     is_damaged: bool,
     room: Room,
     reading: Result<Reading, Fault>,
@@ -156,18 +154,17 @@ struct Going {
 impl Going {
     fn begin(fetched: Fetched) -> Self {
         let Fetched {
-            wish,
+            session,
             stretch,
             epoch,
         } = fetched;
         let mut room = Room::default();
         Self {
-            wish,
+            session,
             epoch,
-            after: stretch.copy_after(),
-            to: stretch.to(),
+            start: stretch.start(),
             is_damaged: stretch.is_damaged(),
-            reading: caught(|| stretch.start(&mut room)),
+            reading: caught(|| stretch.begin(&mut room)),
             room,
         }
     }
@@ -195,23 +192,33 @@ fn caught<T>(work: impl FnOnce() -> Result<T, Unreadable>) -> Result<T, Fault> {
     }
 }
 
-/// Hands on what somebody wished for.
+/// Hands on the older steps, if they lead to what the session knows.
 fn hand_on(shared: &Shared, going: Going) {
     let Going {
-        wish,
+        session,
         epoch,
-        after,
-        to,
+        start,
         is_damaged,
         ..
     } = going;
-    let read = match going.reading.map(Reading::end) {
-        Ok((past, None)) => Ok(past),
-        Ok((_, Some(bad))) => Err(Fault::Damaged(format!("Edit {} is not good.", bad.id))),
-        Err(fault) => Err(fault),
-    };
-    match (wish, read) {
-        (Wish::Older(session), Ok(past)) => {
+    let read = going.reading.map(|reading| {
+        let first = reading.first().clone();
+        let (past, bad) = reading.end();
+        (past, first, bad)
+    });
+    let known = shared.lock().sessions[session].first.clone();
+    let read = read.and_then(|(past, first, bad)| {
+        // If nothing changed any more behind an edit that is missing, nothing is.
+        if is_same_project(past.project(), &known) {
+            return Ok((past, first));
+        }
+        Err(Fault::Damaged(match bad {
+            Some(bad) => format!("Edit {} is not good.", bad.id),
+            None => "Edits are missing before the ones that are known.".to_owned(),
+        }))
+    });
+    match read {
+        Ok((past, first)) => {
             let mut state = shared.lock();
             // What was wished for is read again from the file that is used now. This one may hold words that
             // have been erased since, so nothing of it is handed on, under the same lock.
@@ -219,31 +226,11 @@ fn hand_on(shared: &Shared, going: Going) {
                 return;
             }
             let own = &mut state.sessions[session];
-            if past.document().version() == own.start_version {
-                (own.start, own.start_version) = (after, past.start());
-                own.older = Older::Arrived(Box::new(Ok(past)));
-                state.news += 1;
-            } else {
-                drop(state);
-                let what = "Edits are missing before the ones that are known.".to_owned();
-                return shared.cannot_read(session, epoch, Fault::Damaged(what));
-            }
+            (own.start, own.first) = (start, first);
+            own.older = Older::Arrived(Box::new(Ok(past)));
+            state.news += 1;
         }
-        (Wish::Older(session), Err(fault)) => {
-            return shared.cannot_read(session, epoch, fault);
-        }
-        (Wish::Copy(_), Ok(past)) => {
-            if let Ok(copy) = Copy::of(past.document(), to, now_ms(), false) {
-                let mut state = shared.lock();
-                if state.epoch != epoch {
-                    return;
-                }
-                state.copies.push(copy);
-                drop(state);
-                shared.work.notify_one();
-            }
-        }
-        (Wish::Copy(_), Err(_)) => {}
+        Err(fault) => return shared.cannot_read(session, epoch, fault),
     }
     if is_damaged {
         shared
@@ -255,8 +242,11 @@ fn hand_on(shared: &Shared, going: Going) {
 
 #[cfg(test)]
 mod tests {
+    use ecrit_core::Project;
+
     use super::*;
     use crate::history::folder::Reach;
+    use crate::history::point::Point;
     use crate::history::rows::Sitting;
     use crate::history::stretch::Stretch;
     use crate::history::waiting::{Found, Own, Pace};
@@ -276,14 +266,38 @@ mod tests {
         state.does_not_answer
     }
 
-    /// A stretch of one draft, as it is fetched for undo or for a new full copy.
-    fn fetched(wish: Wish, epoch: u64) -> Fetched {
-        let session = ecrit_core::Session::new(vec![]);
-        let copy = Copy::of(session.document(), 0, 0, true).unwrap();
+    /// The point where a project begins, as it is fetched for undo.
+    fn fetched(project: &Project, epoch: u64) -> Fetched {
+        let open = project.documents().next().unwrap().part();
+        let point = Point::of(project, open, 0, 0, None).unwrap();
+        let overview = point.row.overview().unwrap();
         Fetched {
-            wish,
-            stretch: Stretch::new(copy, 0, 0),
+            session: 0,
+            stretch: Stretch::new(point.row, overview, point.copies, vec![]),
             epoch,
+        }
+    }
+
+    /// A session whose older steps are being read.
+    fn own(session: &ecrit_core::Session) -> Own {
+        Own {
+            sitting: Sitting {
+                session: session.id(),
+                app: String::new(),
+                opened_ms: 0,
+                closed_ms: None,
+            },
+            versions: session.project().versions(),
+            next: 0,
+            pieces: vec![],
+            starts: false,
+            written: 0,
+            copied: 0,
+            work: 0,
+            copied_work: 0,
+            older: Older::Reading { is_repaired: false },
+            start: 5,
+            first: session.project().clone(),
         }
     }
 
@@ -305,38 +319,37 @@ mod tests {
             {
                 let mut state = shared.lock();
                 state.epoch = 3;
-                state.sessions.push(Own {
-                    sitting: Sitting {
-                        session: session.id(),
-                        app: String::new(),
-                        opened_ms: 0,
-                        closed_ms: None,
-                    },
-                    draft: session.draft(),
-                    version: 0,
-                    starts: false,
-                    written: 0,
-                    copied: 0,
-                    work: 0,
-                    copied_work: 0,
-                    older: Older::Reading { is_repaired: false },
-                    start: 5,
-                    start_version: 0,
-                });
+                state.sessions.push(own(&session));
             }
-            read(&shared, fetched(Wish::Older(0), epoch));
-            read(&shared, fetched(Wish::Copy(session.draft()), epoch));
+            read(&shared, fetched(session.project(), epoch));
             let mut state = shared.lock();
             let older = std::mem::take(&mut state.sessions[0].older);
             assert_eq!(matches!(older, Older::Arrived(_)), is_handed_on);
             assert_eq!(state.sessions[0].start, if is_handed_on { 0 } else { 5 });
-            assert_eq!(state.copies.len(), usize::from(is_handed_on));
             // What cannot be read there is no trouble here either.
             state.sessions[0].older = Older::Reading { is_repaired: false };
             drop(state);
             shared.cannot_read(0, epoch, Fault::Damaged(String::new()));
             assert_eq!(shared.lock().fault.is_some(), is_handed_on);
         }
+    }
+
+    /// Undo in another project would put words into it that were never there.
+    #[test]
+    fn what_does_not_lead_to_the_session_is_not_handed_on() {
+        let shared = Shared::new(
+            State::new(Reach::default(), Found::default()),
+            Pace::default(),
+        );
+        let session = ecrit_core::Session::new(vec![]);
+        shared.lock().sessions.push(own(&session));
+        let other = ecrit_core::Session::new(vec![]);
+        let epoch = shared.lock().epoch;
+        read(&shared, fetched(other.project(), epoch));
+        let state = shared.lock();
+        assert!(!matches!(state.sessions[0].older, Older::Arrived(_)));
+        assert_eq!(state.sessions[0].start, 5);
+        assert!(matches!(state.fault, Some((_, Fault::Damaged(_)))));
     }
 
     /// A failed flush means that edits may be missing on the disk. Damage in what was read before must not
@@ -361,10 +374,10 @@ mod tests {
                 (state.epoch, state.fault) = (3, before);
             }
             let session = ecrit_core::Session::new(vec![]);
-            let mut old = fetched(Wish::Copy(session.draft()), of);
-            let copy = Copy::of(session.document(), 0, 0, true).unwrap();
+            shared.lock().sessions.push(own(&session));
+            let mut old = fetched(session.project(), of);
             // One copy on the way was damaged.
-            old.stretch = Stretch::new(copy, 5, 1);
+            old.stretch = old.stretch.leading_to(0, true);
             read(&shared, old);
             assert_eq!(shared.lock().fault, after);
         }

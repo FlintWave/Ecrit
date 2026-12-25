@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Document, PartId, SessionId};
+use ecrit_core::{PartId, SessionId};
 
 use super::Fault;
 use super::check::Check;
@@ -17,10 +17,11 @@ use super::folder::{Folder, Reach, Step, now_ms};
 use super::format::Stored;
 use super::held::AllHeld;
 use super::open::{Beginning, Findings, History};
-use super::rows::{Copy, KnownFile};
+use super::point::{Point, Versions};
+use super::rows::{KnownFile, PointRow};
 use super::stretch::Stretch;
 use super::waiting::{
-    At, Chore, Erase, Fetched, Job, Life, Older, Request, Shared, State, What, Wish, apply, wait,
+    At, Chore, Erase, Fetched, Job, Life, Line, Older, Request, Shared, State, What, rest_of, wait,
 };
 
 /// So many edits come over from an earlier file at a time, or are fetched for undo. It takes some
@@ -28,9 +29,6 @@ use super::waiting::{
 const PORTION: u64 = 1_000;
 /// So many bytes of the file are looked through at a time.
 const BYTES: usize = 1 << 20;
-/// A draft that is not open gets a new full copy when so many edits were written since its last one. It
-/// takes some milliseconds to pass over fewer.
-const FAR: u64 = 1_000;
 /// When the work that nobody waits for causes trouble, it rests, twice as long each time, up to so many
 /// times the usual wait. Otherwise it might cause the next.
 const LONGEST_REST: u32 = 100;
@@ -42,6 +40,7 @@ const AT_ONCE: u32 = 3;
 pub(super) struct Writer {
     shared: Arc<Shared>,
     folder: Folder,
+    /// The ID of the project, or nothing if there is none yet.
     project: String,
     /// Nothing while there is trouble.
     history: Option<History>,
@@ -59,9 +58,8 @@ pub(super) struct Writer {
     rest: Rest,
     /// The second copy is another file, so nothing else has to wait when it cannot be made.
     second_copy_rest: Rest,
-    reading: Option<(Wish, Stretch)>,
-    /// The drafts that may need a new full copy.
-    stale: Vec<PartId>,
+    /// What is being fetched for undo in the session with this place in the list.
+    reading: Option<(usize, Stretch)>,
     packs: bool,
     check: Option<Check>,
     checks_structure: bool,
@@ -104,11 +102,11 @@ enum Next {
     Erase(Erase),
     Look,
     TakeOver,
-    Put(Copy),
-    /// The script of the session with this place in the list.
-    CopyScript(usize),
+    /// Writes down what the whole project is now.
+    Point,
     Fetch,
-    Find(Wish),
+    /// Looks for older steps for the session with this place in the list.
+    FindOlder(usize),
     Pack,
     Check,
     CheckStructure,
@@ -118,14 +116,7 @@ enum Next {
 }
 
 impl Writer {
-    /// `drafts` are all that the history knows.
-    pub fn new(
-        shared: Arc<Shared>,
-        history: History,
-        project: &str,
-        drafts: Vec<PartId>,
-        claim: Claim,
-    ) -> Result<Self, Fault> {
+    pub fn new(shared: Arc<Shared>, history: History, claim: Claim) -> Result<Self, Fault> {
         let now = Instant::now();
         let database = history.database();
         let folder = history.folder().clone();
@@ -135,7 +126,7 @@ impl Writer {
         }
         let writer = Self {
             folder,
-            project: project.to_owned(),
+            project: database.project()?,
             held,
             begun: None,
             gone_again: 0,
@@ -146,7 +137,6 @@ impl Writer {
             rest: Rest::new(now),
             second_copy_rest: Rest::new(now),
             reading: None,
-            stale: drafts,
             packs: true,
             check: Some(database.start_check()),
             checks_structure: true,
@@ -253,10 +243,10 @@ impl Writer {
 
     /// What comes first while there is a file to write to, or until when nothing does.
     fn next_with_file(&mut self, state: &mut State, now: Instant) -> Result<Next, Instant> {
-        // Also when much is waiting, so that no stretch between two copies gets long.
-        // Whatever else may rest, this has to be done: without it the script would take ever longer to open.
-        if let Some(session) = state.copy_due(&self.shared.pace) {
-            return Ok(Next::CopyScript(session));
+        // Also when much is waiting, so that no stretch between two points gets long.
+        // Whatever else may rest, this has to be done: without it the project would take ever longer to open.
+        if state.is_point_due(&self.shared.pace) {
+            return Ok(Next::Point);
         }
         match state.next_job() {
             Job::Nothing => {}
@@ -333,21 +323,13 @@ impl Writer {
         if state.takes_over {
             return Some(Next::TakeOver);
         }
-        if let Some(copy) = state.copies.pop() {
-            return Some(Next::Put(copy));
-        }
         if self.reading.is_some() {
             return Some(Next::Fetch);
         }
         for (n, own) in state.sessions.iter_mut().enumerate() {
             if let Older::Asked { is_repaired } = own.older {
                 own.older = Older::Reading { is_repaired };
-                return Some(Next::Find(Wish::Older(n)));
-            }
-        }
-        while let Some(draft) = self.stale.pop() {
-            if state.sessions.iter().all(|own| own.draft != draft) {
-                return Some(Next::Find(Wish::Copy(draft)));
+                return Some(Next::FindOlder(n));
             }
         }
         self.packs.then_some(Next::Pack)
@@ -401,28 +383,7 @@ impl Writer {
 
     fn write_note(&mut self, what: What) -> Result<(), Fault> {
         match what {
-            What::Opened(session) => {
-                let (sitting, starts) = {
-                    let own = &self.shared.lock().sessions[session];
-                    (own.sitting.clone(), own.starts)
-                };
-                let copy = self.copy_script(session, starts)?;
-                self.on_disk(|history| {
-                    about_to_write(history)?;
-                    history.database_mut().at_once(|database| {
-                        database.open_session(&sitting)?;
-                        let Some(copy) = copy else {
-                            return Ok(());
-                        };
-                        // If nothing was written since the last one, that one stays. It may say that the
-                        // history begins there.
-                        if starts || !database.has_copy(copy.after, &copy.draft)? {
-                            database.put(&copy)?;
-                        }
-                        Ok(())
-                    })
-                })
-            }
+            What::Opened(session) => self.write_opened(session),
             What::Closed(session) => {
                 let sitting = self.shared.lock().sessions[session].sitting.clone();
                 let at_ms = sitting.closed_ms.unwrap_or_else(now_ms);
@@ -447,26 +408,73 @@ impl Writer {
         }
     }
 
-    /// A full copy of the script of a session after the last edit that is written.
-    fn copy_script(&self, session: usize, starts: bool) -> Result<Option<Copy>, Fault> {
+    /// Writes that a session has begun, and what the project was then.
+    fn write_opened(&mut self, session: usize) -> Result<(), Fault> {
+        let (sitting, starts) = {
+            let own = &self.shared.lock().sessions[session];
+            (own.sitting.clone(), own.starts)
+        };
+        let here = self.shared.lock().committed.edit;
+        let last = self.on_disk(|history| history.database().last_point(here))?;
+        let line = self.line_at(here)?;
+        let (mut same, mut point) = (None, None);
+        if let Some(line) = &line {
+            let documents = line.project.documents().count();
+            match last {
+                // If nothing was written since the last point, that one stays. It may say that the history begins
+                // there. Only the draft that is open may be another one.
+                Some((row, known)) if !starts && row.after == here && known.len() == documents => {
+                    let open = line.open;
+                    same = (row.open != open).then_some(PointRow { open, ..row });
+                }
+                last => {
+                    // A copy may be missing at a point that no edit leads to.
+                    let was_start =
+                        matches!(&last, Some((row, _)) if row.starts && row.after == here);
+                    let known = last.map(|(_, known)| known).unwrap_or_default();
+                    let known = (!starts && !was_start).then_some(&known);
+                    point = Some(line.point(here, known)?);
+                }
+            }
+        }
+        let project = line.map(|line| line.project.part().to_string());
+        let project = project.filter(|project| *project != self.project);
+        self.on_disk(|history| {
+            about_to_write(history)?;
+            history.database_mut().at_once(|database| {
+                database.open_session(&sitting)?;
+                if let Some(project) = &project {
+                    database.set_project(project)?;
+                }
+                if let Some(row) = &same {
+                    database.put_row(row)?;
+                }
+                point.map_or(Ok(()), |point| database.put(&point))
+            })
+        })?;
+        self.project = project.unwrap_or_else(|| std::mem::take(&mut self.project));
+        Ok(())
+    }
+
+    /// What the project is after an edit that is written. Every point is due again only some time after that. `None`
+    /// if no session was open then, or none is known any more because all of it is on the disk.
+    fn line_at(&self, edit: u64) -> Result<Option<Line>, Fault> {
         let scripts = self.shared.scripts();
-        let after = {
+        {
             let mut state = self.shared.lock();
-            if state.committed.edit < state.before {
-                // Edits that were not written have made room, and the scripts are past this point.
+            if edit < state.before {
+                // Edits that were not written have made room, and the projects are past this point.
                 return Err(Fault::TooMany);
             }
-            state.is_copied(session);
-            state.committed.edit
-        };
-        let script = scripts.0.iter().find(|(n, _)| *n == session);
-        let Some(mut script) = script.map(|(_, script)| script.clone()) else {
+            state.is_copied();
+        }
+        let Some(mut line) = scripts.of(edit).cloned() else {
             return Ok(None);
         };
-        let edits = self.shared.edits_until(&scripts, after);
+        let edits = self.shared.edits_until(&scripts, edit);
         drop(scripts);
-        edits.iter().for_each(|stored| apply(&mut script, stored));
-        Copy::of(&script, after, now_ms(), starts).map(Some)
+        edits.iter().for_each(|stored| line.apply(stored));
+        Ok(Some(line))
     }
 
     fn answer(&mut self, request: Request) {
@@ -548,7 +556,6 @@ impl Writer {
         let at = {
             let mut state = self.shared.lock();
             state.stretches.clear();
-            state.copies.clear();
             for own in &mut state.sessions {
                 own.older = Older::Unasked;
             }
@@ -573,9 +580,8 @@ impl Writer {
         let done = match chore {
             Next::Look => return self.look(),
             Next::TakeOver => self.take_over(),
-            Next::Put(copy) => self.on_disk(|history| history.database_mut().put(&copy)),
-            Next::CopyScript(session) => self.renew_copy(session),
-            Next::Find(wish) => self.find(wish),
+            Next::Point => self.put_point(),
+            Next::FindOlder(session) => self.find_older(session),
             Next::Fetch => self.fetch(),
             Next::Pack => self.pack(),
             Next::Check => self.look_through(),
@@ -655,11 +661,19 @@ impl Writer {
         are_open.then_some(()).ok_or(Fault::Gone)
     }
 
-    fn renew_copy(&mut self, session: usize) -> Result<(), Fault> {
-        let Some(copy) = self.copy_script(session, false)? else {
+    /// Writes down what the whole project is now, with full copies of what has changed since the last time.
+    fn put_point(&mut self) -> Result<(), Fault> {
+        let here = self.shared.lock().committed.edit;
+        let Some(line) = self.line_at(here)? else {
             return Ok(());
         };
-        self.on_disk(|history| history.database_mut().put(&copy))
+        let last = self.on_disk(|history| history.database().last_point(here))?;
+        if last.as_ref().is_some_and(|(row, _)| row.after == here) {
+            return Ok(());
+        }
+        let known = last.map(|(_, known)| known).unwrap_or_default();
+        let point = line.point(here, Some(&known))?;
+        self.on_disk(|history| history.database_mut().put(&point))
     }
 
     fn pack(&mut self) -> Result<(), Fault> {
@@ -693,51 +707,41 @@ impl Writer {
         Ok(())
     }
 
-    /// Finds the stretch that somebody wishes for.
-    fn find(&mut self, wish: Wish) -> Result<(), Fault> {
-        let found = match wish {
-            Wish::Older(session) => {
-                let (draft, start) = {
-                    let own = &self.shared.lock().sessions[session];
-                    (own.draft, own.start)
-                };
-                self.on_disk(|history| history.database().older(draft, start))
-            }
-            Wish::Copy(draft) => self.on_disk(|history| {
-                let newest = history.database().newest();
-                let stretch = history.database().stretch(draft, newest)?;
-                Ok(stretch.filter(|stretch| newest - stretch.copy_after() > FAR))
-            }),
+    /// Finds the stretch before the one that a session knows.
+    fn find_older(&mut self, session: usize) -> Result<(), Fault> {
+        let (start, first) = {
+            let own = &self.shared.lock().sessions[session];
+            (own.start, own.first.clone())
         };
+        let found = self.on_disk(|history| history.database().older(start, &first));
         let epoch = self.shared.lock().epoch;
-        match (found, wish) {
-            (Ok(Some(stretch)), _) => self.reading = Some((wish, stretch)),
-            (Ok(None), Wish::Copy(_)) => {}
-            (Ok(None), Wish::Older(session)) => {
+        match found {
+            Ok(Some(stretch)) => self.reading = Some((session, stretch)),
+            Ok(None) => {
                 let gone = Fault::Damaged("The edits before are gone.".to_owned());
                 self.shared.cannot_read(session, epoch, gone);
             }
-            (Err(fault @ (Fault::Damaged(_) | Fault::Newer(_))), Wish::Older(session)) => {
+            Err(fault @ (Fault::Damaged(_) | Fault::Newer(_))) => {
                 self.shared.cannot_read(session, epoch, fault);
             }
-            (Err(fault), _) => return Err(fault),
+            Err(fault) => return Err(fault),
         }
         Ok(())
     }
 
     /// Takes the next portion of a stretch out of the file. Going through it is the work of another thread.
     fn fetch(&mut self) -> Result<(), Fault> {
-        let Some((wish, mut stretch)) = self.reading.take() else {
+        let Some((session, mut stretch)) = self.reading.take() else {
             return Ok(());
         };
         if self.on_disk(|history| history.database().fetch(&mut stretch, PORTION))? {
-            self.reading = Some((wish, stretch));
+            self.reading = Some((session, stretch));
             return Ok(());
         }
         let mut state = self.shared.lock();
         let epoch = state.epoch;
         state.stretches.push_back(Fetched {
-            wish,
+            session,
             stretch,
             epoch,
         });
@@ -933,13 +937,14 @@ impl Writer {
         }
     }
 
-    /// Begins a new file from the scripts and from all edits that are in memory. Also says how far that goes,
+    /// Begins a new file from the projects and from all edits that are in memory. Also says how far that goes,
     /// after which edit it begins, and what is known about script files that is still to be written.
     fn begin_from_memory(&self) -> Result<(History, At, u64, Files), Fault> {
         let scripts = self.shared.scripts();
-        let (at, before, sittings, files, next_file, found) = {
+        let (at, before, sittings, starts, files, next_file, found) = {
             let state = self.shared.lock();
             let sittings: Vec<_> = state.sessions.iter().map(|s| s.sitting.clone()).collect();
+            let starts: Vec<bool> = state.sessions.iter().map(|s| s.starts).collect();
             let files: Files = state.notes.iter().filter_map(file_in).collect();
             let found = state.found.findings.clone();
             let next_file = state.next_file;
@@ -947,31 +952,23 @@ impl Writer {
                 state.handed,
                 state.before,
                 sittings,
+                starts,
                 files,
                 next_file,
                 found,
             )
         };
         let waiting = self.shared.edits_until(&scripts, at.edit);
-        let old: Vec<Document> = scripts.0.iter().map(|(_, script)| script.clone()).collect();
+        let lines = scripts.0.clone();
         drop(scripts);
-        let mut copies = vec![];
-        let mut now = old.clone();
-        for stored in &waiting {
-            now.iter_mut().for_each(|script| apply(script, stored));
-        }
-        for (old, now) in old.iter().zip(&now) {
-            // If nothing can be read of the old file, the edits here still lead from one to the other.
-            if old.version() != now.version() {
-                copies.push(Copy::of(old, before, now_ms(), true)?);
-            }
-            copies.push(Copy::of(now, at.edit, now_ms(), true)?);
-        }
+        let project = lines.last().map(|line| line.project.part().to_string());
+        let project = project.unwrap_or_else(|| self.project.clone());
+        let points = points_in(lines, before, &waiting, &starts)?;
         let first_file = files.iter().map(|(number, _)| *number).min();
         let own = self.held.numbers();
         let beginning = Beginning {
-            project: &self.project,
-            scripts: &copies,
+            project: &project,
+            points: &points,
             waiting: &waiting,
             sittings: &sittings,
             reach: Reach {
@@ -1029,7 +1026,7 @@ impl Writer {
                 state.notes.drain(..done);
                 state.flushed.notes = at.notes;
             }
-            (0..state.sessions.len()).for_each(|session| state.is_copied(session));
+            state.is_copied();
         })?;
         self.shared.let_go(at.edit);
         Ok(())
@@ -1156,8 +1153,44 @@ fn file_in(note: &super::waiting::Note) -> Option<(u64, Arc<KnownFile>)> {
     }
 }
 
-/// How many of the edits are written at once. Some of them can be as large as a novel, and then a full copy is due
-/// after a few.
+/// The points of a new file: one before the first edit in memory, one after the last, and one wherever a session went on
+/// with something else than what the edits before lead to. `starts` says that of each session.
+///
+/// Nothing in the new file leads to the first one. What is in the old file may, and that is found out when it has come
+/// over.
+fn points_in(
+    lines: Vec<Line>,
+    before: u64,
+    waiting: &[Stored],
+    starts: &[bool],
+) -> Result<Vec<Point>, Fault> {
+    let mut points: Vec<Point> = vec![];
+    let mut known = Versions::new();
+    let mut now: Option<Line> = None;
+    // All edits before the last one that begins there are in it.
+    let passed = lines.iter().rposition(|line| line.from <= before);
+    for line in lines.into_iter().skip(passed.unwrap_or(0)) {
+        if now.is_none() || starts[line.session] {
+            let here = line.from.max(before);
+            points.pop_if(|last| last.row.after == here);
+            points.push(line.point(here, None)?);
+            known = line.project.versions();
+        }
+        now = Some(line);
+    }
+    let Some(mut now) = now else {
+        return Ok(points);
+    };
+    waiting.iter().for_each(|stored| now.apply(stored));
+    let here = waiting.last().map_or(before, |last| last.id);
+    if points.last().is_some_and(|last| last.row.after < here) {
+        points.push(now.point(here, Some(&known))?);
+    }
+    Ok(points)
+}
+
+/// How many of the edits are written at once, without tearing one apart. Some of them can be as large as a novel, and
+/// then a point is due after a few.
 fn few_enough(edits: &[Stored], copy_every: u64) -> usize {
     let mut weight = 0;
     let fit = edits.iter().take_while(|stored| {
@@ -1165,7 +1198,8 @@ fn few_enough(edits: &[Stored], copy_every: u64) -> usize {
         weight += stored.record.weight() as u64;
         is_early
     });
-    fit.count()
+    let count = fit.count();
+    count + edits[..count].last().map_or(0, rest_of)
 }
 
 fn write_edits(history: &mut History, edits: &[Stored]) -> Result<(), Fault> {

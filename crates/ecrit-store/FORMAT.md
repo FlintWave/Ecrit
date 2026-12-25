@@ -1,18 +1,24 @@
 # The history of a project, format 1
 
 Écrit keeps every edit of a project. This describes how, so that a history can be read without Écrit and by every later
-version of it. Format 1 is not final until the first version of Écrit is given to writers. From then on, what is written here does
+version of it. A project consists of **parts**: any number of drafts and plan documents, and the project itself, which has fields
+and no paragraphs. Format 1 is not final until the first version of Écrit is given to writers. From then on, what is written here does
 not change any more, and a change that an older reader must not overlook gets a new format number. Fields that a reader does not know
 are ignored.
 
-## Reading a script without Écrit
+## Reading a project without Écrit
 
 1. Close Écrit and copy the whole folder. Work with the copy. Of `history-1.db`, `history-2.db` and so on take the one with the
    highest number, and keep the file beside it that ends in `-wal`.
-2. Open it with any SQLite. In `copies`, find the row of the draft with the highest `after_id` that is not above the edit you want.
-   Its `data`, unpacked with `zstd -d`, is the script at that point.
-3. Apply the edits of that draft with higher numbers, in the order of their numbers. They are in `records`, and older ones in
-   `packs`. The `base` of each has to be the version reached so far. If it is not, an edit of this draft is missing before it.
+2. Open it with any SQLite. In `points`, find the row with the highest `after_id` that is not above the edit you want. Its `data`,
+   unpacked with `zstd -d`, has the fields of the project itself and a list of all documents with their versions at that point.
+3. For each of them, find the row in `copies` with its `part` and the highest `after_id` that is not above that of the point. Its
+   `version` has to be the one in the list. Its `data`, unpacked in the same way, is the document at that point. If a copy is missing or
+   damaged, take an earlier point.
+4. Apply the edits with higher numbers in the order of their numbers, each to the part that it names. They are in `records`, and older
+   ones in `packs`. The `base` of each has to be the version that this part has reached so far. If it is not, an edit of this part is
+   missing before it. The other parts are not touched by that. An edit that changes several parts consists of several records. If one
+   of them is missing, leave out the others too.
 
 ## The folder
 
@@ -49,16 +55,20 @@ CREATE TABLE sessions(
   closed_ms INTEGER, crc INTEGER NOT NULL);
 CREATE TABLE records(
   id INTEGER PRIMARY KEY, format INTEGER NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL,
-  at_ms INTEGER NOT NULL, draft TEXT, base INTEGER NOT NULL, origin TEXT NOT NULL,
-  step_session TEXT, step INTEGER, edit TEXT NOT NULL, crc INTEGER NOT NULL);
+  rest INTEGER NOT NULL, at_ms INTEGER NOT NULL, part TEXT NOT NULL, base INTEGER NOT NULL,
+  origin TEXT NOT NULL, step_session TEXT, step INTEGER, open TEXT, edit TEXT NOT NULL,
+  crc INTEGER NOT NULL);
 CREATE TABLE packs(
   first_id INTEGER PRIMARY KEY, last_id INTEGER NOT NULL, session TEXT NOT NULL,
   first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, data BLOB NOT NULL, crc INTEGER NOT NULL);
+CREATE TABLE points(
+  after_id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, open TEXT NOT NULL,
+  starts INTEGER NOT NULL, data BLOB NOT NULL, crc INTEGER NOT NULL);
 CREATE TABLE copies(
-  after_id INTEGER NOT NULL, draft TEXT, at_ms INTEGER NOT NULL, starts INTEGER NOT NULL,
-  data BLOB NOT NULL, crc INTEGER NOT NULL, PRIMARY KEY(after_id, draft));
+  part TEXT NOT NULL, after_id INTEGER NOT NULL, version INTEGER NOT NULL, at_ms INTEGER NOT NULL,
+  data BLOB NOT NULL, crc INTEGER NOT NULL, PRIMARY KEY(part, after_id));
 CREATE TABLE files(
-  id INTEGER PRIMARY KEY, draft TEXT, sha256 BLOB NOT NULL, size INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY, part TEXT, sha256 BLOB NOT NULL, size INTEGER NOT NULL,
   at_ms INTEGER NOT NULL, state TEXT NOT NULL, after_id INTEGER NOT NULL, saves TEXT NOT NULL,
   data BLOB, frame BLOB, crc INTEGER NOT NULL);
 CREATE INDEX files_by_hash ON files(sha256);
@@ -66,11 +76,12 @@ CREATE INDEX files_by_hash ON files(sha256);
 
 `PRAGMA user_version` is 1, and `PRAGMA application_id` is `0x45637274` ("Ecrt").
 
-- **IDs** of paragraphs, drafts, sessions and projects are random: 32 lowercase hexadecimal characters.
+- **IDs** of paragraphs, parts and sessions are random: 32 lowercase hexadecimal characters.
 - **Times** are milliseconds since 1970 in UTC, by the clock of the computer. That clock can be set back. The order of edits is
   the order of their numbers.
 - **Packed data** is one zstd frame with a checksum, or several that follow each other. `zstd -d` reads both.
-- **`draft`** is `NULL` in rows that belong to no draft. Format 1 writes no such rows. Later formats may.
+- **`part`** is the part that a row is about: a draft, a plan document or the project itself. In `files` it is `NULL` for a file that
+  holds none of them. Format 1 writes no such rows. Later formats may.
 
 ### Later formats
 
@@ -83,25 +94,27 @@ not need those rows, and refuses the rest. When a later version of Écrit writes
 ### Checksums
 
 `crc` is a CRC-32, the one of zip and PNG, over all columns before it, in their order. Each column is followed by one line feed. Whole
-numbers are written in decimal, blobs as they are, and `NULL` as nothing. The checksum of an edit with these columns is `3491088058`,
-in hexadecimal `d015c6ba`:
+numbers are written in decimal, blobs as they are, and `NULL` as nothing. The checksum of an edit with these columns is `2988021780`,
+in hexadecimal `b2199814`:
 
 ```
 9
 1
 000000000000000000000000005e5510
 4
+0
 1798126212009
 000000000000000000000000000d4af7
 17
 typing
 000000000000000000000000005e5510
 2
+
 {"before":["0000000000000000000000000000000a",1],"after":["0000000000000000000000000000000a",2],"commands":[{"insert_text":{"at":["0000000000000000000000000000000a",1],"text":"é"}}]}
 ```
 
-The last line has its line feed too. The text is UTF-8, so `é` counts as two bytes. For an edit without a step, the lines for
-`step_session` and `step` are empty.
+The empty line is `open`, which is `NULL` here. The last line has its line feed too. The text is UTF-8, so `é` counts as two bytes. For
+an edit without a step, the lines for `step_session` and `step` are empty as well.
 
 ### Bounds
 
@@ -116,8 +129,9 @@ no writer reaches, however large the script is:
   more than that gets an empty frame behind it that makes it large enough: `50 2a 4d 18`, the length of the rest in four bytes with the
   lowest first, and zeros. Every zstd passes over it. No frame needs a window of more than 8 MB (2^23 bytes). *Why nobody gets there:*
   the frame is added whenever it is needed, whatever the text is. Compression at level 3 uses a window of 2 MB.
-- **A pack** is at least a 32nd of what it unpacks to. If it would be smaller, the same empty frame comes behind it. Typing packs to a
-  20th or a 30th, so ordinary packs hardly change.
+- **All packed data** is at least a 32nd of what it unpacks to. If it would be smaller, the same empty frame comes behind it. Typing packs
+  to a 20th or a 30th and a script to about a fifth, so ordinary data hardly changes. Whatever else than a pack is smaller is damaged: a
+  project has many copies and points, and each of a few bytes could become 16 MB.
 - **Edits that are read back together** hold at most 32 MB (32 × 2^20 bytes), or 32 times what they take on the disk if that is more.
   Each counts for 170 bytes and its text in `edit`. *Why nobody gets there:* its line in a pack is never shorter than that, because
   the names of the columns, two IDs and the punctuation take that much. A pack is at least a 32nd of its lines, and an edit
@@ -128,14 +142,24 @@ no writer reaches, however large the script is:
   holds at most 200 changes, each of them moves the text behind it once and passes over it at most once to find its place, and undo and
   redo repeat them once. The most that a test has found is 199 times. 64,000,000,000 bytes would have kept the window busy for several
   seconds when the edit was made.
+- **A point** is looked up in at most 100 steps back, and at most 100,000 documents are looked up on the way. After that everything is gone
+  through in one go. *Why nobody gets there:* the last point is good unless the file is damaged, and no project has so many documents. If
+  one had, only the way it is read would change, and nothing of it would be refused.
+- **Very many points** are no bound either, but they are only gone through when the file is damaged. Then each document that a point lists is
+  looked up once each time. That takes at least two bytes in the packed list and half a microsecond on a good computer, so it grows with
+  the size of the file and not faster. To note the whole project at every point would grow faster, so that is done until it was as much work as
+  moving 2,000,000,000 bytes, where each paragraph and each document counts for 100. After that everything is read all the same, but the steps
+  before the end cannot be undone. *Why nobody gets there:* it is done where something had to be put right, and once in 10,000 edits. A project with 30 drafts
+  of 120 pages can have 150 such places, and one with a single draft 4,000. For the same reason, points behind a gap get a copy of everything
+  only until that was as much work as 8,000,000,000 bytes, where each paragraph counts for 5,000. Undo ends at the others.
 - **One query** may take SQLite 20,000,000 steps, and 2 more for each byte of the file. *Why nobody gets there:* a query looks at every
   row a few times at most. For the shortest rows there are, looking through the whole structure takes less than a fifth of what the size
   of the file alone allows.
 
-How much work it is to go through many edits is no bound. In a paragraph as long as a novel every edit may move all of it. A full copy
-is therefore made after 10,000 edits, where one counts once more for every 800 bytes in it, or already after 500 when going through them
-again would move more than 8,000,000,000 bytes. If there are more all the same, reading takes longer. It is done in portions, and ends
-when nobody waits for it any more.
+How much work it is to go through many edits is no bound. In a paragraph as long as a novel every edit may move all of it. A point is
+therefore made after 10,000 edits, in whichever parts, where one counts once more for every 800 bytes in it, or already after 500 when
+going through them again would move more than 8,000,000,000 bytes. If there are more all the same, reading takes longer. It is done in
+portions, and ends when nobody waits for it any more.
 
 - **The database** consists of exactly the tables and the index above. There are no views, no triggers and no other tables, and the
   text of their SQL is the one above.
@@ -147,7 +171,7 @@ when nobody waits for it any more.
 |---|---|
 | `format` | `1` |
 | `number` | The number in the name of the file. In the second copy that is the file it was made from |
-| `project` | The ID of the project, or nothing |
+| `project` | The ID of the project itself as a part, or nothing while there is no project |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
 | `follows` | The number of the file whose place it took, or nothing. Another history that stands in the folder with a number that none of the files names is not part of this one |
 | `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed |
@@ -156,40 +180,45 @@ when nobody waits for it any more.
 | `first` | Only after erasing: the number of the first edit that has to be there. Those before it were erased. In a history from which nothing was ever erased, it is 1 |
 | `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage |
 | `lost_files` | The same for rows in `files` |
-| `lost_copies` | The same for full copies: the numbers of the edits after which there was one that is gone. The script is still there if an earlier copy and the edits since are |
+| `lost_copies` | The same for points and full copies: the numbers of the edits after which there was one that is gone. If nobody knows when a copy was made, it is the number of the point that lists it. The project is still there if an earlier point and the edits since are |
 | `keeps` | Only after trouble: the numbers of the files that stay although everything has been taken over from them, written as in `lost`. Something in them could not be read, or something is missing and one of them may have it. They go when the history is erased. `0` means that the second copy of that time stays too |
 | `found` | What has come to light about the history and was not shown to the writer yet, as a JSON object |
 
 An object in `found` with everything that can be in it. What was not found is left out:
 
-`{"damaged":"A row is damaged.","lost":"12-15 700-700","lost_files":"4-4","lost_copies":"0-0 7-7","is_end_unknown":true,"erasing":"not_done"}`
+`{"damaged":"A row is damaged.","lost":"12-15 700-700","lost_files":"4-4","lost_copies":"0-0 7-7","older":["00000000000000000000000000000003","00000000000000000000000000000005"],"missing":["00000000000000000000000000000004"],"is_end_unknown":true,"erasing":"not_done"}`
 
 `damaged` says what was wrong, in at most 500 characters. `lost`, `lost_files` and `lost_copies` are the part of the keys above that is
-new. `is_end_unknown` means that `flushed` was missing or damaged, so nobody knows whether something is missing at the end. `erasing`
+new. `older` are the parts that are known to be older than they were, and `missing` those of which nothing could be read. `is_end_unknown` means that `flushed` was missing or damaged, so nobody knows whether something is missing at the end. `erasing`
 says what became of erasing that was interrupted: `finished` or `not_done`.
 
 ## `sessions`: when the project was open
 
 | Column | Meaning |
 |---|---|
-| `session` | The sitting: from opening a draft to closing it |
+| `session` | The sitting: from opening the project to closing it |
 | `app` | The version of Écrit |
 | `opened_ms` | When it began |
 | `closed_ms` | When it ended. `NULL` while it goes on, and for good when it ended in a crash |
 
 ## `records`: edits, one in a row
 
+An edit that changes one part is one record. One that changes several is one record for each of them, with numbers that follow each other.
+They are written together, and count together or not at all: if one is missing, the others are left out.
+
 | Column | Meaning |
 |---|---|
-| `id` | The number of the edit, from 1, one more for each edit as long as the project exists, whatever draft it is of. After erasing, the numbers before that point are gone |
+| `id` | The number of the record, from 1, one more for each as long as the project exists, whatever part it is of. After erasing, the numbers before that point are gone |
 | `format` | 1 |
 | `session` | The sitting in which it was made |
 | `seq` | Its number in that session, from 0 |
+| `rest` | How many records of the same edit follow. It is 0 for the last one, and for every edit that changes only one part |
 | `at_ms` | When it was made |
-| `draft` | The draft it changed. Everything in the row is about this draft |
-| `base` | The version of the draft before it. Each command makes one new version, so the next edit of the draft has `base` + the number of commands |
+| `part` | The part it changed. All commands in the row are about this part |
+| `base` | The version of the part before it. Each command makes one new version, so the next edit of the part has `base` + the number of commands. For a part that is added it is 0, and its version is 1 then |
 | `origin` | What it came from: `typing`, `paste`, `drop`, `input_method`, `menu`, `story_map`, `outside_file`, `restore`, `dictation`, `co_writer`, `undo` or `redo` |
 | `step_session`, `step` | The undo step it belongs to: the session that made the step, and the number of the step in it, from 0. Edits that follow each other and name the same step are taken back together. `undo` and `redo` name the step that they take back or repeat, which may be of an earlier session. Both columns are `NULL` for an edit that belongs to no step, because it was not the writer's own |
+| `open` | The draft that was open, or `NULL` if that is `part` itself. Undo and redo reach the open draft and everything that is no draft |
 | `edit` | The edit, as JSON |
 
 ### The JSON of an edit
@@ -201,6 +230,9 @@ says what became of erasing that was interrupted: `finished` or `not_done`.
 - A **place** is `[paragraph, position]`. A position is a number of Unicode code points from the start of the paragraph.
 - **`before`** and **`after`** say what was selected before and after the edit: a place, or `{"anchor": place, "cursor": place}`
   when something was selected.
+- **`before_in`** and **`after_in`** name the document that those are in. They are left out when it is the part of the record.
+- **`parts`** is there only when the edit changes several parts: all of them, in the order of its records. So any one of the records says
+  what the others changed, also when those are gone.
 - **`commands`** are applied one after another. Each is an object with one key:
 
 | Command | Fields | What it does |
@@ -214,10 +246,11 @@ says what became of erasing that was interrupted: `finished` or `not_done`.
 | `delete_paragraphs` | `ids` | Takes out paragraphs that stand next to each other, named from the top down |
 | `move_paragraphs` | `ids`, `after`: ID or `null` | Moves paragraphs that stand next to each other to right below another, or to the start |
 | `set_field` | `name`, `change` | Changes a field, such as a line of the title page |
+| `add_part` | `type`, `fields`, `paragraphs`: list of `{"id", "kind", "text"}`, `copied_from`: ID or `null` | Adds the document that `part` names to the project. `type` is `"plan"` for a plan document and is left out for a draft. `fields` is a list of `{"name", "text"}`, and is left out when there are none. `copied_from` says which document it was made from |
 
 - **`change`** is `{"set": text}` for a field that is there, `{"add": {"text", "after": name or null}}` for a new one right below another
   or at the top, or `"remove"`.
-- **A field** has a name and a text. No two fields of a draft have the same name, and capitals (A to Z) make no difference. A name
+- **A field** has a name and a text. No two fields of a part have the same name, and capitals (A to Z) make no difference. A name
   is one line that is not empty and has no space or tab at its start or end. A colon can only be its first character, and then
   the field is one of Écrit's own and not on the title page. Those stand below all others. A change to one of them has no `step`, and `after`
   only ever names a field of the same sort, with `null` for the first of its sort.
@@ -229,34 +262,62 @@ says what became of erasing that was interrupted: `finished` or `not_done`.
 ## `packs`: the edits of closed sessions
 
 `data` holds the edits from `first_id` to `last_id` in their order, all of one session. `first_ms` and `last_ms` are the earliest and
-the latest time among them. An edit is either in `records` or in one pack. A long session is in several packs.
+the latest time among them. A record is either in `records` or in one pack. A long session is in several packs, and one of them can end
+between two records of the same edit.
 
 Inside is one JSON object in each line. Every zstd frame holds up to 100 whole lines, so that damage to one frame costs only those:
 
 ```json
-{"id": 1, "format": 1, "session": "…", "seq": 0, "at_ms": 1798123456789, "draft": "…", "base": 0, "origin": "typing", "step": ["…", 0], "edit": {…}}
+{"id": 1, "format": 1, "session": "…", "seq": 0, "at_ms": 1798123456789, "part": "…", "base": 0, "origin": "typing", "step": ["…", 0], "edit": {…}}
 ```
 
-The fields are the columns of `records`. `step` holds `step_session` and `step`, or is `null`.
+The fields are the columns of `records`. `step` holds `step_session` and `step`, or is `null`. `rest` comes after `seq` and is left out when
+it is 0. `open` comes after `step` and is left out when it is `NULL`.
 
-## `copies`: full scripts
+## `points`: where the whole project is known
 
-The draft as it was after the edit `after_id`, and before the next one. To get the script after any edit, take the last copy
-before it and apply the edits of that draft that follow.
+A point is a place between two edits, never between two records of the same edit. The project as it was there is the row itself together
+with the last copy of each document up to there. Points are made whenever the project is opened and something was written since the last one,
+and after 10,000 edits (see above).
 
-`starts` is 1 where the history of the draft begins anew: at its first copy, after erasing, and where edits were lost. Edits with lower
-numbers do not lead to such a copy. Otherwise it is 0.
+| Column | Meaning |
+|---|---|
+| `after_id` | The number of the last record before it. 0 for the beginning |
+| `at_ms` | When it was made |
+| `open` | The draft that was open |
+| `starts` | 1 where the history begins anew: at the first point, after erasing, and where edits were lost. Edits with lower numbers do not lead to such a point, and all documents have a copy with the same `after_id`. Otherwise it is 0 |
+| `data` | The project itself and the list of its documents, packed |
+
+The list has every document, also those that were not changed for years:
+
+```json
+{"format": 1, "part": "…", "version": 12, "fields": [{"name": "…", "text": "…"}], "documents": [{"part": "…", "version": 1234}, {"part": "…", "type": "plan", "version": 7}]}
+```
+
+`part`, `version` and `fields` are of the project itself. `fields` is left out if there are none. A plan document has `"type": "plan"`. Without
+`type` it is a draft.
+
+## `copies`: full documents
+
+| Column | Meaning |
+|---|---|
+| `part` | The document |
+| `after_id` | The point at which it was made. There is a row in `points` with the same number |
+| `version` | Its version, which is the `base` of its next edit |
+| `at_ms` | When it was made |
+| `data` | The document, packed |
+
+A document only gets a copy at a point if it has changed since its last one. So the list of a point can name a version whose copy was made
+much earlier, and that copy has the same `version`.
 
 `data` is packed JSON:
 
 ```json
-{"format": 1, "draft": "…", "version": 1234, "paragraphs": [{"id": "…", "kind": "scene_heading", "text": "INT. LIGHTHOUSE - NIGHT"}, …]}
+{"format": 1, "part": "…", "version": 1234, "paragraphs": [{"id": "…", "kind": "scene_heading", "text": "INT. LIGHTHOUSE - NIGHT"}, …]}
 ```
 
-`version` is the `base` of the next edit of the draft.
-
 If there are fields, `fields` comes before `paragraphs`: a list of `{"name", "text"}` in their order. A plan document has
-`"type": "plan"` after `draft`. Without `type` it is a draft.
+`"type": "plan"` after `part`. Without `type` it is a draft.
 
 ## `files`: script files on the disk
 
@@ -265,13 +326,13 @@ Every script file that Écrit has written, read or combined, so that a file can 
 | Column | Meaning |
 |---|---|
 | `id` | From 1, in the order in which it happened |
-| `draft` | The draft the file belongs to |
+| `part` | The draft the file belongs to |
 | `sha256`, `size` | Of the whole file. The hash is a blob of 32 bytes |
 | `at_ms` | When it happened. A finished save keeps the time when it was started |
 | `state` | `started`: Écrit was about to write it. `finished`: it was written. `read`: it was found on the disk and opened. `combined`: it was found and its changes were taken in |
 | `after_id` | The number of the last edit that is in the file |
 | `saves` | JSON: an object with the save counts of other computers. So far always `{}` |
-| `data` | `NULL` when the script in the file is the draft exactly as it was after that edit. Otherwise a full copy, packed as in `copies` |
+| `data` | `NULL` when the script in the file is that draft exactly as it was after that edit. Otherwise a full copy, packed as in `copies` |
 | `frame` | What surrounds the script in the file, packed. `NULL` when it is the same as in the last row before it that is of the same draft |
 
 The frame is JSON:

@@ -14,10 +14,10 @@
 //! | up to a second after years of writing | `second_copy` and `check_structure`, which give way; `last_before`; `repair`, and `open` when the file is damaged |
 //! | as long as the disk takes | [`Flusher::flush`](open::Flusher::flush), `close` |
 //!
-//! These times need a full copy of a draft every ten thousand of its edits. Everything that leads from one
-//! copy to the next is read in one go. A draft that is opened after a long time is read from its last copy
-//! on, past all that was written in other drafts since. So a new copy of every draft is worth its few
-//! kilobytes whenever the project is opened.
+//! These times need a point every ten thousand edits, whatever parts of the project they are of. Everything that
+//! leads from one point to the next is read in one go. At a point every document is known: by a copy that was made
+//! there, or by an older one because it has not changed since. So it does not matter how long ago something was
+//! written in a draft.
 //!
 //! After [`Fault::Damaged`] from anything here, the history is repaired: on opening with
 //! [`History::repair`](open::History::repair), and while the writer types with
@@ -39,7 +39,9 @@ pub mod keeper;
 pub mod numbers;
 pub mod open;
 mod place;
+pub mod point;
 pub mod rows;
+mod salvage;
 pub mod stretch;
 mod take_over;
 mod waiting;

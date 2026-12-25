@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Looks through a whole history file, a little at a time, for rows that are damaged and edits that are
-//! missing. SQLite does not notice a changed byte, and its own check looks only at the structure.
+//! Looks through a whole history file, a little at a time, for rows that are damaged and for edits and full copies
+//! that are missing. SQLite does not notice a changed byte, and its own check looks only at the structure.
 
 use super::Fault;
-use super::database::{Database, damaged_row};
+use super::database::{Database, about, damaged, damaged_row};
 use super::format::Row;
 use super::numbers::Numbers;
-use super::rows::{Copy, FileRow, Kept, Meta, Pack, Sitting};
+use super::rows::{Copy, FileRow, Kept, Meta, Pack, PointRow, Sitting};
+
+/// Looking for the copy of a document that a point lists takes as long as reading about so many bytes.
+const LOOK: usize = 2_000;
 
 /// Where the looking through stands. It stays good while edits arrive and are packed.
 #[derive(Debug, Default)]
@@ -35,16 +38,23 @@ impl Database {
         let mut room = most.max(1);
         while room > 0 {
             let is_done = match check.table {
-                0 => self.look_at::<Meta>(check, &mut room, |_, _| {})?,
-                1 => self.look_at::<Sitting>(check, &mut room, |_, _| {})?,
-                2 => self.look_at::<FileRow>(check, &mut room, |_, _| {})?,
-                3 => self.look_at::<Copy>(check, &mut room, |_, _| {})?,
-                // Rows before packs, because edits go from the first into the second meanwhile.
-                4 => self.look_at::<Row>(check, &mut room, |check, row| {
-                    check.seen.add(row.id, row.id);
+                0 => self.look_at::<Meta>(check, &mut room, |_, _| Ok(0))?,
+                1 => self.look_at::<Sitting>(check, &mut room, |_, _| Ok(0))?,
+                2 => self.look_at::<FileRow>(check, &mut room, |_, _| Ok(0))?,
+                3 => self.look_at::<Copy>(check, &mut room, |_, copy| {
+                    self.look_for_point(copy).map(|()| LOOK)
                 })?,
-                5 => self.look_at::<Pack>(check, &mut room, |check, pack| {
+                4 => self.look_at::<PointRow>(check, &mut room, |_, point| {
+                    self.look_for_copies(point)
+                })?,
+                // Rows before packs, because edits go from the first into the second meanwhile.
+                5 => self.look_at::<Row>(check, &mut room, |check, row| {
+                    check.seen.add(row.id, row.id);
+                    Ok(0)
+                })?,
+                6 => self.look_at::<Pack>(check, &mut room, |check, pack| {
                     check.seen.add(pack.first, pack.last);
+                    Ok(0)
                 })?,
                 _ => return self.look_for_missing(check).map(|()| false),
             };
@@ -60,21 +70,47 @@ impl Database {
         &self,
         check: &mut Check,
         room: &mut usize,
-        note: impl Fn(&mut Check, &T),
+        note: impl Fn(&mut Check, &T) -> Result<usize, Fault>,
     ) -> Result<bool, Fault> {
-        let (mut is_whole, mut is_done) = (true, true);
+        let (mut is_whole, mut is_done, mut noted) = (true, true, Ok(()));
         self.walk::<T>(check.next, u64::MAX, |key, row| {
             let Some(row) = row else {
                 is_whole = false;
                 return false;
             };
-            note(check, &row);
+            let more = note(check, &row).unwrap_or_else(|fault| {
+                noted = Err(fault);
+                usize::MAX
+            });
             check.next = key + 1;
-            *room = room.saturating_sub(row.size());
+            *room = room.saturating_sub(row.size()).saturating_sub(more);
             is_done = *room > 0;
             is_done
         })?;
+        noted?;
         is_whole.then_some(is_done).ok_or_else(damaged_row::<T>)
+    }
+
+    /// A copy is only ever made at a point, and says nothing about the others without it.
+    fn look_for_point(&self, copy: &Copy) -> Result<(), Fault> {
+        let is_there = self.has_point(copy.after)?
+            || self.takes_over()?.is_some()
+            || self.numbers_in(about::LOST_COPIES)?.holds(copy.after);
+        is_there.then_some(()).ok_or_else(damaged_row::<PointRow>)
+    }
+
+    /// Everything that a point lists has to be there. Says how much work it was to look for that.
+    fn look_for_copies(&self, point: &PointRow) -> Result<usize, Fault> {
+        let documents = point.overview()?.documents;
+        if self.takes_over()?.is_none() {
+            for listed in &documents {
+                if !self.has_listed(listed, point.after)? {
+                    let what = format!("A full copy is missing at edit {}.", point.after);
+                    return Err(damaged(&what));
+                }
+            }
+        }
+        Ok(documents.len() * LOOK)
     }
 
     fn look_for_missing(&self, check: &Check) -> Result<(), Fault> {

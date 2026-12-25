@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::core::{Writer, small_script};
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
-use common::{Life, Scratch, Story, known, left_behind, left_behind_of, names, times};
+use common::{Scratch, known, left_behind, left_behind_of, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said};
 use ecrit_store::history::keeper::{Chore, Keeping, Pace};
 use ecrit_store::history::open::{Beginning, Findings, History};
-use ecrit_store::history::rows::{Copy, FileState};
+use ecrit_store::history::point::Point;
+use ecrit_store::history::rows::FileState;
 
 const FULL: ErrorKind = ErrorKind::StorageFull;
 const BROKEN: ErrorKind = ErrorKind::Other;
@@ -57,7 +57,7 @@ fn after_a_fault_a_new_file_is_begun_and_nothing_is_missing() {
         (4, Some((false, FULL))),
         (5, Some((false, BROKEN))),
     ] {
-        let mut desk = Desk::new("fault", seed, quick());
+        let mut desk = Desk::either("fault", seed, quick());
         desk.writes(150);
         desk.flush().unwrap();
         match fault {
@@ -87,21 +87,15 @@ fn after_a_fault_a_new_file_is_begun_and_nothing_is_missing() {
 /// The control for all of this: without the keeper, one refused write is one lost edit.
 #[test]
 fn without_a_keeper_a_fault_costs_an_edit() {
-    let mut desk = Desk::new("control", 6, quick());
+    let mut desk = Desk::either("control", 6, quick());
+    let point = Point::of(&desk.first, desk.writer.session.draft(), 0, 0, None);
     desk.writes(30);
-    let life = Life::new("control-life", Story::new(1, 1));
-    let scripts = [Copy::of(
-        &ecrit_core::Document::new(desk.writer.session.draft(), small_script()),
-        0,
-        0,
-        true,
-    )
-    .unwrap()];
     let beginning = Beginning {
-        scripts: &scripts,
+        points: &[point.unwrap()],
         ..Default::default()
     };
-    let folder = &life.folder;
+    let scratch = Scratch::new("control-life");
+    let folder = &Folder::new(scratch.path());
     let mut history = History::begin(folder, &beginning).unwrap();
     for (number, record) in &desk.handed {
         if *number != 20 {
@@ -111,6 +105,7 @@ fn without_a_keeper_a_fault_costs_an_edit() {
             let stored = ecrit_store::history::format::Stored {
                 id,
                 at_ms: 1,
+                parts: vec![],
                 record,
             };
             database.append(&stored).unwrap();
@@ -122,7 +117,7 @@ fn without_a_keeper_a_fault_costs_an_edit() {
     assert!(
         problems
             .iter()
-            .any(|problem| problem.contains("No script") || problem.contains("script is"))
+            .any(|problem| problem.contains("The project is another one"))
     );
 }
 
@@ -130,7 +125,7 @@ fn without_a_keeper_a_fault_costs_an_edit() {
 /// memory, also those that were written, and nothing of the old file is needed for them.
 #[test]
 fn a_failed_flush_costs_nothing_even_if_the_old_file_is_unreadable() {
-    let mut desk = Desk::new("unreadable", 25, quick());
+    let mut desk = Desk::either("unreadable", 25, quick());
     desk.writes(50);
     desk.flush().unwrap();
     desk.disk.flushes(Does::Hangs);
@@ -156,10 +151,9 @@ fn a_failed_flush_costs_nothing_even_if_the_old_file_is_unreadable() {
     let flushed = desk.handed[49].0;
     assert!(lost.last() <= Some(flushed), "{lost} of {flushed}");
     // The edits that are left can all be undone.
-    let draft = desk.writer.session.draft();
     let newest = desk.standing().handed_over;
     let known = desk.keeper.ask(LONG, move |history| {
-        let recalled = history.recall(draft, 1).unwrap().unwrap();
+        let recalled = history.recall(None, 1).unwrap().unwrap();
         recalled.start
     });
     assert!(known.unwrap() <= flushed && newest > flushed + 60);
@@ -170,7 +164,7 @@ fn a_failed_flush_costs_nothing_even_if_the_old_file_is_unreadable() {
 #[test]
 fn it_is_tried_again_until_it_works() {
     for (seed, kind) in [(7, FULL), (8, BROKEN)] {
-        let mut desk = Desk::new("again", seed, quick());
+        let mut desk = Desk::either("again", seed, quick());
         desk.writes(50);
         desk.flush().unwrap();
         desk.disk.does(Does::Refuses(kind));
@@ -211,7 +205,7 @@ fn asking_for_a_flush_tries_again_at_once() {
         retry: LONG * 10,
         ..quick()
     };
-    let mut desk = Desk::new("at-once", 29, pace);
+    let mut desk = Desk::either("at-once", 29, pace);
     desk.writes(10);
     desk.disk.does(Does::Refuses(FULL));
     desk.writes(10);
@@ -226,7 +220,7 @@ fn asking_for_a_flush_tries_again_at_once() {
 /// The disk hangs just when a new file is begun, and the writer goes on.
 #[test]
 fn edits_that_come_while_a_new_file_is_begun_are_in_it() {
-    let mut desk = Desk::new("meanwhile", 9, quick());
+    let mut desk = Desk::either("meanwhile", 9, quick());
     desk.writes(50);
     desk.flush().unwrap();
     desk.disk.writes(Does::RefusesOnce(BROKEN));
@@ -249,7 +243,7 @@ fn edits_that_come_while_a_new_file_is_begun_are_in_it() {
 #[test]
 fn a_flush_of_a_file_that_was_given_up_does_not_count() {
     for ends in [Does::WorksOnce, Does::RefusesOnce(BROKEN)] {
-        let mut desk = Desk::new("old-flush", 26, quick());
+        let mut desk = Desk::either("old-flush", 26, quick());
         desk.writes(20);
         desk.flush().unwrap();
         desk.disk.flusher(Does::Hangs);
@@ -288,7 +282,7 @@ fn a_flush_of_a_file_that_was_given_up_does_not_count() {
 #[test]
 fn trouble_that_comes_back_waits_before_the_next_file() {
     let retry = Duration::from_millis(100);
-    let mut desk = Desk::new("comes-back", 27, Pace { retry, ..quick() });
+    let mut desk = Desk::either("comes-back", 27, Pace { retry, ..quick() });
     desk.writes(20);
     desk.flush().unwrap();
     let start = Instant::now();
@@ -309,7 +303,7 @@ fn trouble_that_comes_back_waits_before_the_next_file() {
 /// the number that it was given, and so is the end of an earlier save.
 #[test]
 fn what_is_known_about_files_survives_trouble() {
-    let mut desk = Desk::new("files", 28, quick());
+    let mut desk = Desk::either("files", 28, quick());
     let draft = desk.writer.session.draft();
     let file = |n, state| known(draft, n, state, 0, "A");
     for n in 1..=3 {
@@ -352,7 +346,7 @@ fn what_is_known_about_files_survives_trouble() {
 /// after another, and until the last one is there, no flush says that they are safe.
 #[test]
 fn a_flush_does_not_count_for_files_that_the_new_history_does_not_have_yet() {
-    let mut desk = Desk::new("files-flush", 34, quick());
+    let mut desk = Desk::either("files-flush", 34, quick());
     let draft = desk.writer.session.draft();
     desk.writes(5);
     desk.flush().unwrap();
@@ -441,7 +435,7 @@ fn a_file_that_is_deleted_or_replaced_is_noticed_and_written_again() {
     let ways = [nothing, REPLACED].into_iter().chain(WAYS);
     for (n, (what, way)) in ways.enumerate() {
         for is_writing in [false, true] {
-            let mut desk = Desk::new("deleted", 10 + n as u64, quick());
+            let mut desk = Desk::either("deleted", 10 + n as u64, quick());
             desk.writes(120);
             desk.flush().unwrap();
             way(desk.folder.path());
@@ -476,7 +470,7 @@ fn a_file_that_is_deleted_or_replaced_is_noticed_and_written_again() {
 /// Another program has the history open. The first one is not disturbed by the second.
 #[test]
 fn a_second_process_is_told_why_and_disturbs_nobody() {
-    let mut desk = Desk::new("second", 20, quick());
+    let mut desk = Desk::either("second", 20, quick());
     desk.writes(20);
     let second = opens(&desk.folder, quick(), &desk.bell);
     assert_eq!(second.err(), Some(Fault::InUse));
@@ -497,7 +491,7 @@ fn a_second_process_is_told_why_and_disturbs_nobody() {
 #[test]
 fn a_panic_in_a_thread_loses_nothing() {
     for (seed, writes) in [(21, true), (22, false)] {
-        let mut desk = Desk::new("panic", seed, quick());
+        let mut desk = Desk::either("panic", seed, quick());
         for _ in 0..3 {
             desk.writes(40);
             desk.flush().unwrap();
@@ -517,13 +511,13 @@ fn a_panic_in_a_thread_loses_nothing() {
         desk.close_and_check();
     }
     // The app itself makes a mistake when it is called.
-    let mut desk = Desk::new("panic-app", 23, quick());
+    let mut desk = Desk::either("panic-app", 23, quick());
     let other = Scratch::new("panic-app-other");
     let disk = Disk::new();
     let folder = disk.folder(other.path());
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
-    let keeper = ecrit_store::history::keeper::Keeper::open(&folder, "", "", quick(), move || {
+    let keeper = ecrit_store::history::keeper::Keeper::open(&folder, "", quick(), move || {
         counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         panic!("a test asked for this");
     });
@@ -557,7 +551,7 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
             copy_every: 1,
             ..quick()
         };
-        let mut desk = Desk::new("many", 24, pace);
+        let mut desk = Desk::either("many", 24, pace);
         desk.writes(100);
         desk.flush().unwrap();
         if hangs {
@@ -569,7 +563,7 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
         }
         desk.writes(5_000);
         let handed = desk.standing().handed_over;
-        let script = desk.writer.session.document().clone();
+        let project = desk.writer.session.project().clone();
         let bell = Arc::clone(&desk.bell);
         desk.disk.does(Does::Works);
         desk.until_kept();
@@ -591,13 +585,13 @@ fn when_too_many_edits_wait_the_oldest_make_room() {
         assert!(lost.last().unwrap() < handed - 900, "{lost}");
         assert!(lost.count() > 1_000 && lost.count() <= 4_200, "{lost}");
         desk.writes(10);
-        let script_now = desk.writer.session.document().clone();
-        assert_ne!(script, script_now);
+        let project_now = desk.writer.session.project().clone();
+        assert_ne!(project, project_now);
         desk.keeper.close(LONG).unwrap();
         let folder = Folder::new(desk.folder.path());
         let (history, _) = History::open(&folder).unwrap().unwrap();
-        let recalled = history.recall(script.part(), 1).unwrap().unwrap();
-        assert_eq!(recalled.past.document(), &script_now);
+        let recalled = history.recall(None, 1).unwrap().unwrap();
+        assert_eq!(recalled.past.project(), &project_now);
         assert_eq!(history.database().lost(), &lost);
         let rows = history.database().all_rows().unwrap();
         assert_eq!(rows.len() as u64 + lost.count(), desk.handed.len() as u64);
@@ -614,7 +608,7 @@ fn a_deleted_file_is_saved_whatever_goes_wrong_first() {
         look: LONG,
         ..quick()
     };
-    let mut desk = Desk::new("deleted-refused", 26, pace);
+    let mut desk = Desk::either("deleted-refused", 26, pace);
     desk.writes(300);
     desk.flush().unwrap();
     for name in names(desk.folder.path()) {
@@ -654,7 +648,7 @@ fn closing_saves_files_that_are_gone() {
                 _ => quick().look,
             };
             let pace = Pace { look, ..patient() };
-            let mut desk = Desk::new("closing-gone", 50 + n as u64, pace);
+            let mut desk = Desk::either("closing-gone", 50 + n as u64, pace);
             desk.writes(120);
             desk.flush().unwrap();
             let path = desk.folder.path().to_owned();
@@ -717,7 +711,7 @@ fn what_is_gone_is_saved_before_anything_that_takes_long() {
             quiet: LONG,
             ..patient()
         };
-        let mut desk = Desk::new("closing-first", 120 + n as u64, pace);
+        let mut desk = Desk::either("closing-first", 120 + n as u64, pace);
         desk.writes(120);
         desk.flush().unwrap();
         let path = desk.folder.path().to_owned();
@@ -754,7 +748,7 @@ fn files_go_before_any_write(first: &str) {
                 pack: 20,
                 ..patient()
             };
-            let mut desk = Desk::new("any-write", 60 + n as u64, pace);
+            let mut desk = Desk::either("any-write", 60 + n as u64, pace);
             desk.writes(90);
             desk.flush().unwrap();
             let path = desk.folder.path().to_owned();
@@ -814,7 +808,7 @@ fn closing_says_when_files_that_are_gone_cannot_be_saved() {
     }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for kind in [FULL, BROKEN] {
-            let mut desk = Desk::new("closing-refused", 70 + n as u64, patient());
+            let mut desk = Desk::either("closing-refused", 70 + n as u64, patient());
             desk.writes(120);
             desk.flush().unwrap();
             desk.disk.does(Does::Refuses(kind));
@@ -845,7 +839,7 @@ fn closing_needs_no_new_file_when_everything_is_there() {
             look: quick().look,
             ..patient()
         };
-        let mut desk = Desk::new("closing-replaced", 85, pace);
+        let mut desk = Desk::either("closing-replaced", 85, pace);
         desk.writes(120);
         desk.flush().unwrap();
         desk.disk.does(does);
@@ -875,7 +869,7 @@ fn closing_says_when_there_is_no_time_to_save_files_that_are_gone() {
     let soon = Duration::from_millis(20);
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for limit in [Duration::ZERO, soon] {
-            let mut desk = Desk::new("closing-late", 80 + n as u64, patient());
+            let mut desk = Desk::either("closing-late", 80 + n as u64, patient());
             desk.writes(120);
             desk.flush().unwrap();
             desk.disk.does(Does::Hangs);
@@ -915,7 +909,7 @@ fn is_locked(folder: &Folder) -> bool {
 #[cfg(target_os = "linux")]
 #[test]
 fn no_other_process_gets_in_after_files_were_held() {
-    let mut desk = Desk::new("locks", 87, quick());
+    let mut desk = Desk::either("locks", 87, quick());
     for round in 0..30 {
         desk.writes(40);
         desk.flush().unwrap();
@@ -943,7 +937,7 @@ fn no_other_process_gets_in_after_files_were_held() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
-    let mut desk = Desk::new("ending", 88, quick());
+    let mut desk = Desk::either("ending", 88, quick());
     desk.writes(40);
     desk.flush().unwrap();
     // Everything works but the last thing that is done when the database is closed.
@@ -981,7 +975,7 @@ fn a_panic_while_files_that_are_gone_are_saved_does_not_come_back_at_once() {
     if cfg!(windows) {
         return;
     }
-    let mut desk = Desk::new("panic-gone", 86, quick());
+    let mut desk = Desk::either("panic-gone", 86, quick());
     desk.writes(120);
     desk.flush().unwrap();
     desk.disk.does(Does::Panics);
@@ -1012,7 +1006,7 @@ fn files_that_are_gone_are_saved_when_the_keeper_is_dropped() {
                 retry: quick().retry,
                 ..patient()
             };
-            let mut desk = Desk::new("dropped-gone", 90 + n as u64, pace);
+            let mut desk = Desk::either("dropped-gone", 90 + n as u64, pace);
             desk.writes(120);
             desk.flush().unwrap();
             if refused > 0 {
@@ -1054,7 +1048,7 @@ fn what_is_only_in_memory_is_kept_after_the_keeper_is_dropped() {
             },
             ..patient()
         };
-        let mut desk = Desk::new("dropped-full", 96 + n as u64, pace);
+        let mut desk = Desk::either("dropped-full", 96 + n as u64, pace);
         desk.writes(60);
         desk.flush().unwrap();
         match what {
@@ -1069,7 +1063,7 @@ fn what_is_only_in_memory_is_kept_after_the_keeper_is_dropped() {
             assert_eq!(desk.flush(), Err(Fault::Full), "{what}");
         }
         desk.kept = None;
-        let other = Desk::new("another", 1, quick()).keeper;
+        let other = Desk::either("another", 1, quick()).keeper;
         drop(std::mem::replace(&mut desk.keeper, other));
 
         // There is no room for a while. It does not keep the computer busy.
@@ -1097,7 +1091,7 @@ fn erasing_loses_nothing_else_when_the_files_are_gone() {
     }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for number in 0.. {
-            let mut desk = Desk::new("erasing-gone", 100 + n as u64, patient());
+            let mut desk = Desk::either("erasing-gone", 100 + n as u64, patient());
             desk.writes(120);
             desk.flush().unwrap();
             let path = desk.folder.path().to_owned();
@@ -1116,11 +1110,11 @@ fn erasing_loses_nothing_else_when_the_files_are_gone() {
             let rows = history.database().all_rows().unwrap();
             let rows: Vec<u64> = rows.iter().map(|row| row.id).collect();
             let last = desk.handed.len() as u64;
-            assert_eq!(rows, (51..=last).collect::<Vec<_>>(), "{what}, {number}");
-            let draft = desk.writer.session.draft();
-            let recalled = history.recall(draft, 10).unwrap().unwrap();
-            let script = desk.writer.session.document();
-            assert_eq!(recalled.past.document(), script, "{what}, {number}");
+            let first = desk.end(50) + 1;
+            assert_eq!(rows, (first..=last).collect::<Vec<_>>(), "{what}, {number}");
+            let recalled = history.recall(None, 10).unwrap().unwrap();
+            let project = desk.writer.session.project();
+            assert_eq!(recalled.past.project(), project, "{what}, {number}");
             if !is_done.load(Ordering::Relaxed) {
                 assert!(number > 3, "{what}: only {number} writes");
                 break;
@@ -1137,30 +1131,39 @@ fn files_that_go_while_closing_are_saved_later() {
     }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for does in [Does::Refuses(FULL), Does::Refuses(BROKEN), Does::Hangs] {
-            for number in 0.. {
+            let (mut number, mut limit) = (0, LONG);
+            if does == Does::Hangs {
+                limit = Duration::from_millis(60);
+            }
+            loop {
                 // Nothing is written before it is closed.
                 let pace = Pace {
                     quiet: LONG,
                     ..patient()
                 };
-                let mut desk = Desk::new("closing-later", 110 + n as u64, pace);
+                let mut desk = Desk::either("closing-later", 110 + n as u64, pace);
                 desk.writes(60);
                 desk.flush().unwrap();
                 let (path, disk) = (desk.folder.path().to_owned(), Arc::clone(&desk.disk));
-                let is_done = Arc::new(AtomicBool::new(false));
-                let done = Arc::clone(&is_done);
+                // Whether it has happened. `None` when it is too late for it.
+                let happened = Arc::new(Mutex::new(Some(false)));
+                let happens = Arc::clone(&happened);
                 desk.disk.before_write(number, move || {
-                    way(&path);
-                    disk.does(does);
-                    done.store(true, Ordering::Relaxed);
+                    if let Some(happens) = &mut *happens.lock().unwrap() {
+                        way(&path);
+                        disk.does(does);
+                        *happens = true;
+                    }
                 });
-                let limit = match does {
-                    Does::Hangs => Duration::from_millis(60),
-                    _ => LONG,
-                };
                 // What was not noticed in time may have been deleted right after closing.
                 let closed = desk.keeper.close(limit);
-                let is_refused = is_done.load(Ordering::Relaxed) && does != Does::Hangs;
+                let is_done = happened.lock().unwrap().take().unwrap();
+                if !is_done && limit < LONG && closed != Ok(vec![]) {
+                    // The computer is so busy that the time was over before that write.
+                    limit *= 4;
+                    continue;
+                }
+                let is_refused = is_done && does != Does::Hangs;
                 assert!(
                     closed.is_err() || !is_refused,
                     "{what}, {number}: {closed:?}"
@@ -1172,10 +1175,11 @@ fn files_that_go_while_closing_are_saved_later() {
                 assert_done(&desk, &closed.expect(&told), &told);
                 let problems = desk.problems(desk.folder.path().to_owned());
                 assert_eq!(problems, Vec::<String>::new(), "{what}, {number}, {does:?}");
-                if !is_done.load(Ordering::Relaxed) {
+                if !is_done {
                     assert!(number > 2, "{what}: only {number} writes");
                     break;
                 }
+                number += 1;
             }
         }
     }
@@ -1187,7 +1191,7 @@ fn with_dropped_edits(name: &str) -> Desk {
         most: 1_000,
         ..quick()
     };
-    let mut desk = Desk::new(name, 24, pace);
+    let mut desk = Desk::either(name, 24, pace);
     desk.writes(100);
     desk.flush().unwrap();
     desk.disk.does(Does::Refuses(BROKEN));
@@ -1261,7 +1265,7 @@ fn edits_that_made_room_and_came_back_are_no_reason_to_worry() {
         most: 1_000,
         ..quick()
     };
-    let mut desk = Desk::new("came-back", 25, pace);
+    let mut desk = Desk::either("came-back", 25, pace);
     desk.writes(100);
     desk.flush().unwrap();
     desk.disk.flushes(Does::Hangs);
@@ -1285,8 +1289,8 @@ fn edits_that_made_room_and_came_back_are_no_reason_to_worry() {
     desk.close_and_check();
 }
 
-/// The disk is too full for the second copy, which is then tried again later. The full copies in the history
-/// itself are another matter: without them the script would not open quickly any more.
+/// The disk is too full for the second copy, which is then tried again later. The points in the history
+/// itself are another matter: without them the project would not open quickly any more.
 #[test]
 fn only_the_second_copy_waits_when_there_is_no_room_for_it() {
     let pace = Pace {
@@ -1295,19 +1299,18 @@ fn only_the_second_copy_waits_when_there_is_no_room_for_it() {
         pack: 20,
         ..quick()
     };
-    let mut desk = Desk::new("no-second-copy", 41, pace);
-    // One is wanted whenever a draft is closed.
-    let other = Writer::new(small_script());
-    drop(desk.keeper.begin(&other.session).unwrap());
+    let mut desk = Desk::either("no-second-copy", 41, pace);
+    // One is wanted whenever a project is closed.
+    desk.kept = None;
+    desk.resumes();
     desk.disk.refuses_second_copy(FULL);
     for _ in 0..10 {
         desk.writes(50);
         desk.flush().unwrap();
     }
-    let draft = desk.writer.session.draft();
     let far = desk.keeper.ask(LONG, move |history| {
-        let stretch = |to| history.database().stretch(draft, to).unwrap().unwrap();
-        (0..=500).map(|to| to - stretch(to).copy_after()).max()
+        let stretch = |to| history.database().stretch(to, None).unwrap().unwrap();
+        (0..=500).map(|to| to - stretch(to).start()).max()
     });
     // So many are written at once at most, and then so many again.
     assert!(far.clone().unwrap().unwrap() <= 140, "{far:?}");
@@ -1318,9 +1321,8 @@ fn only_the_second_copy_waits_when_there_is_no_room_for_it() {
 /// There is room again, and nobody has to do anything for it.
 #[test]
 fn a_second_copy_that_failed_is_made_later() {
-    let desk = Desk::new("second-copy-later", 42, quick());
-    let other = Writer::new(small_script());
-    drop(desk.keeper.begin(&other.session).unwrap());
+    let mut desk = Desk::either("second-copy-later", 42, quick());
+    desk.kept = None;
     desk.disk.refuses_second_copy(FULL);
     let copy = desk.folder.second_copy();
     desk.bell.until("there is a second copy", || copy.exists());
@@ -1368,7 +1370,7 @@ fn somebody_does_whatever(rounds: std::ops::Range<u64>) {
     if cfg!(windows) {
         return;
     }
-    let mut other = Desk::new("another", 299, quick());
+    let mut other = Desk::either("another", 299, quick());
     other.writes(90);
     other.kept = None;
     other.keeper.close(LONG).unwrap();
@@ -1382,7 +1384,7 @@ fn somebody_does_whatever(rounds: std::ops::Range<u64>) {
             look: [LONG, quick().look][round as usize % 2],
             ..impatient()
         };
-        let mut desk = Desk::new("random-gone", 300 + round, pace);
+        let mut desk = Desk::either("random-gone", 300 + round, pace);
         let killed = Killed::default();
         for step in 0..12 {
             let does = match desk.random.below(8) {
@@ -1492,7 +1494,7 @@ fn whatever_the_disk_does_nothing_is_lost() {
             pack: 10,
             ..impatient()
         };
-        let mut desk = Desk::new("random", 100 + round, pace);
+        let mut desk = Desk::either("random", 100 + round, pace);
         let (send, crashes) = std::sync::mpsc::channel();
         for _ in 0..40 {
             let does = match desk.random.below(9) {

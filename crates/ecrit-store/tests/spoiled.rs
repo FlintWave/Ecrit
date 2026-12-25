@@ -23,26 +23,21 @@ const SOON: Duration = Duration::from_secs(60);
 /// How many bytes of a file are taken.
 const SOME: usize = 25;
 
-/// Two drafts in three sessions that were closed and one that was not: packs, rows, files, a second copy, and
-/// the last edits only in the `-wal` file.
+/// A project with two drafts in three sessions that were closed and one that was not: packs, rows, points, files, a
+/// second copy, and the last edits only in the `-wal` file.
 fn cut_off() -> Life {
     let mut life = Life::new("spoiled", Story::new(77, 2));
     let mut history = life.begin();
+    let mut last = 0;
     for round in 0..3 {
         goes_on(&mut life, &mut history, 40);
-        for draft in 0..2 {
-            let after = life.story.len();
-            let hash = round * 2 + draft as u8;
-            let file = known(
-                life.story.drafts[draft],
-                hash,
-                FileState::Finished,
-                after,
-                "Salt",
-            );
-            let database = history.database_mut();
-            database.put(&life.story.copy(draft, after, false)).unwrap();
-            database.add_file(&file).unwrap();
+        let after = life.story.len();
+        let point = life.story.point(after, Some(last));
+        history.database_mut().put(&point).unwrap();
+        last = after;
+        for (hash, draft) in (round * 2..).zip(&life.story.drafts[..2]) {
+            let file = known(*draft, hash, FileState::Finished, after, "Salt");
+            history.database_mut().add_file(&file).unwrap();
         }
         for session in life.story.open_sessions() {
             history.database().close_session(session, 5).unwrap();
@@ -65,12 +60,7 @@ fn cut_off() -> Life {
 
 fn goes_on(life: &mut Life, history: &mut History, edits: usize) {
     life.story.reopen();
-    for draft in 0..2 {
-        history
-            .database()
-            .open_session(&life.sitting(draft))
-            .unwrap();
-    }
+    history.database().open_session(&life.sitting()).unwrap();
     life.story.goes_on(edits);
     life.writes_all(history);
 }
@@ -98,24 +88,32 @@ fn is_told(life: &Life, name: &str, at: usize, harm: Harm) {
     let begun = Instant::now();
     let bell = std::sync::Arc::new(Bell::default());
     let keeper = opens(&folder, quick(), &bell).unwrap_or_else(|f| panic!("{what}: {f:?}"));
-    for (n, draft) in story.drafts.iter().enumerate() {
-        let resumed = keeper.resume(*draft, LONG);
-        let resumed = resumed.unwrap_or_else(|fault| panic!("{what}: {fault:?}"));
-        let found = keeper.found().findings;
-        let is_told = found.is_mark_lost || !found.lost.is_empty();
-        let Some(resumed) = resumed else {
-            assert!(is_told, "{what}: nobody says that a draft is gone");
-            continue;
-        };
-        let script = resumed.session.document();
-        if script != story.script(n, story.len()) {
+    let resumed = keeper.resume(None, LONG);
+    let resumed = resumed.unwrap_or_else(|fault| panic!("{what}: {fault:?}"));
+    let found = keeper.found().findings;
+    let is_told = found.is_mark_lost || !found.lost.is_empty();
+    let last = story.project(story.len());
+    if let Some(resumed) = resumed {
+        let project = resumed.session.project();
+        for (part, version) in last.versions() {
+            let own = project.version_of(part);
+            let is_there = own == Some(version)
+                && project.document(part) == last.document(part)
+                && (part != last.part() || project.fields() == last.fields());
+            let is_missing = found.missing.contains(&part);
+            // Of an edit that is gone nobody can say in which part it was made.
+            let is_named = is_missing || found.older.contains(&part);
             assert!(
-                is_told || resumed.is_older,
-                "{what}: nobody says that it is older"
+                is_there || is_told || is_named,
+                "{what}: nobody says that {part} is older"
             );
-            let was = (0..story.len()).any(|after| script == story.script(n, after));
-            assert!(was, "{what}: the script never was like that");
+            assert!(is_there || resumed.is_older || is_told, "{what}");
+            let then = own.and_then(|own| story.when(part, own));
+            let was = then.is_some_and(|then| project.document(part) == then.document(part));
+            assert!(was || is_missing, "{what}: {part} never was like that");
         }
+    } else {
+        assert!(is_told, "{what}: nobody says that the project is gone");
     }
     keeper.close(LONG).unwrap();
     let mut findings = vec![keeper.found().findings];

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{NEAR_THE_OLDEST, PartId, Past};
+use ecrit_core::{DocumentKind, NEAR_THE_OLDEST, PartId, Past, Project};
 
 use super::Fault;
 use super::database::{Database, Made, about};
@@ -19,8 +19,10 @@ use super::format::Stored;
 use super::held::Held;
 use super::numbers::Numbers;
 use super::place::Place;
-use super::rows::{Copy, Sitting};
-use super::stretch::{BadEdit, Room, Stretch};
+use super::point::Point;
+use super::rows::Sitting;
+use super::salvage::salvage;
+use super::stretch::{BadEdit, Reading, Room, Stretch};
 use super::take_over::{Led, SecondCopy, TakingOver, is_of_another};
 
 /// Looking through a file goes on in portions of this many bytes.
@@ -48,8 +50,8 @@ pub struct History {
 pub struct Beginning<'a> {
     /// The ID of the project, or nothing.
     pub project: &'a str,
-    /// Every open draft as it is now. All of them are from after the last edit.
-    pub scripts: &'a [Copy],
+    /// Where the project is known, as at the beginning of `waiting` and at its end.
+    pub points: &'a [Point],
     /// After trouble: the edits of which nobody knows whether the old file has them, without a gap.
     pub waiting: &'a [Stored],
     /// The sessions that are open.
@@ -66,19 +68,29 @@ pub struct Beginning<'a> {
     pub found: Findings,
 }
 
-/// A script read back, ready for [`Session::resume`](ecrit_core::Session::resume).
+/// A project read back, ready for [`Session::resume`](ecrit_core::Session::resume).
 #[derive(Debug)]
 pub struct Recalled {
     pub past: Past,
-    /// The number of the last edit before the known part, for [`Database::older`].
+    /// The number of the last edit before the known part, and the project there, for [`Database::older`].
     pub start: u64,
-    /// The first edit that is missing or does not fit. The script is that from before it, and what was
-    /// written since is not in it.
+    pub first: Project,
+    /// The first edit that is missing or does not fit. What it changed is as it was before that, and so is
+    /// everything that was changed together with it later.
     pub bad: Option<BadEdit>,
+    /// The parts that are known to be older than they were, and those of which nothing can be read. If no draft can
+    /// be read, there is an empty one with the ID of the one that was open, which is among the second.
+    pub older: Vec<PartId>,
+    pub missing: Vec<PartId>,
     /// Something in the file is damaged, and [`History::repair`] may bring it back.
     pub is_damaged: bool,
-    /// Undo or redo would need even older edits, and all of that is more text than is read back at once.
-    pub is_cut_short: bool,
+}
+
+impl Recalled {
+    /// Whether anything was there once that is not in the project.
+    pub fn is_older(&self) -> bool {
+        self.bad.is_some() || !self.older.is_empty() || !self.missing.is_empty()
+    }
 }
 
 impl History {
@@ -530,80 +542,161 @@ impl History {
         self.held.clone()
     }
 
-    /// Reads a script as it is after the last edit, with at least so many edits to undo and all that redo
-    /// needs. `None` if the draft is not known, or if nothing leads to it any more.
+    /// Reads the project as it is after the last edit, with at least so many edits to undo and all that redo needs.
+    /// `open` is the draft to go on with, and without it that is the one that was open last. `None` if there is no
+    /// project, or no such draft in it.
+    ///
+    /// What is damaged or missing never keeps the rest back: see [`Recalled::is_older`]. If the draft to go on with
+    /// cannot be read, another one is open.
     ///
     /// Ten thousand edits take some tens of milliseconds. In a paragraph as long as a novel it can be a second, and
-    /// then no older ones are read than undo and redo need next.
-    pub fn recall(&self, draft: PartId, least: usize) -> Result<Option<Recalled>, Fault> {
-        self.recall_while(draft, least, &|| true)
+    /// then older ones are left for later. The session says that it wants them.
+    pub fn recall(
+        &self,
+        open: impl Into<Option<PartId>>,
+        least: usize,
+    ) -> Result<Option<Recalled>, Fault> {
+        self.recall_while(open.into(), least, &|| true)
     }
 
     /// As [`History::recall`]. When `goes_on` says no, this ends with [`Fault::Interrupted`]: a file that somebody
     /// has made to do harm can keep a computer busy for days.
     pub(super) fn recall_while(
         &self,
-        draft: PartId,
+        open: Option<PartId>,
         least: usize,
         goes_on: &dyn Fn() -> bool,
     ) -> Result<Option<Recalled>, Fault> {
+        let mut room = Room::default();
         let newest = self.database.newest();
-        let Some(mut stretch) = self.database.stretch(draft, newest)? else {
+        let Some(recalled) = self.recall_at(newest, &mut room, goes_on)? else {
             return Ok(None);
         };
-        while self.database.fetch(&mut stretch, EDITS)? {}
-        let (mut start, is_damaged) = (stretch.copy_after(), stretch.is_damaged());
-        let mut room = Room::default();
-        let (past, bad) = read(stretch, &mut room, goes_on)?;
-        let mut recalled = Recalled {
-            past,
-            start,
-            bad,
-            is_damaged,
-            is_cut_short: false,
-        };
+        let (mut recalled, last_open) = recalled;
+        let open = open.unwrap_or(last_open);
+        if recalled.past.open_draft(open).is_err() {
+            let is_lost = recalled.missing.contains(&open) || open == last_open;
+            if !is_lost {
+                return Ok(None);
+            }
+        }
         recalled.past.set_near(least);
-        while !recalled.past.is_settled() {
-            if room.is_enough() {
-                // What is left is read when somebody undoes that far, unless the next undo or redo needs it.
-                recalled.past.set_near(0);
-                if recalled.past.is_settled() {
-                    break;
-                }
-            }
-            let is_damaged = &mut recalled.is_damaged;
-            let older = self.older(draft, start, is_damaged, &mut room, goes_on)?;
-            if room.is_full() {
-                recalled.is_cut_short = true;
+        // What is left then is read when somebody undoes that far.
+        while !recalled.past.is_settled() && !room.is_enough() {
+            let (start, is_damaged) = (recalled.start, &mut recalled.is_damaged);
+            let older = self.older(start, &recalled.first, is_damaged, &mut room, goes_on)?;
+            let older = older.filter(|(past, ..)| is_same_project(past.project(), &recalled.first));
+            let put = older.map(|(past, start, first)| {
+                let put = recalled.past.put_before(past);
+                put.map(|()| (recalled.start, recalled.first) = (start, first))
+            });
+            if !matches!(put, Some(Ok(()))) {
                 recalled.past.set_first();
-                break;
             }
-            let Some((past, before)) = older else {
-                recalled.past.set_first();
-                break;
-            };
-            if recalled.past.put_before(past).is_err() {
-                recalled.past.set_first();
-                break;
-            }
-            start = before;
-            recalled.start = start;
         }
         recalled.past.set_near(NEAR_THE_OLDEST);
         Ok(Some(recalled))
     }
 
-    /// The stretch before a full copy, and where it starts. `None` if there is none that leads up to it.
+    /// The project after an edit, with the steps since the last point before that, and the draft that was open.
+    pub(super) fn recall_at(
+        &self,
+        to: u64,
+        room: &mut Room,
+        goes_on: &dyn Fn() -> bool,
+    ) -> Result<Option<(Recalled, PartId)>, Fault> {
+        let database = &self.database;
+        let read = match database.stretch(to, None) {
+            Ok(Some(stretch)) => {
+                let (start, is_damaged) = (stretch.start(), stretch.is_damaged());
+                let read = self.read(stretch, room, goes_on);
+                read.map(|reading| Some((start, is_damaged, reading)))
+            }
+            Ok(None) => Ok(None),
+            Err(fault) => Err(fault),
+        };
+        let from = match read {
+            Ok(Some((start, is_damaged, reading))) => {
+                let (first, open) = (reading.first().clone(), reading.open());
+                match reading.end() {
+                    (past, None) => {
+                        let recalled = Recalled {
+                            past,
+                            start,
+                            first,
+                            bad: None,
+                            older: vec![],
+                            missing: vec![],
+                            is_damaged,
+                        };
+                        return Ok(Some((recalled, open)));
+                    }
+                    (past, Some(_)) => {
+                        let open = past.document().part();
+                        Some((start, first, open))
+                    }
+                }
+            }
+            Ok(None) | Err(Fault::Damaged(_)) => None,
+            Err(fault) => return Err(fault),
+        };
+        *room = Room::default();
+        let Some(mut salvaged) = salvage(database, from, to, room, goes_on)? else {
+            return Ok(None);
+        };
+        if !salvaged.is_first_right {
+            salvaged.past.set_first();
+        }
+        let open = salvaged.open;
+        let recalled = Recalled {
+            past: salvaged.past,
+            start: salvaged.start,
+            first: salvaged.first,
+            bad: salvaged.bad,
+            older: salvaged.older,
+            missing: salvaged.missing,
+            is_damaged: true,
+        };
+        let open = open.unwrap_or_else(|| recalled.past.document().part());
+        Ok(Some((recalled, open)))
+    }
+
+    /// Fetches a stretch and goes through it.
+    fn read(
+        &self,
+        mut stretch: Stretch,
+        room: &mut Room,
+        goes_on: &dyn Fn() -> bool,
+    ) -> Result<Reading, Fault> {
+        while self.database.fetch(&mut stretch, EDITS)? {}
+        let mut reading = stretch.begin(room)?;
+        if reading.go_on(room, goes_on)? {
+            return Err(Fault::Interrupted);
+        }
+        Ok(reading)
+    }
+
+    /// The stretch before a point, where it starts, and the project there. `None` if there is none that leads up to it.
     fn older(
         &self,
-        draft: PartId,
         start: u64,
+        known: &Project,
         is_damaged: &mut bool,
         room: &mut Room,
         goes_on: &dyn Fn() -> bool,
-    ) -> Result<Option<(Past, u64)>, Fault> {
-        let mut stretch = match self.database.older(draft, start) {
-            Ok(Some(stretch)) => stretch,
+    ) -> Result<Option<(Past, u64, Project)>, Fault> {
+        let read = match self.database.older(start, known) {
+            Ok(Some(stretch)) => {
+                *is_damaged |= stretch.is_damaged();
+                let before = stretch.start();
+                let read = self.read(stretch, room, goes_on);
+                read.map(|reading| Some((before, reading)))
+            }
+            Ok(None) => Ok(None),
+            Err(fault) => Err(fault),
+        };
+        let (before, reading) = match read {
+            Ok(Some(read)) => read,
             Ok(None) => return Ok(None),
             Err(Fault::Damaged(_)) => {
                 *is_damaged = true;
@@ -611,15 +704,25 @@ impl History {
             }
             Err(fault) => return Err(fault),
         };
-        while self.database.fetch(&mut stretch, EDITS)? {}
-        *is_damaged |= stretch.is_damaged();
-        let before = stretch.copy_after();
-        // Whether it leads up to the copy is seen when it is put before the rest.
-        let (past, bad) = read(stretch, room, goes_on)?;
+        let first = reading.first().clone();
+        // Whether it leads up to the point is seen when it is put before the rest.
+        let (past, bad) = reading.end();
         // An edit that is lost was told when that was found. Any other that is not good is damage.
         let is_bad = bad.is_some_and(|bad| !self.database.lost().holds(bad.id));
         *is_damaged |= is_bad && !room.is_full();
-        Ok(Some((past, before)))
+        Ok(Some((past, before, first)))
+    }
+
+    /// Every draft in the project as it can be read, beginning with the one that was open last.
+    pub fn drafts(&self) -> Result<Vec<PartId>, Fault> {
+        let Some(recalled) = self.recall(None, 0)? else {
+            return Ok(vec![]);
+        };
+        let open = recalled.past.document().part();
+        let documents = recalled.past.project().documents();
+        let drafts = documents.filter(|own| own.kind() == DocumentKind::Draft);
+        let others = drafts.map(|own| own.part()).filter(|part| *part != open);
+        Ok([open].into_iter().chain(others).collect())
     }
 
     /// Makes the second copy anew, for when a session is closed and after erasing. It gives way as soon as
@@ -670,6 +773,11 @@ impl History {
         mark.set(number, reach)?;
         Ok(mark.flush()?)
     }
+}
+
+/// Whether both are the same project after as many commands. Then the edits that led to one of them lead to the other.
+pub(super) fn is_same_project(one: &Project, other: &Project) -> bool {
+    one.versions() == other.versions() && one == other
 }
 
 /// Finishes what was interrupted before the files had the names that count. Nothing is touched if the history is
@@ -748,19 +856,6 @@ fn set_others_in_front_aside(
     Ok(others)
 }
 
-/// Goes through all of a stretch, unless `goes_on` says no before the end.
-pub(super) fn read(
-    stretch: Stretch,
-    room: &mut Room,
-    goes_on: &dyn Fn() -> bool,
-) -> Result<(Past, Option<BadEdit>), Fault> {
-    let mut reading = stretch.start(room)?;
-    if reading.go_on(room, goes_on)? {
-        return Err(Fault::Interrupted);
-    }
-    Ok(reading.end())
-}
-
 /// Reads a whole file again, a portion at a time.
 fn look_through(path: &Path, number: u32, hurry: &AtomicBool) -> Result<(), Fault> {
     let copy = Database::open(path, number)?;
@@ -790,8 +885,8 @@ fn write_beginning(
     for stored in beginning.waiting {
         database.append(stored)?;
     }
-    for script in beginning.scripts {
-        database.put(script)?;
+    for point in beginning.points {
+        database.put(point)?;
     }
     if made == Made::Trouble {
         let first = beginning.waiting.first().map(|stored| stored.id);

@@ -5,7 +5,7 @@ use ecrit_core::{PartId, SessionId};
 use rusqlite::{Connection, params};
 
 use super::Fault;
-use super::format::{Row, Unreadable, checksum, unpack};
+use super::format::{Overview, Row, Unreadable, checksum, unpack, unpack_point};
 use super::numbers::HIGHEST;
 
 /// Described in `FORMAT.md`, word for word.
@@ -17,16 +17,20 @@ CREATE TABLE sessions(
   closed_ms INTEGER, crc INTEGER NOT NULL);
 CREATE TABLE records(
   id INTEGER PRIMARY KEY, format INTEGER NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL,
-  at_ms INTEGER NOT NULL, draft TEXT, base INTEGER NOT NULL, origin TEXT NOT NULL,
-  step_session TEXT, step INTEGER, edit TEXT NOT NULL, crc INTEGER NOT NULL);
+  rest INTEGER NOT NULL, at_ms INTEGER NOT NULL, part TEXT NOT NULL, base INTEGER NOT NULL,
+  origin TEXT NOT NULL, step_session TEXT, step INTEGER, open TEXT, edit TEXT NOT NULL,
+  crc INTEGER NOT NULL);
 CREATE TABLE packs(
   first_id INTEGER PRIMARY KEY, last_id INTEGER NOT NULL, session TEXT NOT NULL,
   first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, data BLOB NOT NULL, crc INTEGER NOT NULL);
+CREATE TABLE points(
+  after_id INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, open TEXT NOT NULL,
+  starts INTEGER NOT NULL, data BLOB NOT NULL, crc INTEGER NOT NULL);
 CREATE TABLE copies(
-  after_id INTEGER NOT NULL, draft TEXT, at_ms INTEGER NOT NULL, starts INTEGER NOT NULL,
-  data BLOB NOT NULL, crc INTEGER NOT NULL, PRIMARY KEY(after_id, draft));
+  part TEXT NOT NULL, after_id INTEGER NOT NULL, version INTEGER NOT NULL, at_ms INTEGER NOT NULL,
+  data BLOB NOT NULL, crc INTEGER NOT NULL, PRIMARY KEY(part, after_id));
 CREATE TABLE files(
-  id INTEGER PRIMARY KEY, draft TEXT, sha256 BLOB NOT NULL, size INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY, part TEXT, sha256 BLOB NOT NULL, size INTEGER NOT NULL,
   at_ms INTEGER NOT NULL, state TEXT NOT NULL, after_id INTEGER NOT NULL, saves TEXT NOT NULL,
   data BLOB, frame BLOB, crc INTEGER NOT NULL);
 CREATE INDEX files_by_hash ON files(sha256);
@@ -66,15 +70,19 @@ fn insert_into<T: Kept>() -> String {
 impl Kept for Row {
     const TABLE: &'static str = "records";
     const KEY: &'static str = "id";
-    const COLUMNS: &'static str =
-        "id, format, session, seq, at_ms, draft, base, origin, step_session, step, edit, crc";
+    const COLUMNS: &'static str = "id, format, session, seq, rest, at_ms, part, base, origin, step_session, step, open, edit, crc";
 
     fn read(found: &rusqlite::Row<'_>) -> Found<Self> {
         or_damaged((|| {
-            let session: Option<String> = found.get(8)?;
-            let number: Option<i64> = found.get(9)?;
+            let session: Option<String> = found.get(9)?;
+            let number: Option<i64> = found.get(10)?;
+            let open: Option<String> = found.get(11)?;
+            // An empty column counts as nothing in the checksum, so it has to be nothing.
+            if open.as_deref() == Some("") {
+                return Ok(None);
+            }
             let step = match (session, number) {
-                (Some(session), Some(_)) => Some((session, unsigned(found, 9)?)),
+                (Some(session), Some(_)) => Some((session, unsigned(found, 10)?)),
                 (None, None) => None,
                 _ => return Ok(None),
             };
@@ -83,14 +91,16 @@ impl Kept for Row {
                 format: found.get(1)?,
                 session: found.get(2)?,
                 seq: unsigned(found, 3)?,
-                at_ms: found.get(4)?,
-                draft: found.get(5)?,
-                base: unsigned(found, 6)?,
-                origin: found.get(7)?,
+                rest: found.get(4)?,
+                at_ms: found.get(5)?,
+                part: found.get(6)?,
+                base: unsigned(found, 7)?,
+                origin: found.get(8)?,
                 step,
-                edit: found.get(10)?,
+                open,
+                edit: found.get(12)?,
             };
-            let crc: u32 = found.get(11)?;
+            let crc: u32 = found.get(13)?;
             Ok((row.checksum() == crc).then_some(row))
         })())
     }
@@ -106,12 +116,14 @@ impl Kept for Row {
                 self.format,
                 self.session,
                 number_out(self.seq)?,
+                self.rest,
                 self.at_ms,
-                self.draft,
+                self.part,
                 number_out(self.base)?,
                 self.origin,
                 session,
                 step,
+                self.open,
                 self.edit,
                 self.checksum(),
             ])?;
@@ -194,26 +206,98 @@ impl Kept for Pack {
     }
 }
 
-/// A full copy as it lies in the file.
+/// A place in the history where the whole project is known, as it lies in the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Copy {
-    /// The number of the last edit before it.
+pub struct PointRow {
+    /// The number of the last record before it. Never one in the middle of an edit.
     pub after: u64,
-    /// Nothing in copies of a later format that belong to no draft.
-    pub draft: Option<String>,
     pub at_ms: i64,
+    /// The draft that was open.
+    pub open: PartId,
     /// Whether the history begins anew with it, so that the edits before it do not lead to it.
     pub starts: bool,
+    /// The project itself and the list of its documents, as [`pack_point`](super::format::pack_point) gives it.
+    pub data: Vec<u8>,
+}
+
+impl PointRow {
+    fn checksum(&self) -> u32 {
+        checksum(&[
+            self.after.to_string().as_bytes(),
+            self.at_ms.to_string().as_bytes(),
+            self.open.to_string().as_bytes(),
+            u8::from(self.starts).to_string().as_bytes(),
+            &self.data,
+        ])
+    }
+
+    /// What it says about the project.
+    pub fn overview(&self) -> Result<Overview, Unreadable> {
+        unpack_point(&self.data)
+    }
+}
+
+impl Kept for PointRow {
+    const TABLE: &'static str = "points";
+    const KEY: &'static str = "after_id";
+    const COLUMNS: &'static str = "after_id, at_ms, open, starts, data, crc";
+
+    fn read(found: &rusqlite::Row<'_>) -> Found<Self> {
+        or_damaged((|| {
+            let open: String = found.get(2)?;
+            let starts: i64 = found.get(3)?;
+            let (Ok(open), 0 | 1) = (open.parse(), starts) else {
+                return Ok(None);
+            };
+            let point = Self {
+                after: unsigned(found, 0)?,
+                at_ms: found.get(1)?,
+                open,
+                starts: starts == 1,
+                data: found.get(4)?,
+            };
+            let crc: u32 = found.get(5)?;
+            Ok((point.checksum() == crc).then_some(point))
+        })())
+    }
+
+    fn insert(&self, conn: &Connection) -> Result<(), Fault> {
+        conn.prepare_cached(&insert_into::<Self>())?
+            .execute(params![
+                number_out(self.after)?,
+                self.at_ms,
+                self.open.to_string(),
+                self.starts,
+                self.data,
+                self.checksum(),
+            ])?;
+        Ok(())
+    }
+
+    fn size(&self) -> usize {
+        100 + self.data.len()
+    }
+}
+
+/// A full copy of a document as it lies in the file. It was made at a point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copy {
+    pub part: PartId,
+    /// The number of the last record before it.
+    pub after: u64,
+    /// The version of the document. It is in the copy too, but there it takes time to look.
+    pub version: u64,
+    pub at_ms: i64,
     pub data: Vec<u8>,
 }
 
 impl Copy {
     fn checksum(&self) -> u32 {
         checksum(&[
+            self.part.to_string().as_bytes(),
             self.after.to_string().as_bytes(),
-            self.draft.as_deref().unwrap_or_default().as_bytes(),
+            self.version.to_string().as_bytes(),
             self.at_ms.to_string().as_bytes(),
-            u8::from(self.starts).to_string().as_bytes(),
             &self.data,
         ])
     }
@@ -222,34 +306,33 @@ impl Copy {
 impl Kept for Copy {
     const TABLE: &'static str = "copies";
     const KEY: &'static str = "rowid";
-    const COLUMNS: &'static str = "after_id, draft, at_ms, starts, data, crc";
+    const COLUMNS: &'static str = "part, after_id, version, at_ms, data, crc";
 
     fn read(found: &rusqlite::Row<'_>) -> Found<Self> {
         or_damaged((|| {
-            let starts: i64 = found.get(3)?;
+            let part: String = found.get(0)?;
+            let Ok(part) = part.parse() else {
+                return Ok(None);
+            };
             let copy = Self {
-                after: unsigned(found, 0)?,
-                draft: found.get(1)?,
-                at_ms: found.get(2)?,
-                starts: starts == 1,
+                part,
+                after: unsigned(found, 1)?,
+                version: unsigned(found, 2)?,
+                at_ms: found.get(3)?,
                 data: found.get(4)?,
             };
             let crc: u32 = found.get(5)?;
-            let draft = copy.draft.as_deref().map(str::parse::<PartId>);
-            let is_whole = matches!(starts, 0 | 1)
-                && copy.checksum() == crc
-                && draft.is_none_or(|draft| draft.is_ok());
-            Ok(is_whole.then_some(copy))
+            Ok((copy.checksum() == crc).then_some(copy))
         })())
     }
 
     fn insert(&self, conn: &Connection) -> Result<(), Fault> {
         conn.prepare_cached(&insert_into::<Self>())?
             .execute(params![
+                self.part.to_string(),
                 number_out(self.after)?,
-                self.draft,
+                number_out(self.version)?,
                 self.at_ms,
-                self.starts,
                 self.data,
                 self.checksum(),
             ])?;
@@ -289,8 +372,8 @@ impl FileState {
 /// A script file that the history knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownFile {
-    /// Nothing for files of later versions that belong to no draft.
-    pub draft: Option<PartId>,
+    /// The document in it. Nothing for files of later versions that hold none.
+    pub part: Option<PartId>,
     pub sha256: [u8; 32],
     pub size: u64,
     pub at_ms: i64,
@@ -300,10 +383,10 @@ pub struct KnownFile {
     /// The save counts of other computers, as a JSON object.
     pub saves: String,
     /// The script in the file as [`pack_copy`](super::format::pack_copy) gives it, when it is not exactly
-    /// the draft after that edit.
+    /// the document after that edit.
     pub script: Option<Vec<u8>>,
     /// What surrounds the script, as [`pack_frame`](super::format::pack_frame) gives it. `None` when it
-    /// is the same as in the file of that draft before this one.
+    /// is the same as in the file of that document before this one.
     pub frame: Option<Vec<u8>>,
 }
 
@@ -317,10 +400,10 @@ pub struct FileRow {
 impl FileRow {
     pub(super) fn checksum(&self) -> u32 {
         let file = &self.file;
-        let draft = file.draft.map(|draft| draft.to_string());
+        let part = file.part.map(|part| part.to_string());
         checksum(&[
             self.id.to_string().as_bytes(),
-            draft.unwrap_or_default().as_bytes(),
+            part.unwrap_or_default().as_bytes(),
             &file.sha256,
             file.size.to_string().as_bytes(),
             file.at_ms.to_string().as_bytes(),
@@ -337,19 +420,19 @@ impl Kept for FileRow {
     const TABLE: &'static str = "files";
     const KEY: &'static str = "id";
     const COLUMNS: &'static str =
-        "id, draft, sha256, size, at_ms, state, after_id, saves, data, frame, crc";
+        "id, part, sha256, size, at_ms, state, after_id, saves, data, frame, crc";
 
     fn read(found: &rusqlite::Row<'_>) -> Found<Self> {
         or_damaged((|| {
-            let draft: Option<String> = found.get(1)?;
-            let draft = draft.map(|draft| draft.parse()).transpose();
+            let part: Option<String> = found.get(1)?;
+            let part = part.map(|part| part.parse()).transpose();
             let state: String = found.get(5)?;
             let state = FileState::ALL.into_iter().find(|s| s.name() == state);
-            let (Ok(draft), Some(state)) = (draft, state) else {
+            let (Ok(part), Some(state)) = (part, state) else {
                 return Ok(None);
             };
             let file = KnownFile {
-                draft,
+                part,
                 sha256: found.get(2)?,
                 size: unsigned(found, 3)?,
                 at_ms: found.get(4)?,
@@ -373,7 +456,7 @@ impl Kept for FileRow {
         conn.prepare_cached(&insert_into::<Self>())?
             .execute(params![
                 number_out(self.id)?,
-                file.draft.map(|draft| draft.to_string()),
+                file.part.map(|part| part.to_string()),
                 file.sha256,
                 number_out(file.size)?,
                 file.at_ms,
@@ -533,11 +616,13 @@ mod tests {
             format: 1,
             session: String::new(),
             seq: 0,
+            rest: 0,
             at_ms: 0,
-            draft: None,
+            part: String::new(),
             base: 0,
             origin: String::new(),
             step: None,
+            open: None,
             edit: "{}".to_owned(),
         };
         let holds = |first, last, ids: &[u64]| {
@@ -559,7 +644,7 @@ mod tests {
         assert!(!holds(3, 5, &[4, 3, 5]));
     }
 
-    /// What an edit counts for when a script is read back is compared with the size of its pack.
+    /// What an edit counts for when a project is read back is compared with the size of its pack.
     #[test]
     fn no_edit_counts_for_more_than_its_line() {
         let shortest = Row {
@@ -567,11 +652,13 @@ mod tests {
             format: 1,
             session: "0".repeat(32),
             seq: 0,
+            rest: 0,
             at_ms: 0,
-            draft: Some("0".repeat(32)),
+            part: "0".repeat(32),
             base: 0,
             origin: "menu".to_owned(),
             step: None,
+            open: None,
             edit: "{}".to_owned(),
         };
         let line = serde_json::to_string(&shortest).unwrap().len() + 1;
@@ -587,6 +674,7 @@ mod tests {
             (Sitting::COLUMNS, Sitting::TABLE),
             (Row::COLUMNS, Row::TABLE),
             (Pack::COLUMNS, Pack::TABLE),
+            (PointRow::COLUMNS, PointRow::TABLE),
             (Copy::COLUMNS, Copy::TABLE),
             (FileRow::COLUMNS, FileRow::TABLE),
         ] {

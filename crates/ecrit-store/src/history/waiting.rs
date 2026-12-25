@@ -12,24 +12,28 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Document, PartId, Past, Record};
+use ecrit_core::{Command, Document, PartId, Past, Project, Record};
 
 use super::Fault;
 use super::erase::Erased;
 use super::folder::{Reach, now_ms};
-use super::format::{NO_PLACE, Stored, has_place_for};
+use super::format::Stored;
 use super::numbers::Numbers;
 use super::open::{Findings, Flusher, History};
-use super::rows::{Copy, KnownFile, Sitting};
+use super::point::{Point, Versions};
+use super::rows::{KnownFile, Sitting};
 use super::stretch::{Stretch, WORK};
 
 /// Nothing is taken any more.
 pub(super) const CLOSED: Fault = Fault::Misuse("The history is closed.");
 
+/// Nobody can make anything of a part of an edit, so it is not kept.
+pub(super) const HALF: Fault = Fault::Misuse("Only a part of an edit was handed over.");
+
 /// So many edits are looked at while the lock is held. It takes a few microseconds.
 const HANDFUL: usize = 200;
-/// However much work the edits are, there are always so many times fewer than usual between two full copies of a
-/// script that is open. Otherwise the copies of a very large one would fill the disk.
+/// However much work the edits are, there are never more than so many times as many points as usual. Otherwise the
+/// full copies of a very large script would fill the disk.
 const EARLIEST: u64 = 20;
 
 /// How long things take and how much there may be of them. Tests use other values than the app.
@@ -47,7 +51,7 @@ pub struct Pace {
     pub last_look: Duration,
     /// Long work that nobody waits for begins after nothing was written for so long.
     pub quiet: Duration,
-    /// A full copy of a draft is made after so many of its edits.
+    /// There is a new point after so many edits, with full copies of what has changed.
     pub copy_every: u64,
     /// Or earlier, when going through them again would take so much [`Document::work`].
     pub copy_work: u64,
@@ -55,7 +59,7 @@ pub struct Pace {
     pub pack: u64,
     /// So many edits may wait in memory.
     pub most: usize,
-    /// So many can be undone at once when a draft is opened. The others are read when undo comes close.
+    /// So many can be undone at once when a project is opened. The others are read when undo comes close.
     pub known: usize,
 }
 
@@ -138,37 +142,59 @@ pub(super) enum Older {
 #[derive(Debug)]
 pub(super) struct Own {
     pub sitting: Sitting,
-    pub draft: PartId,
-    /// The version of the script that its next edit is made to.
-    pub version: u64,
-    /// Nothing before its first script leads to that.
+    /// The version of every part that its next edit is made to.
+    pub versions: Versions,
+    /// The number of its next record. By that it is seen when the first record of an edit of several parts is left out,
+    /// because the others fit without it.
+    pub next: u64,
+    /// The records of an edit of several parts whose last one has not been handed over yet.
+    pub pieces: Vec<Arc<Record>>,
+    /// Nothing before it leads to the project that it began with.
     pub starts: bool,
-    /// How many of its edits are written, and how many were when the script was last copied. Large ones
-    /// count for several.
+    /// How many of its edits are written, and how many were at the last point. Large ones count for several.
     pub written: u64,
     pub copied: u64,
-    /// What it took to go through those that are flushed, and how much of that was before the last copy.
+    /// What it took to go through those that are flushed, and how much of that was before the last point.
     pub work: u64,
     pub copied_work: u64,
     pub older: Older,
-    /// The last edit before the known part of the history, and the version of the script after it.
+    /// The last edit before the known part of the history, and the project after it.
     pub start: u64,
-    pub start_version: u64,
+    pub first: Project,
 }
 
-/// What a stretch of the history is read for.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Wish {
-    /// Undo in the session with this place in the list is getting close to what is known.
-    Older(usize),
-    /// A draft gets a new full copy, so that it opens quickly.
-    Copy(PartId),
+impl Own {
+    pub fn is_open(&self) -> bool {
+        self.sitting.closed_ms.is_none()
+    }
+
+    /// Whether a record is the next one, by itself and with those of its edit that are here already.
+    fn is_followed_by(&self, record: &Record) -> bool {
+        let Some(part) = record.part() else {
+            return false;
+        };
+        let is_new = matches!(record.commands[0], Command::AddPart { .. });
+        let fits = match self.versions.get(&part) {
+            Some(version) => !is_new && record.base == *version,
+            None => is_new && record.base == 0,
+        };
+        let is_piece = self.pieces.last().is_none_or(|last| {
+            last.rest - 1 == record.rest
+                && self.pieces.iter().all(|piece| piece.part() != Some(part))
+        });
+        fits && is_piece
+            && record.seq == self.next
+            && record.session == self.sitting.session
+            && record.commands.iter().all(|command| command.part() == part)
+    }
 }
 
-/// A stretch that has been taken out of the file and is still to be gone through.
+/// A stretch that has been taken out of the file and is still to be gone through, because undo in a session is getting
+/// close to what is known.
 #[derive(Debug)]
 pub(super) struct Fetched {
-    pub wish: Wish,
+    /// The place of the session in the list.
+    pub session: usize,
     pub stretch: Stretch,
     /// Of which file it is.
     pub epoch: u64,
@@ -299,7 +325,8 @@ pub(super) struct State {
     pub takes_over_later: bool,
 
     pub stretches: VecDeque<Fetched>,
-    pub copies: Vec<Copy>,
+    /// There is a project in the history, or was. Another one cannot begin then.
+    pub has_project: bool,
     pub found: Found,
     /// Goes up with everything that the app may want to look at.
     pub news: u64,
@@ -355,7 +382,7 @@ impl State {
             takes_over: false,
             takes_over_later: false,
             stretches: VecDeque::new(),
-            copies: vec![],
+            has_project: false,
             found,
             news: 0,
             life: Life::Going,
@@ -441,14 +468,27 @@ impl State {
         self.trouble.clone().or_else(|| self.unsaved.clone())
     }
 
-    /// Nothing can be handed over any more, and nothing asked for.
     /// Whether everything that was handed over would be there after a power cut.
     pub fn is_on_disk(&self) -> bool {
         self.flushed.reaches(self.handed)
     }
 
+    /// Nothing can be handed over any more, and nothing asked for.
     pub fn is_closed(&self) -> bool {
         matches!(self.life, Life::Closing(_) | Life::Over)
+    }
+
+    /// An edit of several parts is handed over in several records, and the last of them is still missing. Nothing of
+    /// it is kept until then.
+    pub fn has_half_an_edit(&self) -> bool {
+        self.sessions.iter().any(|own| !own.pieces.is_empty())
+    }
+
+    /// Whether another session can begin. The one that is open holds the whole project.
+    pub fn is_free(&self) -> Result<(), Fault> {
+        let is_open = self.sessions.iter().any(Own::is_open);
+        let open = Fault::Misuse("The project is open already.");
+        (!is_open).then_some(()).ok_or(open)
     }
 
     /// Why an edit was refused, or would be. Such an edit is nowhere in here.
@@ -457,7 +497,7 @@ impl State {
         closed.or_else(|| self.out_of_step.clone())
     }
 
-    /// What was handed over is written in the same order.
+    /// What was handed over is written in the same order, and all records of an edit at once.
     pub fn next_job(&self) -> Job {
         let from = self.committed.edit;
         let done = (self.committed.notes - self.flushed.notes) as usize;
@@ -471,6 +511,7 @@ impl State {
         }
         let first = (from - self.before) as usize;
         let count = HANDFUL.min((until - from) as usize);
+        let count = count + rest_of(&self.edits[first + count - 1]);
         let edits = self.edits.range(first..first + count);
         Job::Edits(edits.cloned().collect())
     }
@@ -481,37 +522,56 @@ impl State {
         self.handed.notes += 1;
     }
 
-    /// Takes one more edit of a session.
+    /// Takes one more record of a session, and gives the number that it has or will have. An edit of several parts is
+    /// taken in with its last record.
     pub fn add(&mut self, session: usize, at_ms: i64, record: &Arc<Record>) -> Result<u64, Fault> {
         if self.is_closed() {
             return Err(CLOSED);
         }
         let own = &mut self.sessions[session];
-        let follows = record.base == own.version && record.part() == Some(own.draft);
-        // What the format has no place for is refused here, where the app hears of it.
-        if !follows || !has_place_for(record) {
-            let gap = "An edit does not follow the one before.";
-            let fault = Fault::Misuse(if has_place_for(record) { gap } else { NO_PLACE });
+        if !own.is_followed_by(record) {
+            let fault = Fault::Misuse("An edit does not follow the one before.");
             self.out_of_step = Some(fault.clone());
             return Err(fault);
         }
-        own.version += record.commands.len() as u64;
-        self.handed.edit += 1;
-        self.edits.push_back(Stored {
-            id: self.handed.edit,
-            at_ms,
-            record: Arc::clone(record),
-        });
-        Ok(self.handed.edit)
+        let (part, version) = (
+            record.commands[0].part(),
+            record.base + record.commands.len() as u64,
+        );
+        own.versions.insert(part, version);
+        own.next += 1;
+        if record.rest == 0 && own.pieces.is_empty() {
+            self.handed.edit += 1;
+            self.edits.push_back(Stored {
+                id: self.handed.edit,
+                at_ms,
+                parts: vec![],
+                record: Arc::clone(record),
+            });
+            return Ok(self.handed.edit);
+        }
+        own.pieces.push(Arc::clone(record));
+        let number = self.handed.edit + own.pieces.len() as u64;
+        if record.rest == 0 {
+            let edit = std::mem::take(&mut own.pieces);
+            let stored = Stored::of_edit(self.handed.edit + 1, at_ms, &edit);
+            self.edits.extend(stored);
+            self.handed.edit = number;
+        }
+        Ok(number)
     }
 
     /// Ends a session, unless it has ended.
     pub fn end_session(&mut self, session: usize) {
-        let closed_ms = &mut self.sessions[session].sitting.closed_ms;
-        if closed_ms.is_none() {
-            *closed_ms = Some(now_ms());
-            self.add_note(What::Closed(session));
+        let own = &mut self.sessions[session];
+        if !own.is_open() {
+            return;
         }
+        own.sitting.closed_ms = Some(now_ms());
+        if !std::mem::take(&mut own.pieces).is_empty() {
+            self.out_of_step = Some(HALF);
+        }
+        self.add_note(What::Closed(session));
     }
 
     pub fn count_written(&mut self, edits: &[Stored]) {
@@ -524,9 +584,9 @@ impl State {
         }
     }
 
-    /// A session whose script needs a new full copy, so that it is read back quickly.
-    pub fn copy_due(&self, pace: &Pace) -> Option<usize> {
-        self.sessions.iter().position(|own| {
+    /// Whether the project needs a new point, so that it is read back quickly.
+    pub fn is_point_due(&self, pace: &Pace) -> bool {
+        self.sessions.iter().any(|own| {
             let written = own.written - own.copied;
             let is_much_work = own.work - own.copied_work >= pace.copy_work;
             written >= pace.copy_every
@@ -534,10 +594,11 @@ impl State {
         })
     }
 
-    /// The script of a session is copied as it is after its last written edit.
-    pub fn is_copied(&mut self, session: usize) {
-        let own = &mut self.sessions[session];
-        (own.copied, own.copied_work) = (own.written, own.work);
+    /// There is a point after the last written edit.
+    pub fn is_copied(&mut self) {
+        for own in &mut self.sessions {
+            (own.copied, own.copied_work) = (own.written, own.work);
+        }
     }
 
     /// Another file is used from now on, or none. The thread that flushes may still have the old one in its
@@ -570,25 +631,50 @@ impl State {
     }
 }
 
-/// The scripts of the open sessions as they were before the first edit in memory. A full copy is made from
-/// them and from the edits, and never from the session: that belongs to the writer.
-#[derive(Debug, Default)]
-pub(super) struct Scripts(pub Vec<(usize, Document)>);
+/// How many records of the same edit come after this one.
+pub(super) fn rest_of(stored: &Stored) -> usize {
+    stored.record.rest as usize
+}
 
-impl Scripts {
-    fn apply(&mut self, stored: &Stored) {
-        for (_, script) in &mut self.0 {
-            apply(script, stored);
+/// The project of a session as it was before the first edit in memory, or when the session began if that was later.
+/// Points are made from this and from the edits, and never from the session: that belongs to the writer.
+#[derive(Clone, Debug)]
+pub(super) struct Line {
+    /// The place of the session in the list.
+    pub session: usize,
+    /// The last edit before the session began.
+    pub from: u64,
+    pub project: Project,
+    /// The draft that was open then.
+    pub open: PartId,
+}
+
+impl Line {
+    /// Applies an edit of this session or of a later one.
+    pub fn apply(&mut self, stored: &Stored) {
+        let record = &stored.record;
+        let version = self.project.version_of(record.commands[0].part());
+        if stored.id > self.from && version.unwrap_or_default() == record.base {
+            // It was applied to the same project before, so it cannot be refused.
+            let _ = self.project.apply_all(&record.commands);
+            self.open = record.open;
         }
+    }
+
+    /// The point after an edit, for the project as it is then. See [`Point::of`].
+    pub fn point(&self, after: u64, known: Option<&Versions>) -> Result<Point, Fault> {
+        Point::of(&self.project, self.open, after, now_ms(), known)
     }
 }
 
-/// Applies an edit if it is of this script and follows from it.
-pub(super) fn apply(script: &mut Document, stored: &Stored) {
-    let record = &stored.record;
-    if script.version() == record.base && record.commands[0].part() == script.part() {
-        // It was applied to the same script before, so it cannot be refused.
-        let _ = script.apply_all(&record.commands);
+/// The project of the open session, and of earlier ones that may still be needed.
+#[derive(Debug, Default)]
+pub(super) struct Scripts(pub Vec<Line>);
+
+impl Scripts {
+    /// The one that says what the project was after an edit, as long as nothing after that has made room.
+    pub fn of(&self, edit: u64) -> Option<&Line> {
+        self.0.iter().rev().find(|line| line.from <= edit)
     }
 }
 
@@ -700,9 +786,14 @@ impl Shared {
         self.check_process()?;
         let at_ms = now_ms();
         let mut state = self.lock();
+        let is_full = |state: &State| state.edits.len() > self.pace.most;
+        let was_full = is_full(&state);
         let number = state.add(session, at_ms, record)?;
+        if record.rest > 0 {
+            return Ok(number);
+        }
         self.hurry.store(true, Ordering::Relaxed);
-        if state.edits.len() == self.pace.most + 1 {
+        if is_full(&state) && !was_full {
             self.watch.notify_one();
         }
         self.wake_writer(state);
@@ -732,29 +823,40 @@ impl Shared {
     }
 
     /// Lets go of the edits up to one with this number, because they are on the disk or because there are
-    /// too many of them. The scripts take them in.
+    /// too many of them. The projects take them in. No edit is left with only some of its records.
     pub fn let_go(&self, last: u64) {
         let mut scripts = self.scripts();
+        let last = {
+            let state = self.lock();
+            let count = last.saturating_sub(state.before) as usize;
+            let at_last = count.checked_sub(1).and_then(|at| state.edits.get(at));
+            last + at_last.map_or(0, rest_of) as u64
+        };
         loop {
             let mut state = self.lock();
             let count = HANDFUL.min(last.saturating_sub(state.before) as usize);
             let edits: Vec<Stored> = state.edits.drain(..count).collect();
             state.before += count as u64;
             if count == 0 {
-                for (n, script) in &scripts.0 {
-                    state.sessions[*n].work = script.work();
+                for line in &scripts.0 {
+                    let documents = line.project.documents();
+                    state.sessions[line.session].work = documents.map(Document::work).sum();
                 }
-                if state.copy_due(&self.pace).is_some() {
+                if state.is_point_due(&self.pace) {
                     self.work.notify_one();
                 }
-                // The script of a session that has ended is needed until its last edit is safe.
-                let is_over = |n: &usize| state.sessions[*n].sitting.closed_ms.is_some();
-                let is_done = state.edits.is_empty();
-                scripts.0.retain(|(n, _)| !(is_done && is_over(n)));
+                // The project of a session that has ended is needed until all of it is safe, or until a later one
+                // has taken its place.
+                let next = scripts.of(state.before).map(|line| line.session);
+                let is_over = |line: &Line| !state.sessions[line.session].is_open();
+                let is_needed = |line: &Line| Some(line.session) >= next && !state.is_on_disk();
+                scripts.0.retain(|line| !is_over(line) || is_needed(line));
                 return;
             }
             drop(state);
-            edits.iter().for_each(|stored| scripts.apply(stored));
+            for line in &mut scripts.0 {
+                edits.iter().for_each(|stored| line.apply(stored));
+            }
         }
     }
 }
@@ -793,8 +895,9 @@ mod tests {
                 opened_ms: 0,
                 closed_ms: None,
             },
-            draft: session.draft(),
-            version: 0,
+            versions: session.project().versions(),
+            next: 0,
+            pieces: vec![],
             starts: true,
             written: 0,
             copied: 0,
@@ -802,19 +905,19 @@ mod tests {
             copied_work: 0,
             older,
             start: 0,
-            start_version: 0,
+            first: session.project().clone(),
         });
         (shared, session)
     }
 
     /// Full copies of a large script are large, and what many edits of a small one cost is not much.
     #[test]
-    fn a_full_copy_is_due_after_many_edits_or_much_work() {
+    fn a_point_is_due_after_many_edits_or_much_work() {
         let (shared, _session) = with_one_session(Older::Unasked);
         let mut state = shared.lock();
         let pace = Pace::default();
         (state.sessions[0].written, state.sessions[0].work) = (100_000, 90 * WORK);
-        state.is_copied(0);
+        state.is_copied();
         for (written, work, is_due) in [
             (0, 0, false),
             (9_999, WORK - 1, false),
@@ -824,8 +927,7 @@ mod tests {
         ] {
             let own = &mut state.sessions[0];
             (own.written, own.work) = (own.copied + written, own.copied_work + work);
-            let due = state.copy_due(&pace);
-            assert_eq!(due.is_some(), is_due, "{written} edits, {work}");
+            assert_eq!(state.is_point_due(&pace), is_due, "{written} edits, {work}");
         }
     }
 

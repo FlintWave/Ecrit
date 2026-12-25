@@ -8,17 +8,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ecrit_core::PartId;
+use ecrit_core::Project;
 
 use super::Fault;
-use super::database::{Database, about, forgive_damage};
+use super::database::{Database, about};
 use super::findings::{Findings, OTHERS, SPOILED};
 use super::folder::{Folder, Listing, Reach, SetAside, is_plain};
-use super::format::{Row, Stored, Unreadable, unpack_copy};
+use super::format::{Row, Stored, Unreadable};
 use super::numbers::{HIGHEST, Numbers};
-use super::open::History;
-use super::rows::{Copy, FileRow, Meta, Pack, Sitting};
-use super::stretch::{Reading, Room, Stretch};
+use super::open::{History, is_same_project};
+use super::point::Point;
+use super::rows::{Copy, FileRow, Kept, Meta, Pack, PointRow, Sitting};
+use super::stretch::{Reading, Room, Stretch, WORK, work_of_noting};
 
 /// So many edits are looked at to find one that two files have and that can be read in both.
 const TRIES: usize = 1_000;
@@ -53,15 +54,32 @@ pub(super) struct TakingOver {
     /// So many portions one after another had nothing in them. Each one is twice as wide as the one before,
     /// or a number that makes no sense would keep this busy for ever.
     empty: u32,
-    /// The full copies that are still to be looked at when all edits are here.
-    doubtful: Option<Vec<(PartId, u64)>>,
+    /// What is still to be looked at when everything is here.
+    last_look: Option<LastLook>,
     settling: Option<Settling>,
 }
 
-/// A full copy of which it is being found out whether the edits before it lead to it.
+/// What is looked at when everything has come over, one after another.
+#[derive(Debug)]
+struct LastLook {
+    /// The runs of edits that are lost. Something of a torn edit may stand beside one of them.
+    gaps: Vec<(u64, u64)>,
+    /// The next point of which it is looked whether it has all its copies.
+    next_point: Option<u64>,
+    /// The points of which it has to be found out whether the edits before them lead to them.
+    doubtful: Option<Vec<u64>>,
+    /// How much work it was so far to read what the project was at those, and to write it down.
+    work: u64,
+}
+
+/// To read a whole project from its copies, and to make them anew, is so many times the work of noting what it is.
+const COPYING: u64 = 50;
+
+/// A point of which it is being found out whether the edits before it lead to it.
 #[derive(Debug)]
 struct Settling {
-    copy: Copy,
+    row: PointRow,
+    project: Project,
     reading: Reading,
     room: Room,
 }
@@ -96,8 +114,10 @@ struct Remains {
     copies: Vec<(u64, u64)>,
     /// Those that cannot be read, where that number is not to be believed.
     doubtful: Vec<(u64, u64)>,
-    /// The draft of each, by its key.
-    drafts: HashMap<u64, Option<String>>,
+    /// The document of each, by its key, if the index says it.
+    parts: HashMap<u64, String>,
+    /// The edit after which each point is.
+    points: Vec<u64>,
 }
 
 /// Edits with their numbers, in a file of which it is to be found out whether it is of the same history.
@@ -149,16 +169,18 @@ impl<'a> Here<'a> {
 
     /// Whether nobody has written anything into it.
     fn is_empty(&self) -> bool {
-        let has_copies = self
-            .database
-            .beginnings()
-            .map_or(true, |copies| !copies.is_empty());
-        self.edits.is_empty() && !has_copies
+        self.edits.is_empty() && self.database.has_anything() == Ok(false)
+    }
+
+    /// Whether there is a full copy of the same document after the same edit as one with this key in a file.
+    fn has_copy(&self, of: &Remains, key: u64, after: u64) -> Result<bool, Fault> {
+        let part = of.parts.get(&key);
+        part.map_or(Ok(false), |part| self.database.has_copy(part, after))
     }
 }
 
 impl Here<'_> {
-    /// Whether all edits and all full copies of a file are here too.
+    /// Whether all edits, points and full copies of a file are here too.
     fn has_all_of(&self, remains: &Remains) -> Result<bool, Fault> {
         let is_same =
             remains.edits.is_empty() || matches!(compare(remains, self)?, Some((_, true)));
@@ -166,8 +188,12 @@ impl Here<'_> {
             return Ok(false);
         }
         for (key, after) in &remains.copies {
-            let draft = remains.drafts.get(key).cloned().flatten();
-            if !self.database.has_copy(*after, &draft)? {
+            if !self.has_copy(remains, *key, *after)? {
+                return Ok(false);
+            }
+        }
+        for after in &remains.points {
+            if !self.database.has_point(*after)? {
                 return Ok(false);
             }
         }
@@ -181,19 +207,9 @@ impl Edits for Here<'_> {
     }
 
     fn edit(&self, number: u64) -> Result<Result<Row, u64>, Fault> {
-        let found = edit_in(self.database, number)?;
+        let found = self.database.edit(number)?;
         Ok(found.ok_or(number.saturating_sub(1)))
     }
-}
-
-fn edit_in(database: &Database, number: u64) -> Result<Option<Row>, Fault> {
-    let mut rows = database.all::<Row>(number, number)?;
-    for (first, _) in database.packs_with(number, number)? {
-        for pack in database.all::<Pack>(first, first)? {
-            rows.extend(pack.rows()?);
-        }
-    }
-    Ok(rows.into_iter().find(|row| row.id == number))
 }
 
 impl Edits for Remains {
@@ -202,13 +218,7 @@ impl Edits for Remains {
     }
 
     fn edit(&self, number: u64) -> Result<Result<Row, u64>, Fault> {
-        let mut found = None;
-        let walked = self.database.walk::<Row>(number, number, |_, row| {
-            found = row;
-            false
-        });
-        forgive_damage(walked)?;
-        if let Some(row) = found {
+        if let Some(row) = self.database.readable::<Row>(number)? {
             return Ok(Ok(row));
         }
         let behind = self.packs.partition_point(|first| *first <= number);
@@ -313,7 +323,7 @@ impl TakingOver {
             known: Known::default(),
             has_begun: false,
             empty: 0,
-            doubtful: None,
+            last_look: None,
             settling: None,
         };
         let to = to.map(Here::of).transpose()?;
@@ -402,17 +412,26 @@ impl TakingOver {
         false
     }
 
-    /// Whether a file has no edits, and no full copy that is not in another one too.
+    /// Whether a file has no edits, and no point and no full copy that is not in another one too.
     fn knows_all_of(&self, remains: &Remains, to: Option<&Here<'_>>) -> Result<bool, Fault> {
         if !remains.edits.is_empty() {
             return Ok(false);
         }
         for (key, after) in &remains.copies {
-            let draft = remains.drafts.get(key).cloned().flatten();
-            let is_here = to.map(|to| to.database.has_copy(*after, &draft));
+            let is_here = to.map(|to| to.has_copy(remains, *key, *after));
+            let part = remains.parts.get(key);
             let mut others = self.remains.iter();
             if !is_here.transpose()?.unwrap_or(false)
-                && !others.any(|known| known.says_copy(*after, &draft))
+                && !others.any(|known| known.says_copy(*after, part))
+            {
+                return Ok(false);
+            }
+        }
+        for after in &remains.points {
+            let is_here = to.map(|to| to.database.has_point(*after));
+            let mut others = self.remains.iter();
+            if !is_here.transpose()?.unwrap_or(false)
+                && !others.any(|known| known.points.contains(after))
             {
                 return Ok(false);
             }
@@ -449,7 +468,8 @@ impl TakingOver {
     pub fn reach(&self) -> Result<Reach, Fault> {
         let mut reach = Reach::default();
         for remains in &self.remains {
-            let copied = remains.copies.iter().map(|(_, after)| *after).max();
+            let copied = remains.copies.iter().map(|(_, after)| *after);
+            let copied = copied.chain(remains.points.iter().copied()).max();
             let packed = remains.last_packed()?.max(copied.unwrap_or(0));
             let (row, damaged) = remains.database.last_whole::<Row>()?;
             let edit = packed.max(row.unwrap_or(packed) + damaged);
@@ -523,6 +543,9 @@ impl TakingOver {
         sessions.retain(|old| here.iter().all(|sitting| sitting.session != old.session));
         sessions.extend(here);
         to.set_sessions(&sessions)?;
+        if to.project()?.is_empty() {
+            to.set_project(&self.project())?;
+        }
         if let Some(first) = self.clears {
             to.set_meta(about::CLEARS, &first.to_string())?;
             if self.clears_told == self.clears {
@@ -569,7 +592,7 @@ impl TakingOver {
         to.look_again()
     }
 
-    /// Takes the full copies that the edits from one on may need, and all later ones.
+    /// Takes the points and the full copies that the edits from one on may need, and all later ones.
     fn take_copies(
         &mut self,
         to: &mut Database,
@@ -585,23 +608,43 @@ impl TakingOver {
             remains.copies = later;
             for (key, after) in now {
                 // One that nobody can read would only be in the way of an earlier one.
-                let copy = remains.copy(key)?.filter(is_script);
+                let copy = remains.database.readable::<Copy>(key)?.filter(is_document);
                 remains.notes(copy.is_some());
                 match copy {
-                    Some(copy) if !to.has_copy(copy.after, &copy.draft)? => to.insert(&copy)?,
+                    Some(copy) if !to.has_copy(&copy.part.to_string(), copy.after)? => {
+                        to.insert(&copy)?;
+                    }
                     Some(_) => {}
-                    None => unreadable.push((after, remains.drafts.remove(&key).flatten())),
+                    None => unreadable.push((after, Some(remains.parts.remove(&key)))),
                 }
             }
             if first == 0 {
                 for (key, after) in std::mem::take(&mut remains.doubtful) {
-                    unreadable.push((after, remains.drafts.remove(&key).flatten()));
+                    unreadable.push((after, Some(remains.parts.remove(&key))));
+                }
+            }
+            let points = std::mem::take(&mut remains.points);
+            let (now, later) = points.into_iter().partition(|after| after + 1 >= first);
+            remains.points = later;
+            for after in now {
+                let point = remains.database.readable::<PointRow>(after)?;
+                let point = point.filter(is_overview);
+                remains.notes(point.is_some());
+                match point {
+                    Some(point) if !to.has_point(after)? => to.insert(&point)?,
+                    Some(_) => {}
+                    None => unreadable.push((after, None)),
                 }
             }
         }
         // Another file may have had it.
-        for (after, draft) in unreadable {
-            if !to.has_copy(after, &draft)? {
+        for (after, copied) in unreadable {
+            let is_here = match copied {
+                Some(Some(part)) => to.has_copy(&part, after)?,
+                Some(None) => false,
+                None => to.has_point(after)?,
+            };
+            if !is_here {
                 found.lost_copies.add(after, after);
             }
         }
@@ -630,7 +673,10 @@ impl TakingOver {
         } else {
             0
         };
-        found.lost = present.missing(first, last).without(&self.known.lost);
+        found.lost = present.missing(first, last);
+        // Nothing may follow that is in a gap, and then nobody would look there.
+        found.lost.add_all(&torn_at(to, last)?);
+        found.lost = found.lost.without(&self.known.lost);
         to.add_lost(&found.lost)
     }
 
@@ -685,35 +731,37 @@ impl Remains {
             }
             let (copies, has_all_copies) = database.keys::<Copy>("after_id")?;
             let mut indexed = database.indexed_copies()?;
+            let (points, has_all_points) = database.keys::<PointRow>(PointRow::KEY)?;
+            let points = points.into_iter().map(|(after, _)| after);
             let mut remains = Self {
                 number,
                 newest,
-                is_whole: Cell::new(has_all_packs && has_all_copies),
+                is_whole: Cell::new(has_all_packs && has_all_copies && has_all_points),
                 packs: packs.into_iter().map(|(first, _)| first).collect(),
                 edits,
                 copies: vec![],
                 doubtful: vec![],
-                drafts: HashMap::new(),
+                parts: HashMap::new(),
+                points: points.filter(|after| *after <= newest).collect(),
                 database,
             };
             for (key, after) in copies {
                 let known = indexed.remove(&key);
-                let known_after = known.as_ref().map(|(after, _)| *after);
+                let known_after = known.as_ref().map(|(_, after)| *after);
                 let is_right = known_after == Some(after) || remains.is_after(key, after)?;
                 if !is_right {
                     remains.doubtful.push((key, known_after.unwrap_or(after)));
                 } else if after <= newest {
                     remains.copies.push((key, after));
-                } else if !remains.copy(key)?.is_some_and(|copy| is_script(&copy)) {
+                } else if !matches!(remains.database.readable::<Copy>(key)?, Some(copy) if is_document(&copy)) {
                     remains.doubtful.push((key, after));
                 }
-                let draft = known.and_then(|(_, draft)| draft);
-                remains.drafts.insert(key, draft);
+                remains.parts.extend(known.map(|(part, _)| (key, part)));
             }
             // Their rows are on a page that cannot be read.
-            for (key, (after, draft)) in indexed {
+            for (key, (part, after)) in indexed {
                 remains.doubtful.push((key, after));
-                remains.drafts.insert(key, draft);
+                remains.parts.insert(key, part);
             }
             for (_, after) in &mut remains.doubtful {
                 *after = (*after).min(HIGHEST);
@@ -740,10 +788,11 @@ impl Remains {
         Ok(is_certain.then_some(first))
     }
 
-    /// The number of the first edit that is there, or that a full copy says there was. The edits after a full
-    /// copy are all there.
+    /// The number of the first edit that is there, or that a point or a full copy says there was. The edits after one
+    /// are all there.
     fn lowest(&self) -> Result<Option<u64>, Fault> {
-        let mut first = self.copies.iter().map(|(_, after)| after + 1).min();
+        let copied = self.copies.iter().map(|(_, after)| after);
+        let mut first = copied.chain(&self.points).map(|after| after + 1).min();
         // What a damaged pack says of itself is not to be believed.
         for &key in &self.packs {
             let whole = self.pack(key)?.map(|pack| pack.first);
@@ -762,13 +811,14 @@ impl Remains {
 
     /// Whether a full copy is really after this edit.
     fn is_after(&self, key: u64, after: u64) -> Result<bool, Fault> {
-        Ok(self.copy(key)?.is_some_and(|copy| copy.after == after))
+        let copy = self.database.readable::<Copy>(key)?;
+        Ok(copy.is_some_and(|copy| copy.after == after))
     }
 
-    /// Whether it says that there is a full copy of a draft after an edit.
-    fn says_copy(&self, after: u64, draft: &Option<String>) -> bool {
+    /// Whether it says that there is a full copy of a document after an edit.
+    fn says_copy(&self, after: u64, part: Option<&String>) -> bool {
         let mut copies = self.copies.iter();
-        copies.any(|(key, own)| *own == after && self.drafts.get(key) == Some(draft))
+        part.is_some() && copies.any(|(key, own)| *own == after && self.parts.get(key) == part)
     }
 
     /// Takes note of whether something could be read.
@@ -798,30 +848,18 @@ impl Remains {
         }
         let rows = |from, to| self.database.walk_rest::<Row>(from, to, |_, _| {});
         self.notes(first == 0 || rows(0, first - 1)?);
-        self.notes(newest == u64::MAX || rows(newest + 1, u64::MAX)?);
+        let points = |from| {
+            self.database
+                .walk_rest::<PointRow>(from, u64::MAX, |_, _| {})
+        };
+        self.notes(newest == u64::MAX || (rows(newest + 1, u64::MAX)? && points(newest + 1)?));
         Ok(())
     }
 
     /// A pack, if it can be read.
     fn pack(&self, key: u64) -> Result<Option<Pack>, Fault> {
-        let mut found = None;
-        let walked = self.database.walk::<Pack>(key, key, |_, pack| {
-            found = pack;
-            false
-        });
-        forgive_damage(walked)?;
+        let found = self.database.readable::<Pack>(key)?;
         self.notes(found.is_some());
-        Ok(found)
-    }
-
-    /// A full copy, if it can be read.
-    fn copy(&self, key: u64) -> Result<Option<Copy>, Fault> {
-        let mut found = None;
-        let walked = self.database.walk::<Copy>(key, key, |_, copy| {
-            found = copy;
-            false
-        });
-        forgive_damage(walked)?;
         Ok(found)
     }
 
@@ -891,8 +929,12 @@ fn told(what: &str) -> Findings {
     }
 }
 
-fn is_script(copy: &Copy) -> bool {
-    !matches!(unpack_copy(&copy.data), Err(Unreadable::Damaged(_)))
+fn is_document(copy: &Copy) -> bool {
+    !matches!(copy.document(), Err(Unreadable::Damaged(_)))
+}
+
+fn is_overview(point: &PointRow) -> bool {
+    !matches!(point.overview(), Err(Unreadable::Damaged(_)))
 }
 
 fn is_edit(row: &Row) -> bool {
@@ -948,7 +990,7 @@ impl History {
         if newest.id > self.database.newest() {
             return Ok(SecondCopy::HasMore);
         }
-        let own = edit_in(&self.database, newest.id)?;
+        let own = self.database.edit(newest.id)?;
         let is_own = own.is_none_or(|own| is_same_edit(&own, &newest));
         let number = number.and_then(|number| u32::try_from(number).ok());
         Ok(if is_own {
@@ -1005,8 +1047,8 @@ impl History {
     /// Takes over about so many edits from the file that was set aside, and returns what came to light: what is
     /// lost because it is nowhere to be read. `None` when all is done. A thousand take some milliseconds.
     /// The first portion takes longer, because all rows about files come with it, and so do those at the end,
-    /// which look whether the edits between two full copies lead from one to the other. That is interrupted after
-    /// a tenth of a second.
+    /// which look whether anything is torn or missing, and whether the edits between two points lead from one to the
+    /// other. That is interrupted after a tenth of a second.
     pub fn take_over_some(&mut self, most: u64) -> Result<Option<Findings>, Fault> {
         self.open_old_files()?;
         let Some(before) = self.database.takes_over()? else {
@@ -1042,7 +1084,7 @@ impl History {
         before: u64,
         most: u64,
     ) -> Result<Option<Findings>, Fault> {
-        // Even without any edits there may be files, sessions and other drafts.
+        // Even without any edits there may be files, sessions and a project.
         if before > taking.first || !taking.has_begun {
             // Without anything to take from, all of it is lost.
             let most = if taking.remains.is_empty() {
@@ -1069,27 +1111,73 @@ impl History {
             taking.has_begun = true;
             return Ok(Some(found));
         }
-        if taking.doubtful.is_none() {
-            taking.doubtful = Some(doubtful_copies(&self.database)?);
-        }
         if let Some(mut settling) = taking.settling.take() {
             if settling.go_on(&mut self.database)? {
                 taking.settling = Some(settling);
             }
             return Ok(Some(Findings::default()));
         }
-        if let Some((draft, after)) = taking.doubtful.as_mut().and_then(Vec::pop) {
-            taking.settling = Settling::begin(&mut self.database, draft, after)?;
-            return Ok(Some(Findings::default()));
+        if let Some(found) = self.take_last_look(taking)? {
+            return Ok(Some(found));
         }
         self.end_taking_over(taking)?;
         Ok(None)
     }
 
-    /// All edits are here, and it is only looked at whether they lead from one full copy to the next.
+    /// Everything is here. Goes on with looking at what fits together, and says what came to light. `None` when that is
+    /// done.
+    fn take_last_look(&mut self, taking: &mut TakingOver) -> Result<Option<Findings>, Fault> {
+        let database = &mut self.database;
+        let until = Instant::now() + A_WHILE;
+        let goes_on = || Instant::now() < until;
+        let mut look = taking.last_look.take().unwrap_or_else(|| LastLook {
+            gaps: database.lost().runs().to_vec(),
+            next_point: Some(0),
+            doubtful: None,
+            work: 0,
+        });
+        if !look.gaps.is_empty() || look.next_point.is_some() {
+            let mut found = Findings::default();
+            database.at_once(|database| {
+                while goes_on()
+                    && let Some(gap) = look.gaps.pop()
+                {
+                    found.lost.add_all(&torn_beside(database, gap)?);
+                }
+                database.add_lost(&found.lost)?;
+                if let Some(next) = look.next_point.filter(|_| look.gaps.is_empty()) {
+                    (found.lost_copies, look.next_point) =
+                        database.note_missing_copies(next, &goes_on)?;
+                }
+                taking.write_down(database, &mut found)
+            })?;
+            taking.last_look = Some(look);
+            return Ok(Some(found));
+        }
+        if look.doubtful.is_none() {
+            look.doubtful = Some(doubtful_points(database)?);
+        }
+        // There are only ever a few. In a file that someone has made to do harm it could be every one of very many, and
+        // each would get a copy of everything. Without that, undo ends there.
+        let next = look.doubtful.as_mut().and_then(Vec::pop);
+        let next = next.filter(|_| look.work <= WORK);
+        if let Some(after) = next
+            && let Some((row, project)) = whole_point(database, after)?
+        {
+            look.work += COPYING * work_of_noting(&project);
+            taking.settling = Settling::begin(database, row, project)?;
+        }
+        taking.last_look = Some(look);
+        Ok(next.map(|_| Findings::default()))
+    }
+
+    /// Everything is here, and it is only looked at whether the edits lead from one point to the next.
     pub(super) fn is_settling(&self) -> bool {
-        let taking = self.taking_over.as_ref();
-        taking.is_some_and(|taking| taking.doubtful.is_some())
+        let look = self
+            .taking_over
+            .as_ref()
+            .and_then(|taking| taking.last_look.as_ref());
+        look.is_some_and(|look| look.doubtful.is_some())
     }
 
     fn end_taking_over(&mut self, taking: &mut TakingOver) -> Result<(), Fault> {
@@ -1114,23 +1202,60 @@ impl History {
     }
 }
 
-/// The full copies of which it has to be found out whether the edits before them lead to them: where a
-/// history began anew because of the trouble, behind every gap, and where the one before is lost.
-fn doubtful_copies(database: &Database) -> Result<Vec<(PartId, u64)>, Fault> {
+/// The records of an edit up to this one, if it should go on behind it and does not.
+fn torn_at(database: &Database, number: u64) -> Result<Numbers, Fault> {
+    let edit = |number: u64| -> Result<_, Fault> {
+        let row = database.edit(number)?;
+        let stored = row.and_then(|row| Stored::from_row(&row).ok());
+        Ok(stored.map(|stored| (stored.edit(), stored.record.session)))
+    };
+    let mut torn = Numbers::default();
+    if let Some(((first, last), session)) = edit(number)?
+        && last > number
+        && edit(number + 1)? != Some(((first, last), session))
+    {
+        torn.add(first, number);
+    }
+    Ok(torn)
+}
+
+/// What is left of an edit of several parts when other records of it are in a gap. Nothing can be done with that.
+fn torn_beside(database: &Database, (first, last): (u64, u64)) -> Result<Numbers, Fault> {
+    let mut torn = Numbers::default();
+    let edit = |number: u64| -> Result<Option<(u64, u64)>, Fault> {
+        let row = database.edit(number)?;
+        // What a later version has written is not to be judged here.
+        let stored = row.and_then(|row| Stored::from_row(&row).ok());
+        Ok(stored.map(|stored| stored.edit()))
+    };
+    if let Some(before) = first.checked_sub(1)
+        && let Some((begin, end)) = edit(before)?
+        && end >= first
+    {
+        torn.add(begin, before);
+    }
+    if let Some((begin, end)) = edit(last + 1)?
+        && begin <= last
+    {
+        torn.add(last + 1, end);
+    }
+    Ok(torn.without(database.lost()))
+}
+
+/// The points of which it has to be found out whether the edits before them lead to them: where a history began anew
+/// because of the trouble, behind every gap, and where the one before is lost or has lost a copy.
+fn doubtful_points(database: &Database) -> Result<Vec<u64>, Fault> {
     let lost = database.lost();
-    let is_gap = |from: u64, to: u64| lost.missing(from, to).count() < to + 1 - from;
+    let lost_copies = database.numbers_in(about::LOST_COPIES)?;
     let mut doubtful = vec![];
     let mut before = None;
-    for (draft, after, starts) in database.beginnings()? {
-        let older = before
-            .replace((draft, after))
-            .filter(|(own, _)| *own == draft);
-        let is_doubtful = match older {
-            Some((_, older)) => starts || is_gap(older + 1, after),
+    for (after, starts) in database.points()? {
+        let is_doubtful = match before.replace(after) {
+            Some(older) => starts || lost.holds_any(older + 1, after) || lost_copies.holds(older),
             None => !starts,
         };
         if is_doubtful {
-            doubtful.push((draft, after));
+            doubtful.push(after);
         }
     }
     Ok(doubtful)
@@ -1138,22 +1263,25 @@ fn doubtful_copies(database: &Database) -> Result<Vec<(PartId, u64)>, Fault> {
 
 impl Settling {
     /// `None` if it is known already.
-    fn begin(database: &mut Database, draft: PartId, after: u64) -> Result<Option<Self>, Fault> {
-        let copy = database.copy_at(draft, after)?;
+    fn begin(
+        database: &mut Database,
+        row: PointRow,
+        project: Project,
+    ) -> Result<Option<Self>, Fault> {
         let mut room = Room::default();
-        let reading = stretch_before(database, draft, &copy).and_then(|stretch| {
-            Ok(stretch
-                .map(|stretch| stretch.start(&mut room))
-                .transpose()?)
+        let reading = stretch_before(database, row.after, &project).and_then(|stretch| {
+            let reading = stretch.map(|stretch| stretch.begin(&mut room));
+            Ok(reading.transpose()?)
         });
         match reading {
             Ok(Some(reading)) => Ok(Some(Self {
-                copy,
+                row,
+                project,
                 reading,
                 room,
             })),
-            Ok(None) => settle_copy(database, copy, Ok(false)).map(|()| None),
-            Err(fault) => settle_copy(database, copy, Err(fault)).map(|()| None),
+            Ok(None) => settle_point(database, &row, &project, Ok(false)).map(|()| None),
+            Err(fault) => settle_point(database, &row, &project, Err(fault)).map(|()| None),
         }
     }
 
@@ -1165,49 +1293,66 @@ impl Settling {
         if let Ok(true) = is_more {
             return Ok(true);
         }
-        // It is the same script and as many commands have led to it. Then nothing is missing, whatever numbers
+        // It is the same project and as many commands have led to it. Then nothing is missing, whatever numbers
         // are.
-        let leads_to_it = is_more.and_then(|_| {
-            let (last, copied) = (self.reading.document(), unpack_copy(&self.copy.data)?);
-            Ok(last == &copied && last.version() == copied.version())
-        });
+        let leads_to_it = is_more.map(|_| is_same_project(self.reading.project(), &self.project));
         let leads_to_it = leads_to_it.map_err(Fault::from);
-        settle_copy(database, self.copy.clone(), leads_to_it).map(|()| false)
+        settle_point(database, &self.row, &self.project, leads_to_it).map(|()| false)
     }
 }
 
-/// Writes down whether the edits before a full copy lead to it.
-fn settle_copy(
+/// A point and the project there. `None` if not all of it can be read.
+fn whole_point(database: &Database, after: u64) -> Result<Option<(PointRow, Project)>, Fault> {
+    let row = database.readable::<PointRow>(after)?;
+    let read = database.stretch_at(after).and_then(|stretch| {
+        let reading = stretch.map(|own| own.begin(&mut Room::default()));
+        Ok(reading.transpose()?)
+    });
+    match read {
+        // Whatever an app of a later version has written there, it knows better.
+        Err(Fault::Damaged(_) | Fault::Newer(_)) => Ok(None),
+        read => Ok(row.zip(read?.map(|reading| reading.first().clone()))),
+    }
+}
+
+/// Writes down whether the edits before a point lead to it.
+fn settle_point(
     database: &mut Database,
-    copy: Copy,
+    row: &PointRow,
+    project: &Project,
     leads_to_it: Result<bool, Fault>,
 ) -> Result<(), Fault> {
     let leads_to_it = match leads_to_it {
-        // Whatever an app of a later version has written there, it knows better.
         Err(Fault::Newer(_)) => return Ok(()),
         // Nobody could go on from there.
         Err(Fault::Damaged(_)) => false,
         leads_to_it => leads_to_it?,
     };
-    if copy.starts == leads_to_it {
-        database.put(&Copy {
-            starts: !leads_to_it,
-            ..copy
-        })?;
+    if row.starts != leads_to_it {
+        return Ok(());
     }
-    Ok(())
+    if leads_to_it {
+        let row = PointRow {
+            starts: false,
+            ..row.clone()
+        };
+        return database.put_row(&row);
+    }
+    // It has a copy of everything, because nobody may look for one before it.
+    let point = Point::of(project, row.open, row.after, row.at_ms, None)?;
+    database.put(&point)
 }
 
 fn stretch_before(
     database: &Database,
-    draft: PartId,
-    copy: &Copy,
+    after: u64,
+    project: &Project,
 ) -> Result<Option<Stretch>, Fault> {
-    let Some(before) = copy.after.checked_sub(1) else {
+    let Some(before) = after.checked_sub(1) else {
         return Ok(None);
     };
-    let stretch = database.stretch(draft, before)?;
-    let Some(mut stretch) = stretch.map(|stretch| stretch.up_to(copy.after)) else {
+    let stretch = database.stretch(before, Some(project))?;
+    let Some(mut stretch) = stretch.map(|stretch| stretch.leading_to(after, false)) else {
         return Ok(None);
     };
     while database.fetch(&mut stretch, 5_000)? {}

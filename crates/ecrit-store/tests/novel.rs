@@ -53,11 +53,11 @@ fn next_day(desk: &mut Desk) -> Duration {
     took
 }
 
-/// After which edits there is a full copy.
+/// After which edits there is a full copy of a part.
 fn copies(desk: &Desk) -> Vec<u32> {
     let conn = rusqlite::Connection::open(desk.folder.path().join("history-1.db")).unwrap();
     let mut copies = conn
-        .prepare("SELECT after_id FROM copies ORDER BY 1")
+        .prepare("SELECT DISTINCT after_id FROM copies ORDER BY 1")
         .unwrap();
     let copies = copies.query_map([], |row| row.get(0)).unwrap();
     copies.map(Result::unwrap).collect()
@@ -100,9 +100,7 @@ fn undo_goes_back_to_before_the_novel() {
         begun.elapsed()
     );
     assert_eq!(why, None);
-    let first: Vec<_> = desk.first.iter().collect();
-    let paras = desk.writer.session.document().paragraphs().iter();
-    assert!(paras.map(|para| &**para).eq(first));
+    assert!(desk.is_undone(desk.writer.session.project()));
     // All of that undoing is work again.
     next_day(&mut desk);
     desk.keeper.close(LONG).unwrap();

@@ -9,18 +9,19 @@ mod common;
 
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::desk::{Desk, LONG, opens, quick};
 use common::{Scratch, known, left_behind, names};
 use ecrit_core::{
-    Command, Document, Origin, ParaId, ParaKind, Place, RECORD_FORMAT, Record, Selection,
-    SessionId, StepId,
+    Command, Document, DocumentKind, Fields, Origin, ParaId, ParaKind, Paragraph, PartId, Place,
+    Project, RECORD_FORMAT, Record, Selection, SessionId, StepId,
 };
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::format::{self, Stored, checksum};
+use ecrit_store::history::format::{self, Listed, Overview, Stored, checksum};
 use ecrit_store::history::keeper::Pace;
 use ecrit_store::history::numbers::HIGHEST;
 use ecrit_store::history::open::History;
@@ -47,14 +48,18 @@ enum Comes {
 }
 use Comes::{Refused, Repaired, Told, Whole};
 
-/// 200 edits in packs and rows, full copies and a file, closed as it should be.
-fn good() -> Desk {
+/// 200 edits in packs and rows, points with full copies, and a file, closed as it should be. Either there is one draft
+/// and nothing else, or a project of several parts, some of whose edits change more than one.
+fn good(is_film: bool) -> Desk {
     let pace = Pace {
         copy_every: 60,
         pack: 50,
         ..quick()
     };
-    let mut desk = Desk::new("hostile", 3, pace);
+    let mut desk = match is_film {
+        false => Desk::new("hostile", 3, pace),
+        true => Desk::of_film("hostile-film", 3, pace),
+    };
     let draft = desk.writer.session.draft();
     for n in 0..4 {
         desk.writes(50);
@@ -80,18 +85,18 @@ fn goes_on(
     let keeper = opens(&folder, quick(), &desk.bell)?;
     let draft = desk.writer.session.draft();
     let mut later = vec![];
-    let mut script = desk.writer.session.document().clone();
-    let is_other = match keeper.resume(draft, LONG)? {
+    let mut project = desk.writer.session.project().clone();
+    let is_other = match keeper.resume(Some(draft), LONG)? {
         Some(mut resumed) => {
             for _ in 0..10 {
                 let text = "later ".to_owned();
-                let at = start_of(&script);
+                let at = start_of(project.document(draft).unwrap());
                 let insert = Command::InsertText {
                     part: draft,
                     at,
                     text,
                 };
-                script.apply(&insert).unwrap();
+                project.apply(&insert).unwrap();
                 let session = &mut resumed.session;
                 let at = start_of(session.document());
                 session.end_step();
@@ -101,7 +106,7 @@ fn goes_on(
                 later.push(resumed.kept.hand_over(&records[records.len() - 1])?);
             }
             keeper.flush(LONG)?;
-            resumed.is_older || resumed.session.document() != &script
+            resumed.is_older || resumed.session.project() != &project
         }
         None => true,
     };
@@ -208,9 +213,10 @@ fn bomb(megabytes: usize) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-/// Edits that follow the others and are all right, ten in a pack. What `pack` puts behind those that hold much
+/// Edits that follow the last one and are all right, ten in a pack. What `pack` puts behind those that hold much
 /// more than their bytes make believe can be left out.
 fn more_edits(
+    last: u64,
     document: &Document,
     edits: impl Iterator<Item = Vec<Command>>,
     is_filled: bool,
@@ -234,8 +240,9 @@ fn more_edits(
         };
         base += record.commands.len() as u64;
         let stored = Stored {
-            id: 201 + n,
+            id: last + 1 + n,
             at_ms: 0,
+            parts: vec![],
             record: record.into(),
         };
         stored.to_row().unwrap()
@@ -260,6 +267,111 @@ fn more_edits(
             assert_eq!(done, Ok(1));
         }
         seal(&conn, "packs");
+    })
+}
+
+/// One more edit, or rather the first record of it. It lists so many parts, and says how many records are still to
+/// come.
+fn half_an_edit(desk: &Desk, parts: u128, rest: u32) -> Spoils {
+    let last = &desk.handed.last().unwrap();
+    let draft = desk.writer.session.document();
+    let listed = (1..parts).map(PartId::from_u128);
+    let stored = Stored {
+        id: last.0 + 1,
+        at_ms: 0,
+        parts: std::iter::once(draft.part()).chain(listed).collect(),
+        record: Arc::new(Record {
+            seq: last.1.seq + 1,
+            rest: parts as u32 - 1,
+            base: draft.version(),
+            origin: Origin::Paste,
+            step: None,
+            open: draft.part(),
+            commands: vec![Command::InsertText {
+                part: draft.part(),
+                at: start_of(draft),
+                text: "half ".to_owned(),
+            }],
+            ..Record::clone(&last.1)
+        }),
+    };
+    let row = stored.to_row().unwrap();
+    Rc::new(move |folder| {
+        let conn = Connection::open(folder.join("history-1.db")).unwrap();
+        let insert = "INSERT INTO records
+                      VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, NULL, ?10, 0)";
+        let (id, seq, base) = (row.id as i64, row.seq as i64, row.base as i64);
+        let (session, part, origin) = (&row.session, &row.part, &row.origin);
+        let row = params![
+            id, row.format, session, seq, rest, row.at_ms, part, base, origin, row.edit
+        ];
+        assert_eq!(conn.execute(insert, row), Ok(1));
+        seal(&conn, "records");
+    })
+}
+
+/// Points one after the other, each of which lists very many documents that are nowhere. Packed one of them takes two or
+/// three bytes, and it is looked for each time.
+fn many_points(last: u64) -> Spoils {
+    let listed = (1..=1_000).map(|n| Listed {
+        part: PartId::from_u128(n),
+        kind: DocumentKind::Plan,
+        version: 1,
+    });
+    let overview = Overview {
+        part: PartId::from_u128(0),
+        version: 0,
+        fields: Fields::default(),
+        documents: listed.collect(),
+    };
+    let data = format::pack_point(&overview).unwrap();
+    Rc::new(move |folder| {
+        let conn = Connection::open(folder.join("history-1.db")).unwrap();
+        let insert = "WITH RECURSIVE n(i) AS (SELECT ?2 UNION ALL SELECT i - 1 FROM n LIMIT 100)
+                      INSERT OR REPLACE INTO points
+                      SELECT i, 0, (SELECT open FROM points LIMIT 1), 0, ?1, 0 FROM n";
+        assert_eq!(conn.execute(insert, params![data, last as i64]), Ok(100));
+        seal(&conn, "points");
+    })
+}
+
+/// Points one after the other with no edits between them. Each lists all documents of the project and a very long one,
+/// of which there is one copy at the first of them. Each says something else of the fields.
+fn many_points_of_a_long_script(last: u64, project: &Project) -> Spoils {
+    let empty = |id| Paragraph {
+        id: ParaId::from_u128(id),
+        kind: ParaKind::Action,
+        text: String::new(),
+    };
+    let long = Document::new_plan(PartId::from_u128(1), (1..=200_000).map(empty).collect());
+    let copy = format::pack_copy(&long).unwrap();
+    let documents = project.documents().chain([&long]);
+    let listed = documents.map(|own| Listed {
+        part: own.part(),
+        kind: own.kind(),
+        version: own.version(),
+    });
+    let listed: Vec<Listed> = listed.collect();
+    let overviews = [0, 1].map(|n| Overview {
+        part: project.part(),
+        version: project.version() + n,
+        fields: project.fields().clone(),
+        documents: listed.clone(),
+    });
+    let data = overviews.map(|overview| format::pack_point(&overview).unwrap());
+    let part = long.part().to_string();
+    Rc::new(move |folder| {
+        let conn = Connection::open(folder.join("history-1.db")).unwrap();
+        let insert = "INSERT INTO copies VALUES(?1, ?2, 0, 0, ?3, 0)";
+        let done = conn.execute(insert, params![part, last as i64 + 1, copy]);
+        assert_eq!(done, Ok(1));
+        let insert = "WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM n LIMIT 3000)
+                      INSERT INTO points SELECT i, 0, (SELECT open FROM points LIMIT 1), 0,
+                      CASE i % 2 WHEN 0 THEN ?2 ELSE ?3 END, 0 FROM n";
+        let done = conn.execute(insert, params![last as i64 + 1, data[0], data[1]]);
+        assert_eq!(done, Ok(3_000));
+        seal(&conn, "copies");
+        seal(&conn, "points");
     })
 }
 
@@ -390,6 +502,7 @@ fn cases(desk: &Desk) -> Vec<Case> {
     let text = |change_it: &str, sealed| sql(change_it.to_owned(), sealed);
     let big = format!("{HIGHEST}");
     let script = desk.writer.session.document();
+    let last = desk.handed.last().unwrap().0;
     let data = |table: &'static str, blob: Vec<u8>| -> Spoils {
         Rc::new(move |folder| {
             let conn = Connection::open(folder.join("history-1.db")).unwrap();
@@ -441,8 +554,9 @@ fn cases(desk: &Desk) -> Vec<Case> {
             sql(
                 endless(
                     "records",
-                    "i AS id, 1 AS format, '' AS session, i AS seq, 0 AS at_ms, NULL AS draft,
-                     0 AS base, '' AS origin, NULL AS step_session, NULL AS step, '' AS edit, 0 AS crc",
+                    "i AS id, 1 AS format, '' AS session, i AS seq, 0 AS rest, 0 AS at_ms, '' AS part,
+                     0 AS base, '' AS origin, NULL AS step_session, NULL AS step, NULL AS open,
+                     '' AS edit, 0 AS crc",
                 ),
                 &[],
             ),
@@ -461,7 +575,19 @@ fn cases(desk: &Desk) -> Vec<Case> {
             sql(
                 endless(
                     "copies",
-                    "i AS after_id, '' AS draft, 0 AS at_ms, 0 AS starts,
+                    "'' AS part, i AS after_id, 0 AS version, 0 AS at_ms,
+                     zeroblob(900000000) AS data, 0 AS crc",
+                ),
+                &[],
+            ),
+        ),
+        (
+            "endless points",
+            &[Repaired],
+            sql(
+                endless(
+                    "points",
+                    "i AS after_id, 0 AS at_ms, '' AS open, 0 AS starts,
                      zeroblob(900000000) AS data, 0 AS crc",
                 ),
                 &[],
@@ -472,7 +598,7 @@ fn cases(desk: &Desk) -> Vec<Case> {
             &[Repaired],
             text(
                 "ALTER TABLE files RENAME TO other;
-                 CREATE TABLE files(id INTEGER PRIMARY KEY, draft TEXT, sha256 BLOB, size INTEGER,
+                 CREATE TABLE files(id INTEGER PRIMARY KEY, part TEXT, sha256 BLOB, size INTEGER,
                    at_ms INTEGER, state TEXT, after_id INTEGER, saves TEXT, data BLOB,
                    frame BLOB AS (zeroblob(900000000)), crc INTEGER);
                  INSERT INTO files(id, crc) VALUES(1, 1)",
@@ -483,6 +609,7 @@ fn cases(desk: &Desk) -> Vec<Case> {
         ("edits in circles", &[Repaired], circles("records")),
         ("packs in circles", &[Repaired], circles("packs")),
         ("copies in circles", &[Repaired], circles("copies")),
+        ("points in circles", &[Repaired], circles("points")),
         ("sessions in circles", &[Repaired], circles("sessions")),
         ("notes in circles", &[Repaired], circles("meta")),
         ("files in circles", &[Repaired], circles("files")),
@@ -500,14 +627,37 @@ fn cases(desk: &Desk) -> Vec<Case> {
         ),
         (
             "a full copy that is far away",
-            &[Told],
+            // Without its point it says nothing about the others, so nothing is missing before it.
+            &[Repaired],
             sql(
                 format!(
-                    "INSERT INTO copies SELECT {big} - 100, draft, at_ms, starts, data, crc
+                    "INSERT INTO copies SELECT part, {big} - 100, version, at_ms, data, crc
                      FROM copies LIMIT 1"
                 ),
                 &["copies"],
             ),
+        ),
+        (
+            "a point that is far away",
+            &[Told],
+            sql(
+                format!(
+                    "INSERT INTO points SELECT {big} - 100, at_ms, open, starts, data, crc
+                     FROM points LIMIT 1"
+                ),
+                &["points"],
+            ),
+        ),
+        ("half an edit", &[Told], half_an_edit(desk, 2, 1)),
+        (
+            "half an edit of very many parts",
+            &[Told],
+            half_an_edit(desk, 100_000, 99_999),
+        ),
+        (
+            "an edit of which nearly everything is still to come",
+            &[Told],
+            half_an_edit(desk, 3, u32::MAX),
         ),
         (
             "everything is said to be lost",
@@ -545,8 +695,8 @@ fn cases(desk: &Desk) -> Vec<Case> {
             "an edit with the last number of all",
             &[Told],
             text(
-                "INSERT INTO records VALUES(9223372036854775807, 1, '', 0, 0, NULL, 0, 'typing',
-                 NULL, NULL, '{}', 0)",
+                "INSERT INTO records VALUES(9223372036854775807, 1, '', 0, 0, 0, '', 0, 'typing',
+                 NULL, NULL, NULL, '{}', 0)",
                 &["records"],
             ),
         ),
@@ -554,13 +704,19 @@ fn cases(desk: &Desk) -> Vec<Case> {
             "a file with the last number of all",
             &[Repaired],
             text(
-                "INSERT INTO files SELECT 9223372036854775807, draft, sha256, size, at_ms, state,
+                "INSERT INTO files SELECT 9223372036854775807, part, sha256, size, at_ms, state,
                  9223372036854775807, saves, data, frame, 0 FROM files LIMIT 1",
                 &["files"],
             ),
         ),
         // A little that unpacks to a great deal.
         ("full copies of a gigabyte", &[Repaired], later(script, move |_| data("copies", bomb(1_000)))),
+        ("points of a gigabyte", &[Repaired], later(script, move |_| data("points", bomb(1_000)))),
+        ("many points of many documents", &[Told], later(script, move |_| many_points(last))),
+        ("many points of a long script", &[Told], {
+            let project = desk.writer.session.project().clone();
+            later(script, move |_| many_points_of_a_long_script(last, &project))
+        }),
         ("packs of a gigabyte", &[Repaired], later(script, move |_| data("packs", bomb(1_000)))),
         (
             "a frame of a gigabyte",
@@ -573,9 +729,9 @@ fn cases(desk: &Desk) -> Vec<Case> {
         ),
         ("packs in which many frames follow", &[Repaired], later(script, move |_| data("packs", bomb(15).repeat(70)))),
         // Écrit makes a pack larger when so much is in it.
-        ("edits with too much text", &[Told], later(script, |script| more_edits(script, in_and_out(script, 80), false))),
-        ("edits with much text", &[Whole], later(script, |script| more_edits(script, in_and_out(script, 40), true))),
-        ("an edit that is much work", &[Whole], later(script, |script| more_edits(script, apart_and_together(script), true))),
+        ("edits with too much text", &[Told], later(script, move |script| more_edits(last, script, in_and_out(script, 80), false))),
+        ("edits with much text", &[Whole], later(script, move |script| more_edits(last, script, in_and_out(script, 40), true))),
+        ("an edit that is much work", &[Whole], later(script, move |script| more_edits(last, script, apart_and_together(script), true))),
         // Files that are no files.
         (
             "names with numbers beyond all numbers",
@@ -673,14 +829,26 @@ fn links() -> Vec<Case> {
     ]
 }
 
-/// All of them, each with a name.
-fn all(desk: &Desk) -> Vec<(String, bool, Case)> {
+/// One file to try: whether that is a project of several parts, whether there is a second copy, and what is wrong.
+type Trial = (String, bool, bool, Case);
+
+/// All of them for both histories, each with a name.
+fn all(desks: &[Desk; 2]) -> Vec<Trial> {
     let only = std::env::var("ECRIT_ONLY").unwrap_or_default();
+    let cases = [false, true].into_iter().flat_map(|is_film| {
+        let cases = cases(&desks[usize::from(is_film)]).into_iter();
+        cases.map(move |case| (is_film, case))
+    });
     // What is spoiled can come from the second copy. Without that, something may be gone.
-    let cases = cases(desk).into_iter().flat_map(|case| {
+    let cases = cases.flat_map(|(is_film, case)| {
+        let what = match is_film {
+            true => format!("{} in a film", case.0),
+            false => case.0.to_owned(),
+        };
+        let without = format!("{what}, without a copy");
         [
-            (case.0.to_owned(), true, case.clone()),
-            (format!("{}, without a copy", case.0), false, case),
+            (what, is_film, true, case.clone()),
+            (without, is_film, false, case),
         ]
     });
     cases.filter(|(what, ..)| what.contains(&only)).collect()
@@ -691,13 +859,13 @@ const SHARE: &str = "ECRIT_SHARE";
 
 #[test]
 fn whatever_the_files_are_nothing_runs_away() {
-    let desk = good();
-    let all = all(&desk);
+    let desks = [good(false), good(true)];
+    let all = all(&desks);
     if let Ok(share) = std::env::var(SHARE) {
         let (share, shares) = share.split_once('/').unwrap();
         let (share, shares) = (share.parse().unwrap(), shares.parse().unwrap());
         let mine = all.into_iter().skip(share).step_by(shares);
-        return nothing_runs_away(&desk, mine);
+        return nothing_runs_away(&desks, mine);
     }
     let this = std::thread::current().name().unwrap().to_owned();
     // Each file has to be done in some time, so there are never more of them at once than the computer can do.
@@ -729,11 +897,12 @@ fn whatever_the_files_are_nothing_runs_away() {
     }
 }
 
-fn nothing_runs_away(desk: &Desk, cases: impl Iterator<Item = (String, bool, Case)>) {
+fn nothing_runs_away(desks: &[Desk; 2], cases: impl Iterator<Item = Trial>) {
     let mut problems = vec![];
     // The name of the test may already stand in the line.
     println!();
-    for (what, has_copy, (_, comes, spoil)) in cases {
+    for (what, is_film, has_copy, (_, comes, spoil)) in cases {
+        let desk = &desks[usize::from(is_film)];
         let around = Scratch::new("around");
         let folder = around.path().join("salt");
         let left = left_behind(desk.folder.path());

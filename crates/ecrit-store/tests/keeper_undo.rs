@@ -3,20 +3,18 @@
 //! happens when it cannot be read.
 mod common;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use common::core::Writer;
 use common::desk::{Desk, Does, LONG, older, opens, quick};
-use common::known;
-use ecrit_core::{Origin, Refusal};
+use common::{drafts_of, known, left_behind};
+use ecrit_core::{Origin, PartId, Refusal};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::keeper::{Keeper, Keeping, Pace};
+use ecrit_store::history::keeper::{Keeping, Pace};
 use ecrit_store::history::open::History;
 use ecrit_store::history::rows::FileState;
 
-/// Full copies are close together, so that every part of the history is small.
+/// Points are close together, so that every part of the history is small.
 fn small() -> Pace {
     Pace {
         copy_every: 150,
@@ -26,9 +24,17 @@ fn small() -> Pace {
     }
 }
 
-/// A draft with a long history, of which only the last part is known.
-fn long_ago(name: &str, seed: u64) -> Desk {
-    let mut desk = Desk::new(name, seed, small());
+/// A project of one draft, or of several parts.
+fn desk(name: &str, seed: u64, pace: Pace, is_film: bool) -> Desk {
+    match is_film {
+        true => Desk::of_film(name, seed, pace),
+        false => Desk::new(name, seed, pace),
+    }
+}
+
+/// A project with a long history, of which only the last part is known.
+fn long_ago(name: &str, seed: u64, is_film: bool) -> Desk {
+    let mut desk = desk(name, seed, small(), is_film);
     for _ in 0..3 {
         desk.writes(800);
         desk.flush().unwrap();
@@ -39,35 +45,43 @@ fn long_ago(name: &str, seed: u64) -> Desk {
 
 #[test]
 fn undo_goes_back_to_the_first_edit_ever_made() {
-    let mut desk = long_ago("undo", 1);
-    let start = desk.writer.session.start();
-    assert!(start > 0, "all of it is known already");
-    let (_, why) = desk.undoes_all();
-    assert_eq!(why, None);
-    assert_eq!(desk.writer.session.start(), 0);
-    let paras = desk.writer.session.document().paragraphs().iter();
-    assert!(paras.map(|para| &**para).eq(&desk.first));
-    // All of that undoing is in the history too, and redo is still there.
-    desk.writer.session.redo(1).unwrap();
-    desk.hand_over();
-    assert_eq!(desk.standing().troubles, 0);
-    desk.keeper.close(LONG).unwrap();
+    for is_film in [false, true] {
+        let mut desk = long_ago("undo", 1, is_film);
+        let session = &desk.writer.session;
+        let first = desk.first.version_of(session.draft()).unwrap_or(1);
+        assert!(session.start() > first, "all of it is known already");
+        let (_, why) = desk.undoes_all();
+        assert_eq!(why, None);
+        assert!(desk.is_undone(desk.writer.session.project()));
+        // All of that undoing is in the history too, and redo is still there.
+        let session = &mut desk.writer.session;
+        let mut redone = session.redo(1);
+        if let Err(Refusal::OtherDraft(draft)) = redone {
+            session.open_draft(draft).unwrap();
+            redone = session.redo(1);
+        }
+        redone.unwrap();
+        desk.hand_over();
+        assert_eq!(desk.standing().troubles, 0);
+        desk.close_and_check();
+    }
 }
 
-/// A draft is opened again and again without an edit. Its history still begins where it began.
+/// A project is opened again and again without an edit. Its history still begins where it began.
 #[test]
 fn opening_without_writing_changes_nothing_about_undo() {
-    let mut desk = Desk::new("reopened", 8, small());
-    for edits in [0, 0, 3, 0] {
-        desk.writes(edits);
-        desk.reopens(small());
-        assert!(!desk.writer.session.wants_older(), "after {edits}");
+    for is_film in [false, true] {
+        let mut desk = desk("reopened", 8, small(), is_film);
+        for edits in [0, 0, 3, 0] {
+            desk.writes(edits);
+            desk.reopens(small());
+            assert!(!desk.writer.session.wants_older(), "after {edits}");
+        }
+        let (waited, why) = desk.undoes_all();
+        assert_eq!((waited, why), (0, None));
+        assert!(desk.is_undone(desk.writer.session.project()));
+        desk.close_and_check();
     }
-    let (waited, why) = desk.undoes_all();
-    assert_eq!((waited, why), (0, None));
-    let paras = desk.writer.session.document().paragraphs().iter();
-    assert!(paras.map(|para| &**para).eq(&desk.first));
-    desk.keeper.close(LONG).unwrap();
 }
 
 /// Each time the whole text is in the history once more. Packed it takes hardly any room, and that must not be
@@ -94,8 +108,7 @@ fn a_large_paste_that_is_taken_back_again_and_again_is_all_there() {
         assert_eq!(desk.writer.session.document(), &script);
         assert_eq!(desk.standing().troubles, 0);
         let (_, why) = desk.undoes_all();
-        let paras = desk.writer.session.document().paragraphs().iter();
-        assert!(paras.map(|para| &**para).eq(&desk.first));
+        assert!(desk.is_undone(desk.writer.session.project()));
         assert_eq!(why, None);
         assert_eq!(desk.standing().troubles, 0);
         desk.keeper.close(LONG).unwrap();
@@ -105,7 +118,7 @@ fn a_large_paste_that_is_taken_back_again_and_again_is_all_there() {
 /// The disk hangs while undo needs it. The writer goes on, and undo does too when it answers.
 #[test]
 fn while_the_disk_hangs_undo_waits_and_nothing_else_does() {
-    let mut desk = long_ago("undo-hangs", 2);
+    let mut desk = long_ago("undo-hangs", 2, false);
     let kept = desk.kept.take().unwrap();
     // The next edit is stuck, and what is read comes after it.
     desk.disk.writes(Does::Hangs);
@@ -131,8 +144,7 @@ fn while_the_disk_hangs_undo_waits_and_nothing_else_does() {
     desk.disk.writes(Does::Works);
     let (_, why) = desk.undoes_all();
     assert_eq!(why, None);
-    let paras = desk.writer.session.document().paragraphs().iter();
-    assert!(paras.map(|para| &**para).eq(&desk.first));
+    assert!(desk.is_undone(desk.writer.session.project()));
 }
 
 /// Changes the history behind the back of the store.
@@ -154,8 +166,9 @@ fn damage_that_undo_finds_is_repaired_or_told() {
         ("what comes next, for good", "", false),
         ("copies", copies, false),
     ];
-    for (what, change, has_second_copy) in damages {
-        let mut desk = long_ago("damaged", 3);
+    let damages = [false, true].map(|is_film| damages.map(|damage| (is_film, damage)));
+    for (is_film, (what, change, has_second_copy)) in damages.into_iter().flatten() {
+        let mut desk = long_ago("damaged", 3, is_film);
         desk.keeper.close(LONG).unwrap();
         desk.kept = None;
         let draft = desk.writer.session.draft();
@@ -186,10 +199,7 @@ fn damage_that_undo_finds_is_repaired_or_told() {
         // Where the loss was found before, undo ends as it does at the start of a history.
         assert!(is_for_good || why.is_none(), "{what}: {why:?}");
         assert!(why.is_some() || !is_next, "{what}");
-        let is_at_start = {
-            let paras = desk.writer.session.document().paragraphs().iter();
-            paras.map(|para| &**para).eq(&desk.first)
-        };
+        let is_at_start = desk.is_undone(desk.writer.session.project());
         assert_eq!(is_at_start, !is_for_good, "{what}");
         // Also when nothing was missing in the end, it is repaired.
         assert_eq!(desk.standing().troubles > 0, what != "nothing", "{what}");
@@ -208,8 +218,8 @@ fn damage_that_undo_finds_is_repaired_or_told() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            recalled.past.document(),
-            desk.writer.session.document(),
+            recalled.past.project(),
+            desk.writer.session.project(),
             "{what}"
         );
     }
@@ -218,12 +228,13 @@ fn damage_that_undo_finds_is_repaired_or_told() {
 /// The last edits before the opening are damaged, and so is what leads to the script.
 #[test]
 fn opening_repairs_what_it_needs_and_says_what_is_missing() {
-    for has_second_copy in [true, false] {
+    for n in 0..4 {
+        let (has_second_copy, is_film) = (n % 2 == 0, n > 1);
         let pace = Pace {
             pack: 30,
             ..quick()
         };
-        let mut desk = Desk::new("opening", 4, pace);
+        let mut desk = desk("opening", 4, pace, is_film);
         desk.writes(300);
         desk.reopens(pace);
         desk.writes(100);
@@ -241,9 +252,9 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
         desk.kept = None;
         desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
         let draft = desk.writer.session.draft();
-        let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
+        let resumed = desk.keeper.resume(Some(draft), LONG).unwrap().unwrap();
         assert_eq!(resumed.is_older, !has_second_copy);
-        let is_same = resumed.session.document() == desk.writer.session.document();
+        let is_same = resumed.session.project() == desk.writer.session.project();
         assert_eq!(is_same, has_second_copy);
         assert_eq!(
             desk.keeper.found().findings.lost.is_empty(),
@@ -255,14 +266,11 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
         desk.writer.session = resumed.session;
         desk.kept = Some(resumed.kept);
         desk.reopens(quick());
+        let project = desk.writer.session.project().clone();
         let begins = move |history: &History| {
-            let newest = history.database().newest();
-            let copied = history
-                .database()
-                .stretch(draft, newest)?
-                .unwrap()
-                .copy_after();
-            Ok::<_, Fault>(history.database().older(draft, copied)?.is_none())
+            let database = history.database();
+            let start = database.stretch(database.newest(), None)?.unwrap().start();
+            Ok::<_, Fault>(database.older(start, &project)?.is_none())
         };
         assert_eq!(desk.keeper.ask(LONG, begins), Ok(Ok(!has_second_copy)));
         let last = desk
@@ -281,43 +289,48 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
             .replace_range(place, place, "on", typing, 1);
         typed.unwrap();
         desk.hand_over();
-        let script = desk.writer.session.document().clone();
+        let project = desk.writer.session.project().clone();
         desk.reopens(quick());
         assert_eq!(desk.standing().troubles, 0);
-        assert_eq!(desk.writer.session.document(), &script);
+        assert_eq!(desk.writer.session.project(), &project);
     }
 }
 
-/// A draft that nobody has opened for long gets a new full copy when much was written in others since.
+/// A draft that nobody has written in for long is there at once, and is not copied again and again.
 #[test]
-fn drafts_that_are_not_open_get_a_new_copy_when_the_history_is_opened() {
-    let mut desk = Desk::new("stale", 5, quick());
-    let mut other = Writer::new(common::core::small_script());
-    let kept = desk.keeper.begin(&other.session).unwrap();
-    other.types("Something else.");
-    for record in other.session.records() {
-        let number = kept.hand_over(record).unwrap();
-        desk.handed.push((number, Arc::clone(record)));
-    }
-    drop(kept);
-    let draft = other.session.draft();
-    let copied = |keeper: &Keeper| {
-        let newest = |history: &History| history.database().newest();
-        let after = move |history: &History| {
-            let stretch = history.database().stretch(draft, newest(history)).unwrap();
-            (stretch.unwrap().copy_after(), newest(history))
-        };
-        keeper.ask(LONG, after).unwrap()
+fn drafts_that_do_not_change_need_no_new_copy() {
+    let mut desk = Desk::of_film("still", 5, small());
+    let [open, still, _] = drafts_of(&desk.first)[..] else {
+        panic!("three drafts");
     };
-    desk.writes(500);
-    desk.reopens(quick());
-    assert_eq!(copied(&desk.keeper).0, 0);
-    desk.writes(700);
-    desk.reopens(quick());
-    let bell = Arc::clone(&desk.bell);
-    bell.until("it is copied", || copied(&desk.keeper).0 > 1_000);
-    let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
-    assert_eq!(resumed.session.document(), other.session.document());
+    let script = desk.first.document(still).unwrap().clone();
+    for _ in 0..4 {
+        for _ in 0..300 {
+            desk.writer.types("a");
+        }
+        desk.hand_over();
+        desk.flush().unwrap();
+        desk.reopens(small());
+    }
+    let points = |history: &History| {
+        let database = history.database();
+        let start = database.stretch(database.newest(), None).unwrap().unwrap();
+        (start.start(), database.points().unwrap().len())
+    };
+    let (start, points) = desk.keeper.ask(LONG, points).unwrap();
+    assert!(start >= 1_200 && points >= 8, "{start} {points}");
+    let left = left_behind(desk.folder.path());
+    let conn = rusqlite::Connection::open(left.path().join("history-1.db")).unwrap();
+    let copies = |part: PartId| {
+        let count = "SELECT count(*) FROM copies WHERE part = ?1";
+        let count = conn.query_row(count, [part.to_string()], |row| row.get::<_, u32>(0));
+        count.unwrap() as usize
+    };
+    assert_eq!(copies(still), 1);
+    assert!(copies(open) >= points - 1);
+    desk.kept = None;
+    let resumed = desk.keeper.resume(Some(still), LONG).unwrap().unwrap();
+    assert_eq!(resumed.session.document(), &script);
     drop(resumed);
     desk.close_and_check();
 }
@@ -325,8 +338,9 @@ fn drafts_that_are_not_open_get_a_new_copy_when_the_history_is_opened() {
 /// Damage that nobody asks for is found when there is nothing else to do.
 #[test]
 fn damage_is_found_while_nothing_else_is_to_do() {
-    for is_damaged in [false, true] {
-        let mut desk = long_ago("looks", 6);
+    for n in 0..4 {
+        let (is_damaged, is_film) = (n % 2 == 1, n > 1);
+        let mut desk = long_ago("looks", 6, is_film);
         desk.keeper.close(LONG).unwrap();
         if is_damaged {
             spoil(
@@ -357,29 +371,29 @@ fn damage_is_found_while_nothing_else_is_to_do() {
     }
 }
 
-/// The script after any edit can be had while someone writes.
+/// The project after any edit can be had while someone writes.
 #[test]
-fn the_script_after_any_edit_can_be_asked_for() {
-    let mut desk = Desk::new("any-edit", 7, small());
+fn the_project_after_any_edit_can_be_asked_for() {
+    let mut desk = Desk::of_film("any-edit", 7, small());
     let draft = desk.writer.session.draft();
     let mut scripts = vec![];
     for _ in 0..30 {
         desk.writes(40);
         scripts.push((
             desk.standing().handed_over,
-            desk.writer.session.document().clone(),
+            desk.writer.session.project().clone(),
         ));
     }
     for (after, script) in &scripts {
         let after = *after;
         let read = desk.keeper.ask(LONG, move |history| {
             let database = history.database();
-            let mut stretch = database.stretch(draft, after).unwrap().unwrap();
+            let mut stretch = database.stretch(after, None).unwrap().unwrap();
             while database.fetch(&mut stretch, 100).unwrap() {}
             stretch.read().unwrap()
         });
         let (past, bad) = read.unwrap();
-        assert_eq!((past.document(), bad), (script, None));
+        assert_eq!((past.project(), bad), (script, None));
     }
     let file = known(draft, 1, FileState::Read, 40, "A");
     assert_eq!(desk.keeper.add_file(file), Ok(1));

@@ -173,7 +173,7 @@ impl History {
         draft: PartId,
         limit_ms: u64,
     ) -> PyResult<Option<Resumed>> {
-        let resumed = py.detach(|| self.keeper.resume(draft, limit(limit_ms)));
+        let resumed = py.detach(|| self.keeper.resume(Some(draft), limit(limit_ms)));
         resumed.map_err(|fault| raise(py, &fault))
     }
 }
@@ -181,20 +181,15 @@ impl History {
 #[pymethods]
 impl History {
     #[new]
-    #[pyo3(signature = (folder, look_again = None, project = ""))]
-    fn new(
-        py: Python<'_>,
-        folder: PathBuf,
-        look_again: Option<Py<PyAny>>,
-        project: &str,
-    ) -> PyResult<Self> {
+    #[pyo3(signature = (folder, look_again = None))]
+    fn new(py: Python<'_>, folder: PathBuf, look_again: Option<Py<PyAny>>) -> PyResult<Self> {
         let look_again = move || look_again.iter().for_each(call);
         #[cfg(not(feature = "test-disk"))]
         let folder = Folder::new(&folder);
         #[cfg(feature = "test-disk")]
         let folder = Folder::watched(&folder, crate::test_disk::watch());
         let app = ecrit_core::version();
-        let opened = py.detach(|| Keeper::open(&folder, project, app, Pace::default(), look_again));
+        let opened = py.detach(|| Keeper::open(&folder, app, Pace::default(), look_again));
         match opened {
             Ok(keeper) => Ok(Self { keeper }),
             Err(fault) => Err(raise(py, &fault)),
@@ -246,9 +241,7 @@ impl History {
     #[pyo3(signature = (limit_ms = 10_000))]
     fn drafts(&self, py: Python<'_>, limit_ms: u64) -> PyResult<Vec<String>> {
         let asked = py.detach(|| {
-            let drafts = self
-                .keeper
-                .ask(limit(limit_ms), |history| history.database().drafts());
+            let drafts = self.keeper.ask(limit(limit_ms), |history| history.drafts());
             drafts.and_then(|drafts| drafts)
         });
         let drafts = asked.map_err(|fault| raise(py, &fault))?;

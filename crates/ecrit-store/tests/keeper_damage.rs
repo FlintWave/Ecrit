@@ -15,14 +15,18 @@ use ecrit_store::history::keeper::{Chore, Keeping, Pace};
 use ecrit_store::history::open::{Findings, History};
 use ecrit_store::history::rows::FileState;
 
-/// One session of 200 edits that was closed, with a few full copies, and one row about a file.
-fn closed(name: &str) -> Desk {
+/// One session of 200 edits that was closed, with a few points, and one row about a file. It is of one draft or of a
+/// project of several parts.
+fn closed(name: &str, is_film: bool) -> Desk {
     let pace = Pace {
         copy_every: 70,
         ..quick()
     };
-    let mut desk = Desk::new(name, 3, pace);
-    // The full copies are made between the edits.
+    let mut desk = match is_film {
+        true => Desk::of_film(name, 3, pace),
+        false => Desk::new(name, 3, pace),
+    };
+    // The points are made between the edits.
     for _ in 0..4 {
         desk.writes(50);
         desk.flush().unwrap();
@@ -66,20 +70,38 @@ fn what_is_left_behind_was_there_at_one_moment() {
 /// Values that nothing else depends on, or that are only looked at after the file has been opened.
 #[test]
 fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
-    let desk = closed("changed-value");
+    a_value_is_changed(false);
+}
+
+#[test]
+fn a_changed_value_anywhere_does_not_keep_a_project_shut() {
+    a_value_is_changed(true);
+}
+
+fn a_value_is_changed(is_film: bool) {
+    let desk = closed("changed-value", is_film);
     let draft = desk.writer.session.draft();
     for change in [
         "UPDATE sessions SET app = 'x'",
         "UPDATE sessions SET session = 'x'",
         "UPDATE sessions SET closed_ms = closed_ms + 1",
         "UPDATE sessions SET crc = crc + 1",
-        "UPDATE copies SET draft = 'x' WHERE after_id = 0",
-        "UPDATE copies SET draft = 'x'",
-        "UPDATE copies SET draft = x'ff' WHERE after_id = 0",
-        "UPDATE copies SET draft = CAST(x'ff80' AS TEXT) WHERE after_id = 0",
+        "UPDATE copies SET part = CAST(rowid AS TEXT) WHERE after_id = 0",
+        "UPDATE copies SET part = CAST(rowid AS TEXT)",
+        "UPDATE copies SET part = CAST(rowid AS BLOB) WHERE after_id = 0",
+        "UPDATE copies SET part = CAST(x'ff80' AS TEXT) || rowid WHERE after_id = 0",
         "UPDATE copies SET after_id = -1 WHERE after_id = 0",
         "UPDATE copies SET after_id = 'x' WHERE after_id = 0",
+        "UPDATE copies SET version = version + 1",
         "UPDATE copies SET data = 'x'",
+        "UPDATE points SET open = 'x' WHERE after_id = 0",
+        "UPDATE points SET open = 'x'",
+        "UPDATE points SET open = x'ff'",
+        "UPDATE points SET after_id = -1 WHERE after_id = 0",
+        "UPDATE points SET after_id = after_id + 1 WHERE after_id = 0",
+        "UPDATE points SET starts = 1 - starts",
+        "UPDATE points SET starts = 'x'",
+        "UPDATE points SET data = 'x'",
         "UPDATE meta SET value = 'x' WHERE key = 'project'",
         "UPDATE meta SET value = 'x' WHERE key = 'number'",
         "UPDATE meta SET value = 'x' WHERE key = 'follows'",
@@ -88,7 +110,7 @@ fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
         "UPDATE packs SET session = 'x'",
         "UPDATE packs SET first_id = 2",
         "UPDATE files SET size = 0",
-        "UPDATE files SET draft = 'x'",
+        "UPDATE files SET part = 'x'",
     ] {
         let left = left_behind(desk.folder.path());
         let folder = Folder::new(left.path());
@@ -97,10 +119,10 @@ fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
         drop(conn);
         let keeper = opens(&folder, quick(), &desk.bell);
         let keeper = keeper.unwrap_or_else(|fault| panic!("{change}: {fault:?}"));
-        let resumed = keeper.resume(draft, LONG).unwrap();
+        let resumed = keeper.resume(Some(draft), LONG).unwrap();
         let resumed = resumed.unwrap_or_else(|| panic!("{change}: the draft is gone"));
-        let script = desk.writer.session.document();
-        assert_eq!(resumed.session.document(), script, "{change}");
+        let project = desk.writer.session.project();
+        assert_eq!(resumed.session.project(), project, "{change}");
         assert!(!resumed.is_older);
         drop(resumed);
         // At the latest when all of it is looked through.
@@ -115,7 +137,8 @@ fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
         // What was repaired stays repaired.
         let (history, findings) = History::open(&folder).unwrap().unwrap();
         assert_eq!(findings, Findings::default(), "{change}");
-        assert_eq!(history.database().all_rows().unwrap().len(), 200);
+        let rows = history.database().all_rows().unwrap();
+        assert_eq!(rows.len(), desk.handed.len());
         drop(history);
         let _ = std::fs::remove_dir_all(left.path());
     }
@@ -125,11 +148,11 @@ fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
 /// happens.
 #[test]
 fn damage_that_is_found_on_closing_is_told() {
-    let desk = closed("damage-closing");
+    let desk = closed("damage-closing", true);
     let left = left_behind(desk.folder.path());
     let folder = Folder::new(left.path());
     let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
-    let change = "UPDATE copies SET at_ms = 1 WHERE after_id = (SELECT min(after_id) FROM copies)";
+    let change = "UPDATE copies SET at_ms = 1 WHERE rowid = (SELECT min(rowid) FROM copies)";
     assert_eq!(conn.execute(change, []), Ok(1));
     drop(conn);
     // It is closed before there is a quiet moment to look.
@@ -161,7 +184,7 @@ fn told_after_a_kill(desk: &Desk) -> Findings {
 /// The app may show it much later than the history was repaired, or be killed before it does.
 #[test]
 fn what_was_found_is_told_until_the_app_has_shown_it() {
-    let mut desk = closed("shown");
+    let mut desk = closed("shown", true);
     std::fs::remove_file(desk.folder.second_copy()).unwrap();
     let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
     let change = "UPDATE packs SET data = zeroblob(9)";
@@ -218,9 +241,9 @@ fn what_was_found_is_told_until_the_app_has_shown_it() {
 /// Damage that is only met while the app is in use is as good a reason to tell the writer.
 #[test]
 fn damage_that_is_met_later_is_told_after_a_kill() {
-    let mut desk = closed("met-later");
+    let mut desk = closed("met-later", true);
     let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
-    let change = "UPDATE copies SET at_ms = 1 WHERE after_id = (SELECT min(after_id) FROM copies)";
+    let change = "UPDATE copies SET at_ms = 1 WHERE rowid = (SELECT min(rowid) FROM copies)";
     assert_eq!(conn.execute(change, []), Ok(1));
     drop(conn);
     desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
@@ -237,7 +260,12 @@ fn damage_that_is_met_later_is_told_after_a_kill() {
 /// still there, and nobody may be told that there never was one.
 #[test]
 fn an_index_that_lost_its_entries_hides_nothing() {
-    let desk = closed("empty-index");
+    an_index_loses_its_entries(false);
+    an_index_loses_its_entries(true);
+}
+
+fn an_index_loses_its_entries(is_film: bool) {
+    let desk = closed("empty-index", is_film);
     let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
     let query = "SELECT rootpage FROM sqlite_schema WHERE type = 'index'";
     let mut query = conn.prepare(query).unwrap();
@@ -255,9 +283,11 @@ fn an_index_that_lost_its_entries_hides_nothing() {
         bytes[count..count + 2].fill(0);
         std::fs::write(folder.history(1), bytes).unwrap();
         let keeper = opens(&folder, quick(), &desk.bell).unwrap();
-        let resumed = keeper.resume(desk.writer.session.draft(), LONG).unwrap();
+        let resumed = keeper
+            .resume(Some(desk.writer.session.draft()), LONG)
+            .unwrap();
         let resumed = resumed.expect("the draft is there");
-        assert_eq!(resumed.session.document(), desk.writer.session.document());
+        assert_eq!(resumed.session.project(), desk.writer.session.project());
         drop(resumed);
         desk.bell.until("the damage is told", || {
             keeper.found().findings.damaged.is_some()
@@ -266,8 +296,8 @@ fn an_index_that_lost_its_entries_hides_nothing() {
     }
 }
 
-/// The index says of a full copy that it is an older one. Whoever goes back from copy to copy must not come
-/// past it again and again.
+/// The index says of a full copy that it is an older one. Whoever looks for the last one must not take it for that, nor
+/// come past it again and again.
 #[test]
 fn an_index_with_a_wrong_number_does_not_lead_in_a_circle() {
     let pace = Pace {
@@ -283,24 +313,25 @@ fn an_index_with_a_wrong_number_does_not_lead_in_a_circle() {
     desk.kept = None;
     desk.keeper.close(LONG).unwrap();
     let draft = desk.writer.session.draft();
-    // How the index writes it: four bytes that say what follows, the number of the edit, and the draft.
+    // How the index writes it: four bytes that say what follows, the draft, and the number of the edit.
     let name = draft.to_string();
     let bytes = std::fs::read(desk.folder.history(1)).unwrap();
     let entries = bytes.windows(5 + name.len()).enumerate();
-    let entries = entries.filter(|(_, part)| part.starts_with(&[4, 1, 0x4d, 1]));
-    let entries = entries.filter(|(_, part)| part[4] > 1 && part.ends_with(name.as_bytes()));
+    let entries = entries.filter(|(_, part)| part.starts_with(&[4, 0x4d, 1, 1]));
+    let is_it = |part: &[u8]| part[4..].starts_with(name.as_bytes()) && part[4 + name.len()] > 1;
+    let entries = entries.filter(|(_, part)| is_it(part));
     let entries: Vec<usize> = entries.map(|(at, _)| at).collect();
     assert!(entries.len() > 5, "{entries:?}");
     for entry in entries {
         let left = left_behind(desk.folder.path());
         let folder = Folder::new(left.path());
         let mut bytes = bytes.clone();
-        bytes[entry + 4] = 0;
+        bytes[entry + 4 + name.len()] = 0;
         std::fs::write(folder.history(1), bytes).unwrap();
         let keeper = opens(&folder, quick(), &desk.bell).unwrap();
-        let resumed = keeper.resume(draft, LONG).unwrap();
+        let resumed = keeper.resume(Some(draft), LONG).unwrap();
         let resumed = resumed.expect("the draft is there");
-        assert_eq!(resumed.session.document(), desk.writer.session.document());
+        assert_eq!(resumed.session.project(), desk.writer.session.project());
         drop(resumed);
         desk.bell.until("the damage is told", || {
             keeper.found().findings.damaged.is_some()
@@ -313,7 +344,7 @@ fn an_index_with_a_wrong_number_does_not_lead_in_a_circle() {
 /// a draft meanwhile is no reason to say that there is none.
 #[test]
 fn opening_a_draft_waits_for_the_repair() {
-    let mut desk = Desk::new("waits", 4, quick());
+    let mut desk = Desk::of_film("waits", 4, quick());
     desk.writes(100);
     desk.keeper.close(LONG).unwrap();
     desk.kept = None;
@@ -336,8 +367,8 @@ fn opening_a_draft_waits_for_the_repair() {
     let why = Fault::from(std::io::Error::from(ErrorKind::Other));
     desk.until_not_kept(&why);
     let start = std::time::Instant::now();
-    let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
-    assert_eq!(resumed.session.document(), desk.writer.session.document());
+    let resumed = desk.keeper.resume(Some(draft), LONG).unwrap().unwrap();
+    assert_eq!(resumed.session.project(), desk.writer.session.project());
     assert!(start.elapsed() < LONG);
     assert_eq!(desk.standing().keeping, Keeping::Kept);
     // If it does not work, that is told, and nobody waits for ever.
@@ -346,10 +377,13 @@ fn opening_a_draft_waits_for_the_repair() {
     desk.keeper.add_file(file).unwrap();
     desk.until_not_kept(&Fault::Full);
     drop(resumed);
-    let refused = desk.keeper.resume(draft, LONG).err();
+    let refused = desk.keeper.resume(Some(draft), LONG).err();
     assert_eq!(refused, Some(Fault::Full));
     desk.disk.does(Does::Hangs);
-    let refused = desk.keeper.resume(draft, Duration::from_millis(50)).err();
+    let refused = desk
+        .keeper
+        .resume(Some(draft), Duration::from_millis(50))
+        .err();
     assert!(refused.is_some());
     desk.disk.does(Does::Works);
 }

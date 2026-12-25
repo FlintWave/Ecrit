@@ -453,6 +453,7 @@ mod tests {
             let edit = Stored {
                 id: 1,
                 at_ms: 1,
+                parts: vec![],
                 record: Arc::clone(&session.records()[0]),
             };
             history.database_mut().append(&edit).unwrap();
