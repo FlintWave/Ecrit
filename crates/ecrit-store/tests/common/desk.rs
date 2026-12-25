@@ -344,6 +344,8 @@ pub struct Desk {
     pub first: Project,
     /// Every edit that was handed over, with its number.
     pub handed: Vec<(u64, Arc<Record>)>,
+    /// The test itself asks for something wrong.
+    pub asks_wrong: bool,
 }
 
 pub fn opens(folder: &Folder, pace: Pace, bell: &Arc<Bell>) -> Result<Keeper, Fault> {
@@ -422,6 +424,7 @@ impl Desk {
             random: Random(seed),
             first,
             handed: vec![],
+            asks_wrong: false,
         }
     }
 
@@ -549,8 +552,9 @@ impl Desk {
     #[track_caller]
     fn closes(&self) {
         self.keeper.close(LONG).unwrap();
-        let trouble = self.standing().last_trouble;
-        assert!(!matches!(trouble, Some(Fault::Misuse(_))), "{trouble:?}");
+        let mistake = self.standing().mistake;
+        let is_misuse = matches!(mistake, Some(Fault::Misuse(_)));
+        assert_eq!(is_misuse, self.asks_wrong, "{mistake:?}");
     }
 
     /// Closes everything, and looks whether every edit is there.

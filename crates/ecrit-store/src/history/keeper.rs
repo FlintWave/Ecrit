@@ -52,6 +52,9 @@ pub struct Standing {
     /// How often there was trouble, also when it is over by now, and what it was the last time.
     pub troubles: u64,
     pub last_trouble: Option<Fault>,
+    /// The first mistake of Écrit's own since the history was opened. The keeper goes on in a new file after one, as
+    /// after any other trouble, and still somebody has to hear of it.
+    pub mistake: Option<Fault>,
 }
 
 /// The history of a project, kept by threads of its own.
@@ -381,7 +384,8 @@ impl Keeper {
                 committed: 0,
                 flushed: 0,
                 troubles: 1,
-                last_trouble: Some(fault),
+                last_trouble: Some(fault.clone()),
+                mistake: Some(fault),
             };
         }
         let state = self.shared().lock();
@@ -398,6 +402,7 @@ impl Keeper {
             flushed: state.was_flushed.unwrap_or(state.flushed.edit),
             troubles: state.troubles,
             last_trouble: state.last_trouble.clone(),
+            mistake: state.mistake.clone(),
         }
     }
 

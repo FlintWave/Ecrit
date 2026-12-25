@@ -820,7 +820,7 @@ impl Writer {
             state.troubles += 1;
         }
         state.failures += u64::from(is_soon);
-        state.last_trouble = Some(fault.clone());
+        state.has_trouble(&fault);
         state.trouble = Some(fault.clone());
         // The next file is begun with this, so it is told even if the app is killed before it is shown.
         state.has_found_damage(&fault);
@@ -889,7 +889,7 @@ impl Writer {
             let mut state = self.shared.lock();
             state.is_gone = is_gone;
             state.failures += u64::from(!is_at_once);
-            state.last_trouble = Some(fault.clone());
+            state.has_trouble(&fault);
             state.trouble = Some(fault);
         }
         self.shared.wake_all();
@@ -912,8 +912,8 @@ impl Writer {
         state.failures += u64::from(saved.is_err() && !is_at_once);
         state.unsaved = saved.err();
         state.takes_over_later = state.unsaved.is_some();
-        if let Some(fault) = &state.unsaved {
-            state.last_trouble = Some(fault.clone());
+        if let Some(fault) = state.unsaved.clone() {
+            state.has_trouble(&fault);
         }
         drop(state);
         self.shared.wake_all();
@@ -1011,8 +1011,8 @@ impl Writer {
             state.is_gone = unsaved.is_some();
             state.takes_over_later = unsaved.is_some();
             state.failures += u64::from(unsaved.is_some());
-            if unsaved.is_some() {
-                state.last_trouble.clone_from(&unsaved);
+            if let Some(fault) = &unsaved {
+                state.has_trouble(fault);
             }
             state.unsaved = unsaved;
             if state.flushed.edit < before {
