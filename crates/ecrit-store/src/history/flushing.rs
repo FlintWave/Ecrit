@@ -17,7 +17,8 @@ pub(super) fn run(shared: &Shared) {
         let mut state = shared.lock();
         state.is_flusher_out = false;
         state.flushing = None;
-        state.fault = Some((state.epoch, Fault::Panicked(said(&*panic))));
+        let epoch = state.epoch;
+        state.add_fault(epoch, Fault::Panicked(said(&*panic)));
         drop(state);
         shared.wake_all();
     }
@@ -103,7 +104,7 @@ fn finish(shared: &Shared, task: Task, done: Result<(), Fault>) {
         }
         Err(fault) => {
             old = Some(task.flusher);
-            state.fault = Some((task.epoch, fault));
+            state.add_fault(task.epoch, fault);
         }
     }
     drop(state);

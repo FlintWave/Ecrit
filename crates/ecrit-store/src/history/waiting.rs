@@ -228,7 +228,7 @@ pub(super) struct State {
     pub epoch: u64,
     /// Somebody waits until this is flushed.
     pub wanted: At,
-    /// What another thread has found out about the file of an epoch.
+    /// What another thread has found out about the file of an epoch. See [`State::add_fault`].
     pub fault: Option<(u64, Fault)>,
 
     /// Something is being asked of the disk right now. Every time gets another number.
@@ -418,6 +418,17 @@ impl State {
         self.flusher.take()
     }
 
+    /// Another thread has found out something about the file of an epoch, and the writer has to give it up.
+    /// What was found first stays, or damage could hide that a flush has failed. Only that the file is gone
+    /// counts for more, because then something has to be saved from it.
+    pub fn add_fault(&mut self, epoch: u64, fault: Fault) {
+        let known = self.fault.as_ref();
+        let is_known = known.is_some_and(|(known, _)| *known == self.epoch);
+        if epoch == self.epoch && (!is_known || fault == Fault::Gone) {
+            self.fault = Some((epoch, fault));
+        }
+    }
+
     /// Notes that the disk is asked for something, for the thread that watches.
     pub fn ask(&mut self) -> Option<u64> {
         self.asked += 1;
@@ -542,7 +553,7 @@ impl Shared {
         if matches!(fault, Fault::Damaged(_)) && !is_repaired {
             *older = Older::Asked { is_repaired: true };
             // Under the same lock, or they would be looked for in the same file again.
-            state.fault = Some((epoch, fault));
+            state.add_fault(epoch, fault);
             return self.wake_writer(state);
         }
         *older = Older::Arrived(Box::new(Err(fault)));
@@ -665,6 +676,18 @@ mod tests {
             assert_eq!(state.epoch, epoch + 1);
             let older = &state.sessions[0].older;
             assert!(matches!(older, Older::Asked { is_repaired: now } if *now == is_repaired));
+        }
+    }
+
+    /// What is in a file that was deleted can only be saved as long as it is open.
+    #[test]
+    fn that_the_file_is_gone_counts_more_than_damage() {
+        let damaged = || Fault::Damaged(String::new());
+        for [first, second] in [[damaged(), Fault::Gone], [Fault::Gone, damaged()]] {
+            let mut state = State::new(Reach::default(), Found::default());
+            state.add_fault(0, first);
+            state.add_fault(0, second);
+            assert_eq!(state.fault, Some((0, Fault::Gone)));
         }
     }
 

@@ -207,7 +207,7 @@ impl Keeper {
         let mut state = self.shared().lock();
         let what = "Something in it is not what was written.".to_owned();
         let epoch = state.epoch;
-        state.fault = Some((epoch, Fault::Damaged(what)));
+        state.add_fault(epoch, Fault::Damaged(what));
         self.wait_for_file(state, Some(epoch), by)
     }
 

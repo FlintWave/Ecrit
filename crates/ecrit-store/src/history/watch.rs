@@ -175,7 +175,7 @@ fn read(shared: &Shared, fetched: Fetched) {
     }
     if is_damaged {
         let what = "Something in it is not what was written.".to_owned();
-        shared.lock().fault = Some((epoch, Fault::Damaged(what)));
+        shared.lock().add_fault(epoch, Fault::Damaged(what));
         shared.work.notify_one();
     }
 }
@@ -255,6 +255,38 @@ mod tests {
             drop(state);
             shared.cannot_read(0, epoch, Fault::Damaged(String::new()));
             assert_eq!(shared.lock().fault.is_some(), is_handed_on);
+        }
+    }
+
+    /// A failed flush means that edits may be missing on the disk. Damage in what was read before must not
+    /// hide that, and least of all damage in another file.
+    #[test]
+    fn what_was_found_first_is_not_hidden_by_a_damaged_stretch() {
+        let failed = |epoch| Some((epoch, Fault::Disk(String::new())));
+        let what = "Something in it is not what was written.".to_owned();
+        let damaged = Some((3, Fault::Damaged(what)));
+        for (of, before, after) in [
+            (2, failed(3), failed(3)),
+            (3, failed(3), failed(3)),
+            (3, failed(2), damaged.clone()),
+            (3, None, damaged),
+            (2, None, None),
+        ] {
+            let shared = Shared::new(
+                State::new(Reach::default(), Found::default()),
+                Pace::default(),
+            );
+            {
+                let mut state = shared.lock();
+                (state.epoch, state.fault) = (3, before);
+            }
+            let session = ecrit_core::Session::new(vec![]);
+            let mut old = fetched(Wish::Copy(session.draft()), of);
+            let copy = Copy::of(session.document(), 0, 0, true).unwrap();
+            // One copy on the way was damaged.
+            old.stretch = Stretch::new(copy, 5, 1);
+            read(&shared, old);
+            assert_eq!(shared.lock().fault, after);
         }
     }
 
