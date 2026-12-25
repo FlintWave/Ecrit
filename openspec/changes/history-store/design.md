@@ -27,6 +27,10 @@ The tables of the research note, with the draft added to records and copies:
   step, draft, the edit as JSON, and a checksum over the row
 - `packs`: closed sessions, packed with zstd
 - `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes
+- `files`: every script file the app has written, read or combined: draft, SHA-256, size, time of day, what happened to it (`started`,
+  `finished`, `read`, `combined`), the number of the last edit it contains, room for the save counts of other computers, and a full
+  copy with IDs when its script is not exactly the one after that edit. `safe-saving` and `project-folder` need it to know which
+  version a file on the disk is
 - `meta`: format and project ID
 
 The JSON is written for people too: names in place of numbers, IDs in hex. A test reads a stored history of format 1 that is kept

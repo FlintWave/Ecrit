@@ -1,0 +1,76 @@
+# Design
+
+Rules: "Saving", "On opening" and "Changes made outside Écrit" in section 5 of the design in `first-working-version`. Measured faults of
+disks and methods: S2 to S8 of `openspec/research/2026-12-23-safe-to-use-gate.md` and its reviewer's list.
+
+## Parts
+
+| Part | Does |
+|---|---|
+| `ecrit-core`, `fountain` | Reading a file again with the IDs that are already known |
+| `ecrit-store/src/files/place.rs` | A folder that was opened once, and files in it, without following links |
+| `.../files/swap.rs` | Writing a whole file so that the old or the new one is there at every moment |
+| `.../script.rs` | One open script: session, history, file, and what to do in which order |
+| `ecrit-py` | `OpenScript`: opening, saving now, closing, and how things stand |
+
+## Decisions
+
+### D1. The order of a save
+1. Freeze the script, write it with `fountain::write`.
+2. Read the file on the disk and compare its hash with the last known one. If it differs, take the change in first (D6).
+3. Refuse a file that may not be written (its own permission, not only the folder's).
+4. Record in the history: a save has started, with size and hash. Flush the history.
+5. Write a new file beside it, flush it, give it the permissions, owner and attributes of the old one where the system allows it,
+   swap it in, flush the new file again and then the folder.
+6. Look at the file that was swapped out. If it is not the one from point 2, another program saved in that instant: keep it and take
+   it in.
+7. Record that the save finished. Only now the state is "Saved", if nothing was typed since.
+If nothing changed since the last save, nothing is written.
+
+### D2. Where swapping does not work
+On FAT and exFAT, on folders where a swap fails, and for a file with several hard links: a complete spare is written and flushed beside
+the script, then the script is written in place and flushed, then the spare is removed. Its name does not end in `.fountain`. A
+folder that a Flatpak user picked is a FUSE folder over an ordinary disk, and swapping works there.
+
+### D3. Names and links
+The script that the writer picked may be a link. It is followed once and the file behind it is saved. Nothing else is ever written
+through a link. Temporary files start with a dot, are named after the script, and are removed at the next opening if they are ours
+and older than the last finished save.
+
+### D4. When
+Two seconds after the last edit, at the latest 30 seconds after the first unsaved one, on losing focus, on Ctrl+S and on closing. One
+save at a time. An edit that comes while one runs starts the next one.
+All of it runs on threads of the store. The page only hands over edits.
+
+### D5. Opening
+The table "On opening" in the design decides: the file is the last finished save, a save that was started, a damaged piece of one, or
+something else. A damaged piece is recognized by the recorded size and hash, before anything is taken for an outside change. It is set
+aside, never deleted. After a crash the newer edits from the history are in the script, with the number of words recovered.
+The file is read with the IDs from the history. Closing, opening and saving without an edit writes the same bytes.
+A file without a history gets a new one. A file that cannot be read is not opened, and nothing is written.
+
+### D6. Changes from outside
+The app looks when it opens, when its window gets the focus, every three seconds, and before each save. Which version to compare with:
+rules 1, 3 and 4 of "Which version to compare with" in `openspec/research/2026-12-24-outside-changes.md`. Rule 2 comes with
+`project-folder`. The history knows every file that was written, read or combined, by hash.
+While a composition is running, the change waits. Where the app has to ask, saving stops, typing and the history go on, and the state
+says that a question is open.
+
+### D7. Closing
+The script is saved, then the history is flushed. If the script cannot be saved but the history can, closing is possible and says where
+the words are. If neither works, the app does not close by itself: it offers to save a copy elsewhere. When the computer shuts down, it asks
+the system for time and does the same.
+
+### D8. How things stand
+`Saved`, `Saving`, `Unsaved` for a moment, `NotSaved` with a reason in plain words, `Question`, and whether the history is kept. The page
+never waits for any of it. A disk that does not answer for a second is a reason.
+
+### D9. Too large to open again
+A script that would be larger than the reader accepts (32 MB) is not written over the old file. The state says so. The history has it.
+
+## Risks
+
+- **An error in the order of steps shows only in a power cut.** The harness from the history work cuts the power during real saves, on
+  ext4, btrfs and FAT, with a drive that loses what was not flushed. The old way of saving has to fail in the same run.
+- **Windows and macOS** are only tested by CI, without power cuts.
+- **Other programs hold the file open** (Windows virus scanners). A swap that is refused is tried again for some seconds.
