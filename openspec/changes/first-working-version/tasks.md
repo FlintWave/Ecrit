@@ -10,6 +10,7 @@ Each step is its own change with its own requirements and tasks. Tick a step her
 - [ ] 1.4 Step 3, `project-and-history`: Projects save safely; force-quit and reopen loses nothing
   - [ ] 1.4a `history-store`: every edit is on the disk within half a second, and undo works after closing and reopening
   - [ ] 1.4b `combine-versions`: two versions of a script become one, without a lost word
+  - [ ] 1.4e `project-backbone`, before 1.4c and before `history-store` is merged: the whole project as one live document, every part hears every change, background jobs, one command table, and one test through the running program (`openspec/research/2026-12-24-backbone-gaps.md`)
   - [ ] 1.4c `safe-saving`: a script is saved so that no crash, power cut or full disk damages it
   - [ ] 1.4d `project-folder`: projects with drafts, and the right history after a folder is moved or copied
 - [ ] 1.5 Step 4, `linux-packages`: That window runs as a Flatpak and an AppImage
