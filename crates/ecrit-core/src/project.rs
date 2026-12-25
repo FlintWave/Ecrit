@@ -276,10 +276,9 @@ impl Project {
             return Ok((told, None, work));
         }
         let ((notice, back), work) = if part == self.part {
-            (
-                self.change_itself(command)?,
-                (ROW + self.fields.size()) as u64,
-            )
+            let before = self.fields.size();
+            let changed = self.change_itself(command)?;
+            (changed, (ROW + before.max(self.fields.size())) as u64)
         } else {
             let document = self.documents.get_mut(&part);
             let document = document.ok_or(Refusal::UnknownPart)?;

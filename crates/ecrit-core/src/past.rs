@@ -193,6 +193,13 @@ impl Past {
         self.steps.set_near(edits);
     }
 
+    /// Another draft will be open. The one that was open last may have been added after the copy was made.
+    pub fn open_draft(&mut self, part: PartId) -> Result<(), Refusal> {
+        self.project.check_draft(part)?;
+        self.open = part;
+        Ok(())
+    }
+
     /// Whether a session can go on from here as if it had never been closed. Otherwise the stretch before
     /// this one is needed too.
     pub fn is_settled(&self) -> bool {

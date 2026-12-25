@@ -727,12 +727,6 @@ fn records_are_shared_and_not_copied() {
     assert!(Arc::ptr_eq(record, &step.records()[0]));
 }
 
-/// How many times more than usual, for long series by hand.
-fn times() -> u64 {
-    let times = std::env::var("ECRIT_TIMES").ok();
-    times.and_then(|times| times.parse().ok()).unwrap_or(1)
-}
-
 /// Short histories find the smallest things that can go wrong between stretches.
 #[test]
 fn short_histories_cut_anywhere_give_the_same_session() {

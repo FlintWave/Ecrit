@@ -246,6 +246,12 @@ impl Mirror {
     }
 }
 
+/// How many times more than usual, for long series by hand.
+pub fn times() -> u64 {
+    let times = std::env::var("ECRIT_TIMES").ok();
+    times.and_then(|times| times.parse().ok()).unwrap_or(1)
+}
+
 /// SplitMix64: small, repeatable random numbers.
 pub struct Random(pub u64);
 
