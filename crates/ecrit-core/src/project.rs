@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A whole project: a list of parts that only commands can change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::command::{Command, Refusal};
 use crate::document::{Document, DocumentKind, ROW};
 use crate::fields::Fields;
 use crate::ids::PartId;
 use crate::notice::{Notice, PartNotice};
-use crate::paragraph::Spot;
+use crate::paragraph::{Selection, Spot};
 
 /// The drafts and plan documents of a project, and the project itself.
 ///
@@ -189,8 +189,12 @@ impl Project {
     /// Checks that both ends of a selection exist.
     pub fn check(&self, spot: Spot) -> Result<(), Refusal> {
         let document = self.to_write(spot.part)?;
-        document.check(spot.selection.anchor)?;
-        document.check(spot.selection.cursor)?;
+        let Selection { anchor, cursor } = spot.selection;
+        document.check(anchor)?;
+        // Nothing is selected for nearly every letter that is typed.
+        if cursor != anchor {
+            document.check(cursor)?;
+        }
         Ok(())
     }
 
@@ -305,7 +309,7 @@ impl Project {
     ) -> Result<(Vec<PartNotice>, Vec<Command>), Refusal> {
         let mut notices = Vec::with_capacity(commands.len());
         let mut versions = Versions::default();
-        let reverse = self.go_through(commands.iter(), &mut versions, |_, _, step| {
+        let reverse = self.go_through(commands.iter(), &mut versions, |_, step| {
             if let Watched::Took(notice, _) = step {
                 notices.push(notice);
             }
@@ -321,7 +325,7 @@ impl Project {
     /// Whoever makes an edit and whoever reads it back come through here, and count the same work.
     pub(crate) fn edit<'a>(
         &mut self,
-        commands: impl Iterator<Item = &'a Command>,
+        commands: impl Iterator<Item = &'a Command> + Clone,
         before: Spot,
         after: Spot,
         tell: impl FnMut(PartNotice),
@@ -333,7 +337,7 @@ impl Project {
     fn edit_within<'a>(
         &mut self,
         limit: Limit,
-        commands: impl Iterator<Item = &'a Command>,
+        commands: impl Iterator<Item = &'a Command> + Clone,
         before: Option<Spot>,
         after: Option<Spot>,
         mut tell: impl FnMut(PartNotice),
@@ -344,8 +348,11 @@ impl Project {
         let checked = before.map_or(Ok(()), |spot| self.check(spot));
         checked.map_err(Unfit::Selection)?;
         let (mut spent, mut most) = (0, limit.work);
+        // All that the edit names count from the start, because the way back goes through them in the other order.
+        let named = commands.clone().map(Command::part);
+        let mut parts = None;
         let mut versions = Versions::default();
-        let watch = |project: &mut Self, versions: &Versions, step: Watched| match step {
+        let watch = |project: &mut Self, step: Watched| match step {
             Watched::Begins(part) => {
                 if looked_at != Some(part)
                     && let Some(document) = project.documents.get_mut(&part)
@@ -358,7 +365,8 @@ impl Project {
                 tell(notice);
                 spent += work;
                 if spent > most {
-                    let sizes = versions.all().map(|(part, _)| project.size_of(part));
+                    let parts = parts.get_or_insert_with(|| named.clone().collect::<BTreeSet<_>>());
+                    let sizes = parts.iter().map(|part| project.size_of(*part));
                     most = limit.work.max(limit.passes * sizes.sum::<u64>());
                 }
                 (spent <= most).then_some(()).ok_or(Refusal::TooMuch)
@@ -378,7 +386,7 @@ impl Project {
     /// changed something, because everything done there since was taken back before. Elsewhere they may be gone.
     pub(crate) fn replay<'a>(
         &mut self,
-        commands: impl Iterator<Item = &'a Command>,
+        commands: impl Iterator<Item = &'a Command> + Clone,
         touched: Touched,
         before: Spot,
         after: Spot,
@@ -404,20 +412,20 @@ impl Project {
         &mut self,
         commands: impl Iterator<Item = &'a Command>,
         versions: &mut Versions,
-        mut watch: impl FnMut(&mut Self, &Versions, Watched) -> Result<(), Refusal>,
+        mut watch: impl FnMut(&mut Self, Watched) -> Result<(), Refusal>,
     ) -> Result<Vec<Command>, Refusal> {
         let mut reverse = Vec::with_capacity(commands.size_hint().0);
         for command in commands {
             let part = command.part();
             let begins = if versions.note(part, self.version_of(part)) {
-                watch(self, versions, Watched::Begins(part))
+                watch(self, Watched::Begins(part))
             } else {
                 Ok(())
             };
             let changed = begins.and_then(|()| self.change(command));
             let watched = changed.and_then(|(notice, back, work)| {
                 reverse.extend(back);
-                watch(self, versions, Watched::Took(notice, work))
+                watch(self, Watched::Took(notice, work))
             });
             if let Err(refusal) = watched {
                 self.roll_back(reverse.iter().rev(), versions);
@@ -428,9 +436,12 @@ impl Project {
         Ok(reverse)
     }
 
+    /// How much work it is to go through a part once. Nothing for one that is not there yet.
     fn size_of(&self, part: PartId) -> u64 {
-        let itself = (ROW + self.fields.size()) as u64;
-        self.document(part).map_or(itself, Document::size)
+        if part == self.part {
+            return (ROW + self.fields.size()) as u64;
+        }
+        self.document(part).map_or(0, Document::size)
     }
 
     pub(crate) fn version_of(&self, part: PartId) -> Option<u64> {

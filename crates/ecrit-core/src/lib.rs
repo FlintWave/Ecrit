@@ -8,6 +8,8 @@ pub mod edit;
 mod fields;
 pub mod fountain;
 mod ids;
+#[cfg(test)]
+mod limit_tests;
 mod names;
 mod notice;
 mod paragraph;
@@ -37,6 +39,10 @@ pub use steps::{Misfit, NEAR_THE_OLDEST, Step};
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
+
+/// The helpers of the tests name this crate from outside.
+#[cfg(test)]
+extern crate self as ecrit_core;
 
 #[cfg(test)]
 mod tests {

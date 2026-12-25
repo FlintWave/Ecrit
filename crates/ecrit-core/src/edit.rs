@@ -149,7 +149,12 @@ struct Span {
 impl Span {
     fn new(document: &Document, start: Place, end: Place) -> Result<Self, Refusal> {
         let from = (document.check(start)?, start.at);
-        let to = (document.check(end)?, end.at);
+        // The two are the same for nearly every letter that is typed.
+        let to = if end == start {
+            from
+        } else {
+            (document.check(end)?, end.at)
+        };
         let ((first, start), (last, end)) = (from.min(to), from.max(to));
         Ok(Self {
             first,

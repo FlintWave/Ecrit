@@ -534,18 +534,16 @@ impl Session {
 /// Puts the commands for the same part together. The parts keep the order in which they come up, and so do the
 /// commands for each of them. Whatever one part goes through is nothing to another.
 fn by_part(mut commands: Vec<Command>) -> Vec<Command> {
-    let mut parts: Vec<PartId> = vec![];
-    for part in commands.iter().map(Command::part) {
-        if parts.last() != Some(&part) {
-            parts.push(part);
-        }
+    let mut parts = commands.iter().map(Command::part);
+    let first = parts.next();
+    // Nearly always.
+    if parts.all(|part| Some(part) == first) {
+        return commands;
     }
-    if parts.len() > 1 {
-        let mut order = BTreeMap::new();
-        for (n, part) in parts.into_iter().enumerate() {
-            order.entry(part).or_insert(n);
-        }
-        commands.sort_by_key(|command| order[&command.part()]);
+    let mut order = BTreeMap::new();
+    for (n, command) in commands.iter().enumerate() {
+        order.entry(command.part()).or_insert(n);
     }
+    commands.sort_by_key(|command| order[&command.part()]);
     commands
 }
