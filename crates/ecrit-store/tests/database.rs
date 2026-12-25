@@ -718,6 +718,10 @@ fn a_damaged_copy_is_passed_over() {
         "starts = 2",
         "data = x'00'",
         "crc = 0",
+        // Values of another kind, and a number that is none here.
+        "at_ms = 'soon'",
+        "data = 'text'",
+        "crc = -1",
         "draft = NULL",
     ] {
         let folder = Scratch::new("spoiled-copy");

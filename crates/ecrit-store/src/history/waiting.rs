@@ -628,14 +628,13 @@ mod tests {
     use super::*;
     use ecrit_core::{Origin, Selection, Session};
 
-    /// The only sign for work inside SQLite that something more urgent has come up.
-    #[test]
-    fn an_edit_ends_long_work() {
+    /// What the threads share when one session is open.
+    fn with_one_session(older: Older) -> (Shared, Session) {
         let shared = Shared::new(
             State::new(Reach::default(), Found::default()),
             Pace::default(),
         );
-        let mut session = Session::new(vec![]);
+        let session = Session::new(vec![]);
         shared.lock().sessions.push(Own {
             sitting: Sitting {
                 session: session.id(),
@@ -648,10 +647,31 @@ mod tests {
             starts: true,
             written: 0,
             copied: 0,
-            older: Older::Unasked,
+            older,
             start: 0,
             start_version: 0,
         });
+        (shared, session)
+    }
+
+    /// Nothing comes any more from the file that was read. Undo would wait for it for ever.
+    #[test]
+    fn what_was_being_read_is_wished_for_again_when_the_file_changes() {
+        for is_repaired in [false, true] {
+            let (shared, _session) = with_one_session(Older::Reading { is_repaired });
+            let mut state = shared.lock();
+            let epoch = state.epoch;
+            state.take_flusher();
+            assert_eq!(state.epoch, epoch + 1);
+            let older = &state.sessions[0].older;
+            assert!(matches!(older, Older::Asked { is_repaired: now } if *now == is_repaired));
+        }
+    }
+
+    /// The only sign for work inside SQLite that something more urgent has come up.
+    #[test]
+    fn an_edit_ends_long_work() {
+        let (shared, mut session) = with_one_session(Older::Unasked);
         let place = ecrit_core::Place {
             para: session.document().paragraphs()[0].id,
             at: 0,

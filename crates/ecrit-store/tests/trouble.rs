@@ -266,6 +266,43 @@ fn what_was_erased_is_not_called_lost_after_trouble() {
     }
 }
 
+/// A damaged full copy says that it is after an edit that was erased. That is no reason to look for the edits
+/// from there on, and to tell the writer that they are lost.
+#[test]
+fn a_wrong_number_in_a_copy_does_not_make_lost_edits_of_erased_ones() {
+    let life = Life::new("wrong-copy", Story::of(19, 1, 100));
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let erasure = history.start_erasing(40, &[]).unwrap();
+    history.finish_erasing(erasure, &[]).unwrap();
+    let copy = life.story.copy(0, 70, false);
+    history.database_mut().put(&copy).unwrap();
+    let path = history.database().path().to_owned();
+    history.close().unwrap();
+    // The number stands before the draft in the row and in the index, and there after four bytes that say
+    // what follows. Only the row is changed.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let mut part = vec![70];
+    part.extend(copy.draft.as_ref().unwrap().bytes());
+    let places = 4..bytes.len() - part.len();
+    let places = places.filter(|at| bytes[*at..].starts_with(&part));
+    let rows: Vec<usize> = places
+        .filter(|at| bytes[at - 4..*at] != [4, 1, 0x4d, 1])
+        .collect();
+    let [row] = rows[..] else {
+        panic!("{rows:?}");
+    };
+    bytes[row] = 3;
+    std::fs::write(&path, bytes).unwrap();
+    let (history, _) = History::open(&life.folder).unwrap().unwrap();
+    let (mut history, findings) = history.repair().unwrap();
+    assert!(findings.damaged.is_some());
+    assert!(findings.lost.is_empty(), "{:?}", findings.lost);
+    assert!(history.database().lost().is_empty());
+    assert_script(history.database(), &life.story, life.story.len());
+    assert_eq!(check(&mut history), Ok(()));
+}
+
 /// There may be no edits at all to take over, and still full copies of other drafts, files and sessions.
 #[test]
 fn trouble_before_the_first_edit_loses_nothing() {

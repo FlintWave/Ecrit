@@ -388,12 +388,16 @@ mod tests {
 
     /// A paragraph of a thousand letters and an empty one.
     fn script() -> Document {
+        script_of(1_000)
+    }
+
+    fn script_of(letters: usize) -> Document {
         let para = |id, text| Paragraph {
             id,
             kind: ParaKind::Action,
             text,
         };
-        let paras = vec![para(LONG, "a".repeat(1_000)), para(SHORT, String::new())];
+        let paras = vec![para(LONG, "a".repeat(letters)), para(SHORT, String::new())];
         Document::new(DRAFT, paras)
     }
 
@@ -458,6 +462,37 @@ mod tests {
                 misfit: None
             })
         );
+    }
+
+    /// The most that is ever read back at once is all that was typed since the last full copy.
+    #[test]
+    fn a_novel_in_one_paragraph_is_read_back_and_much_more_is_not() {
+        let mut letter = stretch().rows.remove(0);
+        for (letters, is_too_much) in [(600_000, false), (2_000_000, true)] {
+            let script = script_of(letters);
+            let place = |at| Place { para: LONG, at };
+            let mut record = Record::clone(&Stored::from_row(&letter).unwrap().record);
+            record.before = Selection::cursor(place(letters));
+            record.after = Selection::cursor(place(letters + 1));
+            record.commands = vec![Command::InsertText {
+                draft: DRAFT,
+                at: place(letters),
+                text: "b".to_owned(),
+            }];
+            letter = Stored {
+                id: 1,
+                at_ms: 0,
+                record: Arc::new(record),
+            }
+            .to_row()
+            .unwrap();
+            let edit = Stored::from_row(&letter).unwrap().record;
+            let mut room = Room::default();
+            for _ in 0..10_000 {
+                room.takes(&letter, &edit, &script);
+            }
+            assert_eq!(room.is_full(), is_too_much, "{letters}: {}", room.work);
+        }
     }
 
     /// Text that an edit has only just put together is as long as any other.
