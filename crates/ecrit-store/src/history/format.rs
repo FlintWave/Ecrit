@@ -286,7 +286,7 @@ const TOGETHER: usize = 100;
 
 /// Packs edits: one JSON object in a line, and up to 100 lines in each frame.
 pub fn pack(rows: &[Row]) -> Parsed<Vec<u8>> {
-    let mut data = vec![];
+    let (mut data, mut size) = (vec![], 0);
     for rows in rows.chunks(TOGETHER) {
         let mut lines = vec![];
         for row in rows {
@@ -294,9 +294,10 @@ pub fn pack(rows: &[Row]) -> Parsed<Vec<u8>> {
             written.map_err(|_| Unreadable::Damaged("An edit is no JSON."))?;
             lines.push(b'\n');
         }
-        data.append(&mut compress(&lines)?);
+        size += lines.len();
+        data.append(&mut compress_some(&lines)?);
     }
-    Ok(data)
+    Ok(filled_up(data, size))
 }
 
 /// The edits of a pack, which have to be just those from the first up to and including the last.
@@ -403,23 +404,30 @@ pub fn unpack_frame(data: &[u8]) -> Parsed<Frame> {
     })
 }
 
-/// Level 3 packs a session of 3,000 edits in a few milliseconds. The frame has a checksum of its own.
 fn compress(data: &[u8]) -> Parsed<Vec<u8>> {
+    Ok(filled_up(compress_some(data)?, data.len()))
+}
+
+/// Level 3 packs a session of 3,000 edits in a few milliseconds. The frame has a checksum of its own.
+fn compress_some(data: &[u8]) -> Parsed<Vec<u8>> {
     let failed = |_| Unreadable::Damaged("Compressing failed.");
     let mut encoder = zstd::Encoder::new(Vec::new(), 3).map_err(failed)?;
     encoder.include_checksum(true).map_err(failed)?;
     encoder.include_contentsize(true).map_err(failed)?;
     std::io::Write::write_all(&mut encoder, data).map_err(failed)?;
-    let mut packed = encoder.finish().map_err(failed)?;
-    // Megabytes of the same letter would become so small that nobody would believe them.
-    let least = data.len().div_ceil(TIMES as usize);
-    if data.len() as u64 > room_for(packed.len()) {
-        let empty = (least - packed.len()) as u32;
+    encoder.finish().map_err(failed)
+}
+
+/// Megabytes of the same letter become so small that nobody would believe them. Then there comes an empty
+/// frame behind them that is large enough.
+fn filled_up(mut packed: Vec<u8>, size: usize) -> Vec<u8> {
+    if size as u64 > room_for(packed.len()) {
+        let empty = (size.div_ceil(TIMES as usize) - packed.len()) as u32;
         packed.extend(SKIPPED);
         packed.extend(empty.to_le_bytes());
         packed.resize(packed.len() + empty as usize, 0);
     }
-    Ok(packed)
+    packed
 }
 
 /// The start of a frame that holds nothing. Every zstd passes over it.

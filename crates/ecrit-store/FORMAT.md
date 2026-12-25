@@ -100,6 +100,20 @@ typing
 The last line has its line feed too. The text is UTF-8, so `é` counts as two bytes. For an edit without a step, the lines for
 `step_session` and `step` are empty.
 
+### Bounds
+
+A history can come from someone else, or be damaged. Whatever goes beyond these bounds was not written by Écrit, and is treated as
+damage. So nothing in a file can decide how much memory or time it takes to read it.
+
+- **Numbers** of edits, versions, rows and sessions' edits are at most 9007199254740991 (2^53 - 1), and numbers of files at most
+  999999999.
+- **Packed data** unpacks to at most 16 MB (16 × 2^20 bytes), or to 16 times its own size if that is more. Data that would unpack to
+  more than that gets an empty frame behind it that makes it large enough: `50 2a 4d 18`, the length of the rest in four bytes with the
+  lowest first, and zeros. Every zstd passes over it. No frame needs a window of more than 8 MB (2^23 bytes).
+- **The database** consists of exactly the tables and the index above. There are no views, no triggers and no other tables, and the
+  text of their SQL is the one above.
+- **The files** in the folder are plain files. A link, a pipe or a folder with the name of one is not followed and not read.
+
 ## `meta`: about the file
 
 | `key` | `value` |

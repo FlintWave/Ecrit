@@ -29,7 +29,8 @@ The tables of the research note, with the draft added to records and copies:
   step, draft, the edit as JSON, and a checksum over the row
 - `packs`: closed sessions, packed with zstd in frames of 100 edits, so that damage costs only those. Larger frames do not pack
   better
-- `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes
+- `copies`: full scripts with IDs and kinds, at the start of a session, every 10,000 edits, and before large outside changes. An edit
+  with a great deal of text counts for several, one for about every 800 bytes
 - `files`: every script file the app has written, read or combined: draft, SHA-256, size, time of day, what happened to it (`started`,
   `finished`, `read`, `combined`), the number of the last edit it contains, room for the save counts of other computers, and a full
   copy with IDs when its script is not exactly the one after that edit. Also its frame: packed JSON with what surrounds the script
@@ -55,6 +56,9 @@ An edit is handed to the writing thread through a queue and the key press goes o
 flushing thread calls `sync_data` on the `-wal` file at most every 500 ms while something is new, and at once when asked.
 `flush` returns when everything handed over before it is on the disk, or says that it is not. It looks whether the file is still in
 its place, because what is flushed into a deleted file is gone after a power cut all the same.
+It never says that something is safe that is not. Once the history is closed, and once a session has left out an edit, it says so every
+time. When edits had to make room before they were flushed, it says that once. After trouble it counts only when the new file has the
+rows about script files too.
 The lock that handing over takes is held only for a few moves in memory. Of what is waiting, everything is written at once.
 
 ### D4. How things stand
@@ -73,6 +77,8 @@ seconds. Edits stay in memory until they are flushed, not only until they are co
 of the last ones. At most 200,000 wait there, then the oldest make room for a full copy.
 The keeper looks every few seconds whether the path still leads to the file it has open. A file that was deleted or replaced can still
 be read through the open one, so all of it is written once more before a new one is begun.
+What reads the history while that goes on (opening a draft, older steps, a question) waits for the new file, and what was read from the
+old one is not mixed with it.
 Trouble that comes back within a few seconds waits as long before the next attempt, so that a disk that fails again and again is not
 filled with new files. The full copies come from scripts that the keeper keeps for itself, never from a live session, which may have
 stopped halfway. A mistake in one of the threads is trouble like any other. In a process that was forked off nothing is kept.
@@ -113,7 +119,19 @@ As in the research note: a new numbered file without what is erased, flushed, be
 files set aside are removed. What was erased cannot be undone to any more, also not in the open session. If the power goes out
 half-way, the next opening finishes the work or finds the old file whole, and says which. While a project is open, the keeper does it
 between the edits, and lets go of what it has in memory. Every open session then has to forget the same. The caller learns which files could
-not be removed, and the new file remembers that some are left, so that every opening tries again.
+not be removed, and the new file remembers that some are left, so that every opening tries again. A draft that is to be left out has to
+be closed. A session that is opened while something is erased is read again afterwards.
+
+### D12. A file from a stranger
+A history can be damaged in any byte, or made by someone who means harm. Nothing in it decides how much memory or time is used.
+`FORMAT.md` lists the bounds of what a file may hold. What goes beyond them is damage like any other: the file is set aside, and what
+can be read goes into a new one. Besides:
+- The schema has to be the one that Écrit makes, word for word, so no trigger, view or column can run anything. Rows are only read in
+  ascending order, each query may take a number of steps that follows from the size of the file, and an index is never believed: a full
+  copy it leads to has to be the one that was asked for, and one it does not know is looked for in the table.
+- At most 32 MB of edits, or 16 times what they take on the disk, are read back at once, and no more edits than some seconds are enough for. If redo needs
+  more than that, undo ends there and the session says why. Everything stays in the history.
+- Links and pipes in the folder are neither read nor written. A history that is one is refused, and nothing is changed.
 
 ## Risks
 

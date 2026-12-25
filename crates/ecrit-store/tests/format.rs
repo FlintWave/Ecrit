@@ -549,6 +549,13 @@ fn megabytes_of_the_same_letter_come_back() {
     // Any other program can read it too.
     let lines = zstd::decode_all(&packed[..]).unwrap();
     assert_eq!(lines.iter().filter(|byte| **byte == b'\n').count(), 1);
+    // None of these two frames is large, but both together are.
+    let rows = (1..=200).map(|id| Row {
+        id,
+        ..row_with(&"a".repeat(100_000))
+    });
+    let rows: Vec<Row> = rows.collect();
+    assert!(unpack(&pack(&rows).unwrap(), 1, 200).unwrap() == rows);
 }
 
 /// Damage can look like the start of a frame, thousands of times. That takes no longer than reading.

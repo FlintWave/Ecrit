@@ -52,3 +52,15 @@ After erasing, no file of the history SHALL contain a word that was only in the 
 #### Scenario: A deleted sentence
 - **WHEN** a sentence was written and deleted last month and everything before today is erased
 - **THEN** it is found in no file of the history, also not inside packed data
+
+### Requirement: A history from someone else does no harm
+Opening a history SHALL take a bounded amount of memory and time whatever is in its files, run nothing that is in them, and touch
+nothing outside of its folder.
+
+#### Scenario: Any byte is changed
+- **WHEN** any single byte of the database, its `-wal`, the mark or the second copy is changed, or any of them ends early
+- **THEN** the history opens, says what is lost, and holds no edit and no script that was never written
+
+#### Scenario: A file that was made to do harm
+- **WHEN** the files hold triggers, pages that lead in circles, numbers beyond all bounds, or a few bytes that unpack to gigabytes
+- **THEN** the history opens or is refused with the reason within seconds, in less than 200 MB of memory
