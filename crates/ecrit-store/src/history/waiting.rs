@@ -43,6 +43,8 @@ pub struct Pace {
     pub retry: Duration,
     /// How often to look whether the file is still where it was.
     pub look: Duration,
+    /// So long closing waits for a last look at that, however short its own limit is.
+    pub last_look: Duration,
     /// Long work that nobody waits for begins after nothing was written for so long.
     pub quiet: Duration,
     /// A full copy of a draft is made after so many of its edits.
@@ -64,6 +66,7 @@ impl Default for Pace {
             slow: Duration::from_secs(1),
             retry: Duration::from_secs(3),
             look: Duration::from_secs(3),
+            last_look: Duration::from_millis(50),
             quiet: Duration::from_secs(3),
             copy_every: 10_000,
             copy_work: WORK,

@@ -427,8 +427,8 @@ impl Desk {
     pub fn reopens(&mut self, pace: Pace) -> Duration {
         self.kept = None;
         self.keeper.close(LONG).unwrap();
-        self.keeper = opens(&self.folder, pace, &self.bell).unwrap();
         let begun = Instant::now();
+        self.keeper = opens(&self.folder, pace, &self.bell).unwrap();
         self.resumes();
         begun.elapsed()
     }

@@ -13,6 +13,9 @@ use ecrit_store::history::keeper::Pace;
 const LINE: &str =
     "The lamp turns. Mara counts the seconds between flashes, lips moving, one hand flat. ";
 
+/// So long the writer waits for such a script. It takes a fifth of that on a good computer.
+const AT_MOST: Duration = Duration::from_secs(2);
+
 /// Someone types so many letters from a place on, with a pause after every fifty.
 fn types(desk: &mut Desk, start: usize, letters: usize) {
     for n in 0..letters {
@@ -72,10 +75,11 @@ fn what_is_typed_in_a_novel_is_all_there() {
         types(&mut desk, start, 2_000);
         desk.flush().unwrap();
         types(&mut desk, start + 2_000, 1_000);
-        let took = next_day(&mut desk);
+        // Something else may keep the computer busy once, but not every time.
+        let mut took = (0..3).map(|_| next_day(&mut desk));
+        let took = took.find(|took| *took < AT_MOST);
         println!("3,000 letters at the {at}: read back in {took:.0?}");
-        // About a tenth of that on a good computer.
-        assert!(took < Duration::from_secs(10), "{at}: {took:?}");
+        assert!(took.is_some(), "{at}: longer than {AT_MOST:?} every time");
         desk.keeper.close(LONG).unwrap();
         let copies = copies(&desk);
         let is_between = copies.iter().any(|after| (2..3_001).contains(after));

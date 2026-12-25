@@ -585,108 +585,112 @@ fn that_erasing_was_finished_is_told_once() {
 
 /// Whatever erasing does not bring over is gone with the old files. So when a page cannot be read, or an edit is
 /// missing that nobody has told, it has to stop before that, and say so.
-#[test]
-fn erasing_a_damaged_history_leaves_nothing_out() {
+fn erases_a_damaged_history(has_other_drafts: bool) {
     let mut outcomes = [0, 0];
-    for has_other_drafts in [true, false] {
-        let mut life = Life::new("erase-damaged", Story::of(51, 1, 170));
-        let mut history = life.begin();
-        life.writes(&mut history, 170);
-        let mut lost = Numbers::default();
-        lost.add(171, 175);
-        history.database_mut().add_lost(&lost).unwrap();
-        life.story.goes_on(70);
-        // Behind what is to be erased, nothing but these copies leads to the scripts.
-        let mut only = vec![];
-        for after in [20, 90, 140, 175, 200, 240] {
-            life.writes(&mut history, after);
-            while after < 200 && history.database_mut().pack_some(&[], 1).unwrap() {}
-            if after <= 175 {
-                let copy = life.story.copy(0, after, after == 175);
-                history.database_mut().put(&copy).unwrap();
-            }
-            if has_other_drafts {
-                let other = Story::new(after, 1);
-                let mut copy = other.copy(0, 0, true);
-                copy.after = after;
-                history.database_mut().put(&copy).unwrap();
-                only.push((after, other.drafts[0]));
-            } else if after == 175 {
-                only.push((after, life.story.drafts[0]));
-            }
+    let mut life = Life::new("erase-damaged", Story::of(51, 1, 170));
+    let mut history = life.begin();
+    life.writes(&mut history, 170);
+    let mut lost = Numbers::default();
+    lost.add(171, 175);
+    history.database_mut().add_lost(&lost).unwrap();
+    life.story.goes_on(70);
+    // Behind what is to be erased, nothing but these copies leads to the scripts.
+    let mut only = vec![];
+    for after in [20, 90, 140, 175, 200, 240] {
+        life.writes(&mut history, after);
+        while after < 200 && history.database_mut().pack_some(&[], 1).unwrap() {}
+        if after <= 175 {
+            let copy = life.story.copy(0, after, after == 175);
+            history.database_mut().put(&copy).unwrap();
         }
-        history.close().unwrap();
-        let until = 140;
-        only.retain(|(after, _)| *after > until);
-        let newest = 240;
-        let whole = std::fs::read(life.folder.history(1)).unwrap();
-        let pages = whole.len() / 4_096;
-        assert!(pages > 10, "{pages}");
-        let changes = [
-            "DELETE FROM records WHERE id = 190",
-            "UPDATE packs SET last_id = 5 WHERE last_id > 140",
-            "UPDATE copies SET at_ms = 5 WHERE after_id = 175",
-        ];
-        // The row says that it is an old one, and only the index knows better. The packed script comes next.
-        let draft = life.story.drafts[0].to_string();
-        let row = [&[0, 175], draft.as_bytes(), &[0x28, 0xb5, 0x2f, 0xfd]].concat();
-        let mut rows = whole.windows(row.len()).enumerate();
-        let (number, _) = rows.find(|(_, bytes)| *bytes == row).unwrap();
-        // Without the first page nothing at all can be read.
-        for n in 1..pages + changes.len() + 1 {
-            if n < pages && (has_other_drafts || n % 3 > 0) {
-                continue;
-            }
-            let left = left_behind(life.folder.path());
-            let folder = Folder::new(left.path());
-            let mut bytes = whole.clone();
-            let what = if n < pages {
-                bytes[n * 4_096..][..4_096].fill(0);
-                format!("without page {n}")
-            } else if n == pages {
-                bytes[number + 1] = 5;
-                "with a wrong number".to_owned()
-            } else {
-                changes[n - pages - 1].to_owned()
-            };
-            std::fs::write(folder.history(1), bytes).unwrap();
-            if n > pages {
-                let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
-                assert!(conn.execute(&what, []).unwrap() > 0, "{what}");
-            }
-            let what = format!("{what}, other drafts {has_other_drafts}");
-            // Every edit was made a second after the one before.
-            let last = Database::open(&folder.history(1), 1)
-                .and_then(|database| database.last_before(1_000 * (until as i64 + 1)));
-            let is_right = matches!(last, Err(Fault::Damaged(_))) || last == Ok(until);
-            assert!(is_right, "{what}: {last:?}");
-            let (mut history, findings) = History::open(&folder).unwrap().unwrap();
-            let number = history.database().number();
-            let erased = erase(&mut history, until, 1_000);
-            outcomes[usize::from(erased.is_err())] += 1;
-            if let Err(fault) = erased {
-                assert!(matches!(fault, Fault::Damaged(_)), "{what}: {fault:?}");
-                assert_eq!(history.database().number(), number, "{what}");
-                assert!(folder.history(number).exists(), "{what}");
-                continue;
-            }
-            // What was lost before was told, and is no reason to refuse.
-            let rows = history.database().all_rows().unwrap();
-            for id in (until + 1..=newest).filter(|id| !lost.holds(*id)) {
-                let is_there = rows.iter().any(|row| row.id == id);
-                assert!(is_there || findings.lost.holds(id), "{what}: {id} is gone");
-            }
-            for (after, draft) in &only {
-                let recalled = history.recall(*draft, 1).unwrap();
-                // Edits behind it may be lost, and that was told.
-                let is_whole = |bad: BadEdit| findings.lost.holds(bad.id);
-                let is_there = recalled.is_some_and(|script| script.bad.is_none_or(is_whole));
-                let is_told = findings.lost_copies.holds(*after);
-                assert!(is_there || is_told, "{what}: the script of {after} is gone");
-            }
+        if has_other_drafts {
+            let other = Story::new(after, 1);
+            let mut copy = other.copy(0, 0, true);
+            copy.after = after;
+            history.database_mut().put(&copy).unwrap();
+            only.push((after, other.drafts[0]));
+        } else if after == 175 {
+            only.push((after, life.story.drafts[0]));
+        }
+    }
+    history.close().unwrap();
+    let until = 140;
+    only.retain(|(after, _)| *after > until);
+    let newest = 240;
+    let whole = std::fs::read(life.folder.history(1)).unwrap();
+    let pages = whole.len() / 4_096;
+    assert!(pages > 10, "{pages}");
+    let changes = [
+        "DELETE FROM records WHERE id = 190",
+        "UPDATE packs SET last_id = 5 WHERE last_id > 140",
+        "UPDATE copies SET at_ms = 5 WHERE after_id = 175",
+    ];
+    // The row says that it is an old one, and only the index knows better. The packed script comes next.
+    let draft = life.story.drafts[0].to_string();
+    let row = [&[0, 175], draft.as_bytes(), &[0x28, 0xb5, 0x2f, 0xfd]].concat();
+    let mut rows = whole.windows(row.len()).enumerate();
+    let (number, _) = rows.find(|(_, bytes)| *bytes == row).unwrap();
+    // Without the first page nothing at all can be read.
+    for n in 1..pages + changes.len() + 1 {
+        let left = left_behind(life.folder.path());
+        let folder = Folder::new(left.path());
+        let mut bytes = whole.clone();
+        let what = if n < pages {
+            bytes[n * 4_096..][..4_096].fill(0);
+            format!("without page {n}")
+        } else if n == pages {
+            bytes[number + 1] = 5;
+            "with a wrong number".to_owned()
+        } else {
+            changes[n - pages - 1].to_owned()
+        };
+        std::fs::write(folder.history(1), bytes).unwrap();
+        if n > pages {
+            let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
+            assert!(conn.execute(&what, []).unwrap() > 0, "{what}");
+        }
+        let what = format!("{what}, other drafts {has_other_drafts}");
+        // Every edit was made a second after the one before.
+        let last = Database::open(&folder.history(1), 1)
+            .and_then(|database| database.last_before(1_000 * (until as i64 + 1)));
+        let is_right = matches!(last, Err(Fault::Damaged(_))) || last == Ok(until);
+        assert!(is_right, "{what}: {last:?}");
+        let (mut history, findings) = History::open(&folder).unwrap().unwrap();
+        let number = history.database().number();
+        let erased = erase(&mut history, until, 1_000);
+        outcomes[usize::from(erased.is_err())] += 1;
+        if let Err(fault) = erased {
+            assert!(matches!(fault, Fault::Damaged(_)), "{what}: {fault:?}");
+            assert_eq!(history.database().number(), number, "{what}");
+            assert!(folder.history(number).exists(), "{what}");
+            continue;
+        }
+        // What was lost before was told, and is no reason to refuse.
+        let rows = history.database().all_rows().unwrap();
+        for id in (until + 1..=newest).filter(|id| !lost.holds(*id)) {
+            let is_there = rows.iter().any(|row| row.id == id);
+            assert!(is_there || findings.lost.holds(id), "{what}: {id} is gone");
+        }
+        for (after, draft) in &only {
+            let recalled = history.recall(*draft, 1).unwrap();
+            // Edits behind it may be lost, and that was told.
+            let is_whole = |bad: BadEdit| findings.lost.holds(bad.id);
+            let is_there = recalled.is_some_and(|script| script.bad.is_none_or(is_whole));
+            let is_told = findings.lost_copies.holds(*after);
+            assert!(is_there || is_told, "{what}: the script of {after} is gone");
         }
     }
     assert!(outcomes.iter().all(|times| *times > 2), "{outcomes:?}");
+}
+
+#[test]
+fn erasing_a_damaged_history_leaves_nothing_out() {
+    erases_a_damaged_history(false);
+}
+
+#[test]
+fn erasing_a_damaged_history_with_other_drafts_leaves_nothing_out() {
+    erases_a_damaged_history(true);
 }
 
 /// The writer goes on writing while it is erased, and goes on with the session afterwards.

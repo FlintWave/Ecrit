@@ -29,9 +29,6 @@ pub use super::waiting::{Chore, Found, Pace};
 use super::writer::Writer;
 use super::{flushing, watch};
 
-/// So long it is waited for a look whether the files are there, however short the limit is.
-const A_LOOK: Duration = Duration::from_millis(50);
-
 /// Whether the history is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Keeping {
@@ -579,7 +576,7 @@ impl Keeper {
             drop(state);
             // A look takes no time, so there is always enough for that.
             let by = if is_safe {
-                by.max(Instant::now() + A_LOOK)
+                by.max(Instant::now() + shared.pace.last_look)
             } else {
                 by
             };
