@@ -110,7 +110,6 @@ impl Title {
             line_ending,
         };
         self.copy_and_spell(&mut page, title, &fields);
-        page.end_line();
         Top {
             title: Cow::Owned(page.text),
             space: Cow::Borrowed(space),

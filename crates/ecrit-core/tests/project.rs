@@ -151,6 +151,7 @@ fn the_project_itself_has_fields_and_no_paragraphs() {
     let (told, back) = project.apply(&set(PROJECT, ":name", "Water")).unwrap();
     assert_eq!(project.fields().get(":name"), Some("Water"));
     assert_eq!(versions(&project), [8, 0, 0, 0]);
+    assert_ne!(project, salt());
     let mut mirror = ProjectMirror::of(&salt());
     mirror.follow(&told);
     mirror.assert_is(&project);

@@ -42,9 +42,31 @@ New commands:
 Removing, combining and naming versions come with the steps that use them. Each part counts its own versions, so typing in the plan does not make the
 page numbers of a draft too old.
 
+Settled while building:
+
+- The project part is the `Project` itself, so there is exactly one and it has no paragraphs. A `Document` is a draft or a plan document and
+  has at least one. No other check is needed for either.
+- The order of parts is always the project itself, then the documents by ID.
+- A field's text is one string with a line feed between its lines. It is set whole, and each time is an undo step of its own.
+- `set_field` says whether it sets, adds or removes, so that the way back is exact, with the place of the field. A neighbor that is not there is refused.
+- A name is one line without a colon and without blank space at its ends. No two fields of a part have the same name, and capitals from A to Z make no
+  difference, because the keys of a title page do not tell them apart.
+- Names that start with a colon, such as `:name`, are Écrit's own. No title page can have them, and they are never written to the file.
+- A part that is added has version 1. It may only be a copy of a document that is in the project, and it keeps the IDs of the paragraphs it was copied with.
+  Adding has no way back.
+
 ### D2. The title page is live
 `fountain::read` gives the title page as fields, and `fountain::write` writes it from them. While no field has changed, the bytes of the file
 stay as they were. This ends the state that the title page can neither be edited nor undone.
+
+Settled while building:
+
+- When a field changes, only that one is written anew. The others keep their bytes, also when they have moved.
+- A key that comes twice in a file is one field with the lines of both. While it is unchanged, each piece stays where it was.
+- Fountain would lose blank space at the ends of a line, an empty line, and a title page whose first key it does not know. A word joiner (U+2060), which
+  nobody sees, holds them. The reader takes it out again.
+- The fields belong to the draft and not to the source of the file. Whoever starts a session with the paragraphs of a file hands over its fields too, or the
+  title page counts as removed.
 
 ### D3. One order of undo steps, and what is in reach
 Undo is asked with the draft that is open. In reach are that draft, all plan parts and the project part.
@@ -60,6 +82,11 @@ Undo is asked with the draft that is open. In reach are that draft, all plan par
 
 Every record names the draft that was open, so that the same steps come back after a restart.
 
+What is there to build on: `Project::apply_all` applies commands of several parts whole or not at all and gives the way back. Every command names its part, also
+in the way back, so a `Step` can hold several parts as it is. `Session` and `UndoProvider` still work on one `Document` and have to take the `Project`. The
+selection of a step belongs to the open draft, because the project part has no places in it. A new name for a draft is a step like any other field; the app
+design says that renaming is none, and that has to be decided here.
+
 ### D4. An edit of several parts
 Each part gets a record of its own with the same step. All of them are applied or none, and they are written to the history in one
 transaction, so that a crash never leaves an idea in both places or in neither.
@@ -69,6 +96,8 @@ transaction, so that a crash never leaves an idea in both places or in neither.
 - **A point** is an edit after which every part is known: each has a copy there or has not changed since its last one. Reading back goes from point to
   point, for all parts together. There is one at every opening and at least every 10,000 edits. A part that has not changed gets no new copy.
 - Rows are readable on their own, as they are now. Damage in one part never makes another part unreadable.
+- `set_field` is kept already, and copies hold the type and the fields. `add_part` has no form yet, so the history refuses it with an error. The
+  project part has no copy yet. `Project::restore` puts a project together from its parts.
 - **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
   `FORMAT.md` says so at its top.
 

@@ -5,13 +5,13 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 
 ## 1. The core holds the project
 
-- [ ] 1.1 Parts with paragraphs and fields, `set_field` and `add_part` (D1). Every existing test passes for a draft, and the random tests also run on several parts.
-- [ ] 1.2 The title page as fields, read and written (D2). All sample scripts still come back byte for byte.
+- [x] 1.1 Parts with paragraphs and fields, `set_field` and `add_part` (D1). Every existing test passes for a draft, and the random tests also run on several parts.
+- [x] 1.2 The title page as fields, read and written (D2). All sample scripts still come back byte for byte.
 - [ ] 1.3 Undo, redo and setting aside over all parts (D3), and edits of several parts (D4), against the slow model.
 
 ## 2. The history keeps the project
 
-- [ ] 2.1 Format 1 with parts, fields, the open draft and points (D5), in `FORMAT.md` and in the stored sample.
+- [ ] 2.1 Format 1 with parts, fields, the open draft and points (D5), in `FORMAT.md` and in the stored sample. `set_field` is stored already. `add_part` and the project part are not, and handing over an `add_part` is refused with an error until then.
 - [ ] 2.2 Reading back, resuming, older steps, erasing and repairing, for whole projects. All tests of `history-store` pass in the new form.
 - [ ] 2.3 The binding: one `Project` with parts, snapshots and the word count. A keystroke through Python costs no more than before.
 

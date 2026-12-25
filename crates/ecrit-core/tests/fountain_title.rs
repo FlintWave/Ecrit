@@ -212,6 +212,23 @@ fn a_key_that_comes_twice_keeps_its_places() {
         &[remove("Title"), add("Title", "A\nB\nC", Some("Date"))],
         "Author: M\n title: x\nDate: 5\nTitle: A\nTITLE:  B\nTitle: C\n\nA.",
     );
+    // Another field moved past one of them, and none of them comes twice.
+    check(
+        "Title: A\nDate: 5\nTitle: B\nAuthor: M\nNotes: n\n\nA.",
+        &[remove("Date"), add("Date", "5", Some("Author"))],
+        "Title: A\nTitle: B\nAuthor: M\nDate: 5\nNotes: n\n\nA.",
+    );
+}
+
+#[test]
+fn a_last_line_without_an_ending_keeps_its_bytes() {
+    let file = "Title: A\nDate:  5";
+    check(file, &[set("Title", "B")], "Title: B\nDate:  5");
+    check(
+        file,
+        &[remove("Title"), add("Title", "A", Some("Date"))],
+        "Date:  5\nTitle: A\n",
+    );
 }
 
 #[test]
