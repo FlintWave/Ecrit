@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Sessions that are kept, as the app uses them, on a disk that works and on one that does not."""
 
+import contextlib
 import gc
 import itertools
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -226,28 +228,37 @@ def test_a_full_disk_is_told_and_nothing_is_lost(tmp_path: Path, disk: ModuleTyp
     again.close()
 
 
-def test_undo_waits_for_steps_that_are_still_being_read(tmp_path: Path, disk: ModuleType) -> None:
-    history = disk.History(tmp_path)
-    session = disk.Session([(None, "action", "One")], history)
+EDITS = 23_000
+
+
+def long_ago(core: ModuleType, folder: Path) -> tuple[str, str]:
+    """A history so long that not all of it is read at once. Every edit is a step of its own. Gives
+    the IDs of the draft and of its only paragraph."""
+    history = core.History(folder)
+    session = core.Session([(None, "action", "One")], history)
     place = session.paragraphs()[0][0], 0
-    edits = 23_000
-    for n in range(edits):
+    for n in range(EDITS):
         kind = "action" if n % 2 else "dialogue"
         session.change_kind([place[0]], kind, 0, place, place)
     history.close()
+    return session.draft, place[0]
+
+
+def test_undo_waits_for_steps_that_are_still_being_read(tmp_path: Path, disk: ModuleType) -> None:
+    draft, para = long_ago(disk, tmp_path)
     rang = threading.Event()
     history = disk.History(tmp_path, rang.set)
-    session = disk.Session.resume(history, session.draft)
+    session = disk.Session.resume(history, draft)
     writer = Typist(session)
     disk.disk_for_test("hangs")
     writer.types("x")
-    left = edits + 1
+    left = EDITS + 1
     with pytest.raises(disk.CoreRefusal) as caught:
         while True:
             writer.undo()
             left -= 1
     assert caught.value.reason == "not_yet"
-    assert 0 < left < edits - 10_000  # So many can always be undone at once.
+    assert 0 < left < EDITS - 10_000  # So many can always be undone at once.
     assert session.labels() == ("", "Change Type")
     disk.disk_for_test("works")
     waited = 0
@@ -260,9 +271,35 @@ def test_undo_waits_for_steps_that_are_still_being_read(tmp_path: Path, disk: Mo
             waited += 1
             assert rang.wait(LONG)
             rang.clear()
-    assert session.paragraphs() == [(place[0], "action", "One")]
+    assert session.paragraphs() == [(para, "action", "One")]
     assert session.undo_ends is None
     assert waited < 100
+    history.close()
+
+
+def test_undo_ends_where_the_history_is_damaged(tmp_path: Path, disk: ModuleType) -> None:
+    draft, _ = long_ago(disk, tmp_path)
+    (tmp_path / "second-copy.db").unlink()
+    with contextlib.closing(sqlite3.connect(tmp_path / "history-1.db")) as database:
+        database.execute("UPDATE packs SET data = x'00' WHERE last_id BETWEEN 9000 AND 10000")
+        database.commit()
+    rang = threading.Event()
+    history = disk.History(tmp_path, rang.set)
+    writer = Typist(disk.Session.resume(history, draft))
+    undone = 0
+    while True:
+        try:
+            writer.undo()
+            undone += 1
+        except disk.CoreRefusal as refusal:
+            if refusal.reason == "nothing":
+                break
+            assert rang.wait(LONG)
+            rang.clear()
+    assert EDITS - 10_200 < undone < EDITS
+    assert writer.session.undo_ends is not None
+    assert history.found().missing > 0
+    assert history.standing().keeping == "kept"
     history.close()
 
 
