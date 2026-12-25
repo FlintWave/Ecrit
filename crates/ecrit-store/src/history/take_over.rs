@@ -177,8 +177,8 @@ impl TakingOver {
         to.look_again()
     }
 
-    /// Takes the edits of a range and the full copies among them, and returns the edits that are nowhere.
-    fn take_edits(&mut self, to: &mut Database, first: u64, last: u64) -> Result<Numbers, Fault> {
+    /// Takes the full copies that the edits from one on may need, and all later ones.
+    fn take_copies(&mut self, to: &Database, first: u64) -> Result<(), Fault> {
         for remains in &mut self.remains {
             let copies = std::mem::take(&mut remains.copies);
             let (now, later): (Vec<_>, Vec<_>) = copies
@@ -192,6 +192,13 @@ impl TakingOver {
                     to.insert(&copy)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Takes the edits of a range, and returns those that are nowhere.
+    fn take_edits(&self, to: &mut Database, first: u64, last: u64) -> Result<Numbers, Fault> {
+        for remains in &self.remains {
             if !to.present(first, last)?.missing(first, last).is_empty() {
                 remains.take_packs(to, first, last)?;
                 remains.take_rows(to, first, last)?;
@@ -340,7 +347,8 @@ impl History {
         before: u64,
         most: u64,
     ) -> Result<Option<Taken>, Fault> {
-        if before > taking.first {
+        // Even without any edits there may be files, sessions and other drafts.
+        if before > taking.first || !taking.has_begun {
             // Without anything to take from, all of it is lost.
             let most = if taking.remains.is_empty() {
                 before
@@ -352,8 +360,12 @@ impl History {
                 if !taking.has_begun {
                     taking.begin(database)?;
                 }
-                let lost = taking.take_edits(database, first, before - 1)?;
                 let is_last = first == taking.first;
+                taking.take_copies(database, if is_last { 0 } else { first })?;
+                let lost = match before.checked_sub(1) {
+                    Some(last) if last >= first => taking.take_edits(database, first, last)?,
+                    _ => Numbers::default(),
+                };
                 let next = if is_last { 0 } else { first };
                 database.set_meta(about::TAKES_OVER, &next.to_string())?;
                 Ok(lost)
@@ -377,7 +389,7 @@ impl History {
     fn end_taking_over(&mut self, taking: &mut TakingOver) -> Result<(), Fault> {
         let is_whole = self.database.lost().without(&taking.known_lost).is_empty()
             && taking.lost_files == 0
-            && !self.has_lost_files
+            && !self.keeps_old
             && !taking.has_unusable;
         // The old files have to be closed before they can go, and what came from them has to be on the
         // disk.

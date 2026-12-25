@@ -14,9 +14,9 @@ use common::{
     names, read, times, undo_all,
 };
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::{Folder, Step};
+use ecrit_store::history::folder::{Folder, Reach, Step};
 use ecrit_store::history::numbers::Numbers;
-use ecrit_store::history::open::{Findings, History, Taken};
+use ecrit_store::history::open::{Beginning, Findings, History, Taken};
 use ecrit_store::history::rows::{FileState, Sitting};
 
 /// Three sessions in two drafts, the first two of them packed, with full copies, files and a second copy
@@ -259,6 +259,53 @@ fn what_was_erased_is_not_called_lost_after_trouble() {
         assert_eq!(check(&mut history), Ok(()));
         let draft = life.story.drafts[0];
         assert!(history.database().older(draft, 40).unwrap().is_none());
+    }
+}
+
+/// There may be no edits at all to take over, and still full copies of other drafts, files and sessions.
+#[test]
+fn trouble_before_the_first_edit_loses_nothing() {
+    for erases in [false, true] {
+        let mut story = Story::new(22, 2);
+        if erases {
+            story.goes_on(30);
+        }
+        let life = Life::new("no-edits", story);
+        let mut history = life.begin();
+        life.writes_all(&mut history);
+        let newest = life.story.len();
+        if erases {
+            let erasure = history.start_erasing(newest, &[]).unwrap();
+            history.finish_erasing(erasure, &[]).unwrap();
+        }
+        let file = known(life.story.drafts[1], 1, FileState::Finished, newest, "Salt");
+        history.database_mut().add_file(&file).unwrap();
+        let sitting = Sitting {
+            session: life.story.open_sessions()[1],
+            app: "0.1.0".to_owned(),
+            opened_ms: 1,
+            closed_ms: None,
+        };
+        history.database().open_session(&sitting).unwrap();
+        flush(&history);
+        history.abandon();
+        let beginning = Beginning {
+            project: "cafe",
+            scripts: &[life.story.copy(0, newest, true)],
+            reach: Reach {
+                edit: newest,
+                file: 1,
+            },
+            ..Beginning::default()
+        };
+        let mut history = History::begin_again(&life.folder, &beginning).unwrap();
+        assert_eq!(take_all(&mut history, 1_000), Taken::default());
+        assert_script(history.database(), &life.story, newest);
+        assert_eq!(history.database().sessions().unwrap(), [sitting]);
+        let files = history.database().files_of(life.story.drafts[1], None, 9);
+        assert_eq!(files.unwrap().len(), 1);
+        history.close().unwrap();
+        assert_eq!(life.opens().1, Findings::default());
     }
 }
 
@@ -669,6 +716,22 @@ fn a_lost_row_about_a_file_is_told() {
     assert_eq!(check(&mut history), Ok(()));
 }
 
+/// Without the mark nobody knows where a damaged history ended, so the old file is kept.
+#[test]
+fn a_damaged_history_without_its_mark_is_kept() {
+    let (life, history) = long_life("no-mark", 21);
+    let packed = history.database().packed().unwrap();
+    history.close().unwrap();
+    std::fs::remove_file(life.folder.mark()).unwrap();
+    spoil(&life.folder.history(1), |bytes| bytes[..4_096].fill(0));
+    let (history, findings) = life.opens();
+    assert!(findings.damaged.is_some() && findings.is_mark_lost);
+    assert!(findings.lost.is_empty());
+    assert_script(history.database(), &life.story, packed);
+    let aside = |name: &String| name.starts_with("set-aside");
+    assert!(names(life.folder.path()).iter().any(aside));
+}
+
 /// The end of the file is cut off, as by a disk that was full or a copy that was interrupted.
 #[test]
 fn a_file_that_is_cut_short_costs_what_was_cut_off() {
@@ -692,36 +755,44 @@ fn a_file_that_is_cut_short_costs_what_was_cut_off() {
 /// The app is killed while a damaged file is repaired.
 #[test]
 fn a_kill_during_the_repair_loses_nothing_more() {
-    let (life, history) = long_life("repair-killed", 15);
-    let packed = history.database().packed().unwrap();
-    history.close().unwrap();
-    let path = life.folder.path().to_owned();
-    spoil(&life.folder.history(1), |bytes| bytes[..4_096].fill(0));
-    let left: Arc<std::sync::Mutex<Vec<(Step, Scratch)>>> = Arc::default();
-    let (own, kept) = (path.clone(), Arc::clone(&left));
-    let watch = Arc::new(move |step: &Step| {
-        kept.lock().unwrap().push((step.clone(), left_behind(&own)));
-        Ok(())
-    });
-    let opened = History::open(&Folder::watched(&path, watch));
-    let (history, findings) = opened.unwrap().unwrap();
-    let lost = findings.lost;
-    // Everything since the second copy, but for the full copies there is nothing else.
-    assert_eq!(lost.runs(), [(packed + 1, life.story.len())]);
-    drop(history);
-    let left = std::mem::take(&mut *left.lock().unwrap());
-    assert!(left.len() > 8, "{}", left.len());
-    for (step, scratch) in left {
-        let opened = History::open(&Folder::new(scratch.path()));
-        let (mut history, findings) = opened.unwrap().unwrap();
-        assert_eq!(history.database().newest(), life.story.len(), "{step:?}");
-        assert_eq!(history.database().lost(), &lost, "{step:?}");
-        assert!(
-            findings.lost == lost || findings == Findings::default(),
-            "{step:?}"
-        );
-        assert_script(history.database(), &life.story, packed);
-        assert_eq!(check(&mut history), Ok(()), "{step:?}");
+    for damages_a_page in [true, false] {
+        let (life, history) = long_life("repair-killed", 15);
+        let packed = history.database().packed().unwrap();
+        history.close().unwrap();
+        let path = life.folder.path().to_owned();
+        let newest = life.story.len();
+        let mut expected = Numbers::default();
+        if damages_a_page {
+            // Everything since the second copy is lost with the first page.
+            spoil(&life.folder.history(1), |bytes| bytes[..4_096].fill(0));
+            expected.add(packed + 1, newest);
+        } else {
+            // The newest row about a file is looked at on opening. No edit is lost.
+            let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+            conn.execute_batch("UPDATE files SET size = 0 WHERE id = 6")
+                .unwrap();
+        }
+        let left: Arc<std::sync::Mutex<Vec<(Step, Scratch)>>> = Arc::default();
+        let (own, kept) = (path.clone(), Arc::clone(&left));
+        let watch = Arc::new(move |step: &Step| {
+            kept.lock().unwrap().push((step.clone(), left_behind(&own)));
+            Ok(())
+        });
+        let opened = History::open(&Folder::watched(&path, watch));
+        let (history, findings) = opened.unwrap().unwrap();
+        assert_eq!(findings.lost, expected);
+        drop(history);
+        let left = std::mem::take(&mut *left.lock().unwrap());
+        assert!(left.len() > 8, "{}", left.len());
+        for (step, scratch) in left {
+            let opened = History::open(&Folder::new(scratch.path()));
+            let (mut history, findings) = opened.unwrap().unwrap();
+            assert_eq!(history.database().newest(), newest, "{step:?}");
+            assert_eq!(history.database().lost(), &expected, "{step:?}");
+            assert!(findings.lost == expected || findings.lost.is_empty());
+            assert_script(history.database(), &life.story, packed);
+            assert_eq!(check(&mut history), Ok(()), "{step:?}");
+        }
     }
 }
 

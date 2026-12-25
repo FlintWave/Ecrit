@@ -34,8 +34,8 @@ pub struct History {
     /// The files as they were when they were opened.
     opened: [Option<Identity>; 2],
     pub(super) taking_over: Option<TakingOver>,
-    /// Rows about files are gone from the end of the file that was set aside.
-    pub(super) has_lost_files: bool,
+    /// Something is missing from the file that was set aside, or nobody knows, so it is not removed.
+    pub(super) keeps_old: bool,
 }
 
 /// What was found on opening that the writer or the app may have to know.
@@ -194,7 +194,7 @@ impl History {
             database,
             opened,
             taking_over: None,
-            has_lost_files: false,
+            keeps_old: false,
         }
     }
 
@@ -317,7 +317,7 @@ impl History {
             is_mark_lost: marked.is_none(),
             ..Findings::default()
         };
-        history.has_lost_files = findings.lost_files > 0;
+        history.keeps_old = findings.lost_files > 0 || findings.is_mark_lost;
         history.finish_taking_over(&mut findings);
         Ok((history, findings))
     }

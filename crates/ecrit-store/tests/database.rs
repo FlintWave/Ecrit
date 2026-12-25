@@ -850,6 +850,27 @@ fn a_damaged_edit_is_not_packed_away() {
     assert_eq!(bad.map(|bad| bad.id), Some(9));
 }
 
+/// A pack has no gaps. Where edits were lost, a new one begins.
+#[test]
+fn edits_on_both_sides_of_a_gap_are_packed_apart() {
+    let folder = Scratch::new("pack-gap");
+    let mut story = Story::of(12, 1, 30);
+    let mut later = story.records.split_off(12);
+    story.records.truncate(10);
+    let mut database = filled(&folder, &story);
+    database.add_lost(&"11-12".parse().unwrap()).unwrap();
+    for stored in &later {
+        database.append(stored).unwrap();
+    }
+    while database.pack_some(&[], 100).unwrap() {}
+    story.records.append(&mut later);
+    let rows = database.all_rows().unwrap();
+    let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
+    let expected: Vec<u64> = story.records.iter().map(|stored| stored.id).collect();
+    assert_eq!(ids, expected);
+    assert_eq!(check(database), Ok(()));
+}
+
 #[test]
 fn an_open_session_is_never_packed() {
     let folder = Scratch::new("open");
