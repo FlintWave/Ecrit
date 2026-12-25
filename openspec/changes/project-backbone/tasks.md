@@ -11,8 +11,8 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 
 ## 2. The history keeps the project
 
-- [ ] 2.1 Format 1 with parts, fields, the open draft and points (D5), in `FORMAT.md` and in the stored sample. `set_field` is stored already. `add_part` and the project part are not, and handing over an `add_part` is refused with an error until then.
-- [ ] 2.2 Reading back, resuming, older steps, erasing and repairing, for whole projects. All tests of `history-store` pass in the new form.
+- [x] 2.1 Format 1 with parts, fields, the open draft and points (D5), in `FORMAT.md` and in the stored sample. Everything the core has is kept, so nothing is refused any more because there is no place for it.
+- [x] 2.2 Reading back, resuming, older steps, erasing and repairing, for whole projects. All tests of `history-store` pass in the new form.
 - [ ] 2.3 The binding: one `Project` with parts, snapshots and the word count. A keystroke through Python costs no more than before.
 
 ## 3. The program
