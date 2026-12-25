@@ -42,6 +42,8 @@ pub struct Pace {
     pub pack: u64,
     /// So many edits may wait in memory.
     pub most: usize,
+    /// So many can be undone at once when a draft is opened. The others are read when undo comes close.
+    pub known: usize,
 }
 
 impl Default for Pace {
@@ -55,6 +57,7 @@ impl Default for Pace {
             copy_every: 10_000,
             pack: 1_000,
             most: 200_000,
+            known: 10_000,
         }
     }
 }
@@ -478,21 +481,22 @@ impl Shared {
         }
     }
 
-    /// The older steps of a session cannot be read. If they are damaged, the history is repaired first,
-    /// which may bring them back, and the fault says so. Otherwise undo ends there.
-    pub fn cannot_read(&self, session: usize, fault: Fault) -> Result<(), Fault> {
+    /// The older steps of a session cannot be read from the file of an epoch. If they are damaged, that is
+    /// repaired first, which may bring them back. Otherwise undo ends there.
+    pub fn cannot_read(&self, session: usize, epoch: u64, fault: Fault) {
         let mut state = self.lock();
         let older = &mut state.sessions[session].older;
         let is_repaired = !matches!(older, Older::Reading { is_repaired: false });
         if matches!(fault, Fault::Damaged(_)) && !is_repaired {
             *older = Older::Asked { is_repaired: true };
-            return Err(fault);
+            // Under the same lock, or they would be looked for in the same file again.
+            state.fault = Some((epoch, fault));
+            return self.wake_writer(state);
         }
         *older = Older::Arrived(Box::new(Err(fault)));
         state.news += 1;
         drop(state);
         self.watch.notify_one();
-        Ok(())
     }
 
     pub fn hand_over(&self, session: usize, record: &Arc<Record>) -> Result<u64, Fault> {

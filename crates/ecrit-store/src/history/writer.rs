@@ -30,10 +30,9 @@ const BYTES: usize = 1 << 20;
 const FAR: u64 = 1_000;
 /// So often it is tried to save what is in a deleted file, before that is given up.
 const RESCUES: u32 = 3;
-/// After trouble the work that nobody waits for rests, longer each time, so that it does not cause the
-/// next.
-const REST: Duration = Duration::from_secs(5);
-const LONGEST_REST: Duration = Duration::from_secs(300);
+/// When the work that nobody waits for causes trouble, it rests, twice as long each time, up to so many
+/// times the usual wait. Otherwise it might cause the next.
+const LONGEST_REST: u32 = 100;
 
 pub(super) struct Writer {
     shared: Arc<Shared>,
@@ -93,7 +92,7 @@ impl Writer {
             look_at: now + shared.pace.look,
             last_write: now,
             rest_until: now,
-            rest: REST,
+            rest: shared.pace.retry,
             reading: None,
             stale: database.drafts()?,
             packs: true,
@@ -183,6 +182,13 @@ impl Writer {
 
     /// What comes first while there is a file to write to, or until when nothing does.
     fn next_with_file(&mut self, state: &mut State, now: Instant) -> Result<Next, Instant> {
+        // Also when much is waiting, so that no stretch between two copies gets long.
+        let every = self.shared.pace.copy_every;
+        let mut sessions = state.sessions.iter();
+        let due = sessions.position(|own| own.written - own.copied >= every);
+        if let Some(session) = due.filter(|_| self.rest_until <= now) {
+            return Ok(Next::CopyScript(session));
+        }
         match state.next_job() {
             Job::Nothing => {}
             job => return Ok(Next::Write(job)),
@@ -193,7 +199,11 @@ impl Writer {
         if state.life == Life::Dropped {
             return Ok(Next::End);
         }
-        if let Some(request) = state.requests.pop_front() {
+        // Until everything has come over the answers would be wrong. If that fails, they are as good as they
+        // can be.
+        if (!state.takes_over || state.takes_over_later)
+            && let Some(request) = state.requests.pop_front()
+        {
             return Ok(Next::Answer(request));
         }
         if self.look_at <= now {
@@ -206,7 +216,7 @@ impl Writer {
             return Ok(chore);
         }
         let calm = self.last_write + self.shared.pace.quiet;
-        if !self.checks_structure && !self.copies {
+        if self.check.is_none() && !self.checks_structure && !self.copies {
             return Err(self.look_at);
         }
         if now < calm {
@@ -214,7 +224,9 @@ impl Writer {
         }
         // From here on every edit that is handed over sets this again.
         self.shared.hurry.store(false, Ordering::Relaxed);
-        Ok(if self.checks_structure {
+        Ok(if self.check.is_some() {
+            Next::Check
+        } else if self.checks_structure {
             Next::CheckStructure
         } else {
             Next::SecondCopy
@@ -228,11 +240,6 @@ impl Writer {
         }
         if let Some(copy) = state.copies.pop() {
             return Some(Next::Put(copy));
-        }
-        let every = self.shared.pace.copy_every;
-        let mut sessions = state.sessions.iter();
-        if let Some(n) = sessions.position(|own| own.written - own.copied >= every) {
-            return Some(Next::CopyScript(n));
         }
         if self.reading.is_some() {
             return Some(Next::Fetch);
@@ -248,10 +255,7 @@ impl Writer {
                 return Some(Next::Find(Wish::Copy(draft)));
             }
         }
-        if self.packs {
-            return Some(Next::Pack);
-        }
-        self.check.is_some().then_some(Next::Check)
+        self.packs.then_some(Next::Pack)
     }
 
     /// Does something with the file, while it can be seen how long that takes.
@@ -385,7 +389,7 @@ impl Writer {
         };
         match done {
             Ok(()) => {
-                self.rest = REST;
+                self.rest = self.shared.pace.retry;
                 Ok(())
             }
             Err(Fault::Interrupted) => {
@@ -397,6 +401,8 @@ impl Writer {
                 self.takes_a_rest();
                 Ok(())
             }
+            // The new file will be good, and somebody may be waiting for what comes over into it.
+            Err(fault @ Fault::Damaged(_)) => Err(fault),
             Err(fault) => {
                 self.takes_a_rest();
                 Err(fault)
@@ -406,7 +412,7 @@ impl Writer {
 
     fn takes_a_rest(&mut self) {
         self.rest_until = Instant::now() + self.rest;
-        self.rest = (self.rest * 2).min(LONGEST_REST);
+        self.rest = (self.rest * 2).min(self.shared.pace.retry * LONGEST_REST);
     }
 
     fn look(&mut self) -> Result<(), Fault> {
@@ -491,15 +497,16 @@ impl Writer {
                 Ok(stretch.filter(|stretch| newest - stretch.copy_after() > FAR))
             }),
         };
+        let epoch = self.shared.lock().epoch;
         match (found, wish) {
             (Ok(Some(stretch)), _) => self.reading = Some((wish, stretch)),
             (Ok(None), Wish::Copy(_)) => {}
             (Ok(None), Wish::Older(session)) => {
                 let gone = Fault::Damaged("The edits before are gone.".to_owned());
-                return self.shared.cannot_read(session, gone);
+                self.shared.cannot_read(session, epoch, gone);
             }
             (Err(fault @ (Fault::Damaged(_) | Fault::Newer(_))), Wish::Older(session)) => {
-                return self.shared.cannot_read(session, fault);
+                self.shared.cannot_read(session, epoch, fault);
             }
             (Err(fault), _) => return Err(fault),
         }
@@ -566,7 +573,6 @@ impl Writer {
         let history = self.history.take();
         let mut state = self.shared.lock();
         let flusher = state.take_flusher();
-        let requests = std::mem::take(&mut state.requests);
         for own in &mut state.sessions {
             if let Older::Reading { is_repaired } = own.older {
                 own.older = Older::Asked { is_repaired };
@@ -581,7 +587,7 @@ impl Writer {
         state.trouble = Some(fault.clone());
         drop(state);
         self.shared.wake_all();
-        drop((flusher, requests));
+        drop(flusher);
         let Some(history) = history else {
             return;
         };

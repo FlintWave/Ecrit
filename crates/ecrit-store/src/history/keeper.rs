@@ -26,9 +26,6 @@ use super::waiting::{Life, Older, Own, Shared, State, What, wait};
 use super::writer::Writer;
 use super::{flushing, watch};
 
-/// So many edits are there to undo at least when a draft is opened.
-const LEAST: usize = 10_000;
-
 /// Whether the history is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Keeping {
@@ -163,21 +160,27 @@ impl Keeper {
     fn recall(&self, draft: DraftId, by: Instant) -> Result<Option<Recalled>, Fault> {
         // An earlier session of the draft may still have edits in memory.
         self.flush_until(by)?;
-        let mut is_repaired = false;
-        loop {
-            self.wait_until_settled(by)?;
-            let recalled = self.ask_until(by, move |history| history.recall(draft, LEAST))?;
-            let is_whole = match &recalled {
-                Ok(Some(recalled)) => recalled.bad.is_none() && !recalled.is_damaged,
-                Ok(None) => true,
-                Err(fault) => !matches!(fault, Fault::Damaged(_)),
-            };
-            if is_whole || is_repaired {
-                return recalled;
+        let least = self.shared().pace.known;
+        let question = move |history: &History| {
+            let recalled = history.recall(draft, least);
+            // Nobody knows yet what there is.
+            let is_known = matches!(recalled, Err(_) | Ok(Some(_)));
+            if !is_known && history.database().takes_over()?.is_some() {
+                return Err(Fault::Interrupted);
             }
-            self.repair();
-            is_repaired = true;
+            recalled
+        };
+        let recalled = self.ask_until(by, question)?;
+        let is_whole = match &recalled {
+            Ok(Some(recalled)) => recalled.bad.is_none() && !recalled.is_damaged,
+            Ok(None) => true,
+            Err(fault) => !matches!(fault, Fault::Damaged(_)),
+        };
+        if is_whole {
+            return recalled;
         }
+        self.repair();
+        self.ask_until(by, question)?
     }
 
     /// Has the writer begin a new file and take over what can be read.
@@ -186,25 +189,6 @@ impl Keeper {
         let what = "Something in it is not what was written.".to_owned();
         state.fault = Some((state.epoch, Fault::Damaged(what)));
         self.shared().wake_writer(state);
-    }
-
-    /// Waits until there is no trouble and nothing left to take over, or until that does not work.
-    fn wait_until_settled(&self, by: Instant) -> Result<(), Fault> {
-        let shared = self.shared();
-        let mut state = shared.lock();
-        let failures = state.failures;
-        while state.fault.is_some() || state.trouble.is_some() || state.takes_over {
-            if let Some(fault) = state.trouble.clone().filter(|_| state.failures > failures) {
-                return Err(fault);
-            }
-            if state.trouble.is_none() && state.takes_over_later {
-                break;
-            }
-            let left = by.checked_duration_since(Instant::now());
-            let left = left.ok_or(Fault::NoAnswer)?;
-            state = wait(&shared.done, state, Some(left));
-        }
-        Ok(())
     }
 
     fn keep(

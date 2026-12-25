@@ -119,7 +119,7 @@ fn read(shared: &Shared, fetched: Fetched) {
         stretch,
         epoch,
     } = fetched;
-    let (after, mut is_damaged) = (stretch.copy_after(), stretch.is_damaged());
+    let (after, is_damaged) = (stretch.copy_after(), stretch.is_damaged());
     let to = stretch.to();
     let read = catch_unwind(AssertUnwindSafe(|| stretch.read()));
     let read = match read {
@@ -129,6 +129,8 @@ fn read(shared: &Shared, fetched: Fetched) {
         Err(panic) => Err(Fault::Panicked(said(&*panic))),
     };
     match (wish, read) {
+        // What was wished for is read again from the file that is used now.
+        (Wish::Older(_), _) if shared.lock().epoch != epoch => {}
         (Wish::Older(session), Ok(past)) => {
             let mut state = shared.lock();
             let own = &mut state.sessions[session];
@@ -139,11 +141,11 @@ fn read(shared: &Shared, fetched: Fetched) {
             } else {
                 drop(state);
                 let what = "Edits are missing before the ones that are known.".to_owned();
-                is_damaged |= shared.cannot_read(session, Fault::Damaged(what)).is_err();
+                return shared.cannot_read(session, epoch, Fault::Damaged(what));
             }
         }
         (Wish::Older(session), Err(fault)) => {
-            is_damaged = shared.cannot_read(session, fault).is_err();
+            return shared.cannot_read(session, epoch, fault);
         }
         (Wish::Copy(_), Ok(past)) => {
             if let Ok(copy) = Copy::of(past.document(), to, now_ms(), false) {

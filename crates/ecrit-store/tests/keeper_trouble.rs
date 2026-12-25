@@ -159,15 +159,17 @@ fn it_is_tried_again_until_it_works() {
 /// The disk hangs just when a new file is begun, and the writer goes on.
 #[test]
 fn edits_that_come_while_a_new_file_is_begun_are_in_it() {
-    let mut desk = Desk::new("meanwhile", 9, impatient());
+    let mut desk = Desk::new("meanwhile", 9, quick());
     desk.writes(50);
     desk.flush().unwrap();
     desk.disk.writes(Does::RefusesOnce(BROKEN));
     desk.disk.flushes(Does::Hangs);
     desk.writes(1);
+    desk.until("trouble", |now| {
+        matches!(now.keeping, Keeping::NotKept(Fault::Disk(_)))
+    });
     // It is stuck where the new file is put on the disk.
     desk.disk.is_stuck();
-    desk.until("trouble", |now| now.troubles == 1);
     desk.writes(400);
     assert!(desk.standing().committed < 100);
     desk.disk.does(Does::Works);
