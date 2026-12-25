@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Damage that is met on the way to a script: the history is opened all the same, it is told, and whoever
+//! opens a draft waits for the repair and learns nothing else of it.
+mod common;
+
+use std::io::ErrorKind;
+use std::time::Duration;
+
+use common::desk::{Desk, Does, LONG, opens, quick};
+use common::{known, left_behind};
+use ecrit_store::history::Fault;
+use ecrit_store::history::folder::Folder;
+use ecrit_store::history::keeper::{Keeping, Pace};
+use ecrit_store::history::open::{Findings, History};
+use ecrit_store::history::rows::FileState;
+
+/// One session of 200 edits that was closed, with a few full copies, and one row about a file.
+fn closed(name: &str) -> Desk {
+    let pace = Pace {
+        copy_every: 70,
+        ..quick()
+    };
+    let mut desk = Desk::new(name, 3, pace);
+    // The full copies are made between the edits.
+    for _ in 0..4 {
+        desk.writes(50);
+        desk.flush().unwrap();
+        desk.keeper.ask(LONG, |_| {}).unwrap();
+    }
+    desk.kept = None;
+    let draft = desk.writer.session.draft();
+    let file = known(draft, 1, FileState::Read, 1, "Salt");
+    desk.keeper.add_file(file).unwrap();
+    desk.keeper.close(LONG).unwrap();
+    desk
+}
+
+/// Values that nothing else depends on, or that are only looked at after the file has been opened.
+#[test]
+fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
+    let desk = closed("changed-value");
+    let draft = desk.writer.session.draft();
+    for change in [
+        "UPDATE sessions SET app = 'x'",
+        "UPDATE sessions SET session = 'x'",
+        "UPDATE sessions SET closed_ms = closed_ms + 1",
+        "UPDATE sessions SET crc = crc + 1",
+        "UPDATE copies SET draft = 'x' WHERE after_id = 0",
+        "UPDATE copies SET draft = 'x'",
+        "UPDATE copies SET draft = x'ff' WHERE after_id = 0",
+        "UPDATE copies SET draft = CAST(x'ff80' AS TEXT) WHERE after_id = 0",
+        "UPDATE copies SET after_id = -1 WHERE after_id = 0",
+        "UPDATE copies SET after_id = 'x' WHERE after_id = 0",
+        "UPDATE copies SET data = 'x'",
+        "UPDATE meta SET value = 'x' WHERE key = 'project'",
+        "UPDATE meta SET value = 'x' WHERE key = 'number'",
+        "UPDATE meta SET value = 'x' WHERE key = 'follows'",
+        "UPDATE meta SET value = 'x' WHERE key = 'format'",
+        "UPDATE meta SET crc = 1",
+        "UPDATE packs SET session = 'x'",
+        "UPDATE packs SET first_id = 2",
+        "UPDATE files SET size = 0",
+        "UPDATE files SET draft = 'x'",
+    ] {
+        let left = left_behind(desk.folder.path());
+        let folder = Folder::new(left.path());
+        let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
+        assert!(conn.execute(change, []).unwrap() > 0, "{change}");
+        drop(conn);
+        let keeper = opens(&folder, quick(), &desk.bell);
+        let keeper = keeper.unwrap_or_else(|fault| panic!("{change}: {fault:?}"));
+        let resumed = keeper.resume(draft, LONG).unwrap();
+        let resumed = resumed.unwrap_or_else(|| panic!("{change}: the draft is gone"));
+        let script = desk.writer.session.document();
+        assert_eq!(resumed.session.document(), script, "{change}");
+        assert!(!resumed.is_older);
+        drop(resumed);
+        // At the latest when all of it is looked through.
+        desk.bell.until("the damage is told", || {
+            keeper.found().findings.damaged.is_some() || keeper.standing().troubles > 0
+        });
+        keeper.close(LONG).unwrap();
+        // What was repaired stays repaired.
+        let (history, findings) = History::open(&folder).unwrap().unwrap();
+        assert_eq!(findings, Findings::default(), "{change}");
+        assert_eq!(history.database().all_rows().unwrap().len(), 200);
+        drop(history);
+        let _ = std::fs::remove_dir_all(left.path());
+    }
+}
+
+/// The history was repaired a moment ago, so the next time it waits before it tries again. Someone who opens
+/// a draft meanwhile is no reason to say that there is none.
+#[test]
+fn opening_a_draft_waits_for_the_repair() {
+    let mut desk = Desk::new("waits", 4, quick());
+    desk.writes(100);
+    desk.keeper.close(LONG).unwrap();
+    desk.kept = None;
+    let pace = Pace {
+        retry: LONG * 10,
+        ..quick()
+    };
+    let draft = desk.writer.session.draft();
+    desk.keeper = opens(&desk.folder, pace, &desk.bell).unwrap();
+    // There was trouble, and then again. Now it waits for a long time.
+    for trouble in 1..=2 {
+        desk.disk.in_use(Does::RefusesOnce(ErrorKind::Other));
+        let file = known(draft, trouble, FileState::Read, 1, "Salt");
+        desk.keeper.add_file(file).unwrap();
+        desk.until("there was trouble", |now| now.last_trouble.is_some());
+        if trouble == 1 {
+            desk.until_kept();
+        }
+    }
+    let why = Fault::from(std::io::Error::from(ErrorKind::Other));
+    desk.until_not_kept(&why);
+    let start = std::time::Instant::now();
+    let resumed = desk.keeper.resume(draft, LONG).unwrap().unwrap();
+    assert_eq!(resumed.session.document(), desk.writer.session.document());
+    assert!(start.elapsed() < LONG);
+    assert_eq!(desk.standing().keeping, Keeping::Kept);
+    // If it does not work, that is told, and nobody waits for ever.
+    desk.disk.does(Does::Refuses(ErrorKind::StorageFull));
+    let file = known(draft, 3, FileState::Read, 1, "Salt");
+    desk.keeper.add_file(file).unwrap();
+    desk.until_not_kept(&Fault::Full);
+    drop(resumed);
+    let refused = desk.keeper.resume(draft, LONG).err();
+    assert_eq!(refused, Some(Fault::Full));
+    desk.disk.does(Does::Hangs);
+    let refused = desk.keeper.resume(draft, Duration::from_millis(50)).err();
+    assert!(refused.is_some());
+    desk.disk.does(Does::Works);
+}

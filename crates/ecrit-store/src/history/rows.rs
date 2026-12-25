@@ -497,14 +497,20 @@ pub(super) fn number_out(number: u64) -> Result<i64, Fault> {
 /// A damaged row can hold anything in any column, so a value of the wrong type is damage too.
 fn or_damaged<T>(read: rusqlite::Result<Option<T>>) -> Found<T> {
     match read {
-        Err(
-            rusqlite::Error::InvalidColumnType(..)
-            | rusqlite::Error::IntegralValueOutOfRange(..)
-            | rusqlite::Error::FromSqlConversionFailure(..)
-            | rusqlite::Error::Utf8Error(..),
-        ) => Ok(None),
+        Err(error) if is_other_value(&error) => Ok(None),
         other => other,
     }
+}
+
+/// There is a value, and it is none of those that this column can have.
+pub(super) fn is_other_value(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::Utf8Error(..)
+    )
 }
 
 fn unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {

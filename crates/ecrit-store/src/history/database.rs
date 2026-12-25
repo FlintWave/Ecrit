@@ -18,7 +18,8 @@ use super::folder::{Reach, wal_of};
 use super::format::{FORMAT, Row, Stored, Unreadable, pack, pack_copy, unpack_frame, unpack_rest};
 use super::numbers::Numbers;
 use super::rows::{
-    Copy, FileRow, FileState, Kept, KnownFile, Meta, Pack, SCHEMA, Sitting, number_out,
+    Copy, FileRow, FileState, Kept, KnownFile, Meta, Pack, SCHEMA, Sitting, is_other_value,
+    number_out,
 };
 use super::stretch::Stretch;
 
@@ -1132,7 +1133,7 @@ impl From<rusqlite::Error> for Fault {
             "has no column",
             "unsupported file format",
         ];
-        if is_unknown.iter().any(|unknown| words.contains(unknown)) {
+        if is_unknown.iter().any(|unknown| words.contains(unknown)) || is_other_value(&error) {
             return Self::Damaged(words);
         }
         // The disk cannot read some part of the file. The rest may be good, as after any other damage.

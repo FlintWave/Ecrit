@@ -636,6 +636,40 @@ fn a_draft_can_be_left_out() {
     }
 }
 
+/// Someone has looked at the draft once more before it is left out, so there is a full copy of it from after
+/// the line, and a file of it was found with a script of its own.
+#[test]
+fn a_draft_that_is_left_out_does_not_stay_in_a_later_copy() {
+    let mut words = words(26).0;
+    let (keep, forget) = (0, words.life.story.drafts[1]);
+    let until = words.life.story.len();
+    let mut history = words.life.opens().0;
+    for n in 0..5 {
+        words.life.story.pastes(keep, &format!("later {n} "), false);
+    }
+    words.life.writes_all(&mut history);
+    let newest = words.life.story.len();
+    let copy = words.life.story.copy(1, newest, false);
+    history.database_mut().put(&copy).unwrap();
+    words.adds_files(&mut history, 1, 9, 0);
+    let script = words.life.story.script(1, newest).paragraphs();
+    let mut gone: Vec<String> = script.iter().map(|para| para.text.clone()).collect();
+    gone.retain(|text| text.contains("Word"));
+    gone.extend(["Foreign9x0x".to_owned(), "Title9x0x".to_owned()]);
+    assert!(gone.len() > 2, "there is nothing to look for");
+    let there = found(words.life.folder.path(), &gone);
+    let is_there = |word: &String| there.iter().any(|(_, found)| found == word);
+    assert!(gone.iter().all(is_there));
+    let erasure = history.start_erasing(until, &[forget]).unwrap();
+    let erased = history.finish_erasing(erasure, &[]).unwrap();
+    assert_eq!(erased.versions.len(), 1);
+    let left = found(words.life.folder.path(), &gone);
+    assert_eq!(left, BTreeSet::new());
+    let known = history.database().drafts().unwrap();
+    assert_eq!(known, [words.life.story.drafts[keep]]);
+    assert_eq!(check(&mut history), Ok(()));
+}
+
 /// Undo may take back in the later part what was written in the earlier one, wherever the line is drawn.
 #[test]
 fn undo_across_the_line_stays_readable() {

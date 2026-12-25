@@ -139,10 +139,13 @@ fn read(shared: &Shared, fetched: Fetched) {
         Err(panic) => Err(Fault::Panicked(said(&*panic))),
     };
     match (wish, read) {
-        // What was wished for is read again from the file that is used now.
-        (Wish::Older(_), _) if shared.lock().epoch != epoch => {}
         (Wish::Older(session), Ok(past)) => {
             let mut state = shared.lock();
+            // What was wished for is read again from the file that is used now. This one may hold words that
+            // have been erased since, so nothing of it is handed on, under the same lock.
+            if state.epoch != epoch {
+                return;
+            }
             let own = &mut state.sessions[session];
             if past.document().version() == own.start_version {
                 (own.start, own.start_version) = (after, past.start());
@@ -159,7 +162,12 @@ fn read(shared: &Shared, fetched: Fetched) {
         }
         (Wish::Copy(_), Ok(past)) => {
             if let Ok(copy) = Copy::of(past.document(), to, now_ms(), false) {
-                shared.lock().copies.push(copy);
+                let mut state = shared.lock();
+                if state.epoch != epoch {
+                    return;
+                }
+                state.copies.push(copy);
+                drop(state);
                 shared.work.notify_one();
             }
         }
@@ -176,7 +184,9 @@ fn read(shared: &Shared, fetched: Fetched) {
 mod tests {
     use super::*;
     use crate::history::folder::Reach;
-    use crate::history::waiting::Found;
+    use crate::history::rows::Sitting;
+    use crate::history::stretch::Stretch;
+    use crate::history::waiting::{Found, Own, Pace};
 
     const SLOW: Duration = Duration::from_secs(1);
     const TICK: Duration = Duration::from_millis(250);
@@ -191,6 +201,61 @@ mod tests {
             judge(&mut state, &mut ages, counted(*passed, TICK), SLOW);
         }
         state.does_not_answer
+    }
+
+    /// A stretch of one draft, as it is fetched for undo or for a new full copy.
+    fn fetched(wish: Wish, epoch: u64) -> Fetched {
+        let session = ecrit_core::Session::new(vec![]);
+        let copy = Copy::of(session.document(), 0, 0, true).unwrap();
+        Fetched {
+            wish,
+            stretch: Stretch::new(copy, 0, 0),
+            epoch,
+        }
+    }
+
+    /// What was fetched before something was erased is gone through afterwards. It may hold the words.
+    #[test]
+    fn nothing_is_handed_on_that_is_of_another_file() {
+        for (epoch, is_handed_on) in [(3, true), (2, false)] {
+            let shared = Shared::new(
+                State::new(Reach::default(), Found::default()),
+                Pace::default(),
+            );
+            let session = ecrit_core::Session::new(vec![]);
+            {
+                let mut state = shared.lock();
+                state.epoch = 3;
+                state.sessions.push(Own {
+                    sitting: Sitting {
+                        session: session.id(),
+                        app: String::new(),
+                        opened_ms: 0,
+                        closed_ms: None,
+                    },
+                    draft: session.draft(),
+                    version: 0,
+                    starts: false,
+                    written: 0,
+                    copied: 0,
+                    older: Older::Reading { is_repaired: false },
+                    start: 5,
+                    start_version: 0,
+                });
+            }
+            read(&shared, fetched(Wish::Older(0), epoch));
+            read(&shared, fetched(Wish::Copy(session.draft()), epoch));
+            let mut state = shared.lock();
+            let older = std::mem::take(&mut state.sessions[0].older);
+            assert_eq!(matches!(older, Older::Arrived(_)), is_handed_on);
+            assert_eq!(state.sessions[0].start, if is_handed_on { 0 } else { 5 });
+            assert_eq!(state.copies.len(), usize::from(is_handed_on));
+            // What cannot be read there is no trouble here either.
+            state.sessions[0].older = Older::Reading { is_repaired: false };
+            drop(state);
+            shared.cannot_read(0, epoch, Fault::Damaged(String::new()));
+            assert_eq!(shared.lock().fault.is_some(), is_handed_on);
+        }
     }
 
     /// The disk answers every time, and still an edit has been waiting for more than a second.

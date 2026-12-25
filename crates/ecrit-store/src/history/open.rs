@@ -59,6 +59,28 @@ pub struct Findings {
     pub unfinished: Option<Fault>,
 }
 
+impl Findings {
+    /// With what was found when the same history had to be repaired after that.
+    pub(super) fn and(mut self, later: Self) -> Self {
+        for (first, last) in later.lost.runs() {
+            self.lost.add(*first, *last);
+        }
+        let mut left = self.left;
+        left.extend(later.left);
+        left.sort_unstable();
+        left.dedup();
+        Self {
+            damaged: self.damaged.or(later.damaged),
+            lost: self.lost,
+            lost_files: self.lost_files + later.lost_files,
+            is_mark_lost: self.is_mark_lost || later.is_mark_lost,
+            erasing: self.erasing.or(later.erasing),
+            left,
+            unfinished: later.unfinished,
+        }
+    }
+}
+
 /// What became of erasing that was interrupted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Erasing {

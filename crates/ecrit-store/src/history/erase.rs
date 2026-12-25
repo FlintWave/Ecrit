@@ -267,10 +267,16 @@ impl History {
     /// The full copies after the erased part, the sessions, and what is known about script files.
     fn bring_the_rest(&self, erasure: &mut Erasure, open: &[SessionId]) -> Result<(), Fault> {
         let until = erasure.until;
+        let is_left_out = |draft: &Option<String>| {
+            let mut forget = erasure.forget.iter().map(DraftId::to_string);
+            forget.any(|forgotten| Some(forgotten) == *draft)
+        };
         let mut copies = vec![];
         for (key, after) in self.database.keys::<Copy>("after_id", u64::MAX)? {
             if after > until {
-                copies.extend(self.database.all::<Copy>(key, key)?);
+                let found = self.database.all::<Copy>(key, key)?;
+                // A draft that is to go altogether may have been opened since, and copied.
+                copies.extend(found.into_iter().filter(|copy| !is_left_out(&copy.draft)));
             }
         }
         let mut sessions = self.database.sessions()?;
@@ -297,7 +303,8 @@ impl History {
         let mut newest = HashMap::new();
         for row in &mut rows {
             row.file.frame = None;
-            if row.file.after <= until {
+            let is_left_out = row.file.draft.is_some_and(|draft| forget.contains(&draft));
+            if row.file.after <= until || is_left_out {
                 row.file.script = None;
             }
             newest.extend(row.file.draft.map(|draft| (draft, row.id)));

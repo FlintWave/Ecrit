@@ -82,7 +82,13 @@ enum Next {
 }
 
 impl Writer {
-    pub fn new(shared: Arc<Shared>, history: History, project: &str) -> Result<Self, Fault> {
+    /// `drafts` are all that the history knows.
+    pub fn new(
+        shared: Arc<Shared>,
+        history: History,
+        project: &str,
+        drafts: Vec<DraftId>,
+    ) -> Result<Self, Fault> {
         let now = Instant::now();
         let database = history.database();
         let writer = Self {
@@ -96,7 +102,7 @@ impl Writer {
             rest_until: now,
             rest: shared.pace.retry,
             reading: None,
-            stale: database.drafts()?,
+            stale: drafts,
             packs: true,
             check: Some(database.start_check()),
             checks_structure: true,
@@ -104,7 +110,7 @@ impl Writer {
             history: Some(history),
             shared,
         };
-        writer.use_file()?;
+        writer.use_file(|_| {})?;
         Ok(writer)
     }
 
@@ -213,6 +219,7 @@ impl Writer {
         if !state.takes_over
             && let Some(erase) = state.erase.take()
         {
+            state.is_erasing = true;
             return Ok(Next::Erase(erase));
         }
         if self.look_at <= now {
@@ -402,6 +409,10 @@ impl Writer {
         if let Err(fault @ (Fault::Disk(_) | Fault::Damaged(_))) = &erased {
             written = written.and(Err(fault.clone()));
         }
+        let mut state = self.shared.lock();
+        state.is_erasing = false;
+        state.erasures += 1;
+        drop(state);
         // Nobody may be waiting any more.
         let _ = answer.send(erased);
         written
@@ -437,12 +448,13 @@ impl Writer {
             return Err(fault);
         }
         self.take_back_file();
+        // It is looked for again, whether this works or not.
+        self.reading = None;
         let open = self.open_sessions();
         let erased = self.on_disk(|history| history.finish_erasing(erasure, &open));
-        self.use_file()?;
+        self.use_file(|_| {})?;
         let erased = erased?;
         // What was read for undo holds the words too. Nobody will ask for it any more.
-        self.reading = None;
         self.copies = true;
         let at = {
             let mut state = self.shared.lock();
@@ -628,8 +640,9 @@ impl Writer {
         Ok(())
     }
 
-    /// Gives the file to the thread that flushes.
-    fn use_file(&self) -> Result<(), Fault> {
+    /// Gives the file to the thread that flushes. What changes with that has to change under the same lock, or
+    /// a flush counts for what the file does not have.
+    fn use_file(&self, change: impl FnOnce(&mut State)) -> Result<(), Fault> {
         let Some(history) = &self.history else {
             return Ok(());
         };
@@ -639,7 +652,10 @@ impl Writer {
         let old = state.take_flusher();
         state.flusher = Some(flusher);
         state.takes_over = takes_over;
+        state.reach = history.database().reach();
+        change(&mut state);
         drop(state);
+        self.shared.flush.notify_one();
         drop(old);
         Ok(())
     }
@@ -667,12 +683,8 @@ impl Writer {
         let history = self.history.take();
         let mut state = self.shared.lock();
         let flusher = state.take_flusher();
-        for own in &mut state.sessions {
-            if let Older::Reading { is_repaired } = own.older {
-                own.older = Older::Asked { is_repaired };
-            }
-        }
         state.writing = None;
+        state.is_erasing = false;
         if state.trouble.is_none() && !is_soon {
             state.troubles += 1;
         }
@@ -701,19 +713,17 @@ impl Writer {
         self.shared.lock().writing = None;
         let begun = begun.and_then(|(history, at, files)| {
             self.history = Some(history);
-            self.use_file()?;
-            Ok((at, files))
+            self.go_on(at, &files)
         });
-        match begun {
-            Ok((at, files)) => self.go_on(at, files),
-            Err(fault) => {
-                self.history = None;
-                self.retry_at = Instant::now() + self.shared.pace.retry;
-                let mut state = self.shared.lock();
-                state.failures += 1;
-                state.last_trouble = Some(fault.clone());
-                state.trouble = Some(fault);
+        if let Err(fault) = begun {
+            if let Some(history) = self.history.take() {
+                history.abandon();
             }
+            self.retry_at = Instant::now() + self.shared.pace.retry;
+            let mut state = self.shared.lock();
+            state.failures += 1;
+            state.last_trouble = Some(fault.clone());
+            state.trouble = Some(fault);
         }
         self.shared.wake_all();
     }
@@ -778,33 +788,33 @@ impl Writer {
         Ok((history, at, files))
     }
 
-    /// The new file is there, with everything up to a point. What was known about script files comes next.
-    fn go_on(&mut self, at: At, files: Files) {
+    /// The new file is there, with everything up to a point. What was known about script files comes next. Only
+    /// when that is in it too, the file goes to the thread that flushes: whatever that puts on the disk is
+    /// called safe.
+    fn go_on(&mut self, at: At, files: &Files) -> Result<(), Fault> {
         let now = Instant::now();
         (self.begun, self.look_at) = (Some(now), now + self.shared.pace.look);
         self.packs = true;
-        let written = self.on_disk(|history| {
+        self.on_disk(|history| {
             let database = history.database_mut();
             let mut files = files.iter();
             files.try_for_each(|(number, file)| database.put_file(*number, file))
-        });
-        if let Err(fault) = written {
-            return self.trouble(fault);
-        }
-        self.is_written(at);
-        let mut state = self.shared.lock();
-        state.trouble = None;
-        state.flushed.edit = at.edit;
-        if files.is_empty() {
-            let done = (at.notes - state.flushed.notes) as usize;
-            state.notes.drain(..done);
-            state.flushed.notes = at.notes;
-        }
-        for own in &mut state.sessions {
-            own.copied = own.written;
-        }
-        drop(state);
+        })?;
+        self.use_file(|state| {
+            state.committed = at;
+            state.trouble = None;
+            state.flushed.edit = at.edit;
+            if files.is_empty() {
+                let done = (at.notes - state.flushed.notes) as usize;
+                state.notes.drain(..done);
+                state.flushed.notes = at.notes;
+            }
+            for own in &mut state.sessions {
+                own.copied = own.written;
+            }
+        })?;
         self.shared.let_go(at.edit);
+        Ok(())
     }
 
     /// Nobody can hand over anything any more, and everything is written.

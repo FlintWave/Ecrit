@@ -9,9 +9,9 @@
 //! In this order: [`Keeper::open`], then [`Keeper::resume`] or [`Keeper::begin`] for every draft that is
 //! opened, [`Session::hand_over`] after every edit, and [`Keeper::close`].
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
+use std::sync::{Arc, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -108,16 +108,17 @@ impl Keeper {
                 (History::begin(folder, &beginning)?, Findings::default())
             }
         };
+        let (history, findings, (has_crashed, drafts)) = first_look(history, findings)?;
         let found = Found {
             is_new,
-            has_crashed: history.database().ended_in_crash()?,
+            has_crashed,
             findings,
         };
         let shared = Arc::new(Shared::new(
             State::new(history.database().reach(), found),
             pace,
         ));
-        let writer = Writer::new(Arc::clone(&shared), history, project)?;
+        let writer = Writer::new(Arc::clone(&shared), history, project, drafts)?;
         // If one of them cannot be had, this is dropped, and with it the others end.
         let keeper = Self(Arc::new(Handle {
             shared: Arc::clone(&shared),
@@ -137,7 +138,8 @@ impl Keeper {
 
     /// Keeps a session from now on whose draft the history does not know. Never waits for the disk.
     pub fn begin(&self, session: &ecrit_core::Session) -> Result<Session, Fault> {
-        self.keep(session, true, 0)
+        let kept = self.keep(session, true, 0, None)?;
+        kept.ok_or(Fault::Interrupted)
     }
 
     /// Goes on with a draft where its history ends. `None` if it is not known.
@@ -145,17 +147,23 @@ impl Keeper {
     /// If something on the way is damaged, the history is repaired first. That can take seconds.
     pub fn resume(&self, draft: DraftId, limit: Duration) -> Result<Option<Resumed>, Fault> {
         let by = Instant::now() + limit;
-        let Some(recalled) = self.recall(draft, by)? else {
-            return Ok(None);
-        };
-        let (is_older, start) = (recalled.bad.is_some(), recalled.start);
-        let session = ecrit_core::Session::resume(recalled.past);
-        let kept = self.keep(&session, is_older, start)?;
-        Ok(Some(Resumed {
-            session,
-            kept,
-            is_older,
-        }))
+        loop {
+            let erasures = self.shared().lock().erasures;
+            let Some(recalled) = self.recall(draft, by)? else {
+                return Ok(None);
+            };
+            let (is_older, start) = (recalled.bad.is_some(), recalled.start);
+            let session = ecrit_core::Session::resume(recalled.past);
+            // If something was erased meanwhile, this session still knows it. So it is read once more, after
+            // that.
+            if let Some(kept) = self.keep(&session, is_older, start, Some(erasures))? {
+                return Ok(Some(Resumed {
+                    session,
+                    kept,
+                    is_older,
+                }));
+            }
+        }
     }
 
     fn recall(&self, draft: DraftId, by: Instant) -> Result<Option<Recalled>, Fault> {
@@ -171,7 +179,7 @@ impl Keeper {
             }
             recalled
         };
-        let recalled = self.ask_until(by, question)?;
+        let recalled = self.ask_again_until(by, question)?;
         let is_whole = match &recalled {
             Ok(Some(recalled)) => recalled.bad.is_none() && !recalled.is_damaged,
             Ok(None) => true,
@@ -180,24 +188,78 @@ impl Keeper {
         if is_whole {
             return recalled;
         }
-        self.repair();
-        self.ask_until(by, question)?
+        self.repair(by)?;
+        self.ask_again_until(by, question)?
     }
 
-    /// Has the writer begin a new file and take over what can be read.
-    fn repair(&self) {
+    /// Has the writer begin a new file and take over what can be read. Waits until the file is there.
+    fn repair(&self, by: Instant) -> Result<(), Fault> {
         let mut state = self.shared().lock();
         let what = "Something in it is not what was written.".to_owned();
-        state.fault = Some((state.epoch, Fault::Damaged(what)));
-        self.shared().wake_writer(state);
+        let epoch = state.epoch;
+        state.fault = Some((epoch, Fault::Damaged(what)));
+        self.wait_for_file(state, Some(epoch), by)
     }
 
+    /// Waits until there is a file again, and another one than that of an epoch. As a flush, this makes the
+    /// keeper try at once, and waits for one attempt.
+    fn wait_for_file(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        old: Option<u64>,
+        by: Instant,
+    ) -> Result<(), Fault> {
+        let shared = self.shared();
+        // Attempts count from when the old file has been given up.
+        let mut failures = None;
+        loop {
+            let is_given_up = Some(state.epoch) != old;
+            if is_given_up && state.trouble.is_none() {
+                return Ok(());
+            }
+            if state.is_closed() {
+                return Err(CLOSED);
+            }
+            if let Some(fault) = state.trouble.clone().filter(|_| is_given_up)
+                && state.failures > *failures.get_or_insert(state.failures)
+            {
+                return Err(fault);
+            }
+            state.is_urgent = true;
+            shared.work.notify_one();
+            let Some(left) = by.checked_duration_since(Instant::now()) else {
+                return Err(state.why_not().unwrap_or(Fault::NoAnswer));
+            };
+            state = wait(&shared.done, state, Some(left));
+        }
+    }
+
+    /// As [`Keeper::ask_until`]. If there is trouble just now, it is asked again when that is over.
+    fn ask_again_until<T: Send + 'static>(
+        &self,
+        by: Instant,
+        question: impl FnOnce(&History) -> T + Send + Copy + 'static,
+    ) -> Result<T, Fault> {
+        loop {
+            let epoch = self.shared().lock().epoch;
+            let asked = self.ask_until(by, question);
+            let state = self.shared().lock();
+            let is_trouble = state.trouble.is_some() || state.epoch != epoch;
+            if asked.is_ok() || !is_trouble || Instant::now() >= by {
+                return asked;
+            }
+            self.wait_for_file(state, None, by)?;
+        }
+    }
+
+    /// `None` if something was erased, or is being erased, since there were so many `erasures`.
     fn keep(
         &self,
         session: &ecrit_core::Session,
         starts: bool,
         start: u64,
-    ) -> Result<Session, Fault> {
+        erasures: Option<u64>,
+    ) -> Result<Option<Session>, Fault> {
         let shared = self.shared();
         shared.check_process()?;
         let script = session.document().clone();
@@ -209,6 +271,10 @@ impl Keeper {
         let mut open = state.sessions.iter();
         if open.any(|own| own.draft == script.draft() && own.sitting.closed_ms.is_none()) {
             return Err(Fault::Misuse("That draft is open already."));
+        }
+        let is_erasing = state.is_erasing || state.erase.is_some();
+        if erasures.is_some_and(|erasures| is_erasing || state.erasures != erasures) {
+            return Ok(None);
         }
         let number = state.sessions.len();
         state.sessions.push(Own {
@@ -230,10 +296,10 @@ impl Keeper {
         state.add_note(What::Opened(number));
         scripts.0.push((number, script));
         shared.wake_writer(state);
-        Ok(Session {
+        Ok(Some(Session {
             keeper: self.clone(),
             number,
-        })
+        }))
     }
 
     pub fn standing(&self) -> Standing {
@@ -394,7 +460,7 @@ impl Keeper {
     ///
     /// Every session that is open has to [`forget_before`](ecrit_core::Session::forget_before) the version
     /// that comes back for its draft, and must not undo anything before that, or it would write the words
-    /// once more. After a fault nothing is
+    /// once more. A draft in `forget` must not be open. After a fault nothing is
     /// erased, or it is not known whether it is, and it can be tried again.
     pub fn erase(&self, until: u64, forget: &[DraftId], limit: Duration) -> Result<Erased, Fault> {
         let by = Instant::now() + limit;
@@ -403,8 +469,13 @@ impl Keeper {
         let (answer, answered) = mpsc::sync_channel(1);
         let shared = self.shared();
         let mut state = shared.lock();
-        if state.life != Life::Going || state.erase.is_some() {
+        if state.life != Life::Going || state.erase.is_some() || state.is_erasing {
             return Err(Fault::Misuse("Nothing can be erased now."));
+        }
+        let mut open = state.sessions.iter();
+        if open.any(|own| own.sitting.closed_ms.is_none() && forget.contains(&own.draft)) {
+            // What is written in it next would have nothing that it follows from.
+            return Err(Fault::Misuse("A draft that is open cannot be left out."));
         }
         state.erase = Some(Erase {
             until,
@@ -453,6 +524,29 @@ impl Keeper {
             state = wait(&shared.done, state, Some(left));
         }
         Ok(state.undone.clone())
+    }
+}
+
+/// Whether the last session has crashed, and every draft.
+type FirstLook = (bool, Vec<DraftId>);
+
+/// What the threads have to know before they begin. More rows are looked at for it than on opening, so there
+/// may be damage that was not seen then. It is repaired like any other, and no reason to refuse the history.
+fn first_look(
+    history: History,
+    findings: Findings,
+) -> Result<(History, Findings, FirstLook), Fault> {
+    let look = |history: &History| {
+        let database = history.database();
+        Ok((database.ended_in_crash()?, database.drafts()?))
+    };
+    match look(&history) {
+        Err(Fault::Damaged(_)) => {
+            let (history, later) = history.repair()?;
+            let looked = look(&history)?;
+            Ok((history, findings.and(later), looked))
+        }
+        looked => Ok((history, findings, looked?)),
     }
 }
 
@@ -529,5 +623,59 @@ impl Drop for Session {
             state.end_session(self.number);
             shared.wake_writer(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecrit_core::Origin;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// Somebody erases something just after a draft was read back and before its session is known. The
+    /// session would still have the words.
+    #[test]
+    fn a_draft_that_was_read_before_erasing_is_read_again() {
+        let path = std::env::temp_dir().join(format!("ecrit-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let keeper = Keeper::open(&Folder::new(&path), "", "", Pace::default(), || {}).unwrap();
+        let mut session = ecrit_core::Session::new(vec![]);
+        let kept = keeper.begin(&session).unwrap();
+        let draft = session.draft();
+        for _ in 0..3 {
+            let para = session.document().paragraphs()[0].id;
+            let start = ecrit_core::Place { para, at: 0 };
+            let put = session.replace_range(start, start, "word", Origin::Paste, 0);
+            put.unwrap();
+            session.end_step();
+            let records = session.records();
+            kept.hand_over(&records[records.len() - 1]).unwrap();
+        }
+        // An open draft cannot be left out. What is written in it next would follow from nothing.
+        let refused = keeper.erase(3, &[draft], LONG).err();
+        assert!(matches!(refused, Some(Fault::Misuse(_))), "{refused:?}");
+        drop(kept);
+
+        let erasures = keeper.shared().lock().erasures;
+        let read = keeper.recall(draft, Instant::now() + LONG).unwrap();
+        let old = ecrit_core::Session::resume(read.unwrap().past);
+        keeper.erase(3, &[], LONG).unwrap();
+        let kept = keeper.keep(&old, false, 0, Some(erasures)).unwrap();
+        assert!(kept.is_none(), "it still knows what was erased");
+        // While it is going on, nobody knows yet.
+        let mut state = keeper.shared().lock();
+        let erasures = state.erasures;
+        state.is_erasing = true;
+        drop(state);
+        let kept = keeper.keep(&old, false, 0, Some(erasures)).unwrap();
+        assert!(kept.is_none());
+        keeper.shared().lock().is_erasing = false;
+
+        let resumed = keeper.resume(draft, LONG).unwrap().unwrap();
+        assert_eq!(resumed.session.document(), session.document());
+        assert!(resumed.session.steps().is_empty());
+        keeper.close(LONG).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
     }
 }

@@ -216,6 +216,9 @@ pub(super) struct State {
     pub next_file: u64,
     pub requests: VecDeque<Request>,
     pub erase: Option<Erase>,
+    /// The thread that writes is erasing something, and how often that was done.
+    pub is_erasing: bool,
+    pub erasures: u64,
 
     pub flusher: Option<Flusher>,
     /// The thread that flushes has one in its hands, of this file or of an earlier one.
@@ -277,6 +280,8 @@ impl State {
             next_file: newest.file + 1,
             requests: VecDeque::new(),
             erase: None,
+            is_erasing: false,
+            erasures: 0,
             flusher: None,
             is_flusher_out: false,
             epoch: 0,
@@ -396,9 +401,14 @@ impl State {
     }
 
     /// Another file is used from now on, or none. The thread that flushes may still have the old one in its
-    /// hands.
+    /// hands. What is being read for undo from the old one does not count any more, and is wanted again.
     pub fn take_flusher(&mut self) -> Option<Flusher> {
         self.epoch += 1;
+        for own in &mut self.sessions {
+            if let Older::Reading { is_repaired } = own.older {
+                own.older = Older::Asked { is_repaired };
+            }
+        }
         self.flusher.take()
     }
 
@@ -517,6 +527,10 @@ impl Shared {
     /// repaired first, which may bring them back. Otherwise undo ends there.
     pub fn cannot_read(&self, session: usize, epoch: u64, fault: Fault) {
         let mut state = self.lock();
+        if state.epoch != epoch {
+            // It is looked for again in the file that is used now.
+            return;
+        }
         let older = &mut state.sessions[session].older;
         let is_repaired = !matches!(older, Older::Reading { is_repaired: false });
         if matches!(fault, Fault::Damaged(_)) && !is_repaired {

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::core::small_script;
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
-use common::{Life, Story, known, left_behind, names, times};
+use common::{Life, Scratch, Story, known, left_behind, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said};
 use ecrit_store::history::keeper::{Keeping, Pace};
@@ -337,6 +337,49 @@ fn what_is_known_about_files_survives_trouble() {
     let history = opened.unwrap().0;
     assert_eq!(states(&history), is, "after a crash");
     drop(history);
+    desk.close_and_check();
+}
+
+/// Many rows about files are written and not flushed when the flush fails. They come into the new file one
+/// after another, and until the last one is there, no flush says that they are safe.
+#[test]
+fn a_flush_does_not_count_for_files_that_the_new_history_does_not_have_yet() {
+    let mut desk = Desk::new("files-flush", 34, quick());
+    let draft = desk.writer.session.draft();
+    desk.writes(5);
+    desk.flush().unwrap();
+    for round in 1..=3 {
+        desk.disk.flusher(Does::Hangs);
+        desk.writes(1);
+        desk.disk.is_stuck();
+        let mut last = 0;
+        for n in 0..800 {
+            let file = known(draft, n as u8, FileState::Started, 0, "A");
+            last = desk.keeper.add_file(file).unwrap();
+        }
+        // All of them are written, and this flush began before.
+        desk.keeper.ask(LONG, |_| {}).unwrap();
+        let keeper = desk.keeper.clone();
+        let flushes = std::thread::spawn(move || keeper.flush(LONG));
+        desk.disk.flusher(Does::RefusesOnce(ErrorKind::Other));
+        let _ = flushes.join().unwrap();
+        // Whatever that said, the next one waits for the new file.
+        desk.flush().unwrap();
+        // The new file as a crash leaves it now. The old one may just be going away.
+        let left = Scratch::new("left");
+        let new = desk.folder.history(round as u32 + 1);
+        let name = new.file_name().unwrap().to_str().unwrap();
+        for name in [format!("{name}-wal"), name.to_owned()] {
+            std::fs::copy(new.with_file_name(&name), left.path().join(&name)).unwrap();
+        }
+        let conn = rusqlite::Connection::open(left.path().join(name)).unwrap();
+        // What was flushed before may still have to come over from the old one.
+        let count = "SELECT count(*) FROM files WHERE id > ?1";
+        let count = conn.query_row(count, [last as i64 - 800], |row| row.get::<_, i64>(0));
+        assert_eq!(count, Ok(800), "round {round}");
+        assert_eq!(desk.standing().troubles, round);
+        desk.until_kept();
+    }
     desk.close_and_check();
 }
 
