@@ -35,6 +35,8 @@ pub(super) struct TakingOver {
     has_unusable: bool,
     /// The number of the first edit that has to be somewhere. Earlier ones were erased.
     first: u64,
+    /// The first file since something was erased. What is in older ones must not come back.
+    clears: Option<u64>,
     /// The edits that were known to be lost before.
     known_lost: Numbers,
     /// How many rows about files are missing.
@@ -70,20 +72,34 @@ impl TakingOver {
             old: old.iter().map(|(_, path)| path.clone()).collect(),
             has_unusable: false,
             first: 1,
+            clears: None,
             known_lost: Numbers::default(),
             lost_files: 0,
             has_begun: false,
             doubtful: None,
         };
         for (number, path) in &old {
+            if taking
+                .clears
+                .is_some_and(|first| u64::from(*number) < first)
+            {
+                continue;
+            }
             let remains = Remains::of(path, *number, newest)?;
+            if let Some(remains) = &remains {
+                let clears = remains.database.clears().ok().flatten();
+                taking.clears = taking.clears.max(clears);
+            }
+
             let is_whole = |remains: &Remains| remains.database.has_all_tables();
             taking.has_unusable |= !remains.as_ref().is_some_and(is_whole);
             taking.remains.extend(remains);
         }
         if listing.has_second_copy {
             let remains = Remains::of(&folder.second_copy(), 0, newest)?;
-            taking.remains.extend(remains);
+            let number = |remains: &Remains| remains.database.number_in(about::NUMBER).ok()?;
+            let is_newer = |remains: &Remains| number(remains) >= taking.clears;
+            taking.remains.extend(remains.filter(is_newer));
         }
         let mut first = None;
         for remains in &taking.remains {
@@ -146,6 +162,9 @@ impl TakingOver {
         sessions.retain(|old| here.iter().all(|sitting| sitting.session != old.session));
         sessions.extend(here);
         to.set_sessions(&sessions)?;
+        if let Some(first) = self.clears {
+            to.set_meta(about::CLEARS, &first.to_string())?;
+        }
         to.add_lost(&self.known_lost)?;
         self.take_files(to)
     }
@@ -402,6 +421,8 @@ impl History {
             }
             self.folder.flush_names()?;
         }
+        // What does not work now is tried again at every opening.
+        self.clear()?;
         self.database.remove_meta(about::TAKES_OVER)
     }
 }

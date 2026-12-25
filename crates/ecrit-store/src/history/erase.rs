@@ -124,7 +124,7 @@ impl History {
             }
         }
         erasure.to.at_once(|to| {
-            to.set_meta(about::CLEARS, "1")?;
+            to.set_meta(about::CLEARS, &to.number().to_string())?;
             copies.iter().try_for_each(|copy| to.put(copy))
         })
     }
@@ -326,19 +326,25 @@ impl History {
         Ok(versions)
     }
 
-    /// Removes every file but the one that counts, and returns those that could not be removed. When none
-    /// is left, the file does not say any more that it has to be done.
+    /// Removes every file from before the last erasing, and returns those that could not be removed. When
+    /// none is left, the file does not say any more that it has to be done.
     pub(super) fn clear(&mut self) -> Result<Vec<PathBuf>, Fault> {
+        let Some(first) = self.database.clears()? else {
+            return Ok(vec![]);
+        };
         let listing = self.folder.list()?;
-        let own = self.database.number();
-        let others = listing
-            .histories
-            .into_iter()
-            .filter(|number| *number != own);
+        let is_old = |number: &u32| u64::from(*number) < first;
+        let others = listing.histories.into_iter().filter(is_old);
         let mut databases: Vec<PathBuf> = others.map(|n| self.folder.history(n)).collect();
-        databases.extend(listing.set_aside.into_iter().map(|aside| aside.path));
-        if listing.has_second_copy && !self.is_copy_of_this()? {
-            databases.push(self.folder.second_copy());
+        let aside = listing.set_aside.into_iter();
+        databases.extend(aside.filter(|a| is_old(&a.number)).map(|aside| aside.path));
+        if listing.has_second_copy {
+            let path = self.folder.second_copy();
+            let copy = Database::look_at_remains(&path, 0);
+            let number = copy.and_then(|copy| copy.number_in(about::NUMBER));
+            if !number.is_ok_and(|number| number.is_some_and(|number| number >= first)) {
+                databases.push(path);
+            }
         }
         let mut left = vec![];
         for path in databases {
@@ -361,14 +367,6 @@ impl History {
             self.flusher()?.flush()?;
         }
         Ok(left)
-    }
-
-    /// Whether the second copy was made from this file, so that nothing in it is from before.
-    fn is_copy_of_this(&self) -> Result<bool, Fault> {
-        let own = self.database.meta(about::FOLLOWS)?;
-        let copy = Database::look_at_remains(&self.folder.second_copy(), 0);
-        let theirs = copy.and_then(|copy| copy.meta(about::FOLLOWS));
-        Ok(theirs.is_ok_and(|theirs| theirs == own))
     }
 }
 

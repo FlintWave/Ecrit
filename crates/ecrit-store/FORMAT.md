@@ -104,11 +104,12 @@ The last line has its line feed too. The text is UTF-8, so `é` counts as two by
 | `key` | `value` |
 |---|---|
 | `format` | `1` |
+| `number` | The number in the name of the file. In the second copy that is the file it was made from |
 | `project` | The ID of the project, or nothing |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
 | `follows` | The number of the file whose place it took, or nothing |
 | `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy |
-| `clears` | Only after erasing, and only until it is done: `1`. All other files in the folder are from before, and are still to be removed |
+| `clears` | Only after erasing, and only until it is done: the number of the file that was begun then. All files with lower numbers, and a second copy of one, still hold what was erased. They are to be removed, and nothing is taken from them any more |
 | `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing after the first full copy means damage |
 
 ## `sessions`: when the project was open

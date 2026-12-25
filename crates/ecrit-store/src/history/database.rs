@@ -45,6 +45,7 @@ impl Made {
 /// The keys of what a file says about itself.
 pub(super) mod about {
     pub const FORMAT: &str = "format";
+    pub const NUMBER: &str = "number";
     pub const PROJECT: &str = "project";
     pub const MADE: &str = "made";
     pub const FOLLOWS: &str = "follows";
@@ -113,6 +114,7 @@ impl Database {
             let follows = follows.map(|number| number.to_string());
             for (key, value) in [
                 (about::FORMAT, FORMAT.to_string()),
+                (about::NUMBER, number.to_string()),
                 (about::PROJECT, project.to_owned()),
                 (about::MADE, made.name().to_owned()),
                 (about::FOLLOWS, follows.unwrap_or_default()),
@@ -331,11 +333,19 @@ impl Database {
     /// The number of the first edit after those that are still to be taken over from an earlier file.
     /// `None` when that is done, and 0 when only the end of it is left to do.
     pub fn takes_over(&self) -> Result<Option<u64>, Fault> {
-        let before = self.meta(about::TAKES_OVER)?;
-        let before = before.map(|before| before.parse());
-        before
-            .transpose()
-            .map_err(|_| damaged("It is not clear what is still to be taken over."))
+        self.number_in(about::TAKES_OVER)
+    }
+
+    /// The number of the first file that was begun after something was erased. All files with lower numbers
+    /// are still to be removed. `None` when that is done.
+    pub(super) fn clears(&self) -> Result<Option<u64>, Fault> {
+        self.number_in(about::CLEARS)
+    }
+
+    pub(super) fn number_in(&self, key: &str) -> Result<Option<u64>, Fault> {
+        let number = self.meta(key)?.map(|number| number.parse());
+        let number = number.transpose();
+        number.map_err(|_| damaged("What the file says about itself makes no sense."))
     }
 
     /// The edits that are missing for good.

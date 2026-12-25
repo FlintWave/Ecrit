@@ -108,8 +108,9 @@ fn describe_edit(text: &mut String, stored: &Stored) {
 /// Everything that is in a history, in plain text.
 fn describe(database: &Database) -> String {
     let mut text = String::new();
-    writeln!(text, "project {}", database.project().unwrap()).unwrap();
-    writeln!(text, "lost {}", database.lost()).unwrap();
+    for key in ["format", "number", "project", "made", "follows", "lost"] {
+        writeln!(text, "{key} {}", database.meta(key).unwrap().unwrap()).unwrap();
+    }
     for sitting in database.sessions().unwrap() {
         let (session, app) = (short(sitting.session), sitting.app);
         let (opened, closed) = (sitting.opened_ms, sitting.closed_ms);
@@ -239,7 +240,7 @@ fn the_sample_holds_one_of_everything() {
     std::fs::copy(sample("format-1.db"), &path).unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     for (table, least) in [
-        ("meta", 5),
+        ("meta", 6),
         ("sessions", 2),
         ("records", 5),
         ("packs", 1),

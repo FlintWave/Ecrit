@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{
@@ -15,9 +15,9 @@ use common::{
 };
 use ecrit_core::{Document, ParaKind, Session};
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::{Folder, Step};
+use ecrit_store::history::folder::{Folder, Reach, Step};
 use ecrit_store::history::format::pack_copy;
-use ecrit_store::history::open::{Erasing, Findings, History};
+use ecrit_store::history::open::{Beginning, Erasing, Findings, History, Taken};
 use ecrit_store::history::rows::{FileState, Sitting};
 
 /// All that is known of the words in a history.
@@ -477,6 +477,95 @@ fn a_refused_step_leaves_nothing_half_done() {
     }
     let [clean, left, failed] = outcomes;
     assert!(clean == 1 && left >= 4 && failed >= 4, "{outcomes:?}");
+}
+
+/// A file that could not be removed still holds what was erased. If there is trouble with the new file, or
+/// it is damaged, nothing may come back from there.
+#[test]
+fn erased_words_do_not_come_back_from_a_file_that_was_left() {
+    for (is_damaged, can_go_later) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (words, history) = words(26);
+        let path = history.abandon().path().to_owned();
+        let is_held = Arc::new(AtomicBool::new(true));
+        let held = Arc::clone(&is_held);
+        let watch = Arc::new(move |step: &Step| match step {
+            Step::Remove(path)
+                if held.load(Ordering::Relaxed)
+                    && (path.ends_with("second-copy.db") || path.ends_with("history-1.db")) =>
+            {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            }
+            _ => Ok(()),
+        });
+        let folder = Folder::watched(&path, watch);
+        let (mut history, _) = History::open(&folder).unwrap().unwrap();
+        let until = 100;
+        assert_eq!(erase(&mut history, until, 60).unwrap().len(), 2);
+        let gone = words.gone(until);
+        is_held.store(!can_go_later, Ordering::Relaxed);
+        let mut history = if is_damaged {
+            history.close().unwrap();
+            let conn = rusqlite::Connection::open(folder.history(2)).unwrap();
+            conn.execute_batch("UPDATE copies SET at_ms = 1").unwrap();
+            drop(conn);
+            let (history, findings) = History::open(&folder).unwrap().unwrap();
+            assert!(findings.damaged.is_some());
+            assert!(findings.lost.is_empty(), "{}", findings.lost);
+            history
+        } else {
+            history.abandon();
+            let newest = words.life.story.len();
+            let scripts: Vec<_> = (0..2)
+                .map(|draft| words.life.story.copy(draft, newest, true))
+                .collect();
+            let beginning = Beginning {
+                scripts: &scripts,
+                reach: Reach {
+                    edit: newest,
+                    file: 24,
+                },
+                ..Beginning::default()
+            };
+            let mut history = History::begin_again(&folder, &beginning).unwrap();
+            while let Some(taken) = history.take_over_some(50).unwrap() {
+                assert_eq!(taken, Taken::default());
+            }
+            history
+        };
+        let rows = history.database().all_rows().unwrap();
+        assert_eq!(rows[0].id, until + 1);
+        assert_eq!(check(&mut history), Ok(()));
+        history.close().unwrap();
+        let found_in = |folder: &Path| -> BTreeSet<String> {
+            found(folder, &gone)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        if can_go_later {
+            assert_eq!(found_in(&path), BTreeSet::new());
+        } else {
+            let left = ["history-1.db", "second-copy.db"].map(str::to_owned);
+            let found = found_in(&path);
+            assert!(
+                found
+                    .iter()
+                    .all(|name| name.ends_with(&left[0]) || *name == left[1])
+            );
+            assert!(found.contains(&left[1]));
+        }
+        // When nothing holds on to them any more, the next opening removes them.
+        is_held.store(false, Ordering::Relaxed);
+        let (history, findings) = History::open(&folder).unwrap().unwrap();
+        let finished = (!can_go_later).then_some(Erasing::Finished);
+        assert_eq!(findings.erasing, finished);
+        assert_eq!(found_in(&path), BTreeSet::new());
+        drop(history);
+        assert_eq!(
+            History::open(&folder).unwrap().unwrap().1,
+            Findings::default()
+        );
+    }
 }
 
 /// The writer goes on writing while it is erased, and goes on with the session afterwards.

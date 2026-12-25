@@ -87,7 +87,10 @@ impl Database {
         if self.takes_over()?.is_some() {
             return Ok(());
         }
-        let first = check.first.unwrap_or(1);
+        // Without any full copy nobody knows where it began.
+        let lowest = check.seen.runs().first().map(|run| run.0);
+        let first = check.first.or(lowest).unwrap_or(1);
+
         let missing = check.seen.missing(first, check.until);
         if missing.is_empty() {
             return Ok(());

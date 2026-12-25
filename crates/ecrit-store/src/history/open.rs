@@ -137,11 +137,13 @@ impl History {
     ) -> Result<(Self, Findings), Fault> {
         let mut history = Self::with(folder, database);
         let mut findings = Findings::default();
-        let clears = match history.database.meta(about::CLEARS) {
+        let clears = match history.database.clears() {
             Err(Fault::Damaged(what)) => return history.rebuild_after(what),
             clears => clears?.is_some(),
         };
         if clears {
+            // There may be something to take over first from a file that was begun since.
+            history.finish_taking_over(&mut findings);
             findings.left = history.clear()?;
             findings.erasing = Some(Erasing::Finished);
         } else {
