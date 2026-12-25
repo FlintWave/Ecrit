@@ -29,6 +29,7 @@ pub enum Refused {
     BadId,
     UnknownKind,
     UnknownOrigin,
+    UnknownDraft,
     Unreadable(Unreadable),
     /// The core panicked, now or earlier. The text is what it said, if that was now.
     Stopped(Option<String>),
@@ -54,6 +55,7 @@ impl Refused {
             Self::BadId => "That is not the ID of a paragraph.".to_owned(),
             Self::UnknownKind => "There is no such type of paragraph.".to_owned(),
             Self::UnknownOrigin => "There is no such origin of a change.".to_owned(),
+            Self::UnknownDraft => "That is not the ID of a draft.".to_owned(),
             Self::Unreadable(unreadable) => unreadable.to_string(),
             Self::Stopped(_) => "The script core stopped.".to_owned(),
         }
@@ -61,7 +63,7 @@ impl Refused {
 
     fn reason(&self) -> &'static str {
         match self {
-            Self::Core(Refusal::UnknownDraft) => "unknown_draft",
+            Self::Core(Refusal::UnknownDraft) | Self::UnknownDraft => "unknown_draft",
             Self::Core(Refusal::UnknownParagraph) | Self::BadId => "unknown_paragraph",
             Self::Core(Refusal::OutOfRange) | Self::InsideLetter => "out_of_range",
             Self::Core(Refusal::DuplicateId) => "duplicate_id",

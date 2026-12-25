@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ast
-import importlib.machinery
-import importlib.util
 import inspect
-import json
-import os
 import random
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -541,7 +536,10 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
         empty = inspect.Parameter.empty
         return [(p.name, p.default is not empty) for p in found if p.name != "self"]
 
-    for name in ("FountainSource", "OpenedScript", "Outcome", "Session", "WrittenScript"):
+    for name in (
+        *("Found", "FountainSource", "History", "OpenedScript", "Outcome", "Session"),
+        *("Standing", "WrittenScript"),
+    ):
         real = getattr(_core, name)
         methods = {node.name: node for node in described[name].body if hasattr(node, "args")}
         assert {method for method in methods if method != "__new__"} == {
@@ -631,35 +629,14 @@ def test_threads_can_share_a_session() -> None:
 # A panic in the core.
 
 
-@pytest.fixture(scope="module")
-def core_that_panics() -> ModuleType:
-    """The same module, built with a method that panics. The normal build does not have it."""
-    command = ["cargo", "rustc", "--offline", "--locked", "--package", "ecrit-py", "--lib"]
-    command += ["--features", "test-panic", "--message-format", "json-render-diagnostics"]
-    if sys.platform == "darwin":
-        command += ["--", "-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
-    environment = os.environ | {"PYO3_BUILD_EXTENSION_MODULE": "1", "PYO3_PYTHON": sys.executable}
-    built = subprocess.run(
-        command, cwd=ROOT, env=environment, check=True, stdout=subprocess.PIPE, text=True
-    )
-    files = [
-        file
-        for line in built.stdout.splitlines()
-        if (message := json.loads(line)).get("target", {}).get("name") == "_core"
-        for file in message.get("filenames", [])
-        if file.endswith((".so", ".dylib", ".dll"))
-    ]
-    assert len(files) == 1
-    loader = importlib.machinery.ExtensionFileLoader("_core", files[0])
-    spec = importlib.util.spec_from_file_location("_core", files[0], loader=loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+@pytest.fixture
+def core_that_panics(core_for_tests: ModuleType) -> ModuleType:
+    return core_for_tests
 
 
 def test_the_normal_build_cannot_be_made_to_panic() -> None:
     assert not hasattr(_core, "panic_after_for_test")
+    assert not hasattr(_core, "disk_for_test")
 
 
 @pytest.mark.parametrize("after", [1, 2, 3])

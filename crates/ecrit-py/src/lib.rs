@@ -4,7 +4,10 @@
 
 mod convert;
 mod fountain;
+mod history;
 mod session;
+#[cfg(feature = "test-disk")]
+mod test_disk;
 
 #[pyo3::pymodule]
 mod _core {
@@ -17,7 +20,17 @@ mod _core {
         FountainSource, OpenedScript, WrittenScript, read_fountain, write_fountain,
     };
     #[pymodule_export]
+    use crate::history::{Found, History, HistoryFault, Standing};
+    #[pymodule_export]
     use crate::session::{Outcome, Session};
+    #[cfg(feature = "test-disk")]
+    #[pymodule_export]
+    use crate::test_disk::disk_for_test;
+
+    #[pymodule_init]
+    fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        crate::history::close_gate_at_exit(module)
+    }
 
     #[pyfunction]
     fn core_version() -> &'static str {
