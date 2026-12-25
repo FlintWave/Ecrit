@@ -45,3 +45,4 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 
 - [x] 6.1 No bound calls honest work damaged, and full copies come early enough where every edit is much work (D12). A novel in one paragraph is read back completely, in less than two seconds.
 - [x] 6.2 When there is no room for the second copy, only that waits. The full copies in the history go on (D5).
+- [x] 6.3 An unreadable page costs some milliseconds, and nothing that can be read behind it is given up, however many edits it hides.

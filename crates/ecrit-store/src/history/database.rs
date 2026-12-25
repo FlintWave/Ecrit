@@ -71,9 +71,9 @@ const UNREADABLE: [i32; 4] = [
 /// quickly, and damage to one row does not reach far.
 const FRAME_AGAIN: u64 = 500;
 
-/// So many numbers in a row are tried behind a damaged page. One page of the tree above the edits leads to a
-/// few thousand of them.
-const TRIES: u32 = 200_000;
+/// So many numbers in a row are tried one by one behind a damaged page, and then ever fewer. One page of the tree
+/// above the edits leads to about so many of them, and one above the packs to millions.
+const ONE_BY_ONE: u64 = 5_000;
 
 /// After so many steps SQLite asks whether to go on.
 const STEPS: u32 = 1_000;
@@ -515,6 +515,18 @@ impl Database {
         Ok(())
     }
 
+    /// The key of the first row in a range, whatever else can be read of it.
+    fn first_key<T: Kept>(&self, from: u64, to: u64) -> Result<Option<u64>, Fault> {
+        let (table, key) = (T::TABLE, T::KEY);
+        let mut query = self.conn().prepare_cached(&format!(
+            "SELECT {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key} LIMIT 1"
+        ))?;
+        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
+        let mut rows = query.query([highest(from), highest(to)])?;
+        let row = rows.next()?;
+        row.map(|row| in_order(row, 0, &mut { from })).transpose()
+    }
+
     /// As [`Database::walk`], but goes on behind everything that cannot be read, and says whether there was
     /// such a thing.
     pub(super) fn walk_rest<T: Kept>(
@@ -524,7 +536,8 @@ impl Database {
         mut each: impl FnMut(u64, Option<T>),
     ) -> Result<bool, Fault> {
         let mut is_whole = true;
-        let walked = behind_damage(from, to, |from, last| {
+        let first_key = |from| self.first_key::<T>(from, to);
+        let walked = behind_damage(from, to, first_key, |from, last| {
             self.walk(from, to, |key, row| {
                 is_whole &= row.is_some();
                 *last = Some(key);
@@ -548,7 +561,8 @@ impl Database {
         ))?;
         let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
         let mut keys = vec![];
-        let is_whole = behind_damage(0, u64::MAX, |from, last| {
+        let first_key = |from| self.first_key::<T>(from, u64::MAX);
+        let is_whole = behind_damage(0, u64::MAX, first_key, |from, last| {
             let mut rows = query.query([highest(from), i64::MAX])?;
             let mut next = from;
             while let Some(row) = rows.next()? {
@@ -566,7 +580,8 @@ impl Database {
     /// The key of the first row of a table up to a number that is whole.
     pub(super) fn first_whole<T: Kept>(&self, to: u64) -> Result<Option<u64>, Fault> {
         let mut first = None;
-        behind_damage(0, to, |from, last| {
+        let first_key = |from| self.first_key::<T>(from, to);
+        behind_damage(0, to, first_key, |from, last| {
             self.walk::<T>(from, to, |key, row| {
                 *last = Some(key);
                 first = row.map(|_| key);
@@ -1135,14 +1150,16 @@ impl Database {
     }
 }
 
-/// Reads a range of rows, and after each fault goes on behind the last good one. A damaged page hides
-/// several rows, so the numbers behind it are tried one by one. Says whether there was no damage.
+/// Reads a range of rows, and after each fault goes on behind the last good one. Says whether there was no
+/// damage. `first_key` finds the first row from a number on, which may be a damaged one.
 fn behind_damage(
     from: u64,
     to: u64,
+    first_key: impl Fn(u64) -> Result<Option<u64>, Fault>,
     mut read: impl FnMut(u64, &mut Option<u64>) -> Result<(), Fault>,
 ) -> Result<bool, Fault> {
-    let (mut next, mut is_whole, mut in_vain) = (from, true, 0);
+    let to = to.min(i64::MAX as u64);
+    let (mut next, mut is_whole) = (from, true);
     while next <= to {
         let mut last = None;
         match read(next, &mut last) {
@@ -1150,14 +1167,57 @@ fn behind_damage(
             Err(Fault::Damaged(_)) => is_whole = false,
             Err(other) => return Err(other),
         }
-        in_vain = if last.is_some() { 0 } else { in_vain + 1 };
-        if in_vain > TRIES {
-            break;
-        }
         // Never back again, whatever the damage has made of the numbers.
-        next = last.unwrap_or(next).max(next).saturating_add(1);
+        next = match last {
+            Some(last) => last.max(next) + 1,
+            None => match behind_page(next, to, &first_key)? {
+                Some(next) => next,
+                None => break,
+            },
+        };
     }
     Ok(is_whole)
+}
+
+/// Where to go on when nothing can be read from a number on: behind the row that stands there, or behind the page
+/// on which it would. That hides all of its rows, and nobody says up to where. `None` if nothing else comes.
+fn behind_page(
+    from: u64,
+    to: u64,
+    first_key: &impl Fn(u64) -> Result<Option<u64>, Fault>,
+) -> Result<Option<u64>, Fault> {
+    let is_page_good = |number| match first_key(number) {
+        Ok(_) => Ok(true),
+        Err(Fault::Damaged(_)) => Ok(false),
+        Err(other) => Err(other),
+    };
+    match first_key(from) {
+        Ok(key) => return Ok(key.map(|key| key + 1)),
+        Err(Fault::Damaged(_)) => {}
+        Err(other) => return Err(other),
+    }
+    let (mut bad, mut good) = (from, from);
+    while bad == good {
+        let hidden = bad - from;
+        // A good page between two damaged ones is only passed over when it is far narrower than the first.
+        let step = if hidden < ONE_BY_ONE { 1 } else { hidden / 8 };
+        good = bad.saturating_add(step).min(to);
+        if good == bad {
+            return Ok(None);
+        }
+        if !is_page_good(good)? {
+            bad = good;
+        }
+    }
+    while good - bad > 1 {
+        let middle = bad + (good - bad) / 2;
+        if is_page_good(middle)? {
+            good = middle;
+        } else {
+            bad = middle;
+        }
+    }
+    Ok(Some(good))
 }
 
 /// The key of the next row, which has to be higher than all before it. Damaged pages can give the same rows
@@ -1407,6 +1467,8 @@ impl From<Unreadable> for Fault {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     /// A sector that the disk cannot read must not keep the rest from being taken over.
@@ -1435,33 +1497,170 @@ mod tests {
         }
     }
 
+    /// A folder of a test, which goes with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn shortest_row(id: u64) -> Row {
+        Row {
+            id,
+            format: FORMAT,
+            session: SessionId::from_u128(1).to_string(),
+            seq: id,
+            at_ms: 0,
+            draft: Some(DraftId::from_u128(1).to_string()),
+            base: id,
+            origin: "menu".to_owned(),
+            step: None,
+            edit: "{}".to_owned(),
+        }
+    }
+
+    /// Pages with rows on them, of which some cannot be read. Each hides all numbers after the page before it.
+    struct Pages(Vec<(Vec<u64>, bool)>);
+
+    impl Pages {
+        /// The rows from a number on, up to the first page that cannot be read.
+        fn read(&self, from: u64, mut each: impl FnMut(u64)) -> Result<(), Fault> {
+            let last = self.0.len() - 1;
+            let is_before = |(rows, _): &&(Vec<u64>, bool)| rows[rows.len() - 1] < from;
+            let first = self.0.iter().take_while(is_before).count().min(last);
+            for (rows, is_good) in &self.0[first..] {
+                if !is_good {
+                    return Err(Fault::Damaged(String::new()));
+                }
+                rows.iter()
+                    .filter(|row| **row >= from)
+                    .for_each(|row| each(*row));
+            }
+            Ok(())
+        }
+
+        /// What is found of them, and how often it was asked for something.
+        fn found(&self) -> (Vec<u64>, usize) {
+            let (mut found, asked) = (vec![], Cell::new(0));
+            let first_key = |from| {
+                asked.set(asked.get() + 1);
+                let mut first = None;
+                let read = self.read(from, |row| {
+                    first.get_or_insert(row);
+                });
+                first.map_or(read.map(|()| None), |first| Ok(Some(first)))
+            };
+            let is_whole = behind_damage(0, u64::MAX, first_key, |from, last| {
+                asked.set(asked.get() + 1);
+                self.read(from, |row| {
+                    *last = Some(row);
+                    found.push(row);
+                })
+            });
+            assert_eq!(is_whole, Ok(self.0.iter().all(|(_, is_good)| *is_good)));
+            (found, asked.get())
+        }
+    }
+
+    /// Packs have numbers that are a thousand apart, so a page that leads to many of them hides millions.
+    #[test]
+    fn every_row_on_a_good_page_is_found_soon() {
+        for far in [1, 7, 1_000] {
+            // Which of the pages are damaged, and how many rows are on each.
+            for (damaged, rows) in [
+                (vec![], 10),
+                (vec![0], 10),
+                (vec![9], 10),
+                (vec![4], 400),
+                (vec![0, 9], 400),
+                (vec![2, 3, 5], 10),
+                (vec![1, 3, 5, 7, 9], 300),
+                ((0..10).collect(), 10),
+            ] {
+                let page = |n: u64| {
+                    let rows = (n * rows..(n + 1) * rows).map(|row| (row + 1) * far);
+                    (rows.collect(), !damaged.contains(&n))
+                };
+                let pages = Pages((0..10).map(page).collect());
+                let good = pages.0.iter().filter(|(_, is_good)| *is_good);
+                let good: Vec<u64> = good.flat_map(|(rows, _)| rows.clone()).collect();
+                let (found, asked) = pages.found();
+                let what = format!("{damaged:?} of {rows} rows, {far} apart");
+                assert_eq!(found, good, "{what}");
+                assert!(asked <= 1 + 6_000 * damaged.len(), "{what}: {asked}");
+            }
+        }
+    }
+
+    /// The same with a real file, in which a page that leads to many others is gone.
+    #[test]
+    fn what_comes_after_a_page_full_of_pages_is_found() {
+        let folder = Folder::new("ecrit-pages");
+        let path = folder.0.join("history-1.db");
+        let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
+        let written = database.at_once(|database| {
+            let mut rows = (1..=40_000).map(|n| shortest_row(n * 100));
+            rows.try_for_each(|row| database.insert(&row))
+        });
+        written.unwrap();
+        database.close().unwrap();
+        let good = std::fs::read(&path).unwrap();
+        // The kind of a page is in its first byte. One of them leads to the others.
+        let pages = 1..good.len() / 4096;
+        let above: Vec<usize> = pages.filter(|page| good[page * 4096] == 5).collect();
+        assert!(above.len() > 3, "{above:?}");
+        let mut unreadable = 0;
+        for page in above {
+            let mut bad = good.clone();
+            bad[page * 4096..(page + 1) * 4096].fill(0);
+            std::fs::write(&path, bad).unwrap();
+            let database = Database::look_at_remains(&path, 1).unwrap();
+            let (keys, is_whole) = database.keys::<Row>("seq").unwrap();
+            database.abandon();
+            assert!(!is_whole);
+            if keys.is_empty() {
+                unreadable += 1;
+                continue;
+            }
+            // Only what it leads to is missing, all of that is in one place, and that is far.
+            let ends = keys.iter().map(|key| key.0).chain([4_000_100]);
+            let gaps = std::iter::once(0)
+                .chain(keys.iter().map(|key| key.0))
+                .zip(ends);
+            let gaps: Vec<u64> = gaps
+                .map(|(from, to)| to - from)
+                .filter(|gap| *gap > 100)
+                .collect();
+            assert!(
+                gaps.len() == 1 && gaps[0] > 200_000,
+                "page {page}: {gaps:?}"
+            );
+        }
+        assert_eq!(unreadable, 1);
+    }
+
     /// The more rows there are in so many bytes, the more steps they take. No history has shorter ones than these.
     #[test]
     fn looking_at_every_row_takes_far_fewer_steps_than_allowed() {
-        let name = format!("ecrit-steps-{}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("history-1.db");
+        let folder = Folder::new("ecrit-steps");
+        let path = folder.0.join("history-1.db");
         for what in ["sessions", "edits"] {
             let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
-            let session = SessionId::from_u128(1);
-            let rows = (1..=20_000).map(|n| Row {
-                id: n,
-                format: FORMAT,
-                session: session.to_string(),
-                seq: n,
-                at_ms: 0,
-                draft: Some(DraftId::from_u128(1).to_string()),
-                base: n,
-                origin: "menu".to_owned(),
-                step: None,
-                edit: "{}".to_owned(),
-            });
             let written = database.at_once(|database| {
                 if what == "edits" {
-                    return rows
-                        .into_iter()
-                        .try_for_each(|row| database.append_row(&row));
+                    let mut rows = (1..=20_000).map(shortest_row);
+                    return rows.try_for_each(|row| database.append_row(&row));
                 }
                 (1..=20_000).try_for_each(|n| {
                     database.open_session(&Sitting {
@@ -1478,7 +1677,7 @@ mod tests {
                 if work == "check" {
                     database.check_structure(&hurry).unwrap();
                 } else {
-                    database.copy_into(&folder.join("copy"), &hurry).unwrap();
+                    database.copy_into(&folder.0.join("copy"), &hurry).unwrap();
                 }
                 let asked = database.patience.asked.load(Ordering::Relaxed);
                 let by_size = database.patience.most.load(Ordering::Relaxed) - ASKS;
@@ -1486,10 +1685,9 @@ mod tests {
                 assert!(asked * 5 < by_size, "{what}, {work}: {asked} of {by_size}");
             }
             database.close().unwrap();
-            for file in std::fs::read_dir(&folder).unwrap() {
+            for file in std::fs::read_dir(&folder.0).unwrap() {
                 std::fs::remove_file(file.unwrap().path()).unwrap();
             }
         }
-        std::fs::remove_dir(&folder).unwrap();
     }
 }
