@@ -57,6 +57,7 @@ game scripts with branching dialogue, more languages.
 **Android and iOS** (the owner, 2026-12-25: wanted later, not to be planned yet). They get apps of their own, in Kotlin and in Swift, on the same Rust crates. So
 whatever a phone would need too belongs in Rust: the project, undo, the history, files, combining versions, pages and PDF. Python has the windows and what holds
 them together, and no rule about scripts. Before Apple's store can carry the app, the license needs an added permission from everyone who holds rights in the code.
+What goes through a store costs a few dollars there. The code stays open source, and the same app stays free to download from the project itself.
 
 Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
 took 12.6 ms, against 16 ms for a whole frame.
