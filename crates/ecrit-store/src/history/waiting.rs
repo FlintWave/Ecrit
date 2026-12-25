@@ -88,6 +88,8 @@ pub(super) enum What {
     Closed(usize),
     /// Something happened to a script file, which has this number.
     File(u64, Arc<KnownFile>),
+    /// What the app has not shown yet is not what the file says any more.
+    Found,
 }
 
 #[derive(Clone, Debug)]

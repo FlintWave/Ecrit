@@ -11,12 +11,13 @@ use ecrit_core::{DraftId, NEAR_THE_OLDEST, Past};
 
 use super::Fault;
 use super::database::{Database, Made, about};
+use super::findings::SPOILED;
+pub use super::findings::{Erasing, Findings};
 use super::folder::{Folder, Listing, Mark, Reach, Said, Step, is_plain, wal_of};
 use super::format::Stored;
 use super::numbers::Numbers;
 use super::rows::{Copy, Sitting};
 use super::stretch::{BadEdit, Room};
-pub use super::take_over::Taken;
 use super::take_over::TakingOver;
 
 /// Looking through a file goes on in portions of this many bytes.
@@ -34,60 +35,6 @@ pub struct History {
     /// The files as they were when they were opened.
     opened: [Option<Identity>; 2],
     pub(super) taking_over: Option<TakingOver>,
-    /// Something is missing from the file that was set aside, or nobody knows, so it is not removed.
-    pub(super) keeps_old: bool,
-}
-
-/// What was found on opening that the writer or the app may have to know.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Findings {
-    /// The file was damaged. It was set aside, and all that could be read was taken over.
-    pub damaged: Option<String>,
-    /// Edits that were in the history once and are gone.
-    pub lost: Numbers,
-    /// How many rows about script files are gone.
-    pub lost_files: u64,
-    /// The note of how far everything was flushed is missing or damaged. So nobody knows whether something
-    /// is missing at the end.
-    pub is_mark_lost: bool,
-    /// Erasing had been interrupted.
-    pub erasing: Option<Erasing>,
-    /// Files that should have been removed and could not be.
-    pub left: Vec<PathBuf>,
-    /// Not all could be taken over from the file that was set aside, for this reason. It is tried again at
-    /// the next opening, and by [`History::take_over_some`].
-    pub unfinished: Option<Fault>,
-}
-
-impl Findings {
-    /// With what was found when the same history had to be repaired after that.
-    pub(super) fn and(mut self, later: Self) -> Self {
-        for (first, last) in later.lost.runs() {
-            self.lost.add(*first, *last);
-        }
-        let mut left = self.left;
-        left.extend(later.left);
-        left.sort_unstable();
-        left.dedup();
-        Self {
-            damaged: self.damaged.or(later.damaged),
-            lost: self.lost,
-            lost_files: self.lost_files + later.lost_files,
-            is_mark_lost: self.is_mark_lost || later.is_mark_lost,
-            erasing: self.erasing.or(later.erasing),
-            left,
-            unfinished: later.unfinished,
-        }
-    }
-}
-
-/// What became of erasing that was interrupted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Erasing {
-    /// It has been finished now, as far as the files could be removed.
-    Finished,
-    /// Nothing was erased, and nothing has changed.
-    NotDone,
 }
 
 /// What a history begins with.
@@ -103,6 +50,9 @@ pub struct Beginning<'a> {
     pub sittings: &'a [Sitting],
     /// After trouble: the numbers of the last edit and of the last row about a file that were handed out.
     pub reach: Reach,
+    /// After trouble: what the app has not shown yet. The old file is not asked for it, because the app may have
+    /// shown it since.
+    pub found: Findings,
 }
 
 /// A script read back, ready for [`Session::resume`](ecrit_core::Session::resume).
@@ -160,23 +110,32 @@ impl History {
         said: Said,
     ) -> Result<(Self, Findings), Fault> {
         let mut history = Self::with(folder, database);
-        let mut findings = Findings::default();
-        let clears = match history.database.clears() {
+        let asked = history.database.clears();
+        let asked = asked.and_then(|clears| Ok((clears.is_some(), history.database.found()?)));
+        let (clears, mut findings) = match asked {
             Err(Fault::Damaged(what)) => return history.rebuild_after(what),
-            clears => clears?.is_some(),
+            asked => asked?,
+        };
+        findings.is_mark_lost |= !matches!(said, Said::Flushed(..));
+        if clears {
+            findings.erasing = Some(Erasing::Finished);
+        } else if listing.was_erasing {
+            findings.erasing = Some(Erasing::NotDone);
+        }
+        // Before anything goes that says the same.
+        let is_written = match history.remember(&findings) {
+            Err(Fault::Damaged(what)) => return history.rebuild_later(what, findings),
+            is_written => is_written?,
         };
         if clears {
             // There may be something to take over first from a file that was begun since.
             history.finish_taking_over(&mut findings);
             findings.left = history.clear()?;
-            findings.erasing = Some(Erasing::Finished);
         } else {
-            if listing.was_erasing {
-                findings.erasing = Some(Erasing::NotDone);
-            }
             // What does not work now is tried again when something is taken over.
             let _ = folder.finish_setting_aside();
-            for path in folder.list()?.remains {
+            let remains = folder.list()?.remains.into_iter();
+            for path in remains.filter(|_| is_written) {
                 if folder.remove(&path).is_err() {
                     findings.left.push(path);
                 }
@@ -184,32 +143,51 @@ impl History {
             history.set_others_aside();
         }
         history.finish_taking_over(&mut findings);
-        match said {
-            Said::Flushed(_, reach) if findings.unfinished.is_some() => {
+        if let Said::Flushed(_, reach) = said {
+            if findings.unfinished.is_some() {
                 history.database.go_on_after(reach);
+            } else {
+                match history.look_for_missing(reach, &mut findings) {
+                    Err(Fault::Damaged(what)) => return history.rebuild_later(what, findings),
+                    looked => looked?,
+                }
             }
-            Said::Flushed(_, reach) => history.look_for_missing(reach, &mut findings)?,
-            Said::Nothing | Said::Unreadable => findings.is_mark_lost = true,
         }
         Ok((history, findings))
     }
 
+    /// Writes down what was found, until the app has shown it. Says whether there was room for that. On a full
+    /// disk it is found once more at the next opening.
+    fn remember(&mut self, findings: &Findings) -> Result<bool, Fault> {
+        let written = self
+            .database
+            .at_once(|database| database.add_found(findings));
+        match written {
+            Err(Fault::Full) => Ok(false),
+            written => written.map(|()| true),
+        }
+    }
+
     /// Everything up to the mark was on the disk once.
     fn look_for_missing(&mut self, reach: Reach, findings: &mut Findings) -> Result<(), Fault> {
-        let newest = self.database.newest();
-        findings.lost.add(newest + 1, reach.edit);
-        let lost_files = reach.file.saturating_sub(self.database.newest_file());
-        if findings.lost.is_empty() && lost_files == 0 {
+        let mut new = Findings::default();
+        new.lost.add(self.database.newest() + 1, reach.edit);
+        new.lost_files
+            .add(self.database.newest_file() + 1, reach.file);
+        if !new.is_missing_something() {
             return Ok(());
         }
-        findings.lost_files += lost_files;
+        findings.add(new.clone());
         // Edits never get the number of a lost one. Rows about files do: nothing names them, and without
         // a gap it stays certain what surrounds a script.
         self.database.go_on_after(Reach {
             edit: reach.edit,
             file: 0,
         });
-        let written = self.database.add_lost(&findings.lost);
+        let written = self.database.at_once(|database| {
+            database.add_lost(&new.lost)?;
+            database.add_found(&new)
+        });
         let written = written.and_then(|()| self.flusher()?.finish(self.database.reach()));
         match written {
             // On a full disk it is said again at the next opening.
@@ -226,7 +204,6 @@ impl History {
             database,
             opened,
             taking_over: None,
-            keeps_old: false,
         }
     }
 
@@ -242,7 +219,14 @@ impl History {
         let mut mark = folder.open_mark()?;
         mark.set(number, Reach::default())?;
         mark.flush()?;
-        Self::make(folder, number, Made::New, None, beginning)
+        Self::make(
+            folder,
+            number,
+            Made::New,
+            None,
+            beginning,
+            &Numbers::default(),
+        )
     }
 
     /// Begins a new file after trouble with the old one, from what is in memory. It is quick. The old file
@@ -251,6 +235,16 @@ impl History {
     ///
     /// When this fails, the old file is where it was, and it can be tried again.
     pub fn begin_again(folder: &Folder, beginning: &Beginning<'_>) -> Result<Self, Fault> {
+        Self::begin_after(folder, beginning, false)
+    }
+
+    /// With `keeps_old` something is missing from the files that are there, or nobody knows. Then none of them
+    /// is removed.
+    fn begin_after(
+        folder: &Folder,
+        beginning: &Beginning<'_>,
+        keeps_old: bool,
+    ) -> Result<Self, Fault> {
         make_folder(folder.path())?;
         let listing = folder.list()?;
         let follows = listing.histories.first().copied();
@@ -266,7 +260,11 @@ impl History {
             highest = highest.max(marked);
         }
         let number = Folder::number_after(highest)?;
-        let history = Self::make(folder, number, Made::Trouble, follows, beginning)?;
+        let mut keeps = Numbers::default();
+        if keeps_old {
+            keeps.add(0, u64::from(number) - 1);
+        }
+        let history = Self::make(folder, number, Made::Trouble, follows, beginning, &keeps)?;
         history.set_others_aside();
         Ok(history)
     }
@@ -278,6 +276,7 @@ impl History {
         made: Made,
         follows: Option<u32>,
         beginning: &Beginning<'_>,
+        keeps: &Numbers,
     ) -> Result<Self, Fault> {
         let path = folder.history(number);
         let new = folder.unfinished(&path);
@@ -285,7 +284,10 @@ impl History {
         let made = Database::create(&new, number, beginning.project, made, follows)
             .and_then(|mut database| {
                 folder.about_to(|| Step::Commit(new.clone()))?;
-                database.at_once(|database| write_beginning(database, made, beginning))?;
+                database.at_once(|database| {
+                    database.add_numbers(about::KEEPS, keeps)?;
+                    write_beginning(database, made, beginning)
+                })?;
                 database.close()
             })
             .and_then(|()| Ok(folder.put_in_place(&new, &path)?));
@@ -317,12 +319,18 @@ impl History {
 
     /// Takes all that can be read of a damaged file into a new one. That can take seconds.
     pub fn repair(self) -> Result<(Self, Findings), Fault> {
-        self.rebuild_after("Something in it is not what was written.".to_owned())
+        self.rebuild_after(SPOILED.to_owned())
     }
 
     fn rebuild_after(self, what: String) -> Result<(Self, Findings), Fault> {
         let folder = self.abandon();
         Self::rebuild(&folder, what)
+    }
+
+    /// For damage that was only met when something had to be written.
+    fn rebuild_later(self, what: String, findings: Findings) -> Result<(Self, Findings), Fault> {
+        let (history, later) = self.rebuild_after(what)?;
+        Ok((history, findings.and(later)))
     }
 
     fn rebuild(folder: &Folder, what: String) -> Result<(Self, Findings), Fault> {
@@ -336,21 +344,24 @@ impl History {
         let marked_reach = marked.unwrap_or_default();
         reach.edit = reach.edit.max(marked_reach.edit);
         let project = remains.project();
+        let mut new = Findings {
+            damaged: Some(what),
+            is_mark_lost: marked.is_none(),
+            ..Findings::default()
+        };
+        new.lost_files.add(reach.file + 1, marked_reach.file);
+        let keeps_old = new.is_mark_lost || new.is_missing_something();
+        let mut findings = remains.found()?;
+        findings.add(new);
         // They are opened again under the names that they get now.
         drop(remains);
         let beginning = Beginning {
             project: &project,
             reach,
+            found: findings.clone(),
             ..Beginning::default()
         };
-        let mut history = Self::begin_again(folder, &beginning)?;
-        let mut findings = Findings {
-            damaged: Some(what),
-            lost_files: marked_reach.file.saturating_sub(reach.file),
-            is_mark_lost: marked.is_none(),
-            ..Findings::default()
-        };
-        history.keeps_old = findings.lost_files > 0 || findings.is_mark_lost;
+        let mut history = Self::begin_after(folder, &beginning, keeps_old)?;
         history.finish_taking_over(&mut findings);
         Ok((history, findings))
     }
@@ -358,11 +369,7 @@ impl History {
     fn finish_taking_over(&mut self, findings: &mut Findings) {
         loop {
             match self.take_over_some(EDITS) {
-                Ok(Some(taken)) => {
-                    let lost = taken.lost.runs().iter();
-                    lost.for_each(|(first, last)| findings.lost.add(*first, *last));
-                    findings.lost_files += taken.lost_files;
-                }
+                Ok(Some(found)) => findings.add(found),
                 Ok(None) => return,
                 Err(fault) => {
                     findings.unfinished = Some(fault);
@@ -574,7 +581,7 @@ fn write_beginning(
         let first = first.unwrap_or(beginning.reach.edit + 1);
         database.set_meta(about::TAKES_OVER, &first.to_string())?;
     }
-    Ok(())
+    database.set_found(&beginning.found)
 }
 
 /// Makes a folder if there is none, for good. It holds every deleted line, so nobody else may look into it.

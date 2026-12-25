@@ -7,6 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use super::Fault;
+use super::findings::SPOILED;
 use super::folder::now_ms;
 use super::rows::Copy;
 use super::waiting::{At, Fetched, Life, Older, Shared, State, Wish, wait};
@@ -174,8 +175,9 @@ fn read(shared: &Shared, fetched: Fetched) {
         (Wish::Copy(_), Err(_)) => {}
     }
     if is_damaged {
-        let what = "Something in it is not what was written.".to_owned();
-        shared.lock().add_fault(epoch, Fault::Damaged(what));
+        shared
+            .lock()
+            .add_fault(epoch, Fault::Damaged(SPOILED.to_owned()));
         shared.work.notify_one();
     }
 }
@@ -263,8 +265,7 @@ mod tests {
     #[test]
     fn what_was_found_first_is_not_hidden_by_a_damaged_stretch() {
         let failed = |epoch| Some((epoch, Fault::Disk(String::new())));
-        let what = "Something in it is not what was written.".to_owned();
-        let damaged = Some((3, Fault::Damaged(what)));
+        let damaged = Some((3, Fault::Damaged(SPOILED.to_owned())));
         for (of, before, after) in [
             (2, failed(3), failed(3)),
             (3, failed(3), failed(3)),

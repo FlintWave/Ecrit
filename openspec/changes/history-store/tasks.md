@@ -30,3 +30,9 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 - [ ] 4.4 A year of writing, 1.5 million edits made by the real core: size, time to open, memory. The numbers go into the research note.
 - [x] 4.5 An Opus agent that did not write it tries to lose an edit, to make undo differ, and to find an erased word. Findings fixed.
 - [ ] 4.6 CI is green on three systems, and this change is archived.
+
+## 5. After the second review
+
+- [x] 5.1 The first fault of a file is told, and not hidden by one that follows from it.
+- [x] 5.2 After a crash, what the app before had not flushed yet is flushed before it is called safe.
+- [x] 5.3 What was found, what is lost and which files stay is stored with every step of a repair, until it was shown (D13). A kill at any moment hides nothing.

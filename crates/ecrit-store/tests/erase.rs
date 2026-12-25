@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex};
 
 use common::search::found;
 use common::{
-    Life, Scratch, Story, assert_script, calm, check, flush, known, left_behind, names, read,
-    times, undo_all,
+    Life, Scratch, Story, acknowledge, assert_script, calm, check, flush, known, left_behind,
+    names, read, times, undo_all,
 };
 use ecrit_core::{Document, ParaKind, Session};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Step};
 use ecrit_store::history::format::pack_copy;
-use ecrit_store::history::open::{Beginning, Erasing, Findings, History, Taken};
+use ecrit_store::history::open::{Beginning, Erasing, Findings, History};
 use ecrit_store::history::rows::{FileState, Sitting};
 
 /// All that is known of the words in a history.
@@ -309,6 +309,7 @@ fn a_kill_at_any_step_erases_all_or_nothing_and_says_which() {
             assert_eq!(erase(&mut history, until, 1_000), Ok(vec![]));
             assert_erased(&words, left.path(), &mut history, until);
         }
+        acknowledge(&mut history);
         history.close().unwrap();
         let (_, findings) = History::open(&Folder::new(left.path())).unwrap().unwrap();
         assert_eq!(findings, Findings::default(), "{step:?}");
@@ -471,13 +472,14 @@ fn erased_words_do_not_come_back_from_a_file_that_was_left() {
             };
             let mut history = History::begin_again(&folder, &beginning).unwrap();
             while let Some(taken) = history.take_over_some(50).unwrap() {
-                assert_eq!(taken, Taken::default());
+                assert_eq!(taken, Findings::default());
             }
             history
         };
         let rows = history.database().all_rows().unwrap();
         assert_eq!(rows[0].id, until + 1);
         assert_eq!(check(&mut history), Ok(()));
+        acknowledge(&mut history);
         history.close().unwrap();
         let found_in = |folder: &Path| -> BTreeSet<String> {
             found(folder, &gone)
@@ -499,10 +501,11 @@ fn erased_words_do_not_come_back_from_a_file_that_was_left() {
         }
         // When nothing holds on to them any more, the next opening removes them.
         is_held.store(false, Ordering::Relaxed);
-        let (history, findings) = History::open(&folder).unwrap().unwrap();
+        let (mut history, findings) = History::open(&folder).unwrap().unwrap();
         let finished = (!can_go_later).then_some(Erasing::Finished);
         assert_eq!(findings.erasing, finished);
         assert_eq!(found_in(&path), BTreeSet::new());
+        acknowledge(&mut history);
         drop(history);
         assert_eq!(
             History::open(&folder).unwrap().unwrap().1,

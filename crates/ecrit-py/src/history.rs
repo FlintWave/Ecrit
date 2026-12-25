@@ -10,6 +10,7 @@ use ecrit_core::{DraftId, Session as Core};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{self, Chore, Keeper, Keeping, Pace, Resumed};
+use ecrit_store::history::open::Findings;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -121,15 +122,32 @@ pub struct Standing {
 }
 
 /// What was found when the history was opened, and since.
-#[pyclass(frozen, get_all, module = "ecrit._core")]
+#[pyclass(frozen, module = "ecrit._core")]
 pub struct Found {
+    #[pyo3(get)]
     is_new: bool,
+    #[pyo3(get)]
     has_crashed: bool,
-    damaged: Option<String>,
+    #[pyo3(get)]
     missing: u64,
+    #[pyo3(get)]
     missing_files: u64,
+    #[pyo3(get)]
+    missing_copies: u64,
+    #[pyo3(get)]
     is_end_unknown: bool,
+    #[pyo3(get)]
     left: Py<PyTuple>,
+    /// All of it, to know what was shown when this comes back.
+    findings: Findings,
+}
+
+#[pymethods]
+impl Found {
+    #[getter]
+    fn damaged(&self) -> Option<&str> {
+        self.findings.damaged.as_deref()
+    }
 }
 
 /// The history of a project.
@@ -209,12 +227,20 @@ impl History {
         Ok(Found {
             is_new: found.is_new,
             has_crashed: found.has_crashed,
-            damaged: findings.damaged,
             missing: findings.lost.count(),
-            missing_files: findings.lost_files,
+            missing_files: findings.lost_files.count(),
+            missing_copies: findings.lost_copies.count(),
             is_end_unknown: findings.is_mark_lost,
             left: PyTuple::new(py, left)?.unbind(),
+            findings,
         })
+    }
+
+    /// Nobody calls this yet. The program does when the message is on the screen: see task 3.5 of the change
+    /// `project-backbone`.
+    fn acknowledge(&self, py: Python<'_>, found: &Found) -> PyResult<()> {
+        let acknowledged = py.detach(|| self.keeper.acknowledge(&found.findings));
+        acknowledged.map_err(|fault| raise(py, &fault))
     }
 
     #[pyo3(signature = (limit_ms = 10_000))]

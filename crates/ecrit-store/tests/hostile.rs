@@ -104,8 +104,9 @@ fn goes_on(
     desk.bell.until("all of it is looked through", || {
         keeper.ask(LONG, |history| history.database().takes_over()) == Ok(Ok(None))
     });
-    keeper.close(LONG)?;
     let (found, is_told) = (keeper.found().findings, is_told());
+    keeper.acknowledge(&found)?;
+    keeper.close(LONG)?;
     drop(keeper);
     let memory = peak();
     let (history, again) = History::open(&folder)?.expect("it is still there");

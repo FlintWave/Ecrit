@@ -1,8 +1,9 @@
 # The history of a project, format 1
 
 Écrit keeps every edit of a project. This describes how, so that a history can be read without Écrit and by every later
-version of it. What is written here does not change any more. A change that an older reader must not overlook gets a new
-format number. Fields that a reader does not know are ignored.
+version of it. Format 1 is not final until the first version of Écrit is given to writers. From then on, what is written here does
+not change any more, and a change that an older reader must not overlook gets a new format number. Fields that a reader does not know
+are ignored.
 
 ## Reading a script without Écrit
 
@@ -20,7 +21,7 @@ format number. Fields that a reader does not know are ignored.
 | `history-3.db` | The history, an SQLite database. The one with the highest number counts. The number goes up when a new file takes the place of the old one: after erasing, or after trouble with the disk |
 | `history-3.db-wal` | Belongs to it. The newest edits may be only in here. Never move or copy one without the other |
 | `second-copy.db` | A copy from when the project was last closed |
-| `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault, with the time in UTC when that was found. It may have a `-wal` file too. It is removed when all of its edits have been taken over, and kept if some could not be read |
+| `set-aside-20261224T153012Z-history-2.db` | An earlier file that had a fault, with the time in UTC when that was found. It may have a `-wal` file too. It is removed when all that is in it has been taken over. If anything in it could not be read, it stays until the history is erased |
 | `flushed` | How far the history was flushed to the disk |
 | `*.new`, `*.new-wal`, `*.new-journal` | The rest of something that was interrupted, such as `history-4.db.erasing.new`. It can be deleted |
 
@@ -126,6 +127,18 @@ damage. So nothing in a file can decide how much memory or time it takes to read
 | `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed |
 | `clears` | Only after erasing, and only until it is done: the number of the file that was begun then. All files with lower numbers, and a second copy of one, still hold what was erased. They are to be removed, and nothing is taken from them any more |
 | `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing after the first full copy means damage |
+| `lost_files` | The same for rows in `files` |
+| `lost_copies` | The same for full copies: the numbers of the edits after which there was one that is gone. The script is still there if an earlier copy and the edits since are |
+| `keeps` | Only after trouble: the numbers of the files that stay although everything has been taken over from them, written as in `lost`. Something in them could not be read, or something is missing and one of them may have it. They go when the history is erased |
+| `found` | What has come to light about the history and was not shown to the writer yet, as a JSON object |
+
+An object in `found` with everything that can be in it. What was not found is left out:
+
+`{"damaged":"A row is damaged.","lost":"12-15 700-700","lost_files":"4-4","lost_copies":"0-0 7-7","is_end_unknown":true,"erasing":"not_done"}`
+
+`damaged` says what was wrong, in at most 500 characters. `lost`, `lost_files` and `lost_copies` are the part of the keys above that is
+new. `is_end_unknown` means that `flushed` was missing or damaged, so nobody knows whether something is missing at the end. `erasing`
+says what became of erasing that was interrupted: `finished` or `not_done`.
 
 ## `sessions`: when the project was open
 

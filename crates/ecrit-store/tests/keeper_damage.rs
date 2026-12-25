@@ -77,8 +77,12 @@ fn a_changed_value_anywhere_does_not_keep_the_history_shut() {
         drop(resumed);
         // At the latest when all of it is looked through.
         desk.bell.until("the damage is told", || {
-            keeper.found().findings.damaged.is_some() || keeper.standing().troubles > 0
+            keeper.found().findings.damaged.is_some()
         });
+        desk.bell.until("all of it has come over", || {
+            keeper.ask(LONG, |history| history.database().takes_over()) == Ok(Ok(None))
+        });
+        keeper.acknowledge(&keeper.found().findings).unwrap();
         keeper.close(LONG).unwrap();
         // What was repaired stays repaired.
         let (history, findings) = History::open(&folder).unwrap().unwrap();
@@ -114,6 +118,87 @@ fn damage_that_is_found_on_closing_is_told() {
     assert!(matches!(standing.last_trouble, Some(Fault::Damaged(_))));
 }
 
+/// What there is to tell about a folder as it is now, if the app is killed.
+fn told_after_a_kill(desk: &Desk) -> Findings {
+    let left = left_behind(desk.folder.path());
+    History::open(&Folder::new(left.path())).unwrap().unwrap().1
+}
+
+/// The app may show it much later than the history was repaired, or be killed before it does.
+#[test]
+fn what_was_found_is_told_until_the_app_has_shown_it() {
+    let mut desk = closed("shown");
+    std::fs::remove_file(desk.folder.second_copy()).unwrap();
+    let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+    let change = "UPDATE packs SET data = zeroblob(9)";
+    assert!(conn.execute(change, []).unwrap() > 0);
+    drop(conn);
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    let found = desk.keeper.found().findings;
+    assert!(found.damaged.is_some() && found.lost.count() > 100);
+    assert_eq!(told_after_a_kill(&desk), found);
+    desk.keeper.close(LONG).unwrap();
+    let refused = desk.keeper.acknowledge(&found);
+    assert!(matches!(refused, Err(Fault::Misuse(_))), "{refused:?}");
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    assert_eq!(desk.keeper.found().findings, found);
+
+    // There is trouble before it is shown, and the app is killed as soon as there is a new file.
+    let file = |n| known(desk.writer.session.draft(), n, FileState::Read, 1, "Salt");
+    desk.disk.in_use(Does::RefusesOnce(ErrorKind::Other));
+    desk.keeper.add_file(file(2)).unwrap();
+    desk.until("there was trouble", |now| now.troubles == 1);
+    desk.until_kept();
+    assert_eq!(told_after_a_kill(&desk), found);
+
+    // Half of it is on the screen.
+    let half = Findings {
+        lost: "1-50".parse().unwrap(),
+        ..Findings::default()
+    };
+    desk.keeper.acknowledge(&half).unwrap();
+    let rest = Findings {
+        lost: found.lost.without(&half.lost),
+        ..found.clone()
+    };
+    assert_eq!(desk.keeper.found().findings, rest);
+    desk.flush().unwrap();
+    assert_eq!(told_after_a_kill(&desk), rest);
+
+    // The disk does not answer. Saying that it was shown does not wait for that, and it counts afterwards.
+    desk.disk.does(Does::Refuses(ErrorKind::Other));
+    desk.keeper.add_file(file(3)).unwrap();
+    desk.until("there is trouble", |now| {
+        matches!(now.keeping, Keeping::NotKept(_))
+    });
+    desk.keeper.acknowledge(&found).unwrap();
+    assert_eq!(desk.keeper.found().findings, Findings::default());
+    assert_eq!(told_after_a_kill(&desk), rest);
+    desk.disk.does(Does::Works);
+    desk.until_kept();
+    desk.flush().unwrap();
+    assert_eq!(told_after_a_kill(&desk), Findings::default());
+    desk.keeper.close(LONG).unwrap();
+}
+
+/// Damage that is only met while the app is in use is as good a reason to tell the writer.
+#[test]
+fn damage_that_is_met_later_is_told_after_a_kill() {
+    let mut desk = closed("met-later");
+    let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+    let change = "UPDATE copies SET at_ms = 1 WHERE after_id = (SELECT min(after_id) FROM copies)";
+    assert_eq!(conn.execute(change, []), Ok(1));
+    drop(conn);
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    desk.until("the damage is met", |now| now.troubles == 1);
+    desk.until_kept();
+    let found = desk.keeper.found().findings;
+    assert!(found.damaged.is_some(), "{found:?}");
+    assert!(told_after_a_kill(&desk).damaged.is_some());
+    desk.keeper.close(LONG).unwrap();
+    assert!(told_after_a_kill(&desk).damaged.is_some());
+}
+
 /// The index is what a full copy is looked up in. When its page says that it has no entries, the draft is
 /// still there, and nobody may be told that there never was one.
 #[test]
@@ -141,7 +226,7 @@ fn an_index_that_lost_its_entries_hides_nothing() {
         assert_eq!(resumed.session.document(), desk.writer.session.document());
         drop(resumed);
         desk.bell.until("the damage is told", || {
-            keeper.found().findings.damaged.is_some() || keeper.standing().troubles > 0
+            keeper.found().findings.damaged.is_some()
         });
         keeper.close(LONG).unwrap();
     }
@@ -184,7 +269,7 @@ fn an_index_with_a_wrong_number_does_not_lead_in_a_circle() {
         assert_eq!(resumed.session.document(), desk.writer.session.document());
         drop(resumed);
         desk.bell.until("the damage is told", || {
-            keeper.found().findings.damaged.is_some() || keeper.standing().troubles > 0
+            keeper.found().findings.damaged.is_some()
         });
         keeper.close(LONG).unwrap();
     }

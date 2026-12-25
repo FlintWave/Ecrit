@@ -14,7 +14,7 @@ use super::check::Check;
 use super::erase::Erased;
 use super::folder::{Folder, Reach, Step, now_ms};
 use super::format::Stored;
-use super::open::{Beginning, History};
+use super::open::{Beginning, Findings, History};
 use super::rows::{Copy, KnownFile};
 use super::stretch::Stretch;
 use super::waiting::{
@@ -336,7 +336,7 @@ impl Writer {
                         };
                         // If nothing was written since the last one, that one stays. It may say that the
                         // history begins there.
-                        if starts || !database.has_copy(&copy)? {
+                        if starts || !database.has_copy(copy.after, &copy.draft)? {
                             database.put(&copy)?;
                         }
                         Ok(())
@@ -357,6 +357,13 @@ impl Writer {
                 about_to_write(history)?;
                 history.database_mut().put_file(number, &file)
             }),
+            What::Found => {
+                let found = self.shared.lock().found.findings.clone();
+                self.on_disk(|history| {
+                    about_to_write(history)?;
+                    history.database_mut().set_found(&found)
+                })
+            }
         }
     }
 
@@ -537,12 +544,8 @@ impl Writer {
         state.takes_over_later = taken.is_err();
         state.takes_over = !matches!(taken, Ok(None));
         if let Ok(Some(taken)) = &taken {
-            let findings = &mut state.found.findings;
-            for (first, last) in taken.lost.runs() {
-                findings.lost.add(*first, *last);
-            }
-            findings.lost_files += taken.lost_files;
-            if !taken.lost.is_empty() || taken.lost_files > 0 {
+            if *taken != Findings::default() {
+                state.found.findings.add(taken.clone());
                 state.news += 1;
             }
         } else if taken.is_ok() && state.found.findings.unfinished.take().is_some() {
@@ -695,6 +698,14 @@ impl Writer {
         state.failures += u64::from(is_soon);
         state.last_trouble = Some(fault.clone());
         state.trouble = Some(fault.clone());
+        if let Fault::Damaged(what) = &fault {
+            // The next file is begun with this, so it is told even if the app is killed before it is shown.
+            state.found.findings.add(Findings {
+                damaged: Some(what.clone()),
+                ..Findings::default()
+            });
+            state.news += 1;
+        }
         drop(state);
         self.shared.wake_all();
         drop(flusher);
@@ -756,11 +767,20 @@ impl Writer {
     /// after which edit it begins, and what is known about script files that is still to be written.
     fn begin_from_memory(&self) -> Result<(History, At, u64, Files), Fault> {
         let scripts = self.shared.scripts();
-        let (at, before, sittings, files, next_file) = {
+        let (at, before, sittings, files, next_file, found) = {
             let state = self.shared.lock();
             let sittings: Vec<_> = state.sessions.iter().map(|s| s.sitting.clone()).collect();
             let files: Files = state.notes.iter().filter_map(file_in).collect();
-            (state.handed, state.before, sittings, files, state.next_file)
+            let found = state.found.findings.clone();
+            let next_file = state.next_file;
+            (
+                state.handed,
+                state.before,
+                sittings,
+                files,
+                next_file,
+                found,
+            )
         };
         let waiting = self.shared.edits_until(&scripts, at.edit);
         let old: Vec<Document> = scripts.0.iter().map(|(_, script)| script.clone()).collect();
@@ -787,6 +807,7 @@ impl Writer {
                 edit: at.edit,
                 file: first_file.unwrap_or(next_file) - 1,
             },
+            found,
         };
         let history = History::begin_again(&self.folder, &beginning)?;
         Ok((history, at, before, files))

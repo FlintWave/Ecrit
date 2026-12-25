@@ -357,7 +357,8 @@ class Standing:
 
 @final
 class Found:
-    """What came to light about the history when it was opened, and since."""
+    """What came to light about the history when it was opened, and since. All of it but the first two
+    is told at every opening until it was given to `History.acknowledge()`."""
 
     @property
     def is_new(self) -> bool:
@@ -380,6 +381,11 @@ class Found:
         """How many notes about script files are gone."""
 
     @property
+    def missing_copies(self) -> int:
+        """How many full copies of a script are gone. If the edits before one are there, the script
+        still is. If not, nothing leads to it any more."""
+
+    @property
     def is_end_unknown(self) -> bool:
         """Nobody knows whether edits are missing at the end."""
 
@@ -392,9 +398,9 @@ class History:
     """The history of a project: every edit ever made, in a folder of its own.
 
     It is kept by threads that nobody has to wait for. Sessions hand over their edits by themselves.
-    The methods can be called from any thread. `standing()` and `found()` take no time. All others
-    may read or write, so they do not belong on the thread of the window. Python's other threads run
-    meanwhile.
+    The methods can be called from any thread. `standing()`, `found()` and `acknowledge()` take no
+    time. All others may read or write, so they do not belong on the thread of the window. Python's
+    other threads run meanwhile.
     """
 
     def __new__(
@@ -416,6 +422,10 @@ class History:
 
     def standing(self) -> Standing: ...
     def found(self) -> Found: ...
+    def acknowledge(self, found: Found) -> None:
+        """Says that the writer has seen this, so it is not told again. What came to light after
+        this `Found` was asked for still is."""
+
     def drafts(self, limit_ms: int = ...) -> list[str]:
         """The IDs of all drafts, the one that was written in last coming first."""
 

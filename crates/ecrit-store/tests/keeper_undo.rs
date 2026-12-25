@@ -403,6 +403,11 @@ fn damage_is_found_while_nothing_else_is_to_do() {
             assert_eq!(desk.standing().troubles, 0);
         }
         resumes(&mut desk);
+        // That is answered when all of it has come over.
+        desk.keeper.ask(LONG, |_| {}).unwrap();
+        let found = desk.keeper.found().findings;
+        assert_eq!(found.damaged.is_some(), is_damaged);
+        desk.keeper.acknowledge(&found).unwrap();
         desk.close_and_check();
     }
 }

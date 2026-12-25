@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What came to light about a history. The file remembers it until the app has shown it to the writer, so an
+//! app that is killed in between tells it the next time.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::Fault;
+use super::database::{Database, about, damaged};
+use super::numbers::Numbers;
+
+/// Something in the file is damaged, and this is all that is known about it.
+pub(super) const SPOILED: &str = "Something in it is not what was written.";
+
+/// What was wrong is told in so many letters at most. The file may come from someone else.
+const LETTERS: usize = 500;
+
+/// What was found on opening, and since, that the writer or the app may have to know. All of it but the last
+/// two is told at every opening until [`Keeper::acknowledge`](super::keeper::Keeper::acknowledge).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Findings {
+    /// The file was damaged. It was set aside, and all that could be read was taken over.
+    pub damaged: Option<String>,
+    /// Edits that were in the history once and are gone.
+    pub lost: Numbers,
+    /// The rows about script files that are gone.
+    pub lost_files: Numbers,
+    /// The edits after which there was a full copy of a script that is gone. The script can still be read if
+    /// there is an earlier copy and the edits since. If not, nothing leads to it any more.
+    pub lost_copies: Numbers,
+    /// The note of how far everything was flushed is missing or damaged. So nobody knows whether something
+    /// is missing at the end.
+    pub is_mark_lost: bool,
+    /// Erasing had been interrupted.
+    pub erasing: Option<Erasing>,
+    /// Files that should have been removed and could not be. It is tried again at every opening.
+    pub left: Vec<PathBuf>,
+    /// Not all could be taken over from the file that was set aside, for this reason. It is tried again at
+    /// the next opening, and by [`History::take_over_some`](super::open::History::take_over_some).
+    pub unfinished: Option<Fault>,
+}
+
+/// What became of erasing that was interrupted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Erasing {
+    /// It has been finished now, as far as the files could be removed.
+    Finished,
+    /// Nothing was erased, and nothing has changed.
+    NotDone,
+}
+
+/// Findings as they stand in the file. What is not there was not found.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Written {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    damaged: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    lost: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    lost_files: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    lost_copies: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_end_unknown: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    erasing: Option<Erasing>,
+}
+
+impl Findings {
+    /// Adds what came to light later. The same thing found twice is one.
+    pub(super) fn add(&mut self, later: Self) {
+        self.damaged = match (self.damaged.take(), later.damaged) {
+            (Some(known), Some(new)) if new == SPOILED || known.contains(&new) => Some(known),
+            (Some(known), Some(new)) if known == SPOILED || new.contains(&known) => Some(new),
+            (Some(known), Some(new)) => Some(format!("{known} {new}")),
+            (known, new) => known.or(new),
+        };
+        self.lost.add_all(&later.lost);
+        self.lost_files.add_all(&later.lost_files);
+        self.lost_copies.add_all(&later.lost_copies);
+        self.is_mark_lost |= later.is_mark_lost;
+        self.erasing = later.erasing.or(self.erasing);
+        self.left.extend(later.left);
+        self.left.sort_unstable();
+        self.left.dedup();
+    }
+
+    /// With what was found when the same history had to be repaired after that.
+    pub(super) fn and(mut self, later: Self) -> Self {
+        self.unfinished = later.unfinished.clone();
+        self.add(later);
+        self
+    }
+
+    /// What is left to tell when so much has been shown. What was found in between is.
+    pub(super) fn without(self, shown: &Self) -> Self {
+        Self {
+            damaged: self
+                .damaged
+                .filter(|now| Some(now) != shown.damaged.as_ref()),
+            lost: self.lost.without(&shown.lost),
+            lost_files: self.lost_files.without(&shown.lost_files),
+            lost_copies: self.lost_copies.without(&shown.lost_copies),
+            is_mark_lost: self.is_mark_lost && !shown.is_mark_lost,
+            erasing: self.erasing.filter(|now| Some(*now) != shown.erasing),
+            left: (self.left.into_iter())
+                .filter(|path| !shown.left.contains(path))
+                .collect(),
+            // That is over when everything has come over, and not when it was shown.
+            unfinished: self.unfinished,
+        }
+    }
+
+    /// Whether anything is missing that was in the history once.
+    pub(super) fn is_missing_something(&self) -> bool {
+        !(self.lost.is_empty() && self.lost_files.is_empty() && self.lost_copies.is_empty())
+    }
+
+    /// Whether there is nothing in the others that a file which has these would not tell.
+    pub(super) fn is_all_of(&self, others: &Self) -> bool {
+        self.to_text() == others.to_text()
+    }
+
+    fn to_text(&self) -> String {
+        let damaged = self.damaged.as_deref();
+        let written = Written {
+            damaged: damaged.map(|what| what.chars().take(LETTERS).collect()),
+            lost: self.lost.to_string(),
+            lost_files: self.lost_files.to_string(),
+            lost_copies: self.lost_copies.to_string(),
+            is_end_unknown: self.is_mark_lost,
+            erasing: self.erasing,
+        };
+        // There is nothing in it that could not be written.
+        serde_json::to_string(&written).unwrap_or_default()
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        // A list would do as well for the reader of JSON.
+        let text = text.starts_with('{').then_some(text)?;
+        let written: Written = serde_json::from_str(text).ok()?;
+        let damaged = written.damaged;
+        Some(Self {
+            damaged: damaged.map(|what| what.chars().take(LETTERS).collect()),
+            lost: written.lost.parse().ok()?,
+            lost_files: written.lost_files.parse().ok()?,
+            lost_copies: written.lost_copies.parse().ok()?,
+            is_mark_lost: written.is_end_unknown,
+            erasing: written.erasing,
+            ..Self::default()
+        })
+    }
+}
+
+impl Database {
+    /// What the app has not shown yet.
+    pub fn found(&self) -> Result<Findings, Fault> {
+        let found = self.meta(about::FOUND)?;
+        let found = found.map(|text| Findings::from_text(&text));
+        let found = found.map(|found| found.ok_or_else(|| damaged("The findings are damaged.")));
+        Ok(found.transpose()?.unwrap_or_default())
+    }
+
+    /// Takes the place of what the app has not shown yet.
+    pub fn set_found(&mut self, found: &Findings) -> Result<(), Fault> {
+        let text = found.to_text();
+        if text == Findings::default().to_text() {
+            return self.remove_meta(about::FOUND);
+        }
+        self.set_meta(about::FOUND, &text)
+    }
+
+    pub(super) fn add_found(&mut self, new: &Findings) -> Result<(), Fault> {
+        let known = self.found()?;
+        let mut all = known.clone();
+        all.add(new.clone());
+        if all == known {
+            return Ok(());
+        }
+        self.set_found(&all)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(damaged: &str, lost: &str) -> Findings {
+        Findings {
+            damaged: Some(damaged.to_owned()),
+            lost: lost.parse().unwrap(),
+            ..Findings::default()
+        }
+    }
+
+    #[test]
+    fn what_is_written_comes_back() {
+        let all = Findings {
+            lost_files: "4-4".parse().unwrap(),
+            lost_copies: "0-0 7-7".parse().unwrap(),
+            is_mark_lost: true,
+            erasing: Some(Erasing::NotDone),
+            ..found("A row is damaged.", "12-15 700-700")
+        };
+        for findings in [Findings::default(), found("A", "1-1"), all.clone()] {
+            assert_eq!(Findings::from_text(&findings.to_text()), Some(findings));
+        }
+        let described = include_str!("../../FORMAT.md");
+        assert!(described.contains(&format!("`{}`", all.to_text())));
+        for wrong in ["", "[]", r#"{"lost":"5-1"}"#, r#"{"erasing":"maybe"}"#] {
+            assert_eq!(Findings::from_text(wrong), None, "{wrong}");
+        }
+        let long = found(&"é".repeat(LETTERS + 1), "");
+        let read = Findings::from_text(&long.to_text()).unwrap();
+        assert_eq!(read.damaged, Some("é".repeat(LETTERS)));
+    }
+
+    /// Something can come to light between showing the findings and saying so.
+    #[test]
+    fn only_what_was_shown_is_not_told_again() {
+        let shown = found("One.", "1-5");
+        let mut now = shown.clone();
+        assert_eq!(now.clone().without(&shown), Findings::default());
+        now.add(found("One.", "4-9"));
+        assert_eq!(now.damaged.as_deref(), Some("One."));
+        now.add(found(SPOILED, ""));
+        assert_eq!(now.damaged.as_deref(), Some("One."));
+        now.add(found("Two.", "20-20"));
+        assert_eq!(now.damaged.as_deref(), Some("One. Two."));
+        let rest = now.without(&shown);
+        assert_eq!(rest, found("One. Two.", "6-9 20-20"));
+    }
+}

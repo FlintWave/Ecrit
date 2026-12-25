@@ -29,6 +29,7 @@ use std::fmt;
 pub mod check;
 pub mod database;
 pub mod erase;
+mod findings;
 mod flushing;
 pub mod folder;
 pub mod format;

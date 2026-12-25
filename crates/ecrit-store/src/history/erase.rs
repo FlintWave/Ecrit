@@ -59,7 +59,7 @@ impl Database {
         if !is_whole {
             return Err(damaged_row::<Row>());
         }
-        let mut keys = self.keys::<Pack>("last_id", u64::MAX)?;
+        let (mut keys, _) = self.keys::<Pack>("last_id")?;
         while let Some((first, _)) = keys.pop() {
             for pack in self.all::<Pack>(first, first)? {
                 if pack.last < found {
@@ -272,7 +272,7 @@ impl History {
             forget.any(|forgotten| Some(forgotten) == *draft)
         };
         let mut copies = vec![];
-        for (key, after) in self.database.keys::<Copy>("after_id", u64::MAX)? {
+        for (key, after) in self.database.keys::<Copy>("after_id")?.0 {
             if after > until {
                 let found = self.database.all::<Copy>(key, key)?;
                 // A draft that is to go altogether may have been opened since, and copied.
@@ -286,13 +286,19 @@ impl History {
         });
         let files = self.files_without_words(until, &erasure.forget)?;
         let lost = self.database.lost().after(until);
+        let lost_files = self.database.numbers_in(about::LOST_FILES)?;
+        let lost_copies = self.database.numbers_in(about::LOST_COPIES)?;
+        let found = self.database.found()?;
         self.folder
             .about_to(|| Step::Commit(erasure.to.path().to_owned()))?;
         erasure.to.at_once(|to| {
             copies.iter().try_for_each(|copy| to.insert(copy))?;
             to.set_sessions(&sessions)?;
             files.iter().try_for_each(|row| to.insert(row))?;
-            to.add_lost(&lost)
+            to.add_lost(&lost)?;
+            to.add_numbers(about::LOST_FILES, &lost_files)?;
+            to.add_numbers(about::LOST_COPIES, &lost_copies.after(until))?;
+            to.set_found(&found)
         })
     }
 

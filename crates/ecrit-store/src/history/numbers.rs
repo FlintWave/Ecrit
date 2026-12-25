@@ -31,6 +31,12 @@ impl Numbers {
         self.0.splice(from..to, [(first, last)]);
     }
 
+    pub fn add_all(&mut self, others: &Self) {
+        for (first, last) in &others.0 {
+            self.add(*first, *last);
+        }
+    }
+
     pub fn holds(&self, number: u64) -> bool {
         let at = self.0.partition_point(|run| run.1 < number);
         self.0.get(at).is_some_and(|run| run.0 <= number)

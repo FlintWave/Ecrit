@@ -72,7 +72,7 @@ disk hanging. The callback comes when something changes for the page or for undo
 ### D5. When it goes wrong
 After any failed write or flush the file is not used any more: it is set aside under a name with the date, and a new one is started
 from a full copy of the script and the edits that are still in memory. What is in the old one comes over in small portions, the newest
-first, and what is damaged there comes from the second copy. The old file goes when nothing of it was lost. If that fails too, the keeper tries again every few
+first, and what is damaged there comes from the second copy. The old file goes when all of it could be read and nothing is missing (D13). If that fails too, the keeper tries again every few
 seconds. Edits stay in memory until they are flushed, not only until they are committed: after a failed flush nobody knows what became
 of the last ones. At most 200,000 wait there, then the oldest make room for a full copy.
 The keeper looks every few seconds whether the path still leads to the file it has open. A file that was deleted or replaced can still
@@ -88,7 +88,8 @@ In the order of the research note: settings, tables, newest number, newest copy,
 of closed sessions, and `quick_check` when nothing else is to do. Beside the database a small file holds the highest numbers of
 edits and of rows about files that were flushed. If the database ends before them, the caller is told how many are missing. If that file
 is missing or damaged, the caller is told that nobody knows. A damaged database is set aside,
-what can be read from it and from the second copy goes into a new one, and the caller is told.
+what can be read from it and from the second copy goes into a new one, and the caller is told, at every opening until the app says that
+it has shown it (D13).
 
 ### D7. Undo after reopening
 `Session::resume` takes a full copy and the records after it and gives the session as it was: the same script, steps, labels and
@@ -132,6 +133,20 @@ can be read goes into a new one. Besides:
 - At most 32 MB of edits, or 16 times what they take on the disk, are read back at once, and no more edits than some seconds are enough for. If redo needs
   more than that, undo ends there and the session says why. Everything stays in the history.
 - Links and pipes in the folder are neither read nor written. A history that is one is refused, and nothing is changed.
+
+### D13. What was found stays in the file
+A repair has many steps, and the app can be killed between any two of them. What a step finds, what is lost and which files have to stay
+is therefore written in the same transaction as what the step takes over. No step relies on what an earlier one found and kept in memory
+only.
+- **What came to light** is told at every opening until the app says that it has shown it. That is one call, and it takes back exactly
+  what was shown: what came to light in between is still told. Every new file begins with what the one before it had not told yet.
+- **What is lost** is stored for good: edits, rows about script files, and full copies. So it is told once and not after every later
+  trouble.
+- **A file that was set aside stays for good if anything in it could not be read,** also when the second copy had it, until the writer
+  erases the history. Its number is stored, so no later repair, trouble or kill lets go of it. If something is missing and every file can
+  be read, all of them stay: rows can vanish from a table without a sign of damage. Someone with better tools may still find it.
+- If a file cannot say which earlier ones have to stay, all earlier ones do. If it cannot say what was already told, everything is told
+  again.
 
 ## Risks
 

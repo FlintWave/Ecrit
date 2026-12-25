@@ -2,47 +2,39 @@
 //! After trouble a new file is begun at once, and what is in the old one comes over a little at a time,
 //! the newest first. What is damaged there may still be in the second copy.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ecrit_core::DraftId;
 
 use super::Fault;
 use super::database::{Database, about, forgive_damage};
+use super::findings::{Findings, SPOILED};
 use super::folder::{Folder, Reach};
 use super::format::{Row, Stored, Unreadable, unpack_copy};
 use super::numbers::{HIGHEST, Numbers};
 use super::open::History;
-use super::rows::{Copy, FileRow, Pack, Sitting};
-
-/// What came of taking over one portion.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Taken {
-    /// Edits that are nowhere to be read.
-    pub lost: Numbers,
-    /// How many rows about script files are nowhere to be read.
-    pub lost_files: u64,
-}
+use super::rows::{Copy, FileRow, Meta, Pack, Sitting};
 
 /// The files that there is something to take over from, and how far that is.
 #[derive(Debug)]
 pub(super) struct TakingOver {
     /// The newest comes first. Where two have the same edit, it is taken from the first.
     remains: Vec<Remains>,
-    /// The files that are not needed any more when everything has come over.
-    old: Vec<PathBuf>,
-    /// A file is there of which a whole table cannot be read, or nothing at all.
-    has_unusable: bool,
+    /// The files with their numbers. Those that need not stay go when everything has come over.
+    old: Vec<(u32, PathBuf)>,
+    /// The files that stay because one of them, or a table in it, cannot be read at all. It might have said
+    /// that earlier ones have to stay, so all of those do.
+    unusable: Numbers,
     /// The number of the first edit that has to be somewhere. Earlier ones were erased.
     first: u64,
     /// The first file since something was erased. What is in older ones must not come back.
     clears: Option<u64>,
     /// The highest number that an edit from there can have.
     newest: u64,
-    /// The edits that were known to be lost before.
-    known_lost: Numbers,
-    /// How many rows about files are missing.
-    lost_files: u64,
+    known: Known,
     has_begun: bool,
     /// So many portions one after another had nothing in them. Each one is twice as wide as the one before,
     /// or a number that makes no sense would keep this busy for ever.
@@ -51,14 +43,31 @@ pub(super) struct TakingOver {
     doubtful: Option<Vec<(DraftId, u64)>>,
 }
 
+/// What was known before to be lost, and which files stay because of that. It was told when it was found.
+#[derive(Debug, Default)]
+struct Known {
+    lost: Numbers,
+    lost_files: Numbers,
+    lost_copies: Numbers,
+    keeps: Numbers,
+}
+
 /// One file that is not used any more.
 #[derive(Debug)]
 struct Remains {
     database: Database,
+    /// Its number, if it is not the second copy.
+    number: Option<u32>,
+    /// Everything that was looked at could be read.
+    is_whole: Cell<bool>,
     /// The first edit of every pack.
     packs: Vec<u64>,
     /// The key of every full copy, and the edit after which it is.
     copies: Vec<(u64, u64)>,
+    /// Those that cannot be read, where that number is not to be believed.
+    doubtful: Vec<(u64, u64)>,
+    /// The draft of each, by its key.
+    drafts: HashMap<u64, Option<String>>,
 }
 
 impl TakingOver {
@@ -74,13 +83,12 @@ impl TakingOver {
         old.sort_by_key(|(number, _)| Reverse(*number));
         let mut taking = Self {
             remains: vec![],
-            old: old.iter().map(|(_, path)| path.clone()).collect(),
-            has_unusable: false,
+            old: old.clone(),
+            unusable: Numbers::default(),
             first: 1,
             clears: None,
             newest,
-            known_lost: Numbers::default(),
-            lost_files: 0,
+            known: Known::default(),
             has_begun: false,
             empty: 0,
             doubtful: None,
@@ -92,18 +100,20 @@ impl TakingOver {
             {
                 continue;
             }
-            let remains = Remains::of(path, *number, newest)?;
+            let remains = Remains::of(path, Some(*number), newest)?;
             if let Some(remains) = &remains {
                 let clears = remains.database.clears().ok().flatten();
                 taking.clears = taking.clears.max(clears);
             }
 
-            let is_whole = |remains: &Remains| remains.database.has_all_tables();
-            taking.has_unusable |= !remains.as_ref().is_some_and(is_whole);
+            let is_usable = |remains: &Remains| remains.database.has_all_tables();
+            if !remains.as_ref().is_some_and(is_usable) {
+                taking.unusable.add(0, u64::from(*number));
+            }
             taking.remains.extend(remains);
         }
         if listing.has_second_copy {
-            let remains = Remains::of(&folder.second_copy(), 0, newest)?;
+            let remains = Remains::of(&folder.second_copy(), None, newest)?;
             let number = |remains: &Remains| remains.database.number_in(about::NUMBER).ok()?;
             let is_newer = |remains: &Remains| number(remains) >= taking.clears;
             taking.remains.extend(remains.filter(is_newer));
@@ -140,21 +150,53 @@ impl TakingOver {
         known.next().unwrap_or_default()
     }
 
+    /// What the app has not shown yet. The newest file that can still say so knows all of it. If one cannot,
+    /// everything that is lost is told again.
+    pub fn found(&self) -> Result<Findings, Fault> {
+        let mut found = Findings::default();
+        for remains in &self.remains {
+            let from = &remains.database;
+            match from.found() {
+                Err(Fault::Damaged(_)) => {
+                    let known = |key| remains.numbers_in(key);
+                    found.lost.add_all(&known(about::LOST)?);
+                    found.lost_files.add_all(&known(about::LOST_FILES)?);
+                    found.lost_copies.add_all(&known(about::LOST_COPIES)?);
+                }
+                untold => {
+                    found.add(untold?);
+                    break;
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Sessions, files and what is known to be lost. That is little, and it is needed soon.
-    fn begin(&mut self, to: &mut Database) -> Result<(), Fault> {
+    fn begin(&mut self, to: &mut Database, found: &mut Findings) -> Result<(), Fault> {
         let mut sessions: Vec<Sitting> = vec![];
         for remains in &self.remains {
             let from = &remains.database;
-            if let Ok(Some(lost)) = from.meta(about::LOST) {
-                let lost: Numbers = lost.parse().unwrap_or_default();
-                lost.runs()
-                    .iter()
-                    .for_each(|(first, last)| self.known_lost.add(*first, *last));
+            let known = &mut self.known;
+            for (key, known) in [
+                (about::LOST, &mut known.lost),
+                (about::LOST_FILES, &mut known.lost_files),
+                (about::LOST_COPIES, &mut known.lost_copies),
+                (about::KEEPS, &mut known.keeps),
+            ] {
+                known.add_all(&remains.numbers_in(key)?);
             }
-            from.walk_rest::<Sitting>(0, u64::MAX, |_, sitting| {
+            let is_whole = from.walk_rest::<Meta>(0, u64::MAX, |_, _| {})?;
+            remains.notes(is_whole);
+            if let Some(number) = remains.number.filter(|_| !is_whole) {
+                self.unusable.add(0, u64::from(number));
+            }
+            let is_whole = from.walk_rest::<Sitting>(0, u64::MAX, |_, sitting| {
                 let is_known = |s: &Sitting| sessions.iter().any(|k| k.session == s.session);
                 sessions.extend(sitting.filter(|sitting| !is_known(sitting)));
             })?;
+            remains.notes(is_whole);
+            remains.look_around(self.first, self.newest)?;
         }
         let here = to.sessions()?;
         sessions.retain(|old| here.iter().all(|sitting| sitting.session != old.session));
@@ -163,14 +205,15 @@ impl TakingOver {
         if let Some(first) = self.clears {
             to.set_meta(about::CLEARS, &first.to_string())?;
         }
-        to.add_lost(&self.known_lost)?;
-        self.take_files(to)
+        to.add_lost(&self.known.lost)?;
+        to.add_numbers(about::LOST_COPIES, &self.known.lost_copies)?;
+        self.take_files(to, found)
     }
 
-    fn take_files(&mut self, to: &mut Database) -> Result<(), Fault> {
+    fn take_files(&self, to: &mut Database, found: &mut Findings) -> Result<(), Fault> {
         let here = |to: &Database| -> Result<Numbers, Fault> {
             let mut here = Numbers::default();
-            for (id, _) in to.keys::<FileRow>("id", u64::MAX)? {
+            for (id, _) in to.keys::<FileRow>("id")?.0 {
                 here.add(id, id);
             }
             Ok(here)
@@ -179,7 +222,7 @@ impl TakingOver {
             let known = here(to)?;
             let mut taken = Ok(());
             let is_new = |row: &FileRow| !known.holds(row.id);
-            remains
+            let is_whole = remains
                 .database
                 .walk_rest::<FileRow>(0, u64::MAX, |_, row| {
                     if let (Some(row), Ok(())) = (row.filter(is_new), &taken) {
@@ -187,37 +230,67 @@ impl TakingOver {
                     }
                 })?;
             taken?;
+            remains.notes(is_whole);
         }
+        // The app may have been killed after the first portion. Then this was found before.
+        to.add_numbers(about::LOST_FILES, &self.known.lost_files)?;
+        let known = to.numbers_in(about::LOST_FILES)?;
         let here = here(to)?;
         let last = here.last().unwrap_or(0).max(to.newest_file());
-        self.lost_files = here.missing(1, last).count();
+        found.lost_files = here.missing(1, last).without(&known);
+        to.add_numbers(about::LOST_FILES, &found.lost_files)?;
         to.look_again()
     }
 
     /// Takes the full copies that the edits from one on may need, and all later ones.
-    fn take_copies(&mut self, to: &Database, first: u64) -> Result<(), Fault> {
+    fn take_copies(
+        &mut self,
+        to: &mut Database,
+        first: u64,
+        found: &mut Findings,
+    ) -> Result<(), Fault> {
+        let mut unreadable = vec![];
         for remains in &mut self.remains {
             let copies = std::mem::take(&mut remains.copies);
             let (now, later): (Vec<_>, Vec<_>) = copies
                 .into_iter()
                 .partition(|(_, after)| after + 1 >= first);
             remains.copies = later;
-            for (key, _) in now {
-                let Some(copy) = remains.copy(key)? else {
-                    continue;
-                };
+            for (key, after) in now {
                 // One that nobody can read would only be in the way of an earlier one.
-                let is_none = matches!(unpack_copy(&copy.data), Err(Unreadable::Damaged(_)));
-                if !is_none && !to.has_copy(&copy)? {
-                    to.insert(&copy)?;
+                let copy = remains.copy(key)?.filter(is_script);
+                remains.notes(copy.is_some());
+                match copy {
+                    Some(copy) if !to.has_copy(copy.after, &copy.draft)? => to.insert(&copy)?,
+                    Some(_) => {}
+                    None => unreadable.push((after, remains.drafts.remove(&key).flatten())),
+                }
+            }
+            if first == 0 {
+                for (key, after) in std::mem::take(&mut remains.doubtful) {
+                    unreadable.push((after, remains.drafts.remove(&key).flatten()));
                 }
             }
         }
-        Ok(())
+        // Another file may have had it.
+        for (after, draft) in unreadable {
+            if !to.has_copy(after, &draft)? {
+                found.lost_copies.add(after, after);
+            }
+        }
+        let known = to.numbers_in(about::LOST_COPIES)?;
+        found.lost_copies = found.lost_copies.without(&known);
+        to.add_numbers(about::LOST_COPIES, &found.lost_copies)
     }
 
-    /// Takes the edits of a range, and returns those that are nowhere. Takes note of whether there were any.
-    fn take_edits(&mut self, to: &mut Database, first: u64, last: u64) -> Result<Numbers, Fault> {
+    /// Takes the edits of a range, and finds out which are nowhere. Takes note of whether there were any.
+    fn take_edits(
+        &mut self,
+        to: &mut Database,
+        first: u64,
+        last: u64,
+        found: &mut Findings,
+    ) -> Result<(), Fault> {
         for remains in &self.remains {
             if !to.present(first, last)?.missing(first, last).is_empty() {
                 remains.take_packs(to, first, last, self.newest)?;
@@ -230,28 +303,80 @@ impl TakingOver {
         } else {
             0
         };
-        let lost = present.missing(first, last).without(&self.known_lost);
-        to.add_lost(&lost)?;
-        Ok(lost)
+        found.lost = present.missing(first, last).without(&self.known.lost);
+        to.add_lost(&found.lost)
+    }
+
+    /// Writes down what was found, and which files stay because of that. This has to be there as soon as what
+    /// came over, or it would be forgotten when the app is killed.
+    ///
+    /// A file stays for good if something in it cannot be read. If something is missing and no file says why,
+    /// all of them do.
+    fn write_down(&self, to: &mut Database, found: &mut Findings) -> Result<(), Fault> {
+        let mut known = to.numbers_in(about::KEEPS)?;
+        known.add_all(&self.known.keeps);
+        let mut keeps = self.unusable.clone();
+        for remains in self
+            .remains
+            .iter()
+            .filter(|remains| !remains.is_whole.get())
+        {
+            if let Some(number) = remains.number.map(u64::from) {
+                keeps.add(number, number);
+            }
+        }
+        let numbers = self.old.iter().map(|(number, _)| u64::from(*number));
+        if numbers.clone().any(|n| keeps.holds(n) && !known.holds(n)) {
+            found.damaged = Some(SPOILED.to_owned());
+        }
+        if found.is_missing_something() {
+            numbers.for_each(|number| keeps.add(number, number));
+        }
+        keeps.add_all(&known);
+        to.add_numbers(about::KEEPS, &keeps)?;
+        to.add_found(found)
     }
 }
 
 impl Remains {
     /// `None` if nothing can be read of a file.
-    fn of(path: &std::path::Path, number: u32, newest: u64) -> Result<Option<Self>, Fault> {
-        let looked = Database::look_at_remains(path, number).and_then(|database| {
-            let packs = database.keys::<Pack>("first_id", newest)?;
-            let copies = database.keys::<Copy>("after_id", u64::MAX)?;
+    fn of(path: &std::path::Path, number: Option<u32>, newest: u64) -> Result<Option<Self>, Fault> {
+        let looked = Database::look_at_remains(path, number.unwrap_or(0)).and_then(|database| {
+            let (packs, has_all_packs) = database.keys::<Pack>("first_id")?;
+            let (copies, has_all_copies) = database.keys::<Copy>("after_id")?;
+            let mut indexed = database.indexed_copies()?;
             let mut remains = Self {
+                number,
+                is_whole: Cell::new(has_all_packs && has_all_copies),
                 packs: packs.into_iter().map(|(first, _)| first).collect(),
                 copies: vec![],
+                doubtful: vec![],
+                drafts: HashMap::new(),
                 database,
             };
             for (key, after) in copies {
-                if after <= newest && remains.is_after(key, after)? {
+                let known = indexed.remove(&key);
+                let known_after = known.as_ref().map(|(after, _)| *after);
+                let is_right = known_after == Some(after) || remains.is_after(key, after)?;
+                if !is_right {
+                    remains.doubtful.push((key, known_after.unwrap_or(after)));
+                } else if after <= newest {
                     remains.copies.push((key, after));
+                } else if !remains.copy(key)?.is_some_and(|copy| is_script(&copy)) {
+                    remains.doubtful.push((key, after));
                 }
+                let draft = known.and_then(|(_, draft)| draft);
+                remains.drafts.insert(key, draft);
             }
+            // Their rows are on a page that cannot be read.
+            for (key, (after, draft)) in indexed {
+                remains.doubtful.push((key, after));
+                remains.drafts.insert(key, draft);
+            }
+            for (_, after) in &mut remains.doubtful {
+                *after = (*after).min(HIGHEST);
+            }
+            remains.notes(remains.doubtful.is_empty());
             Ok(remains)
         });
         match looked {
@@ -282,11 +407,37 @@ impl Remains {
 
     /// Whether a full copy is really after this edit.
     fn is_after(&self, key: u64, after: u64) -> Result<bool, Fault> {
-        match self.database.is_indexed(key, after) {
-            Ok(true) => return Ok(true),
-            other => forgive_damage(other.map(|_| ()))?,
-        }
         Ok(self.copy(key)?.is_some_and(|copy| copy.after == after))
+    }
+
+    /// Takes note of whether something could be read.
+    fn notes(&self, is_whole: bool) {
+        self.is_whole.set(self.is_whole.get() && is_whole);
+    }
+
+    /// Numbers that the file has about itself. Without those that cannot be read something is told again, or a
+    /// file stays.
+    fn numbers_in(&self, key: &str) -> Result<Numbers, Fault> {
+        match self.database.numbers_in(key) {
+            Err(Fault::Damaged(_)) => {
+                self.notes(false);
+                Ok(Numbers::default())
+            }
+            numbers => numbers,
+        }
+    }
+
+    /// Looks at the edits from which nothing is taken: those before the first, where only damaged ones can be,
+    /// and those behind the last, which are still in memory.
+    fn look_around(&self, first: u64, newest: u64) -> Result<(), Fault> {
+        let is_outside = |key: &&u64| **key < first || **key > newest;
+        for &key in self.packs.iter().filter(is_outside) {
+            self.pack(key)?;
+        }
+        let rows = |from, to| self.database.walk_rest::<Row>(from, to, |_, _| {});
+        self.notes(first == 0 || rows(0, first - 1)?);
+        self.notes(newest == u64::MAX || rows(newest + 1, u64::MAX)?);
+        Ok(())
     }
 
     /// A pack, if it can be read.
@@ -297,6 +448,7 @@ impl Remains {
             false
         });
         forgive_damage(walked)?;
+        self.notes(found.is_some());
         Ok(found)
     }
 
@@ -346,7 +498,10 @@ impl Remains {
                     }
                     rows
                 }
-                None => self.database.rest_of_pack(key)?,
+                None => {
+                    self.notes(false);
+                    self.database.rest_of_pack(key)?
+                }
             };
             rows.retain(|row| row.id <= newest);
             rows.sort_unstable_by_key(|row| row.id);
@@ -358,10 +513,20 @@ impl Remains {
 
     fn take_rows(&self, to: &Database, first: u64, last: u64) -> Result<(), Fault> {
         let mut rows = vec![];
-        self.database
+        let is_whole = self
+            .database
             .walk_rest::<Row>(first, last, |_, row| rows.extend(row))?;
+        self.notes(is_whole && rows.iter().all(is_edit));
         take_missing(to, &rows)
     }
+}
+
+fn is_script(copy: &Copy) -> bool {
+    !matches!(unpack_copy(&copy.data), Err(Unreadable::Damaged(_)))
+}
+
+fn is_edit(row: &Row) -> bool {
+    !matches!(Stored::from_row(row), Err(Unreadable::Damaged(_)))
 }
 
 /// Puts in those edits that are not there yet.
@@ -370,18 +535,17 @@ fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
         return Ok(());
     };
     let present = to.present(first.id, last.id)?;
-    let is_edit = |row: &Row| !matches!(Stored::from_row(row), Err(Unreadable::Damaged(_)));
     let missing = rows.iter().filter(|row| !present.holds(row.id));
     let mut missing = missing.filter(|row| is_edit(row));
     missing.try_for_each(|row| to.insert(row))
 }
 
 impl History {
-    /// Takes over about so many edits from the file that was set aside, and returns what is lost because it
-    /// is nowhere to be read. `None` when all is done. A thousand take some milliseconds.
+    /// Takes over about so many edits from the file that was set aside, and returns what came to light: what is
+    /// lost because it is nowhere to be read. `None` when all is done. A thousand take some milliseconds.
     /// The first portion takes longer, because all rows about files come with it, and so do some at the end,
     /// which look whether the edits between two full copies lead from one to the other.
-    pub fn take_over_some(&mut self, most: u64) -> Result<Option<Taken>, Fault> {
+    pub fn take_over_some(&mut self, most: u64) -> Result<Option<Findings>, Fault> {
         let Some(before) = self.database.takes_over()? else {
             return Ok(None);
         };
@@ -405,7 +569,7 @@ impl History {
         taking: &mut TakingOver,
         before: u64,
         most: u64,
-    ) -> Result<Option<Taken>, Fault> {
+    ) -> Result<Option<Findings>, Fault> {
         // Even without any edits there may be files, sessions and other drafts.
         if before > taking.first || !taking.has_begun {
             // Without anything to take from, all of it is lost.
@@ -415,52 +579,47 @@ impl History {
                 most.clamp(1, HIGHEST >> 32) << taking.empty.min(32)
             };
             let first = before.saturating_sub(most).max(taking.first);
-            let lost = self.database.at_once(|database| {
+            let found = self.database.at_once(|database| {
+                let mut found = Findings::default();
                 if !taking.has_begun {
-                    taking.begin(database)?;
+                    taking.begin(database, &mut found)?;
                 }
                 let is_last = first == taking.first;
-                taking.take_copies(database, if is_last { 0 } else { first })?;
-                let lost = match before.checked_sub(1) {
-                    Some(last) if last >= first => taking.take_edits(database, first, last)?,
-                    _ => Numbers::default(),
-                };
                 let next = if is_last { 0 } else { first };
+                taking.take_copies(database, next, &mut found)?;
+                if let Some(last) = before.checked_sub(1).filter(|last| *last >= first) {
+                    taking.take_edits(database, first, last, &mut found)?;
+                }
+                taking.write_down(database, &mut found)?;
                 database.set_meta(about::TAKES_OVER, &next.to_string())?;
-                Ok(lost)
+                Ok(found)
             })?;
-            // They come with the first portion.
-            let is_first = !std::mem::replace(&mut taking.has_begun, true);
-            let lost_files = if is_first { taking.lost_files } else { 0 };
-            return Ok(Some(Taken { lost, lost_files }));
+            taking.has_begun = true;
+            return Ok(Some(found));
         }
         if taking.doubtful.is_none() {
             taking.doubtful = Some(doubtful_copies(&self.database)?);
         }
         if let Some((draft, after)) = taking.doubtful.as_mut().and_then(Vec::pop) {
             settle_copy(&mut self.database, draft, after)?;
-            return Ok(Some(Taken::default()));
+            return Ok(Some(Findings::default()));
         }
         self.end_taking_over(taking)?;
         Ok(None)
     }
 
     fn end_taking_over(&mut self, taking: &mut TakingOver) -> Result<(), Fault> {
-        let is_whole = self.database.lost().without(&taking.known_lost).is_empty()
-            && taking.lost_files == 0
-            && !self.keeps_old
-            && !taking.has_unusable;
+        let keeps = self.database.numbers_in(about::KEEPS)?;
         // The old files have to be closed before they can go, and what came from them has to be on the
         // disk.
         taking.remains.clear();
         self.flusher()?.finish(self.database.reach())?;
-        if is_whole {
-            for path in &taking.old {
-                // What stays behind does no harm, and erasing removes it.
-                let _ = self.folder.remove_database(path);
-            }
-            self.folder.flush_names()?;
+        let old = taking.old.iter();
+        for (_, path) in old.filter(|(number, _)| !keeps.holds(u64::from(*number))) {
+            // What stays behind does no harm, and erasing removes it.
+            let _ = self.folder.remove_database(path);
         }
+        self.folder.flush_names()?;
         // What does not work now is tried again at every opening.
         self.clear()?;
         self.database.remove_meta(about::TAKES_OVER)

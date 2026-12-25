@@ -303,6 +303,36 @@ def test_undo_ends_where_the_history_is_damaged(tmp_path: Path, disk: ModuleType
     history.close()
 
 
+def test_what_was_found_is_told_until_it_was_shown(tmp_path: Path) -> None:
+    history = History(tmp_path)
+    Typist(Session([], history)).types("a", "b", "c")
+    history.close()
+    (tmp_path / "second-copy.db").unlink()
+    with contextlib.closing(sqlite3.connect(tmp_path / "history-1.db")) as database:
+        database.execute("UPDATE packs SET data = x'00'")
+        database.execute("UPDATE copies SET at_ms = 1 WHERE after_id = 0")
+        database.commit()
+    for _ in range(2):
+        history = History(tmp_path)
+        found = history.found()
+        assert found.damaged is not None
+        assert (found.missing, found.missing_files, found.missing_copies) == (3, 0, 1)
+        assert not found.is_end_unknown
+        history.close()
+    with pytest.raises(HistoryFault) as refused:
+        history.acknowledge(found)
+    assert refused.value.reason == "misuse"
+    history = History(tmp_path)
+    history.acknowledge(history.found())
+    found = history.found()
+    assert (found.damaged, found.missing, found.missing_copies) == (None, 0, 0)
+    history.close()
+    history = History(tmp_path)
+    found = history.found()
+    assert (found.damaged, found.missing, found.missing_copies) == (None, 0, 0)
+    history.close()
+
+
 def test_a_core_that_stopped_leaves_the_history_whole(tmp_path: Path, disk: ModuleType) -> None:
     history = disk.History(tmp_path)
     writer = Typist(disk.Session([], history))

@@ -53,6 +53,10 @@ pub(super) mod about {
     pub const TAKES_OVER: &str = "takes_over";
     pub const CLEARS: &str = "clears";
     pub const LOST: &str = "lost";
+    pub const LOST_FILES: &str = "lost_files";
+    pub const LOST_COPIES: &str = "lost_copies";
+    pub const KEEPS: &str = "keeps";
+    pub const FOUND: &str = "found";
 }
 
 /// What SQLite reports when the disk does not give back what is on it.
@@ -106,6 +110,9 @@ impl Patience {
         self.asked.fetch_add(1, Ordering::Relaxed) >= self.most.load(Ordering::Relaxed)
     }
 }
+
+/// The key and one other number of rows.
+type Keys = Vec<(u64, u64)>;
 
 /// Everything that a file consists of by its own account: the kind, the name, and how it was made.
 type Parts = Vec<(String, String, Option<String>)>;
@@ -409,6 +416,23 @@ impl Database {
             .transpose()
     }
 
+    /// A list of numbers that the file has about itself.
+    pub(super) fn numbers_in(&self, key: &str) -> Result<Numbers, Fault> {
+        let numbers = self.meta(key)?.map(|text| text.parse());
+        let numbers = numbers.transpose().map_err(|_| damaged(SENSELESS))?;
+        Ok(numbers.unwrap_or_default())
+    }
+
+    pub(super) fn add_numbers(&mut self, key: &str, new: &Numbers) -> Result<(), Fault> {
+        let known = self.numbers_in(key)?;
+        let mut all = known.clone();
+        all.add_all(new);
+        if all == known {
+            return Ok(());
+        }
+        self.set_meta(key, &all.to_string())
+    }
+
     /// The edits that are missing for good.
     pub fn lost(&self) -> &Numbers {
         &self.lost
@@ -420,9 +444,7 @@ impl Database {
             return Ok(());
         }
         let mut all = self.lost.clone();
-        for &(first, last) in lost.runs() {
-            all.add(first, last);
-        }
+        all.add_all(lost);
         self.set_meta(about::LOST, &all.to_string())?;
         self.newest = self.newest.max(all.last().unwrap_or(0));
         self.lost = all;
@@ -514,10 +536,11 @@ impl Database {
     }
 
     /// The key and one other number of every row, as far as they can be read. The rows are not looked at,
-    /// so this is quick, and the numbers may be damaged.
-    pub(super) fn keys<T: Kept>(&self, column: &str, to: u64) -> Result<Vec<(u64, u64)>, Fault> {
+    /// so this is quick, and the numbers may be damaged. Also says whether no part of the table is
+    /// unreadable.
+    pub(super) fn keys<T: Kept>(&self, column: &str) -> Result<(Keys, bool), Fault> {
         if self.gone.contains(&T::TABLE) {
-            return Ok(vec![]);
+            return Ok((vec![], false));
         }
         let (table, key) = (T::TABLE, T::KEY);
         let mut query = self.conn().prepare(&format!(
@@ -525,8 +548,8 @@ impl Database {
         ))?;
         let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
         let mut keys = vec![];
-        behind_damage(0, to, |from, last| {
-            let mut rows = query.query([highest(from), highest(to)])?;
+        let is_whole = behind_damage(0, u64::MAX, |from, last| {
+            let mut rows = query.query([highest(from), i64::MAX])?;
             let mut next = from;
             while let Some(row) = rows.next()? {
                 self.patience.begins_anew();
@@ -537,7 +560,7 @@ impl Database {
             }
             Ok(())
         })?;
-        Ok(keys)
+        Ok((keys, is_whole))
     }
 
     /// The key of the first row of a table up to a number that is whole.
@@ -557,7 +580,7 @@ impl Database {
     /// those say of themselves is not to be believed, but each of them was one once.
     pub(super) fn last_whole<T: Kept>(&self) -> Result<(Option<u64>, u64), Fault> {
         let mut damaged = 0;
-        for (key, _) in self.keys::<T>(T::KEY, u64::MAX)?.into_iter().rev() {
+        for (key, _) in self.keys::<T>(T::KEY)?.0.into_iter().rev() {
             let mut is_whole = false;
             let walked = self.walk::<T>(key, key, |_, row| {
                 is_whole = row.is_some();
@@ -572,14 +595,39 @@ impl Database {
         Ok((None, damaged))
     }
 
-    /// Whether the index of the full copies knows one after this edit in this row. The number stands there a
-    /// second time, so it is right even if the row itself is damaged.
-    pub(super) fn is_indexed(&self, key: u64, after: u64) -> Result<bool, Fault> {
-        let mut query = self.conn().prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM copies INDEXED BY sqlite_autoindex_copies_1
-             WHERE after_id = ?1 AND rowid = ?2)",
-        )?;
-        Ok(query.query_row([number_out(after)?, number_out(key)?], |row| row.get(0))?)
+    /// What the index of the full copies knows of each row, as far as it can be read: the edit before the
+    /// copy, and its draft. Both stand there a second time, so they are right even if the row is damaged.
+    pub(super) fn indexed_copies(&self) -> Result<HashMap<u64, (u64, Option<String>)>, Fault> {
+        let mut known = HashMap::new();
+        if self.gone.contains(&Copy::TABLE) {
+            return Ok(known);
+        }
+        let walked = (|| {
+            let mut query = self.conn().prepare(
+                "SELECT rowid, after_id, draft FROM copies INDEXED BY sqlite_autoindex_copies_1
+                 ORDER BY after_id, draft",
+            )?;
+            let mut rows = query.query([])?;
+            let mut before = None;
+            while let Some(row) = rows.next()? {
+                self.patience.begins_anew();
+                let number =
+                    |column| Ok::<_, Fault>(u64::try_from(row.get::<_, i64>(column)?).ok());
+                let draft: Option<String> = row.get(2)?;
+                if let (Some(key), Some(after)) = (number(0)?, number(1)?) {
+                    let now = Some((after, draft.clone(), key));
+                    // Damaged pages can give the same entries again and again.
+                    if now <= before {
+                        return Err(damaged("Rows do not stand in their order."));
+                    }
+                    before = now;
+                    known.insert(key, (after, draft));
+                }
+            }
+            Ok(())
+        })();
+        forgive_damage(walked)?;
+        Ok(known)
     }
 
     /// The edits in a range that are here, packed or not.
@@ -600,11 +648,11 @@ impl Database {
         Ok(present)
     }
 
-    /// Whether there is a full copy like this one, damaged or not.
-    pub(super) fn has_copy(&self, copy: &Copy) -> Result<bool, Fault> {
+    /// Whether there is a full copy of a draft after an edit, damaged or not.
+    pub(super) fn has_copy(&self, after: u64, draft: &Option<String>) -> Result<bool, Fault> {
         let query = "SELECT EXISTS(SELECT 1 FROM copies WHERE after_id = ?1 AND draft IS ?2)";
         let mut query = self.conn().prepare_cached(query)?;
-        let values = params![number_out(copy.after)?, copy.draft];
+        let values = params![number_out(after)?, draft];
         Ok(query.query_row(values, |row| row.get(0))?)
     }
 
@@ -1325,6 +1373,7 @@ impl From<rusqlite::Error> for Fault {
         let is_unknown = [
             "no such table",
             "no such column",
+            "no such index",
             "has no column",
             "unsupported file format",
         ];

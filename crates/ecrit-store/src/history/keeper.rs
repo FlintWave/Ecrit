@@ -19,6 +19,7 @@ use ecrit_core::{DraftId, Past, Record};
 
 use super::Fault;
 use super::erase::Erased;
+use super::findings::SPOILED;
 use super::folder::{Folder, Said, now_ms};
 use super::open::{Beginning, Findings, History, Recalled};
 use super::rows::{FileState, KnownFile, Sitting};
@@ -120,7 +121,13 @@ impl Keeper {
             findings,
         };
         let newest = history.database().reach();
+        // The disk may have been full, or some of this came to light after it was written down.
+        let is_written =
+            matches!(history.database().found(), Ok(known) if known.is_all_of(&found.findings));
         let mut state = State::new(newest, found);
+        if !is_written {
+            state.add_note(What::Found);
+        }
         if !is_new {
             // Of what is still in an earlier file nobody knows.
             let is_all_here = state.found.findings.unfinished.is_none();
@@ -215,9 +222,8 @@ impl Keeper {
     /// Has the writer begin a new file and take over what can be read. Waits until the file is there.
     fn repair(&self, by: Instant) -> Result<(), Fault> {
         let mut state = self.shared().lock();
-        let what = "Something in it is not what was written.".to_owned();
         let epoch = state.epoch;
-        state.add_fault(epoch, Fault::Damaged(what));
+        state.add_fault(epoch, Fault::Damaged(SPOILED.to_owned()));
         self.wait_for_file(state, Some(epoch), by)
     }
 
@@ -352,6 +358,25 @@ impl Keeper {
 
     pub fn found(&self) -> Found {
         self.shared().lock().found.clone()
+    }
+
+    /// Says that the app has shown this to the writer, so it is not told again at the next opening. What came
+    /// to light since is. Never waits for the disk, and like an edit it is safe when a later
+    /// [`Keeper::flush`] says so.
+    ///
+    /// Nobody calls this yet. The program does when the message is on the screen: see task 3.5 of the change
+    /// `project-backbone`.
+    pub fn acknowledge(&self, shown: &Findings) -> Result<(), Fault> {
+        self.shared().check_process()?;
+        let mut state = self.shared().lock();
+        if state.is_closed() {
+            return Err(CLOSED);
+        }
+        let found = std::mem::take(&mut state.found.findings);
+        state.found.findings = found.without(shown);
+        state.add_note(What::Found);
+        self.shared().wake_writer(state);
+        Ok(())
     }
 
     /// Remembers something that happened to a script file, and gives the number of that. It is safe when a

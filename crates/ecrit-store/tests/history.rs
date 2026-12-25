@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use common::core::long_script;
 use common::{
-    Life, Scratch, Story, assert_holds, assert_script, calm, check, flush, known, left_behind,
-    names, undo_all,
+    Life, Scratch, Story, acknowledge, assert_holds, assert_script, calm, check, flush, known,
+    left_behind, names, undo_all,
 };
 use ecrit_core::{
     Command, Document, DraftId, Origin, Paragraph, Place, RECORD_FORMAT, Record, Selection,
@@ -152,7 +152,7 @@ fn a_lost_wal_file_is_noticed_and_the_numbers_go_on() {
         assert_eq!(findings.lost.runs(), [(first, newest)], "damage {n}");
         assert!((31..=newest).contains(&first));
         assert_eq!(first == 31, n < 2);
-        assert_eq!(findings.lost_files, 1);
+        assert_eq!(findings.lost_files.count(), 1);
         assert_eq!(findings.damaged, None);
         assert_script(history.database(), &life.story, first - 1);
         // Everything up to what is missing is there, and the next edit gets a new number.
@@ -160,7 +160,11 @@ fn a_lost_wal_file_is_noticed_and_the_numbers_go_on() {
         assert_eq!(history.database().newest_file(), 0);
         drop(history);
 
-        // It is said once, and known from then on.
+        // It is said until it was shown, and known from then on.
+        let (mut history, again) = History::open(&folder).unwrap().unwrap();
+        assert_eq!(again, findings);
+        acknowledge(&mut history);
+        drop(history);
         let (mut history, findings) = History::open(&folder).unwrap().unwrap();
         assert_eq!(findings, Findings::default());
         assert_eq!(history.database().lost().runs(), [(first, newest)]);
@@ -211,6 +215,10 @@ fn a_mark_that_is_missing_or_damaged_is_told() {
         };
         assert_eq!(findings, expected);
         history.close().unwrap();
+        let (mut history, again) = life.opens();
+        assert_eq!(again, expected);
+        acknowledge(&mut history);
+        history.close().unwrap();
         assert_eq!(life.opens().1, Findings::default());
     }
     std::fs::remove_file(life.folder.mark()).unwrap();
@@ -236,6 +244,7 @@ fn a_mark_without_a_history_says_that_it_is_gone() {
         .database_mut()
         .put(&life.story.copy(0, last, true))
         .unwrap();
+    acknowledge(&mut history);
     history.close().unwrap();
     let (history, findings) = life.opens();
     assert_eq!(findings, Findings::default());

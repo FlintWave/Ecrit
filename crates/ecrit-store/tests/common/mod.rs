@@ -337,9 +337,16 @@ impl Life {
                 edit: last,
                 file: 0,
             },
+            ..Beginning::default()
         };
         History::begin_again(&self.folder, &beginning)
     }
+}
+
+/// Everything that was found has been shown to the writer.
+pub fn acknowledge(history: &mut History) {
+    let nothing = Findings::default();
+    history.database_mut().set_found(&nothing).unwrap();
 }
 
 /// Writes down that everything so far is flushed, as the thread does that flushes.
