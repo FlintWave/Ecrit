@@ -49,3 +49,4 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 - [x] 6.4 A history knows its first edit, so what is missing at the start is told too, and what was erased there is not (D6).
 - [x] 6.5 A file that is too short costs only what was behind its end, and a page that is lost in packed edits only what comes after it.
 - [x] 6.6 Files that only got other numbers, as on a network share, do not count as deleted (D5).
+- [x] 6.7 The three longest tests of the store share their work among several that run at the same time. As many rounds as before.

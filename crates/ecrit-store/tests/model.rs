@@ -302,8 +302,25 @@ fn life(seed: u64, tally: &mut Tally) {
     keeper.close(LONG).unwrap();
 }
 
-#[test]
-fn a_session_that_is_closed_again_and_again_is_as_one_that_never_was() {
+/// Tests run at the same time, so several of them share the rounds. Each has histories of its own.
+macro_rules! shares {
+    ($($name:ident: $share:literal),+) => {
+        pub const SHARES: u64 = [$($share),+].len() as u64;
+        $(
+            #[test]
+            fn $name() {
+                super::is_as_one_that_never_was($share);
+            }
+        )+
+    };
+}
+
+mod a_session_that_is_closed_again_and_again {
+    shares!(one: 0, two: 1, three: 2, four: 3, five: 4, six: 5, seven: 6, eight: 7);
+}
+use a_session_that_is_closed_again_and_again::SHARES;
+
+fn is_as_one_that_never_was(share: u64) {
     let part: u64 = std::env::var("ECRIT_PART")
         .ok()
         .and_then(|part| part.parse().ok())
@@ -318,7 +335,8 @@ fn a_session_that_is_closed_again_and_again_is_as_one_that_never_was() {
             .map(|first| {
                 scope.spawn(move || {
                     let mut tally = Tally::default();
-                    for n in (first..lives).step_by(beside as usize) {
+                    let mine = (share + SHARES * first..lives).step_by((SHARES * beside) as usize);
+                    for n in mine {
                         life(part << 40 | n, &mut tally);
                     }
                     tally

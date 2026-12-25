@@ -158,34 +158,48 @@ fn is_told(life: &Life, name: &str, at: usize, harm: Harm) {
     );
 }
 
-#[test]
-fn whatever_byte_is_spoiled_what_is_lost_is_told() {
+/// Whatever byte is spoiled, what is lost is told. There is a test for each file, so that they run at the same
+/// time.
+fn all_is_told(name: &str, seed: u64) {
     let life = cut_off();
     let part = std::env::var("ECRIT_PART").map_or(0, |part| part.parse().unwrap());
-    let mut random = Random(part as u64 + 1);
+    let mut random = Random((part as u64) << 8 | seed);
     let mut all = vec![];
-    for name in [
-        "history-1.db",
-        "history-1.db-wal",
-        "flushed",
-        "second-copy.db",
-    ] {
-        let size = std::fs::metadata(life.folder.path().join(name));
-        let size = size.unwrap().len() as usize;
-        let step = (size / (SOME * times() as usize)).max(1);
-        for at in (part % step..size).step_by(step) {
-            all.push((name, at, Harm::Flip(random.below(8) as u8)));
-            all.push((name, at, Harm::Cut));
-        }
+    let size = std::fs::metadata(life.folder.path().join(name));
+    let size = size.unwrap().len() as usize;
+    let step = (size / (SOME * times() as usize)).max(1);
+    for at in (part % step..size).step_by(step) {
+        all.push((at, Harm::Flip(random.below(8) as u8)));
+        all.push((at, Harm::Cut));
     }
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                while let Some((name, at, harm)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+                while let Some((at, harm)) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
                     is_told(&life, name, *at, *harm);
                 }
             });
         }
     });
+}
+
+#[test]
+fn a_byte_of_the_history_is_spoiled() {
+    all_is_told("history-1.db", 1);
+}
+
+#[test]
+fn a_byte_of_the_newest_edits_is_spoiled() {
+    all_is_told("history-1.db-wal", 2);
+}
+
+#[test]
+fn a_byte_of_the_mark_is_spoiled() {
+    all_is_told("flushed", 3);
+}
+
+#[test]
+fn a_byte_of_the_second_copy_is_spoiled() {
+    all_is_told("second-copy.db", 4);
 }

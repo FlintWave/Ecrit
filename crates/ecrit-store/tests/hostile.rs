@@ -3,7 +3,8 @@
 //! is opened or refused, with the reason, soon and without much memory. Nothing outside of the folder is
 //! touched, and where it is opened the writer goes on as ever.
 //!
-//! All of it is one test after another, because the memory that is measured is that of the whole process.
+//! The memory that is measured is that of the whole process. So the test starts itself several times, and each of
+//! those tries its share of the files, one after another.
 mod common;
 
 use std::path::Path;
@@ -655,20 +656,65 @@ fn links() -> Vec<Case> {
     ]
 }
 
+/// All of them, each with a name.
+fn all(desk: &Desk) -> Vec<(String, bool, Case)> {
+    let only = std::env::var("ECRIT_ONLY").unwrap_or_default();
+    // What is spoiled can come from the second copy. Without that, something may be gone.
+    let cases = cases(desk).into_iter().flat_map(|case| {
+        [
+            (case.0.to_owned(), true, case.clone()),
+            (format!("{}, without a copy", case.0), false, case),
+        ]
+    });
+    cases.filter(|(what, ..)| what.contains(&only)).collect()
+}
+
+/// The share of a process that the test has started: its number, and how many there are.
+const SHARE: &str = "ECRIT_SHARE";
+const SHARES: usize = 8;
+
 #[test]
 fn whatever_the_files_are_nothing_runs_away() {
     let desk = good();
-    let only = std::env::var("ECRIT_ONLY").unwrap_or_default();
+    let all = all(&desk);
+    if let Ok(share) = std::env::var(SHARE) {
+        let share: usize = share.parse().unwrap();
+        let mine = all.into_iter().skip(share).step_by(SHARES);
+        return nothing_runs_away(&desk, mine);
+    }
+    let this = std::thread::current().name().unwrap().to_owned();
+    let start = |share: usize| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&this, "--exact", "--nocapture"])
+            .env(SHARE, share.to_string())
+            .output()
+            .unwrap()
+    };
+    let came: Vec<_> = std::thread::scope(|scope| {
+        let shares: Vec<_> = (0..SHARES).map(|n| scope.spawn(move || start(n))).collect();
+        let came = shares.into_iter().map(|share| share.join().unwrap());
+        came.collect()
+    });
+    let mut said = String::new();
+    for came in &came {
+        said += &String::from_utf8_lossy(&came.stdout);
+        said += &String::from_utf8_lossy(&came.stderr);
+    }
+    println!("{said}");
+    assert!(came.iter().all(|came| came.status.success()));
+    for (what, ..) in all {
+        let was_tried = said
+            .lines()
+            .any(|line| line.starts_with(&format!("{what}: ")));
+        assert!(was_tried, "{what}: nobody has tried it");
+    }
+}
+
+fn nothing_runs_away(desk: &Desk, cases: impl Iterator<Item = (String, bool, Case)>) {
     let mut problems = vec![];
-    // What is spoiled can come from the second copy. Without that, something may be gone.
-    let cases = cases(&desk)
-        .into_iter()
-        .flat_map(|case| [(true, case.clone()), (false, case)]);
-    for (has_copy, (what, comes, spoil)) in cases {
-        let what = format!("{what}{}", if has_copy { "" } else { ", without a copy" });
-        if !what.contains(&only) {
-            continue;
-        }
+    // The name of the test may already stand in the line.
+    println!();
+    for (what, has_copy, (_, comes, spoil)) in cases {
         let around = Scratch::new("around");
         let folder = around.path().join("salt");
         let left = left_behind(desk.folder.path());
@@ -686,7 +732,7 @@ fn whatever_the_files_are_nothing_runs_away() {
         let came = std::thread::scope(|scope| {
             scope.spawn(|| {
                 let went = std::panic::AssertUnwindSafe(|| {
-                    goes_on(&desk, &folder, !comes.contains(&Whole))
+                    goes_on(desk, &folder, !comes.contains(&Whole))
                 });
                 done.send(std::panic::catch_unwind(went)).unwrap();
             });
