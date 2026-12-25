@@ -41,6 +41,23 @@ impl Source { with_title_page(&TitlePage) }
 - If one side has all that is new on the other, and putting the words together gives exactly that side, it is the result as it is.
   So combining again changes nothing in nearly all cases, also when the app has forgotten that it did so before.
 
+## What the app has to do
+
+**Before.** Find the newest version that both contain. Give the live script as `Version::of_script`, and record the IDs of exactly
+that version beside every file it writes: they are those of the paragraphs that somebody else reads there. Ask the person first when
+the file is an older version, when `Matches::recognized` is under 40, or when it holds git's conflict marks.
+
+**After.** Work out `commands` for the script as it is now. If it changed before they are run, work them out again. Run them as one edit
+with the origin `OutsideFile`, with `place_after` for the cursor, and not while an input method is composing.
+
+- The title page is not part of the script, so undo does not bring it back. The app sets it with `Source::with_title_page` and has to
+  keep the old one for as long as the step can be undone.
+- It has to remember every version that it combined (`safe-saving`). Without that, combining the same two once more can still add a note
+  or move a line again in about 1% of heavily edited scripts with known IDs, and in 3% by words alone.
+- After combining by words alone, a paragraph that is new on this computer keeps its own ID here and has the common one elsewhere, until
+  the IDs of the saved file are exchanged.
+- When both computers have combined the same two and still differ, `goes_before` tells which script to take.
+
 ## Decisions
 
 ### D1. Words are never lost

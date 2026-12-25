@@ -132,13 +132,27 @@ pub fn write(script: &Snapshot, source: &Source) -> Written {
     write::write(script.paragraphs(), source)
 }
 
-/// A script as it would come back from its file, with the IDs that its paragraphs have.
+/// A script as it would come back from its file.
+#[derive(Clone, Debug, Default)]
+pub struct Saved {
+    /// With the IDs that the paragraphs have in the script.
+    pub paras: Vec<Paragraph>,
+    pub title_page: TitlePage,
+    /// Paragraphs of the script that are further lines of another one in the file, and that one. Several
+    /// paragraphs of a speech become one like this.
+    pub joined: Vec<(ParaId, ParaId)>,
+    /// The other way round: further paragraphs of the file that are one with another in the script, as when a
+    /// transition has two lines. These IDs follow from that of the one.
+    pub cut: Vec<(ParaId, ParaId)>,
+}
+
+/// Gives a script as it would come back from its file.
 ///
 /// A file cannot say everything that a script can: a speech without a name comes back as action, and one
 /// below another joins it. When a file is compared with the script it was written from, only what is still
 /// different then was changed by somebody. A paragraph that comes back in several pieces keeps its ID on the
 /// first one.
-pub fn as_saved(script: &Snapshot, source: &Source) -> (Vec<Paragraph>, TitlePage) {
+pub fn as_saved(script: &Snapshot, source: &Source) -> Saved {
     write::as_saved(script.paragraphs(), source)
 }
 

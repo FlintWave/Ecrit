@@ -791,6 +791,7 @@ fn titles(shared: Option<&str>, one: &str, other: &str) -> (String, String, Vec<
         paras: combined.paras.clone(),
         title_page: page.clone(),
         ids_are_known: false,
+        ..Version::default()
     };
     for side in [&one, &other] {
         let again = go(shared.as_ref(), &result, side);
@@ -1241,4 +1242,91 @@ fn the_cursor_stays_with_its_words() {
     );
     let all_new = [(20, "INT. BAR"), (21, "Nobody is here.")];
     assert_eq!(after(&all_new, 3, "."), "|INT. BAR");
+}
+
+#[test]
+fn a_new_scene_keeps_its_heading_when_the_other_side_has_the_same_words_as_action() {
+    let hall = [(1, "INT. HALL"), (2, "The clock ticks in the dark.")];
+    let old = known(&hall);
+    let new = [
+        (3, "INT. BY THE DOOR - NIGHT"),
+        (4, "Two children run up the stairs."),
+    ];
+    let one = known(&[&hall[..], &new].concat());
+    let mut other = known(&[
+        hall[0],
+        hall[1],
+        (5, "INT. BY THE DOOR - NIGHT"),
+        (6, "A glass breaks somewhere, and nobody dares to look."),
+    ]);
+    other.paras[2].kind = ParaKind::Action;
+    for ids_are_known in [true, false] {
+        let [old, one, other] = [&old, &one, &other].map(|version| Version {
+            ids_are_known,
+            ..version.clone()
+        });
+        let combined = go(Some(&old), &one, &other).paras;
+        let headings = combined
+            .iter()
+            .filter(|para| para.kind == ParaKind::SceneHeading);
+        assert_eq!(headings.count(), 2, "{}", short(&combined));
+        let row = |text: &str| combined.iter().position(|para| para.text == text).unwrap();
+        assert_eq!(
+            row("Two children run up the stairs."),
+            row_of_heading(&combined) + 1
+        );
+        assert_eq!(combined.len(), 6);
+    }
+}
+
+/// Where the last heading of a script is.
+fn row_of_heading(paras: &[Paragraph]) -> usize {
+    let is_heading = |para: &Paragraph| para.kind == ParaKind::SceneHeading;
+    paras.iter().rposition(is_heading).unwrap()
+}
+
+#[test]
+fn a_speech_of_several_paragraphs_goes_and_moves_as_a_whole() {
+    // Enter in a speech makes another paragraph. In the file these are lines of one.
+    let para = |number: u128, kind: ParaKind, text: &str| Paragraph {
+        id: ParaId::from_u128(number),
+        kind,
+        text: text.to_owned(),
+    };
+    let script = vec![
+        para(1, ParaKind::SceneHeading, "INT. HALL"),
+        para(2, ParaKind::Character, "ANNA"),
+        para(3, ParaKind::Dialogue, "Is he here yet?"),
+        para(4, ParaKind::Dialogue, "No."),
+        para(5, ParaKind::Dialogue, "He never is, you know."),
+        para(6, ParaKind::Action, "The clock on the wall ticks."),
+        para(7, ParaKind::Character, "BEN"),
+        para(8, ParaKind::Dialogue, "Late again, as always."),
+    ];
+    let after = |change: &dyn Fn(&str) -> String| {
+        let mut session = Session::new(script.clone());
+        let source = Default::default();
+        let live = Version::of_script(&session.snapshot(), &source);
+        let file = String::from_utf8(write(&session.snapshot(), &source).file).unwrap();
+        let disk = Version::of_file(&read(change(&file).as_bytes()).unwrap());
+        let changes = commands(&session.snapshot(), &go(Some(&live), &live, &disk)).unwrap();
+        let start = Selection::cursor(Place {
+            para: ParaId::from_u128(1),
+            at: 0,
+        });
+        let origin = Origin::OutsideFile;
+        session
+            .run(changes.commands, origin, 0, start, start)
+            .unwrap();
+        let now = plain(session.document().paragraphs());
+        now.iter().map(|para| para.id.as_u128()).collect::<Vec<_>>()
+    };
+    let speech = "ANNA\nIs he here yet?\nNo.\nHe never is, you know.\n\n";
+    let removed = after(&|file| file.replace(speech, ""));
+    assert_eq!(removed, [1, 6, 7, 8]);
+    let moved = after(&|file| file.replace(speech, "") + "\n" + speech);
+    assert_eq!(moved, [1, 6, 7, 8, 2, 3, 4, 5]);
+    // A change in the middle one stays in the middle one.
+    let changed = after(&|file| file.replace("No.", "Not yet."));
+    assert_eq!(changed, [1, 2, 3, 4, 5, 6, 7, 8]);
 }

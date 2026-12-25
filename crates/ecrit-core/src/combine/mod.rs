@@ -74,10 +74,22 @@ pub struct Version {
     /// As they are read from a file. See [`Version::of_script`] for the live script.
     pub paras: Vec<Paragraph>,
     pub title_page: TitlePage,
+    /// Only for the live script, and only if its file cannot say everything about it.
+    pub live: LiveScript,
     /// Whether the paragraphs have the IDs that the app gave them. Those of a file that was just read say
     /// nothing. IDs are used only if they are known for all versions, because otherwise the two computers
     /// would not know the same, and would not come to the same script.
     pub ids_are_known: bool,
+}
+
+/// What the live script was when its version was made, where that is not what its file says.
+#[derive(Clone, Debug, Default)]
+pub struct LiveScript {
+    pub paras: Vec<Paragraph>,
+    /// See [`fountain::Saved::joined`].
+    pub joined: Vec<(ParaId, ParaId)>,
+    /// See [`fountain::Saved::cut`].
+    pub cut: Vec<(ParaId, ParaId)>,
 }
 
 impl Version {
@@ -85,10 +97,22 @@ impl Version {
     /// one. The IDs are worth recording beside every file that is written: they are those of the paragraphs
     /// that somebody else will read in it.
     pub fn of_script(script: &Snapshot, source: &Source) -> Self {
-        let (paras, title_page) = fountain::as_saved(script, source);
+        let saved = fountain::as_saved(script, source);
+        let paras = script.paragraphs().iter();
+        let paras: Vec<Paragraph> = paras.map(|para| para.as_ref().clone()).collect();
+        let live = if paras == saved.paras {
+            LiveScript::default()
+        } else {
+            LiveScript {
+                paras,
+                joined: saved.joined,
+                cut: saved.cut,
+            }
+        };
         Self {
-            paras,
-            title_page,
+            paras: saved.paras,
+            title_page: saved.title_page,
+            live,
             ids_are_known: true,
         }
     }
@@ -104,6 +128,7 @@ impl Version {
         Self {
             paras: file.paras.clone(),
             title_page: file.title_page.clone(),
+            live: LiveScript::default(),
             ids_are_known: false,
         }
     }
@@ -118,6 +143,7 @@ pub struct Combined {
     pub findings: Vec<Finding>,
     /// The paragraphs of the first version that was given.
     one: Vec<Paragraph>,
+    live: LiveScript,
     /// For each paragraph, the ID that it has in that version.
     ids_in_one: Vec<Option<ParaId>>,
     /// For paragraphs that are gone, the ID that they had there, by the one that they have in the findings.
@@ -182,6 +208,7 @@ pub fn combine(
         title_page: titles.title_page,
         findings: combination.findings,
         one: one.paras.clone(),
+        live: one.live.clone(),
     })
 }
 

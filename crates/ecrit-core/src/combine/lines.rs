@@ -82,45 +82,12 @@ impl Lines {
             }
         }
 
-        // What is new on both sides may be the same: pasted twice, or taken in before.
-
-        let mut pieces = Pieces::default();
         // What was typed a moment ago is nowhere else.
-        if !how.first_stands && !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
-            let mut known = given(sides[0], sides[1]);
-            let through_old = lines
-                .all
-                .iter()
-                .filter_map(|line| line.at[0].zip(line.at[1]));
-            known.extend(through_old);
-            known.sort_unstable();
-            known.dedup();
-            let how = if ids_are_known {
-                Strictness::OnlyEqual
-            } else if old.is_empty() {
-                Strictness::Usual
-            } else {
-                Strictness::Strict
-            };
-            let both = matching::find(sides[0], sides[1], &known, how, stop)?;
-            let may_be_same = MayBeSame::new(sides, &found, ids_are_known, &lines.all, &line_of);
-            let pairs = both.pairs.iter().enumerate();
-            let pairs = pairs.filter_map(|(second, first)| Some(((*first)?, second)));
-            let pairs =
-                pairs.filter(|(first, second)| may_be_same.check(*first, *second, &both.pairs));
-            for (first, second) in pairs {
-                lines.unify(&mut line_of, first, second);
-            }
-            for (first, second) in equal_lines(sides, &line_of) {
-                if may_be_same.check(first, second, &both.pairs) {
-                    lines.unify(&mut line_of, first, second);
-                }
-            }
-            pieces = Pieces {
-                of_first: both.splits,
-                of_second: both.joins,
-            };
-        }
+        let pieces = if how.first_stands || is_unchanged(sides[0]) || is_unchanged(sides[1]) {
+            Pieces::default()
+        } else {
+            lines.pair_what_is_new(old, sides, how, &found, &mut line_of, stop)?
+        };
         for side in [0, 1] {
             let line_of = line_of[side].iter().enumerate();
             let line_of = line_of.map(|(row, line)| {
@@ -155,6 +122,53 @@ impl Lines {
             lines.group[line] = lines.first_of_group(line);
         }
         Ok(lines)
+    }
+
+    /// What is new on both sides may be the same: pasted twice, or taken in before. Gives the paragraphs of
+    /// one side that are pieces of one of the other.
+    fn pair_what_is_new(
+        &mut self,
+        old: &[Paragraph],
+        sides: [&[Paragraph]; 2],
+        how: How,
+        found: &[Matches; 2],
+        line_of: &mut [Vec<Option<usize>>; 2],
+        stop: Stop<'_>,
+    ) -> Result<Pieces, Stopped> {
+        let known_through_old = self.all.iter();
+        let known_through_old = known_through_old.filter_map(|line| line.at[0].zip(line.at[1]));
+        let mut known: Vec<_> = known_through_old.collect();
+        if how.ids_are_known {
+            known.extend(pairs_by_id(sides[0], sides[1]));
+        }
+        known.sort_unstable();
+        known.dedup();
+        let strictness = if how.ids_are_known {
+            Strictness::OnlyEqual
+        } else if old.is_empty() {
+            Strictness::Usual
+        } else {
+            Strictness::Strict
+        };
+        let both = matching::find(sides[0], sides[1], &known, strictness, stop)?;
+        let may_be_same = MayBeSame::new(sides, found, how.ids_are_known, &self.all, line_of);
+        let pairs = both.pairs.iter().enumerate();
+        let pairs = pairs.filter_map(|(second, first)| Some(((*first)?, second)));
+        let mut unify = |lines: &mut Self, first: usize, second: usize| {
+            if may_be_same.check(first, second, &both.pairs) {
+                lines.unify(line_of, first, second);
+            }
+        };
+        pairs.for_each(|(first, second)| unify(self, first, second));
+        for (first, second) in equal_lines(sides, line_of) {
+            if may_be_same.check(first, second, &both.pairs) {
+                self.unify(line_of, first, second);
+            }
+        }
+        Ok(Pieces {
+            of_first: both.splits,
+            of_second: both.joins,
+        })
     }
 
     /// Takes a paragraph of each side for the same one, if at most one of them is known to be an old one.
@@ -330,8 +344,9 @@ impl<'a> MayBeSame<'a> {
         if self.ids_are_known && paras[0].id == paras[1].id {
             return true;
         }
+        // The same words as a heading and as action are a scene and a line.
         let cut_from = [0, 1].map(|side| self.cut_from[side].get(&rows[side]));
-        if cut_from[0] != cut_from[1] {
+        if paras[0].kind != paras[1].kind || cut_from[0] != cut_from[1] {
             return false;
         }
         if depth_of(paras[0]).is_some() {

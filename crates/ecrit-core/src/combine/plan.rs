@@ -5,11 +5,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 
-use super::likeness::is_blank;
+use super::likeness::{is_blank, is_spoken};
 use super::new_ids::{Taken, made_for};
 use super::order::{Row, moved_lines};
-use super::texts::change;
-use super::{Combined, Finding, How, Stop, combine_paras};
+use super::texts::{change, cut_alike};
+use super::{Combined, Finding, How, LiveScript, Stop, combine_paras};
 use crate::command::{Command, Refusal};
 use crate::ids::{DraftId, ParaId};
 use crate::paragraph::{ParaKind, Paragraph, Place};
@@ -45,24 +45,29 @@ pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal
     for finding in &mut findings {
         finding.rename_paras(|id| ids.get(&id).copied().unwrap_or(id));
     }
+    let wanted = in_terms_of_script(combined, wanted);
+    let start = if combined.live.paras.is_empty() {
+        &combined.one
+    } else {
+        &combined.live.paras
+    };
     let is_empty = |paras: &[Paragraph]| paras.iter().all(is_blank);
-    let mut target =
-        if live_paras == combined.one || is_empty(&live_paras) && is_empty(&combined.one) {
-            wanted
-        } else {
-            let how = How {
-                ids_are_known: true,
-                has_shared: true,
-                first_stands: true,
-            };
-            let mut sides = [live_paras.clone(), wanted];
-            let never = AtomicBool::new(false);
-            let joined = combine_paras(&combined.one, &mut sides, how, Stop(&never));
-            let joined = joined.map_err(|_| Refusal::Nothing)?;
-            let two_versions = |finding: &Finding| matches!(finding, Finding::TwoVersions { .. });
-            findings.extend(joined.findings.into_iter().filter(two_versions));
-            joined.paras
+    let mut target = if live_paras == *start || is_empty(&live_paras) && is_empty(start) {
+        wanted
+    } else {
+        let how = How {
+            ids_are_known: true,
+            has_shared: true,
+            first_stands: true,
         };
+        let mut sides = [live_paras.clone(), wanted];
+        let never = AtomicBool::new(false);
+        let joined = combine_paras(start, &mut sides, how, Stop(&never));
+        let joined = joined.map_err(|_| Refusal::Nothing)?;
+        let two_versions = |finding: &Finding| matches!(finding, Finding::TwoVersions { .. });
+        findings.extend(joined.findings.into_iter().filter(two_versions));
+        joined.paras
+    };
     if target.is_empty() {
         target.push(Paragraph {
             id: made_for(ParaId::from_u128(0), "empty"),
@@ -187,6 +192,146 @@ fn with_ids_of_one(
         Paragraph { id, ..para.clone() }
     });
     (paras.collect(), ids)
+}
+
+/// The live script may hold what a file cannot say: a kind that is stored as another one, or several
+/// paragraphs of a speech, which the file joins. What the combined version left as it was in the file is left
+/// as it was in the script, so that nothing of this looks like a change.
+fn in_terms_of_script(combined: &Combined, wanted: Vec<Paragraph>) -> Vec<Paragraph> {
+    let live = &combined.live;
+    // Words from outside take the place of an empty script.
+    if live.paras.iter().all(is_blank) {
+        return wanted;
+    }
+    let by_id = |paras: &'_ [Paragraph]| -> HashMap<ParaId, usize> {
+        let rows = paras.iter().zip(0..);
+        rows.map(|(para, row)| (para.id, row)).collect()
+    };
+    let (in_file, in_script) = (by_id(&combined.one), by_id(&live.paras));
+    let mut pieces: HashMap<ParaId, Vec<&Paragraph>> = HashMap::new();
+    for (piece, whole) in &live.joined {
+        let piece = in_script.get(piece).map(|row| &live.paras[*row]);
+        pieces.entry(*whole).or_default().extend(piece);
+    }
+    // What the file cut stays whole in the script, if all of it is still there as it was.
+    let mut cut_off: HashMap<ParaId, Vec<ParaId>> = HashMap::new();
+    for (piece, whole) in &live.cut {
+        cut_off.entry(*whole).or_default().push(*piece);
+    }
+    let is_as_it_was = |para: &Paragraph| {
+        let was = in_file.get(&para.id).map(|row| &combined.one[*row]);
+        was == Some(para)
+    };
+    let mut script = Vec::with_capacity(wanted.len());
+    let mut wanted = std::collections::VecDeque::from(wanted);
+    while let Some(mut para) = wanted.pop_front() {
+        if let Some(pieces) = cut_off.get(&para.id) {
+            let below = wanted.iter().take(pieces.len());
+            let are_there = below.clone().map(|para| &para.id).eq(pieces);
+            if are_there && is_as_it_was(&para) && below.clone().all(is_as_it_was) {
+                wanted.drain(..pieces.len());
+            } else {
+                script.push(para);
+                continue;
+            }
+        }
+        let was = in_file.get(&para.id).map(|row| &combined.one[*row]);
+        let start = in_script.get(&para.id).map(|row| &live.paras[*row]);
+        let (Some(was), Some(start)) = (was, start) else {
+            script.push(para);
+            continue;
+        };
+        let has_same_kind = para.kind == was.kind;
+        if has_same_kind {
+            para.kind = start.kind;
+        }
+        let pieces = pieces.get(&para.id).map_or(&[][..], Vec::as_slice);
+        let texts: Vec<&str> = [start]
+            .iter()
+            .chain(pieces)
+            .map(|part| part.text.as_str())
+            .collect();
+        let is_same = para.text == was.text;
+        let cut = if is_same {
+            Some(texts.iter().map(|text| (*text).to_owned()).collect())
+        } else if pieces.is_empty() {
+            None
+        } else {
+            cut_alike(&was.text, &para.text, &texts)
+        };
+        let Some(mut cut) = cut else {
+            script.push(para);
+            continue;
+        };
+        let rest = cut.split_off(1);
+        para.text = cut.remove(0);
+        let kind = para.kind;
+        script.push(para);
+        script.extend(pieces.iter().zip(rest).map(|(piece, text)| Paragraph {
+            id: piece.id,
+            kind: if has_same_kind { piece.kind } else { kind },
+            text,
+        }));
+    }
+    let mut script = with_what_the_file_left_out(&combined.one, live, script);
+    // A speech without a name is action in the file. If one from outside stands right above it now, it would
+    // become a part of that.
+    let was_in_speech = lines_in_speeches(&live.paras);
+    let is_in_speech = lines_in_speeches(&script);
+    for para in &mut script {
+        let was = in_file.get(&para.id).map(|row| combined.one[*row].kind);
+        let was = was.filter(|was| is_spoken(para.kind) && !is_spoken(*was));
+        let is_new_there = is_in_speech.contains(&para.id) && !was_in_speech.contains(&para.id);
+        if let Some(was) = was.filter(|_| is_new_there) {
+            para.kind = was;
+        }
+    }
+    script
+}
+
+/// What is said under a name. Notes and blank lines do not end a speech.
+fn lines_in_speeches(paras: &[Paragraph]) -> HashSet<ParaId> {
+    let mut is_open = false;
+    let lines = paras.iter().filter(|para| {
+        match para.kind {
+            ParaKind::Character => is_open = true,
+            ParaKind::Note | ParaKind::CutText | ParaKind::Lyric => {}
+            kind if is_spoken(kind) => {}
+            _ => is_open &= is_blank(para),
+        }
+        is_open && is_spoken(para.kind)
+    });
+    lines.map(|para| para.id).collect()
+}
+
+/// Blank lines at either end of a script are not in its file. They stay behind what they followed.
+fn with_what_the_file_left_out(
+    in_file: &[Paragraph],
+    live: &LiveScript,
+    script: Vec<Paragraph>,
+) -> Vec<Paragraph> {
+    let known: HashSet<ParaId> = in_file
+        .iter()
+        .map(|para| para.id)
+        .chain(live.joined.iter().map(|(piece, _)| *piece))
+        .collect();
+    let there: HashSet<ParaId> = script.iter().map(|para| para.id).collect();
+    let mut left_out: HashMap<Option<ParaId>, Vec<Paragraph>> = HashMap::new();
+    let mut above = None;
+    for para in &live.paras {
+        if !known.contains(&para.id) {
+            left_out.entry(above).or_default().push(para.clone());
+        } else if there.contains(&para.id) {
+            above = Some(para.id);
+        }
+    }
+    let mut whole = left_out.remove(&None).unwrap_or_default();
+    for para in script {
+        let id = para.id;
+        whole.push(para);
+        whole.extend(left_out.remove(&Some(id)).unwrap_or_default());
+    }
+    whole
 }
 
 struct Plan {

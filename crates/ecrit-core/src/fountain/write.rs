@@ -14,7 +14,7 @@ use super::source::{
     Kept, Source, ends_everything, holds_speech, is_blank_text, is_held, is_nothing,
 };
 use super::spell::{JOINER, open_marks, spell};
-use super::{TitlePage, Written, source::Space};
+use super::{Saved, Written, source::Space};
 use crate::combine::made_for;
 use crate::paragraph::{ParaKind, Paragraph};
 
@@ -114,30 +114,44 @@ pub(super) fn write(script: &[Arc<Paragraph>], source: &Source) -> Written {
 
 /// Writes a script and reads it again. Each paragraph has the ID of the one that was written where it
 /// stands.
-pub(super) fn as_saved(script: &[Arc<Paragraph>], source: &Source) -> (Vec<Paragraph>, TitlePage) {
+pub(super) fn as_saved(script: &[Arc<Paragraph>], source: &Source) -> Saved {
     let (writer, file) = Writer::settled(script, source);
     let read = read_lines(&file);
     let (mut paras, places) = paragraphs_of(read.lines);
-    let mut last = None;
+    // The part of the script that was written where each paragraph starts.
+    let parts = &writer.parts;
+    let part_at = |place: &std::ops::Range<usize>| {
+        let above = parts.partition_point(|part| part.start <= place.start);
+        above.checked_sub(1)
+    };
+    let (mut joined, mut cut) = (vec![], vec![]);
+    let mut last: Option<usize> = None;
     let mut pieces = 0;
-    for (para, place) in paras.iter_mut().zip(places) {
-        let written = writer
-            .parts
-            .partition_point(|part| part.start <= place.start);
-        let written = written.saturating_sub(1);
-        let Some(part) = writer.parts.get(written) else {
+    for (para, place) in paras.iter_mut().zip(&places) {
+        let Some(written) = part_at(place) else {
             continue;
         };
+        let id = parts[written].para.id;
         if last == Some(written) {
             pieces += 1;
-            para.id = made_for(part.para.id, &format!("piece {pieces}"));
+            para.id = made_for(id, &format!("piece {pieces}"));
+            cut.push((para.id, id));
         } else {
             pieces = 0;
-            para.id = part.para.id;
+            para.id = id;
         }
         last = Some(written);
+        // What was written further down in the same paragraph has become a part of it.
+        let inside = parts[written + 1..].iter();
+        let inside = inside.take_while(|part| part.start < place.end);
+        joined.extend(inside.map(|part| (part.para.id, para.id)));
     }
-    (paras, read.title_page)
+    Saved {
+        paras,
+        title_page: read.title_page,
+        joined,
+        cut,
+    }
 }
 
 impl<'a> Writer<'a> {

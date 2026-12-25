@@ -331,6 +331,48 @@ fn a_wrong_shared_version_loses_nothing() {
     judge(&failures, 250, &[("lost", lost), ("lost by words", 3.0)]);
 }
 
+/// Puts things into a script that a file cannot say, as they come about in the app: several paragraphs in one
+/// speech, a speech without a name, two lines in a transition, comic pages, and blank lines at the edges.
+fn with_what_no_file_can_say(script: &[Paragraph], random: &mut Random) -> Script {
+    let mut script = script.to_vec();
+    let blank = |random: &mut Random| Paragraph {
+        id: random.id(),
+        kind: ParaKind::Action,
+        text: String::new(),
+    };
+    for _ in 0..random.between(1, 6) {
+        let row = random.below(script.len());
+        let text = script[row].text.clone();
+        let space = text
+            .char_indices()
+            .filter(|(_, letter)| *letter == ' ')
+            .nth(2);
+        match (script[row].kind, space) {
+            (ParaKind::Dialogue, Some((at, _))) => {
+                script[row].text = text[..at].to_owned();
+                let mut rest = script[row].clone();
+                (rest.id, rest.text) = (random.id(), text[at + 1..].to_owned());
+                script.insert(row + 1, rest);
+            }
+            (ParaKind::Action, Some((at, _))) => {
+                let kinds = [
+                    ParaKind::Transition,
+                    ParaKind::Dialogue,
+                    ParaKind::ComicPanel,
+                ];
+                script[row].kind = *random.pick(&kinds);
+                script[row].text.replace_range(at..=at, "\n");
+            }
+            (ParaKind::SceneHeading, _) => script[row].kind = ParaKind::ComicPage,
+            _ => script.push(blank(random)),
+        }
+    }
+    if random.one_in(3) {
+        script.insert(0, blank(random));
+    }
+    script
+}
+
 /// Every version goes through a file: written by the real writer, and read again.
 #[test]
 fn through_files() {
@@ -347,19 +389,36 @@ fn through_files() {
         if one.is_empty() || other.is_empty() {
             return vec![];
         }
+        let one = &with_what_no_file_can_say(one, &mut Random(seed ^ 0xf11e));
         // The live script has everything that a file cannot say. The other one comes from the disk.
         let mut session = Session::new(one.clone());
         let live = Version::of_script(&session.snapshot(), &Default::default());
         let other_file = Version::of_file(&as_file(other));
         let result = combine(Some(&shared), &live, &other_file, &AtomicBool::new(false)).unwrap();
         let mut failed = vec![];
-        let bounds = Bounds::new(&triple.shared, &[one, other], &triple.kinship);
+        let bounds = Bounds::new(&triple.shared, &[&triple.sides[0], other], &triple.kinship);
         if !bounds.lost(&result.paras).is_empty() {
             failed.push("lost");
+        }
+        // As long as nobody touches the file, it changes nothing here.
+        let own = Version::of_file(&as_file(one));
+        let same = combine(Some(&live), &live, &own, &AtomicBool::new(false)).unwrap();
+        if !commands(&session.snapshot(), &same)
+            .unwrap()
+            .commands
+            .is_empty()
+        {
+            failed.push("own file");
         }
         let changes = commands(&session.snapshot(), &result).unwrap().commands;
         if !changes.is_empty() && !run(&mut session, changes) {
             return vec!["refused"];
+        }
+        if !bounds
+            .lost(&plain(session.document().paragraphs()))
+            .is_empty()
+        {
+            failed.push("lost in the script");
         }
         // What is written then is what was combined, to anybody who reads it.
         let written = as_file(&plain(session.document().paragraphs()));
@@ -377,5 +436,13 @@ fn through_files() {
         failed
     };
     let failures = for_many(200, check);
-    judge(&failures, 200, &[]);
+    // See `combine_random.rs` for a line that somebody wrote again in the same words.
+    let lost = if number("ECRIT_ROUNDS", 1) > 9 {
+        0.5
+    } else {
+        0.0
+    };
+    // Something odd may stand next to something else now, and be read as a part of it.
+    let seldom = ["lost", "lost in the script", "written"].map(|name| (name, lost));
+    judge(&failures, 200, &seldom);
 }
