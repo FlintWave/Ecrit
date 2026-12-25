@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::read::View;
 use super::rustwell::parser::scanner::is_blank;
-use super::rustwell::parser::{parse_title, starts_title_page};
+use super::rustwell::parser::{key_name, parse_title, starts_title_page};
 use super::spell::JOINER;
 use super::write::push;
 use crate::fields::{Field, Fields};
@@ -44,8 +44,7 @@ impl Title {
         let mut rows = HashMap::new();
         let mut keys = Vec::with_capacity(title.entries.len());
         for entry in &title.entries {
-            // A line break of another kind is no end of a line here, and a name is one line.
-            let name = without_foreign(&src[entry.key.span]).replace('\n', " ");
+            let name = key_name(&src[entry.key.span]);
             let row = *rows.entry(name.to_ascii_lowercase()).or_insert(found.len());
             if row == found.len() {
                 found.push((name, vec![]));

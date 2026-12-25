@@ -30,8 +30,10 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
 - **Blank space** is spaces and tabs. A line with a non-breaking space is not blank. Two spaces hold a blank line only in a
   speech, and a tab holds none (D3).
 - **Headings:** `EXT/INT` is one, and so is a heading with text directly below it. What stands there is action (D9, D14).
+  `INT` with nothing but a space behind it is one too.
 - **Transitions:** a space behind `CUT TO:` makes it action. The line below a transition was skipped, and its text was lost.
-- **Names** end behind their brackets, so `JOHN (30s) walks in.` is none. They need a capital letter, and text on the line
+- **Names** end behind their brackets, so `JOHN (30s) walks in.` is none. A bracket that is never closed is part of the name, so
+  small letters behind it make the line action. Names need a capital letter in front of the brackets, and text on the line
   below, not counting notes and cut text on lines of their own. `@` makes a name directly below action too, and out of a line
   that ends in `TO:` (D9, D14).
 - **What needs no blank line above:** `#`, `=`, `!`, `>`, `~` and `@`, except in a speech. Headings, page breaks, natural
@@ -45,7 +47,9 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
 - **The title page** starts with a known key, may have blank lines above it and ends at the first blank line. A line without a key
   goes on with the value above. Notes and cut text mean nothing in it, so that a mark there cannot reach into the script (D8, D14).
   A word joiner (U+2060) holds what would mean nothing: an empty line, blank space at the edge of a value, and as the first key one
-  that is not known (`openspec/changes/project-backbone/design.md`, D2).
+  that is not known. The first key is known by its name, without characters that nobody can see.
+
+What has no decision named here is under D2 in `openspec/changes/project-backbone/design.md`.
 
 Tests of its own that were changed for this: unclosed cut text, cut text inside notes, `!` below action, two synopses in a row,
 and a line with only a tab in a speech.

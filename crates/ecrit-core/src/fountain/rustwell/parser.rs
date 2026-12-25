@@ -15,7 +15,7 @@ use super::screenplay::SourceRange;
 use super::screenplay::Span;
 use super::screenplay::{TitleEntry, TitlePage};
 use crate::fountain::spell::JOINER;
-use crate::text::is_foreign;
+use crate::text::{is_foreign, without_foreign};
 use scanner::LogicalLine;
 use scanner::Scan;
 use scanner::{holds_blank_line, is_blank};
@@ -73,14 +73,21 @@ fn title_key(line: &str) -> Option<(&str, &str)> {
     starts_line.then_some((key, value))
 }
 
+/// The name of a key as it is shown: one line, without blank space at its ends and without what nobody
+/// can see.
+pub fn key_name(key: &str) -> String {
+    let key = key.trim_matches(|letter| is_blank(letter) || is_foreign(letter));
+    without_foreign(key).replace('\n', " ")
+}
+
 /// Whether a title page can start with this line. Its key is a known one, or a word joiner before it says
 /// that it is one.
 pub fn starts_title_page(line: &str) -> bool {
     let is_known = |key: &str| {
-        let key = key.trim_matches(|letter| is_blank(letter) || is_foreign(letter));
+        let key = key_name(key);
         TITLE_KEYS
             .iter()
-            .any(|known| known.eq_ignore_ascii_case(key))
+            .any(|known| known.eq_ignore_ascii_case(&key))
     };
     let mut before = line.chars().take_while(|letter| is_foreign(*letter));
     title_key(line).is_some_and(|(key, _)| before.any(|letter| letter == JOINER) || is_known(key))
@@ -162,10 +169,11 @@ fn forced_heading_text(trimmed: &str) -> Option<&str> {
     rest.chars().next()?.is_alphanumeric().then_some(rest)
 }
 
-/// If `trimmed` begins with a scene heading prefix (`INT.`, `EXT `, `I/E.` and so on).
-fn starts_like_heading(trimmed: &str) -> bool {
+/// If `raw` begins with a scene heading prefix (`INT.`, `EXT `, `I/E.` and so on), spaces and tabs in
+/// front aside. Nothing has to follow the space.
+fn starts_like_heading(raw: &str) -> bool {
     const PREFIXES: [&str; 7] = ["INT", "EXT", "EST", "I/E", "INT./EXT", "INT/EXT", "EXT/INT"];
-    let bytes = trimmed.as_bytes();
+    let bytes = raw.trim_start_matches(is_blank).as_bytes();
 
     PREFIXES.iter().any(|prefix| {
         let n = prefix.len();
@@ -193,20 +201,29 @@ fn split_heading_number(text: &str) -> (&str, Option<&str>) {
 /// If `trimmed` looks like a character cue: all caps outside of any extension,
 /// with at least one capital letter. In writing without capitals nothing looks like a cue.
 /// Behind an extension only more of them and a caret may follow, so `JOHN (30s) walks in.` is none.
+/// A `(` that is never closed is part of the name, so all behind it has to be caps, too.
 fn looks_like_character(trimmed: &str) -> bool {
+    let is_caps = |text: &str| !text.chars().any(char::is_lowercase);
     let (head, extensions) = trimmed.split_at(trimmed.find('(').unwrap_or(trimmed.len()));
-    let mut depth = 0;
-    let is_extension = |letter: char| {
+    if !head.chars().any(char::is_uppercase) || !is_caps(head) {
+        return false;
+    }
+    let (mut depth, mut opened) = (0, 0);
+    for (at, letter) in extensions.char_indices() {
         match letter {
-            '(' => depth += 1,
+            '(' => {
+                if depth == 0 {
+                    opened = at;
+                }
+                depth += 1;
+            }
             ')' if depth > 0 => depth -= 1,
-            _ => return depth > 0 || letter == '^' || is_blank(letter),
+            '^' => {}
+            _ if depth == 0 && !is_blank(letter) => return false,
+            _ => {}
         }
-        true
-    };
-    head.chars().any(char::is_uppercase)
-        && !head.chars().any(char::is_lowercase)
-        && extensions.chars().all(is_extension)
+    }
+    depth == 0 || is_caps(&extensions[opened..])
 }
 
 /// Parses the character cue `cue`, the text of the cue line without a leading `@` when `forced`.
@@ -558,7 +575,7 @@ impl<'a> Parser<'a> {
     fn heading(&mut self, line: &LineView) -> bool {
         let (forced, text) = if let Some(text) = forced_heading_text(line.trimmed) {
             (true, text)
-        } else if starts_like_heading(line.trimmed) {
+        } else if starts_like_heading(line.raw) {
             (false, line.trimmed)
         } else {
             return false;

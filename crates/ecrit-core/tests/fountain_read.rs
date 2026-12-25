@@ -152,6 +152,21 @@ fn scene_headings() {
 }
 
 #[test]
+fn a_heading_may_have_nothing_but_a_space_behind_its_first_word() {
+    for heading in ["INT ", "est ", "I/E  ", "INT./EXT ", "INT [[where?]]"] {
+        check(
+            &format!("A.\n\n{heading}\n\nB."),
+            &[(Action, "A."), (SceneHeading, heading), (Action, "B.")],
+        );
+    }
+    check("  EXT \n", &[(SceneHeading, "EXT ")]);
+    // Without the space, or with something else in its place, it is none.
+    for action in ["INT", "INT\t", "INT\u{a0}", "INT[[x]]"] {
+        check(action, &[(Action, action)]);
+    }
+}
+
+#[test]
 fn scene_numbers_stay_in_the_heading() {
     for number in [
         "#1#",
@@ -294,6 +309,27 @@ fn names() {
         &[(Action, "BOB"), (Note, "loud"), (Action, "Hello.")],
     );
     check("BOB\n[[loud]]", &[(Action, "BOB"), (Note, "loud")]);
+}
+
+#[test]
+fn a_bracket_that_is_never_closed_is_part_of_the_name() {
+    // So what is behind it has to be in capitals, too.
+    for name in ["BOB (V.O.", "BOB (a) (V.O.", "BOB ((V.O.)", "BOB (a (b) c)"] {
+        check(
+            &format!("{name}\nHello."),
+            &[(Character, name), (Dialogue, "Hello.")],
+        );
+    }
+    // Action whose lines were broken in the middle of a bracket.
+    for action in [
+        "MARTHA (60s, tall\nand thin) waits by the door.",
+        "BOB (a) (b\nc)",
+        "BOB (A (b)\nc)",
+        "(MUSIC SWELLS\nand fades)",
+        "23 (A\nb)",
+    ] {
+        check(action, &[(Action, action)]);
+    }
 }
 
 #[test]
@@ -465,6 +501,21 @@ fn centered_text() {
         "So.\n> x <\nB.",
         &[(Action, "So."), (Centered, "x"), (Action, "B.")],
     );
+}
+
+#[test]
+fn centered_text_has_no_blank_space_at_its_ends() {
+    for (line, text) in [
+        ("> x < [[n]]", "x [[n]]"),
+        ("[[n]] >  x  <", "[[n]] x"),
+        ("> <  [[n]]", "[[n]]"),
+        ("[[n]]  > <", "[[n]]"),
+        // The space outside of the marks stays.
+        ("[[n]] >< /* m */ ", "[[n]]  /* m */"),
+        ("> [[n]] <", "[[n]]"),
+    ] {
+        check(line, &[(Centered, text)]);
+    }
 }
 
 #[test]
@@ -737,6 +788,28 @@ fn a_title_page_starts_with_a_known_key() {
 }
 
 #[test]
+fn the_key_of_a_title_page_is_judged_by_what_can_be_seen_of_it() {
+    for (line, key) in [
+        ("Ti\u{200b}tle: x", "Title"),
+        ("\u{202a}Title\u{202c}: x", "Title"),
+        ("Draft\u{2028}date: x", "Draft date"),
+        ("Title : x", "Title"),
+    ] {
+        title(
+            &format!("{line}\n\nA."),
+            &[(key, &["x"])],
+            &[(Action, "A.")],
+        );
+    }
+    // A colon with nothing in front of it is no key.
+    title(
+        "Title: x\n: y\n\nA.",
+        &[("Title", &["x", ": y"])],
+        &[(Action, "A.")],
+    );
+}
+
+#[test]
 fn a_title_page_ends_at_the_first_blank_line() {
     title(
         "\n \nTitle:\n\t_**BIG**_\n    FISH\nContact: Me\n   Phone: 5\nHome\nOdd Key: a: b\nFADE IN:\n\nBOB\nHi.",
@@ -883,6 +956,40 @@ fn the_hidden_block_of_beat_stays_at_the_end() {
         &[(Action, "A."), (CutText, " BEAT: x END_BEAT and more ")],
     );
     check(&format!("A. {block}"), &[(Action, &format!("A. {block}"))]);
+}
+
+#[test]
+fn cut_text_with_other_words_beside_the_settings_of_beat_is_shown() {
+    let sentence = "If you're seeing this, you can remove the following stuff -";
+    for shown in [
+        "BEAT: {} END_BEAT Call her.",
+        "If you're seeing this, call her. BEAT: {} END_BEAT",
+        "BEAT: {}",
+        "BEAT\u{2060}: {} END_BEAT",
+        "\u{200b}BEAT: {} END_BEAT",
+    ] {
+        let text = shown.replace(['\u{2060}', '\u{200b}'], "");
+        check(
+            &format!("A.\n\n/*{shown}*/"),
+            &[(Action, "A."), (CutText, &text)],
+        );
+    }
+    // Stars and blank space are no words.
+    for hidden in [
+        "BEAT:END_BEAT".to_owned(),
+        // Beat reads them up to the last of these words.
+        "BEAT: {\"a\": \"END_BEAT\"} END_BEAT".to_owned(),
+        "* * BEAT: {} END_BEAT **".to_owned(),
+        format!("** {sentence}\n*BEAT: {{}}\nEND_BEAT\n"),
+        format!("{} BEAT: {{}} END_BEAT", sentence.replace('\'', "’")),
+    ] {
+        check(&format!("A.\n\n/*{hidden}*/"), &[(Action, "A.")]);
+    }
+    // What is blank behind them belongs to the end of the file, even where it would hold a speech.
+    check(
+        "BOB\nHi.\n/*BEAT:{}END_BEAT*/\n  \n",
+        &[(Character, "BOB"), (Dialogue, "Hi.")],
+    );
 }
 
 // Refusals.

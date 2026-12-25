@@ -69,6 +69,28 @@ Settled while building:
 - The fields belong to the draft and not to the source of the file. Whoever starts a session with the paragraphs of a file hands over its fields too, or the
   title page counts as removed.
 
+Settled between the two readers (task 4.4). `tests/second_reader.py` was written apart from the Fountain reader, and the two differed on random texts. D3, D13, D14
+and D15 of `fountain-file` decide most kinds, and the syntax page those of headings and centered text. What they leave open, or say too narrowly, is this:
+
+- **Characters that nobody sees** count for nothing when a line is judged (D14), and so do U+000B, U+0085, U+2028 and U+2029. A line with nothing else is blank.
+  In the text these four are line breaks. In front of the first word they go with the indent, except in action.
+- **A mark of a note or of cut text is two characters side by side.** With any character in between that nobody sees, not only a word joiner, it is none, as in
+  other programs. So the words stay in sight.
+- **Lines that would hide words together stay apart** (D15): the paragraph has a `[[` or `/*` without an end, and the next line has a `]]` or `*/`. Not only joiners
+  make this possible, as D15 says. Cut text with a blank line in it does too.
+- **Headings.** The syntax page asks for a dot or a space behind `INT`, and for nothing behind that. So `INT ` is a heading.
+- **Names.** The capital letter that a name needs stands in front of its first bracket. Brackets may stand in brackets. One that is never closed is part of the
+  name, so what is behind it has to be in capitals too: `BOB (V.O.` is a name, and `MARTHA (60s, tall` above a second line is action.
+- **Capitals.** A line is in capitals when no letter of it is a small one. What Unicode calls alphabetic or numeric is a letter or number.
+- **Centered text.** Blank space between the words and the marks belongs to the marks, and there is none at the ends of the text. `> x < [[n]]` is `x [[n]]`.
+- **Sections** have at most 255 marks. Any further ones are words.
+- **Title page.** A key is judged and named without what nobody sees and without blank space in front of its colon, so `Title : x` has the key `Title`. A colon
+  with nothing in front of it is no key, and its line goes on with the value above.
+- **The settings of Beat** (D13) are hidden when nothing stands beside them but blank space, stars and Beat's own sentence. They end with the last `END_BEAT`,
+  as Beat reads them. With other words, or a character in between that nobody sees, it is ordinary cut text. What is blank behind them belongs to the end of the
+  file, even where it would hold a speech.
+- **A byte order mark** is one of the characters that are counted when a file is refused as not being text.
+
 ### D3. One order of undo steps, and what is in reach
 Undo is asked with the draft that is open. In reach are that draft, all plan parts and the project part.
 

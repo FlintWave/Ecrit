@@ -265,18 +265,20 @@ fn without_hidden_blocks(src: &str, lines: &[LogicalLine]) -> usize {
     shown
 }
 
-/// Whether cut text is what Beat keeps at the end of a file, and holds nothing else. Its settings stand
-/// between two words, behind a sentence for people who open the file elsewhere.
+/// Whether cut text is what Beat keeps at the end of a file, and holds nothing else but blank space and
+/// stars. Its settings stand between two words, behind a sentence for people who open the file elsewhere.
 pub(super) fn is_settings_of_beat(cut: &str) -> bool {
+    const SENTENCE: &str = "If you're seeing this, you can remove the following stuff -";
+    let is_edge = |letter: char| is_blank(letter) || letter == '\n' || letter == '*';
     let inside = cut
         .strip_prefix("/*")
         .and_then(|cut| cut.strip_suffix("*/"));
     let Some((before, settings)) = inside.and_then(|inside| inside.split_once("BEAT:")) else {
         return false;
     };
-    let sentence = before.trim_start_matches('*').trim().replace('’', "'");
-    let is_known = sentence.is_empty() || sentence.starts_with("If you're seeing this");
-    is_known && !sentence.contains('\n') && settings.trim_end().ends_with("END_BEAT")
+    let before = before.trim_matches(is_edge);
+    let is_known = before.is_empty() || before.replace('’', "'") == SENTENCE;
+    is_known && settings.trim_end_matches(is_edge).ends_with("END_BEAT")
 }
 
 /// The text of a line without its marks.
@@ -324,6 +326,13 @@ fn text_of(src: &str, kind: ParaKind, line: &LogicalLine) -> String {
         let start = line.range.end - rest.len();
         text.push_str(src[start.min(closer)..closer].trim_end_matches(skip));
         rest = src[closer + 1..line.range.end].trim_end_matches(skip);
+        // Without words between the marks, blank space beside a note may still be at an end.
+        if text.is_empty() {
+            rest = rest.trim_start_matches(skip);
+        }
+        if rest.is_empty() {
+            text.truncate(text.trim_end_matches(skip).len());
+        }
     }
     text.push_str(rest);
     without_foreign(&text)
