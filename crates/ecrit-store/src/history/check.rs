@@ -18,8 +18,6 @@ pub struct Check {
     until: u64,
     /// The edits that were seen, and those that are known to be missing.
     seen: Numbers,
-    /// The number of the first edit that has to be there.
-    first: Option<u64>,
 }
 
 impl Database {
@@ -40,10 +38,7 @@ impl Database {
                 0 => self.look_at::<Meta>(check, &mut room, |_, _| {})?,
                 1 => self.look_at::<Sitting>(check, &mut room, |_, _| {})?,
                 2 => self.look_at::<FileRow>(check, &mut room, |_, _| {})?,
-                3 => self.look_at::<Copy>(check, &mut room, |check, copy| {
-                    let first = check.first.unwrap_or(u64::MAX);
-                    check.first = Some(first.min(copy.after + 1));
-                })?,
+                3 => self.look_at::<Copy>(check, &mut room, |_, _| {})?,
                 // Rows before packs, because edits go from the first into the second meanwhile.
                 4 => self.look_at::<Row>(check, &mut room, |check, row| {
                     check.seen.add(row.id, row.id);
@@ -87,11 +82,7 @@ impl Database {
         if self.takes_over()?.is_some() {
             return Ok(());
         }
-        // Without any full copy nobody knows where it began.
-        let lowest = check.seen.runs().first().map(|run| run.0);
-        let first = check.first.or(lowest).unwrap_or(1);
-
-        let missing = check.seen.missing(first, check.until);
+        let missing = check.seen.missing(self.first()?, check.until);
         if missing.is_empty() {
             return Ok(());
         }

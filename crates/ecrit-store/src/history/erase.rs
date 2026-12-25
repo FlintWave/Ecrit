@@ -143,6 +143,7 @@ impl History {
         }
         erasure.to.at_once(|to| {
             to.set_meta(about::CLEARS, &to.number().to_string())?;
+            to.set_meta(about::FIRST, &erasure.next.to_string())?;
             copies.iter().try_for_each(|copy| to.put(copy))
         })
     }

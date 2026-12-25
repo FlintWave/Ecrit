@@ -52,6 +52,7 @@ pub(super) mod about {
     pub const FOLLOWS: &str = "follows";
     pub const TAKES_OVER: &str = "takes_over";
     pub const CLEARS: &str = "clears";
+    pub const FIRST: &str = "first";
     pub const LOST: &str = "lost";
     pub const LOST_FILES: &str = "lost_files";
     pub const LOST_COPIES: &str = "lost_copies";
@@ -406,6 +407,11 @@ impl Database {
             return Err(damaged(SENSELESS));
         }
         Ok(first)
+    }
+
+    /// The number of the first edit that has to be there. Those before it were erased.
+    pub(super) fn first(&self) -> Result<u64, Fault> {
+        Ok(self.number_in(about::FIRST)?.unwrap_or(1).max(1))
     }
 
     pub(super) fn number_in(&self, key: &str) -> Result<Option<u64>, Fault> {

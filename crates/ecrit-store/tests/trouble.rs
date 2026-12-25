@@ -1185,6 +1185,53 @@ fn what_a_later_version_wrote_is_not_judged() {
     );
 }
 
+/// Edits that vanish from the start of a file without a sign, with the first full copy, are noticed and told.
+/// Those that were erased there are not missing.
+#[test]
+fn a_history_knows_where_it_begins() {
+    let vanishes = "DELETE FROM packs";
+    for (until, spoiled) in [
+        (0, vanishes),
+        (100, vanishes),
+        // Then nobody can say any more what was erased, but everything can be read.
+        (100, "UPDATE meta SET crc = 0 WHERE key = 'first'"),
+        (100, "UPDATE meta SET key = '?' WHERE key = 'first'"),
+    ] {
+        let what = format!("{until} erased, {spoiled}");
+        let (life, mut history) = long_life("begins", 16);
+        let packed = history.database().packed().unwrap();
+        if until > 0 {
+            let erasure = history.start_erasing(until, &[]).unwrap();
+            history.finish_erasing(erasure, &[]).unwrap();
+        }
+        assert_eq!(check(&mut history), Ok(()), "{what}");
+        history.close().unwrap();
+        let number = life.folder.list().unwrap().histories[0];
+        life.folder.remove(&life.folder.second_copy()).unwrap();
+        let conn = rusqlite::Connection::open(life.folder.history(number)).unwrap();
+        assert!(conn.execute(spoiled, []).unwrap() > 0, "{what}");
+        let copies = "DELETE FROM copies WHERE after_id < ?1";
+        assert!(conn.execute(copies, [packed as i64]).unwrap() > 0, "{what}");
+        drop(conn);
+
+        let mut history = life.opens().0;
+        let checked = check(&mut history);
+        assert!(matches!(checked, Err(Fault::Damaged(_))), "{what}");
+        let mut expected = Numbers::default();
+        if spoiled == vanishes {
+            expected.add(until + 1, packed);
+        }
+        // Whoever has to repair it once more knows it as well.
+        for lost in [expected, Numbers::default()] {
+            let (repaired, found) = history.repair().unwrap();
+            assert_eq!(found.lost, lost, "{what}");
+            history = repaired;
+            acknowledge(&mut history);
+            assert_eq!(check(&mut history), Ok(()), "{what}");
+        }
+    }
+}
+
 /// The end of the file is cut off, as by a disk that was full or a copy that was interrupted.
 #[test]
 fn a_file_that_is_cut_short_costs_what_was_cut_off() {

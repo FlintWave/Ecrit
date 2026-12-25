@@ -149,12 +149,24 @@ impl TakingOver {
                 taking.remains.extend(remains);
             }
         }
-        let mut first = None;
-        for remains in &taking.remains {
-            first = first.into_iter().chain(remains.first()?).min();
-        }
-        taking.first = first.unwrap_or(1);
+        taking.first = taking.first_of_all()?;
         Ok(taking)
+    }
+
+    /// The number of the first edit that has to be there. What was before it was erased.
+    fn first_of_all(&self) -> Result<u64, Fault> {
+        let (mut lowest, mut said, mut is_certain) = (None, 1, true);
+        for remains in &self.remains {
+            lowest = lowest.into_iter().chain(remains.lowest()?).min();
+            let own = remains.says_first()?;
+            is_certain &= own.is_some();
+            said = said.max(own.unwrap_or(1));
+        }
+        // If nobody can tell, and something cannot be read, rather too much is told than too little.
+        let is_whole = self.remains.iter().all(|remains| remains.is_whole.get());
+        let is_found = !is_certain && said == 1 && is_whole;
+        let lowest = lowest.unwrap_or(1);
+        Ok(if is_found { lowest } else { said.min(lowest) })
     }
 
     /// The newest numbers in any of the files. This may have to look at all rows.
@@ -237,6 +249,9 @@ impl TakingOver {
         to.set_sessions(&sessions)?;
         if let Some(first) = self.clears {
             to.set_meta(about::CLEARS, &first.to_string())?;
+        }
+        if self.first > 1 {
+            to.set_meta(about::FIRST, &self.first.to_string())?;
         }
         to.add_lost(&self.known.lost)?;
         to.add_numbers(about::LOST_COPIES, &self.known.lost_copies)?;
@@ -420,9 +435,22 @@ impl Remains {
         }
     }
 
-    /// The number of the first edit. A history that was erased begins with a full copy, and the edits after
-    /// it are all there.
-    fn first(&self) -> Result<Option<u64>, Fault> {
+    /// The first edit that has to be there, as the file says. `None` if it cannot say anything for certain.
+    fn says_first(&self) -> Result<Option<u64>, Fault> {
+        let first = match self.database.first() {
+            Err(Fault::Damaged(_)) => return Ok(None),
+            first => first?,
+        };
+        // The row that says so may be one that cannot be read.
+        let is_certain = first > 1
+            || self.database.has_all_tables()
+                && self.database.walk_rest::<Meta>(0, u64::MAX, |_, _| {})?;
+        Ok(is_certain.then_some(first))
+    }
+
+    /// The number of the first edit that is there, or that a full copy says there was. The edits after a full
+    /// copy are all there.
+    fn lowest(&self) -> Result<Option<u64>, Fault> {
         let mut first = self.copies.iter().map(|(_, after)| after + 1).min();
         // What a damaged pack says of itself is not to be believed.
         for &key in &self.packs {
