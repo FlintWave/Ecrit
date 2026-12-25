@@ -6,16 +6,20 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use common::core::long_script;
 use common::{
     Life, Scratch, Story, assert_holds, assert_script, calm, check, flush, known, left_behind,
     names, undo_all,
 };
-use ecrit_core::SessionId;
+use ecrit_core::{
+    Command, Document, DraftId, Origin, Paragraph, Place, RECORD_FORMAT, Record, Selection,
+    SessionId, StepId,
+};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Reach, Said, Step};
 use ecrit_store::history::format::{Stored, checksum};
 use ecrit_store::history::open::{Beginning, Findings, History};
-use ecrit_store::history::rows::{FileState, Sitting};
+use ecrit_store::history::rows::{Copy, FileState, Sitting};
 
 #[test]
 fn a_history_is_closed_and_opened_again() {
@@ -519,6 +523,63 @@ fn a_script_is_recalled_as_far_as_it_is_needed() {
     let stranger = ecrit_core::DraftId::from_u128(1);
     assert!(history.recall(stranger, 1).unwrap().is_none());
     assert_eq!(SessionId::from_u128(1).to_string().len(), 32);
+}
+
+/// A history of one draft in which someone types one letter after another, at the end of one paragraph and
+/// then of the next, without a full copy on the way.
+fn typed(name: &str, script: Vec<Paragraph>, edits: u64, in_each: u64) -> (Life, DraftId, History) {
+    let life = Life::new(name, Story::new(1, 0));
+    let draft = DraftId::random();
+    let document = Document::new(draft, script);
+    let scripts = [Copy::of(&document, 0, 0, true).unwrap()];
+    let beginning = Beginning {
+        scripts: &scripts,
+        ..Beginning::default()
+    };
+    let mut history = History::begin(&life.folder, &beginning).unwrap();
+    let session = SessionId::random();
+    let edit = |n: u64| {
+        let para = &document.paragraphs()[(n / in_each) as usize];
+        let end = para.text.chars().count() + (n % in_each) as usize;
+        let place = |at| Place { para: para.id, at };
+        let number = n / in_each;
+        let insert = Command::InsertText {
+            draft,
+            at: place(end),
+            text: "a".to_owned(),
+        };
+        let record = Record {
+            format: RECORD_FORMAT,
+            session,
+            seq: n,
+            base: n,
+            origin: Origin::Typing,
+            now_ms: n,
+            step: Some(StepId { session, number }),
+            before: Selection::cursor(place(end)),
+            after: Selection::cursor(place(end + 1)),
+            commands: vec![insert],
+        };
+        Stored {
+            id: n + 1,
+            at_ms: 0,
+            record: Arc::new(record),
+        }
+    };
+    let database = history.database_mut();
+    let written =
+        database.at_once(|database| (0..edits).try_for_each(|n| database.append(&edit(n))));
+    written.unwrap();
+    (life, draft, history)
+}
+
+/// What keeps a stranger from holding up the app must never stand in the way of someone who writes a lot.
+#[test]
+fn many_edits_since_the_last_full_copy_are_all_read_back() {
+    let (_life, draft, history) = typed("many", long_script(4_000), 30_000, 100);
+    let recalled = history.recall(draft, 10_000).unwrap().unwrap();
+    assert_eq!((recalled.bad, recalled.is_damaged), (None, false));
+    assert_eq!(recalled.past.document().version(), 30_000);
 }
 
 /// The history holds every deleted line, so other users of the computer have no business in it.

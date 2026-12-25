@@ -347,7 +347,7 @@ impl Database {
 
     /// What the file says about itself.
     pub fn meta(&self, key: &str) -> Result<Option<String>, Fault> {
-        let query = "SELECT key, value, crc FROM meta WHERE key = ?1";
+        let query = "SELECT key, value, crc FROM meta NOT INDEXED WHERE key = ?1";
         let mut query = self.conn().prepare_cached(query)?;
         let found = query.query_row([key], Meta::read).optional()?;
         found
@@ -704,10 +704,14 @@ impl Database {
             Copy::COLUMNS
         );
         let mut query = self.conn().prepare_cached(&query)?;
-        let mut found = query.query(params![number_out(after)?, draft.to_string()])?;
+        let draft = draft.to_string();
+        let mut found = query.query(params![number_out(after)?, draft])?;
         let mut damaged = 0;
         while let Some(row) = found.next()? {
-            if let Some(copy) = Copy::read(row)? {
+            // The index may be damaged and lead to another one. A later one would lead in a circle.
+            let is_asked_for =
+                |copy: &Copy| copy.after <= after && copy.draft.as_deref() == Some(&draft);
+            if let Some(copy) = Copy::read(row)?.filter(is_asked_for) {
                 return Ok((Some(copy), damaged));
             }
             damaged += 1;
@@ -1230,7 +1234,7 @@ fn version_of(conn: &Connection, path: &Path) -> Result<i64, Fault> {
             false => Ok(version),
         };
     }
-    let query = "SELECT key, value, crc FROM meta WHERE key = ?1";
+    let query = "SELECT key, value, crc FROM meta NOT INDEXED WHERE key = ?1";
     let said = conn.query_row(query, [about::FORMAT], Meta::read);
     let said = match said.optional().map_err(Fault::from) {
         Ok(meta) => meta.flatten().and_then(|meta| meta.value.parse().ok()),

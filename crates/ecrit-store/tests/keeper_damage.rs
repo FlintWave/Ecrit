@@ -117,26 +117,77 @@ fn damage_that_is_found_on_closing_is_told() {
 /// The index is what a full copy is looked up in. When its page says that it has no entries, the draft is
 /// still there, and nobody may be told that there never was one.
 #[test]
-fn an_index_that_lost_its_entries_does_not_hide_a_draft() {
+fn an_index_that_lost_its_entries_hides_nothing() {
     let desk = closed("empty-index");
-    let left = left_behind(desk.folder.path());
-    let folder = Folder::new(left.path());
-    let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
-    let query = "SELECT rootpage FROM sqlite_schema WHERE name = 'sqlite_autoindex_copies_1'";
-    let page: u32 = conn.query_row(query, [], |row| row.get(0)).unwrap();
+    let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+    let query = "SELECT rootpage FROM sqlite_schema WHERE type = 'index'";
+    let mut query = conn.prepare(query).unwrap();
+    let pages = query.query_map([], |row| row.get(0)).unwrap();
+    let pages: Vec<u32> = pages.map(Result::unwrap).collect();
+    drop(query);
     drop(conn);
-    let mut bytes = std::fs::read(folder.history(1)).unwrap();
-    let count = (page as usize - 1) * 4096 + 3;
-    assert!(bytes[count + 1] > 0);
-    bytes[count..count + 2].fill(0);
-    std::fs::write(folder.history(1), bytes).unwrap();
-    let keeper = opens(&folder, quick(), &desk.bell).unwrap();
-    let resumed = keeper.resume(desk.writer.session.draft(), LONG).unwrap();
-    let resumed = resumed.expect("the draft is there");
-    assert_eq!(resumed.session.document(), desk.writer.session.document());
-    assert!(keeper.standing().troubles > 0);
-    drop(resumed);
-    keeper.close(LONG).unwrap();
+    assert_eq!(pages.len(), 4);
+    for page in pages {
+        let left = left_behind(desk.folder.path());
+        let folder = Folder::new(left.path());
+        let mut bytes = std::fs::read(folder.history(1)).unwrap();
+        let count = (page as usize - 1) * 4096 + 3;
+        assert!(bytes[count + 1] > 0);
+        bytes[count..count + 2].fill(0);
+        std::fs::write(folder.history(1), bytes).unwrap();
+        let keeper = opens(&folder, quick(), &desk.bell).unwrap();
+        let resumed = keeper.resume(desk.writer.session.draft(), LONG).unwrap();
+        let resumed = resumed.expect("the draft is there");
+        assert_eq!(resumed.session.document(), desk.writer.session.document());
+        drop(resumed);
+        desk.bell.until("the damage is told", || {
+            keeper.found().findings.damaged.is_some() || keeper.standing().troubles > 0
+        });
+        keeper.close(LONG).unwrap();
+    }
+}
+
+/// The index says of a full copy that it is an older one. Whoever goes back from copy to copy must not come
+/// past it again and again.
+#[test]
+fn an_index_with_a_wrong_number_does_not_lead_in_a_circle() {
+    let pace = Pace {
+        copy_every: 10,
+        ..quick()
+    };
+    let mut desk = Desk::new("wrong-index", 3, pace);
+    for _ in 0..12 {
+        desk.writes(10);
+        desk.flush().unwrap();
+        desk.keeper.ask(LONG, |_| {}).unwrap();
+    }
+    desk.kept = None;
+    desk.keeper.close(LONG).unwrap();
+    let draft = desk.writer.session.draft();
+    // How the index writes it: four bytes that say what follows, the number of the edit, and the draft.
+    let name = draft.to_string();
+    let bytes = std::fs::read(desk.folder.history(1)).unwrap();
+    let entries = bytes.windows(5 + name.len()).enumerate();
+    let entries = entries.filter(|(_, part)| part.starts_with(&[4, 1, 0x4d, 1]));
+    let entries = entries.filter(|(_, part)| part[4] > 1 && part.ends_with(name.as_bytes()));
+    let entries: Vec<usize> = entries.map(|(at, _)| at).collect();
+    assert!(entries.len() > 5, "{entries:?}");
+    for entry in entries {
+        let left = left_behind(desk.folder.path());
+        let folder = Folder::new(left.path());
+        let mut bytes = bytes.clone();
+        bytes[entry + 4] = 0;
+        std::fs::write(folder.history(1), bytes).unwrap();
+        let keeper = opens(&folder, quick(), &desk.bell).unwrap();
+        let resumed = keeper.resume(draft, LONG).unwrap();
+        let resumed = resumed.expect("the draft is there");
+        assert_eq!(resumed.session.document(), desk.writer.session.document());
+        drop(resumed);
+        desk.bell.until("the damage is told", || {
+            keeper.found().findings.damaged.is_some() || keeper.standing().troubles > 0
+        });
+        keeper.close(LONG).unwrap();
+    }
 }
 
 /// The history was repaired a moment ago, so the next time it waits before it tries again. Someone who opens

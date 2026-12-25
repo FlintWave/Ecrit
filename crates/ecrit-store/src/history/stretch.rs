@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A full copy and the edits that follow it, on the way from the file to the core.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use ecrit_core::{Misfit, Past};
+use ecrit_core::{Command, Document, Misfit, ParaId, Past, Record};
 
 use super::format::{FORMAT, Row, Stored, Unreadable, unpack_copy};
 use super::numbers::{HIGHEST, Numbers};
@@ -39,7 +40,7 @@ pub(super) struct Room {
     /// The bytes that the edits took on the disk, and those that they take now.
     packed: u64,
     taken: u64,
-    /// For every command, how much of the script it may have to pass over.
+    /// How much of the script was passed over on the way to the places of all edits.
     work: u64,
 }
 
@@ -47,14 +48,110 @@ impl Room {
     /// There is always room for so many bytes, and for more if they came from more on the disk.
     const BYTES: u64 = 32 << 20;
     const TIMES: u64 = 16;
-    const WORK: u64 = 4_000_000_000;
+    /// Some seconds. Ten thousand letters typed at the end of a paragraph that is as long as a novel take less.
+    const WORK: u64 = 40_000_000_000;
 
-    fn takes(&mut self, row: &Row, commands: usize, length: usize) -> bool {
+    fn takes(&mut self, row: &Row, record: &Record, script: &Document) -> bool {
         self.taken += row.size() as u64;
-        let work = (commands as u64).saturating_mul(length as u64);
-        self.work = self.work.saturating_add(work);
         let most = Self::BYTES.max(self.packed.saturating_mul(Self::TIMES));
-        self.taken <= most && self.work <= Self::WORK
+        let most_work = Self::WORK.saturating_sub(self.work);
+        let mut way = Way {
+            script,
+            lengths: HashMap::new(),
+            rows: script.paragraphs().len(),
+            row: 0,
+            work: 0,
+        };
+        for selected in [record.before, record.after] {
+            way.to(selected.anchor.para);
+            way.to(selected.cursor.para);
+        }
+        let mut commands = record.commands.iter();
+        let is_soon_done = commands.all(|command| {
+            way.through(command);
+            way.work <= most_work
+        });
+        self.work = self.work.saturating_add(way.work);
+        self.taken <= most && is_soon_done
+    }
+}
+
+/// How much of a script the commands of an edit pass over, without applying them, in bytes: the paragraphs
+/// themselves, because places are counted from the start, and the rows from one paragraph to the next.
+struct Way<'a> {
+    script: &'a Document,
+    /// The paragraphs that this edit has changed. None of them is longer than this.
+    lengths: HashMap<ParaId, usize>,
+    rows: usize,
+    /// Where it is now.
+    row: usize,
+    work: u64,
+}
+
+impl Way<'_> {
+    /// Looking at a row takes as long as counting so many bytes.
+    const ROW: usize = 16;
+
+    /// Goes to a paragraph, and says how long it is at most.
+    fn to(&mut self, para: ParaId) -> usize {
+        let row = self.script.row(para).ok();
+        let rows = row.map_or(self.rows, |row| row.abs_diff(self.row));
+        self.row = row.unwrap_or(self.row);
+        let before = row.map_or(0, |row| self.script.paragraphs()[row].text.len());
+        let length = self.lengths.get(&para).copied().unwrap_or(before);
+        self.work += ((1 + rows) * Self::ROW + length) as u64;
+        length
+    }
+
+    fn through(&mut self, command: &Command) {
+        match command {
+            Command::InsertText { at, text, .. } => {
+                let length = self.to(at.para) + text.len();
+                self.lengths.insert(at.para, length);
+            }
+            Command::DeleteText {
+                para, start, end, ..
+            } => {
+                let length = self.to(*para);
+                let gone = end.saturating_sub(*start);
+                self.lengths.insert(*para, length.saturating_sub(gone));
+            }
+            Command::Split { at, new_id, .. } => {
+                let length = self.to(at.para);
+                self.lengths.insert(*new_id, length.saturating_sub(at.at));
+                let kept = length.min(at.at.saturating_mul(4));
+                self.lengths.insert(at.para, kept);
+                self.all_rows(1);
+            }
+            Command::Join { first, second, .. } => {
+                let length = self.to(*first) + self.to(*second);
+                self.lengths.insert(*first, length);
+                self.all_rows(0);
+            }
+            Command::ChangeKind { para, .. } => {
+                self.to(*para);
+            }
+            Command::InsertParas { after, paras, .. } => {
+                after.map(|para| self.to(para));
+                for para in paras {
+                    self.lengths.insert(para.id, para.text.len());
+                    self.work += para.text.len() as u64;
+                }
+                self.all_rows(paras.len());
+            }
+            Command::DeleteParas { ids, .. } | Command::MoveParas { ids, .. } => {
+                ids.iter().for_each(|para| {
+                    self.to(*para);
+                });
+                self.all_rows(0);
+            }
+        }
+    }
+
+    /// Every row is looked at or moved, and so many new ones come.
+    fn all_rows(&mut self, new: usize) {
+        self.rows += new;
+        self.work += (self.rows * Self::ROW) as u64;
     }
 }
 
@@ -163,8 +260,6 @@ impl Stretch {
         let packs = self.packs.iter().map(|pack| pack.data.len());
         let rows = self.rows.iter().map(Kept::size);
         room.packed += (packs.sum::<usize>() + rows.sum::<usize>()) as u64;
-        let longest = document.paragraphs().iter().map(|para| para.text.len());
-        let longest = longest.max().unwrap_or(0) + document.paragraphs().len();
         if Some(document.draft().to_string()) != self.copy.draft {
             return Err(Unreadable::Damaged("A full copy is of another draft."));
         }
@@ -181,7 +276,6 @@ impl Stretch {
             next: self.copy.after + 1,
             to: self.to,
             missing: None,
-            length: longest,
             room,
         };
         let mut bad = None;
@@ -229,8 +323,6 @@ struct Reading<'a> {
     next: u64,
     /// The first of the missing edits that may have been of this draft.
     missing: Option<u64>,
-    /// No paragraph, and no way from the first of them to the last, is longer than this.
-    length: usize,
     room: &'a mut Room,
 }
 
@@ -268,12 +360,157 @@ impl Reading<'_> {
         let Ok(stored) = Stored::from_row(row) else {
             return Ok(Some(bad));
         };
-        self.length += row.edit.len();
-        let commands = stored.record.commands.len();
-        if !self.room.takes(row, commands, self.length) {
+        if !self.room.takes(row, &stored.record, past.document()) {
             return Ok(Some(bad));
         }
         bad.misfit = past.add(Arc::unwrap_or_clone(stored.record)).err();
         Ok(bad.misfit.map(|_| bad))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ecrit_core::{
+        DraftId, Origin, ParaKind, Paragraph, Place, RECORD_FORMAT, Selection, SessionId, StepId,
+    };
+
+    use super::*;
+
+    const DRAFT: DraftId = DraftId::from_u128(1);
+    const LONG: ParaId = ParaId::from_u128(2);
+    const SHORT: ParaId = ParaId::from_u128(3);
+
+    /// A paragraph of a thousand letters and an empty one.
+    fn script() -> Document {
+        let para = |id, text| Paragraph {
+            id,
+            kind: ParaKind::Action,
+            text,
+        };
+        let paras = vec![para(LONG, "a".repeat(1_000)), para(SHORT, String::new())];
+        Document::new(DRAFT, paras)
+    }
+
+    /// Two edits, each of which joins the paragraphs and takes them apart again.
+    fn stretch() -> Stretch {
+        let mut stretch = Stretch::new(Copy::of(&script(), 0, 0, true).unwrap(), 2, 0);
+        let session = SessionId::from_u128(4);
+        let cursor = Selection::cursor(Place { para: SHORT, at: 0 });
+        for n in 0..2 {
+            let join = Command::Join {
+                draft: DRAFT,
+                first: LONG,
+                second: SHORT,
+            };
+            let split = Command::Split {
+                draft: DRAFT,
+                at: Place {
+                    para: LONG,
+                    at: 1_000,
+                },
+                new_id: SHORT,
+                new_kind: ParaKind::Action,
+            };
+            let record = Record {
+                format: RECORD_FORMAT,
+                session,
+                seq: n,
+                base: 2 * n,
+                origin: Origin::Typing,
+                now_ms: 0,
+                step: Some(StepId { session, number: n }),
+                before: cursor,
+                after: cursor,
+                commands: vec![join, split],
+            };
+            let stored = Stored {
+                id: n + 1,
+                at_ms: 0,
+                record: Arc::new(record),
+            };
+            stretch.add_row(stored.to_row().unwrap());
+        }
+        assert!(!stretch.fetched_up_to(2));
+        stretch
+    }
+
+    #[test]
+    fn edits_that_take_for_ever_are_given_up() {
+        let mut room = Room::default();
+        let (past, bad) = stretch().read_into(&mut room).unwrap();
+        assert_eq!((past.document().version(), bad), (4, None));
+        // Every command counts the long paragraph once, and hardly anything else.
+        assert!((4_000..5_000).contains(&room.work), "{}", room.work);
+        // Half of that is enough for the first edit.
+        room.work = Room::WORK - room.work * 3 / 4;
+        let (past, bad) = stretch().read_into(&mut room).unwrap();
+        assert_eq!(past.document().version(), 2);
+        assert_eq!(
+            bad,
+            Some(BadEdit {
+                id: 2,
+                misfit: None
+            })
+        );
+    }
+
+    /// Text that an edit has only just put together is as long as any other.
+    #[test]
+    fn what_an_edit_makes_longer_counts_from_then_on() {
+        let script = script();
+        let mut way = Way {
+            script: &script,
+            lengths: HashMap::new(),
+            rows: 2,
+            row: 0,
+            work: 0,
+        };
+        let at = |para, at| Place { para, at };
+        let new = ParaId::from_u128(9);
+        for (command, para, length) in [
+            (
+                Command::InsertText {
+                    draft: DRAFT,
+                    at: at(SHORT, 0),
+                    text: "b".repeat(500),
+                },
+                SHORT,
+                500,
+            ),
+            (
+                Command::Join {
+                    draft: DRAFT,
+                    first: LONG,
+                    second: SHORT,
+                },
+                LONG,
+                1_500,
+            ),
+            (
+                Command::Split {
+                    draft: DRAFT,
+                    at: at(LONG, 10),
+                    new_id: new,
+                    new_kind: ParaKind::Action,
+                },
+                new,
+                1_490,
+            ),
+            (
+                Command::DeleteText {
+                    draft: DRAFT,
+                    para: new,
+                    start: 90,
+                    end: 190,
+                },
+                new,
+                1_390,
+            ),
+        ] {
+            way.through(&command);
+            assert_eq!(way.to(para), length, "{command:?}");
+        }
+        // Four times what the commands and four times what this test went to.
+        assert!(way.work > 9_000, "{}", way.work);
     }
 }

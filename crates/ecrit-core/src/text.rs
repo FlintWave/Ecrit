@@ -13,8 +13,21 @@ pub(crate) fn wide(text: &str) -> usize {
 
 /// Turns a count of code points into a byte position, or `None` when the text is shorter than that.
 pub(crate) fn byte_at(text: &str, at: usize) -> Option<usize> {
-    let starts = text.char_indices().map(|(byte, _)| byte);
-    starts.chain([text.len()]).nth(at)
+    let (mut passed, mut left) = (0, at);
+    // Counting goes many times faster than walking, and a paragraph can be very long.
+    while text.len() - passed > 512 {
+        let mut next = passed + 512;
+        while !text.is_char_boundary(next) {
+            next -= 1;
+        }
+        let letters = length(&text[passed..next]);
+        if letters > left {
+            break;
+        }
+        (passed, left) = (next, left - letters);
+    }
+    let starts = text[passed..].char_indices().map(|(byte, _)| passed + byte);
+    starts.chain([text.len()]).nth(left)
 }
 
 /// Whether a character has no place in the text of a paragraph.
@@ -73,4 +86,25 @@ pub(crate) fn clean_lines(text: &str) -> Vec<String> {
     }
     lines.push(line);
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_at;
+
+    #[test]
+    fn every_place_in_a_long_text_is_found() {
+        // Letters of one to four bytes, so that a stride ends inside of some of them.
+        for unit in ["a", "é", "a—", "😀é", "abcdefg😀"] {
+            for letters in [0, 1, 511, 512, 513, 1_500] {
+                let text: String = unit.chars().cycle().take(letters).collect();
+                let starts = text.char_indices().map(|(byte, _)| byte);
+                let places: Vec<usize> = starts.chain([text.len()]).collect();
+                for (at, byte) in places.iter().enumerate() {
+                    assert_eq!(byte_at(&text, at), Some(*byte), "{unit} {letters} {at}");
+                }
+                assert_eq!(byte_at(&text, letters + 1), None);
+            }
+        }
+    }
 }
