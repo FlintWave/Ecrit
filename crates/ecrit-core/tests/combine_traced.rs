@@ -120,11 +120,22 @@ fn too_few(case: &Case, versions: [&[Paragraph]; 4]) -> Vec<String> {
         }
     }
     let on_both = count(&on_both);
+    // Both have the same words that are not there only if the shared version is the wrong one.
+    let before = numbered(&case.shared);
+    let [on_one, on_other] = case.sides.each_ref().map(|side| numbered(side));
+    let mut had_before: HashMap<String, i32> = HashMap::new();
+    for (number, word) in &on_one {
+        if on_other.contains_key(number) && !before.contains_key(number) {
+            let word = first_name(&case.names, &word.text);
+            *had_before.entry(word).or_default() += 1;
+        }
+    }
     let all: HashSet<&String> = one.keys().chain(other.keys()).collect();
     let mut few: Vec<String> = all
         .into_iter()
         .filter(|word| {
-            let (was, one, other) = (get(&was, word), get(&one, word), get(&other, word));
+            let was = get(&was, word) + get(&had_before, word);
+            let (one, other) = (get(&one, word), get(&other, word));
             // Both may have added the same.
             let both_added = (one - was).min(other - was).max(get(&on_both, word));
             let least = one + other - was - both_added;
@@ -836,6 +847,36 @@ fn what_is_typed_meanwhile_stays() {
         let failures = for_many(300, |seed| typing_goes_on(&library, seed, ids_are_known));
         judge(&failures, 300, &[]);
     }
+}
+
+/// The version that is taken for the shared one was changed on its own, and neither side has seen that. What
+/// both have still has to be there, whatever that version says.
+#[test]
+fn a_wrong_shared_version_loses_nothing() {
+    let library = Library::new();
+    let failures = for_many(300, |seed| {
+        let mut case = Case::random(&library, seed);
+        let mut random = Random(seed ^ 0x01d);
+        let mut writer = Writer::new(&case.shared, &library, 2, Random(random.next()));
+        writer.work(random.between(1, 5), &mut case.next);
+        case.names.extend(writer.names);
+        case.shared = writer.editor.script;
+        if case.shared.is_empty() {
+            return vec![];
+        }
+        // Where words stand twice or in which place is for the other test. Here nobody could know better.
+        let is_loss = |name: &&str| {
+            let losses = ["lost", "lost (bare)", "lost by words", "too few"];
+            losses.contains(name) || ["swapped", "commands", "refused"].contains(name)
+        };
+        let failed = check_all(&case)
+            .into_iter()
+            .filter(is_loss)
+            .collect::<Vec<_>>();
+        print_smallest(&case, &failed);
+        failed
+    });
+    judge(&failures, 300, &[]);
 }
 
 #[test]

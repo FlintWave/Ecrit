@@ -2,6 +2,7 @@
 //! Everything that stands in any of the versions, once. A line is one paragraph with its places in the
 //! shared version and on both sides.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::likeness::{
@@ -81,6 +82,19 @@ impl Lines {
         let mut moved = [vec![], vec![]];
         if !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
             moved = [0, 1].map(|side| moved::find(old, sides[side], &found[side].pairs));
+            // A paragraph that both have has its words from neither of them.
+            let texts = [0, 1].map(|side| -> HashSet<String> {
+                let put_there = moved[1 - side].iter();
+                let put_there = put_there.map(|moved| plain(&sides[1 - side][moved.to].text));
+                let put_there: HashSet<String> = put_there.collect();
+                let texts = sides[side].iter().filter(|_| !put_there.is_empty());
+                let texts = texts.map(|para| plain(&para.text));
+                texts.filter(|text| put_there.contains(text)).collect()
+            });
+            for side in [0, 1] {
+                moved[side]
+                    .retain(|moved| !texts[1 - side].contains(&plain(&sides[side][moved.to].text)));
+            }
         }
         if ids_are_known {
             forget_what_both_may_have_removed(old, sides, &mut found, &moved);
@@ -456,10 +470,37 @@ pub(super) struct EqualLines {
 
 impl EqualLines {
     pub fn of(para: &Paragraph) -> Self {
+        let text = match para.kind {
+            ParaKind::Note | ParaKind::CutText => Cow::Borrowed(para.text.as_str()),
+            _ => without_brackets(&para.text),
+        };
         Self {
             kind: format!("{:?}", para.kind),
-            text: plain(&text_that_counts(para.kind, &para.text)),
+            text: plain(&text_that_counts(para.kind, &text)),
         }
+    }
+
+    /// Whether a text has these words and no others.
+    pub fn are_all_of(&self, text: &str) -> bool {
+        self.text == plain(&without_brackets(text))
+    }
+
+    /// How often these words stand in a text, among others.
+    pub fn times_in(&self, text: &str) -> usize {
+        if self.text.is_empty() {
+            return 0;
+        }
+        let (text, words) = (
+            format!(" {} ", plain(&without_brackets(text))),
+            format!(" {} ", self.text),
+        );
+        let (mut at, mut times) = (0, 0);
+        while let Some(start) = text[at..].find(&words) {
+            times += 1;
+            // The space behind them is also the one before the next.
+            at += start + words.len() - 1;
+        }
+        times
     }
 
     fn start(&self) -> Option<char> {
@@ -560,6 +601,28 @@ fn match_next_to_neighbors(old: &[Paragraph], side: &[Paragraph], line_of: &mut 
     (0..side.len())
         .rev()
         .for_each(|row| look(row, Some(row + 1), true));
+}
+
+/// A text without its notes. In Fountain an empty line ends a note, so that the rest of it is text. Programs
+/// that lay out a script anew make such lines, and it is the same note nevertheless.
+fn without_brackets(text: &str) -> Cow<'_, str> {
+    let mut text = Cow::Borrowed(text);
+    for [open, close] in [["[[", "]]"], ["/*", "*/"]] {
+        if !text.contains(open) {
+            continue;
+        }
+        let mut left = String::with_capacity(text.len());
+        let mut rest = &text[..];
+        while let Some((before, inside)) = rest.split_once(open)
+            && let Some((_, after)) = inside.split_once(close)
+        {
+            left += before;
+            rest = after;
+        }
+        left += rest;
+        text = Cow::Owned(left);
+    }
+    text
 }
 
 /// The first letter of a text, as [`plain`] gives it.

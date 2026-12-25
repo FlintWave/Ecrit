@@ -261,7 +261,9 @@ impl Changes {
         };
         for command in &self.commands {
             match command {
-                Command::InsertText { at, text, .. } => look_in(at.para, at.at, text, false),
+                Command::InsertText { at, text, .. } => {
+                    look_in(at.para, at.at, text, at.para == para.id);
+                }
                 Command::InsertParas { paras, after, .. } => {
                     for (n, new) in paras.iter().enumerate() {
                         look_in(new.id, 0, &new.text, n == 0 && *after == Some(para.id));

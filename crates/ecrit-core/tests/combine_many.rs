@@ -312,6 +312,11 @@ fn a_wrong_shared_version_loses_nothing() {
             if combined(Some(&wrong), other, one, ids_are_known).paras != result {
                 failed.push("swapped");
             }
+            // By words alone nobody can say which of several equal lines it was. `combine_traced.rs` counts
+            // them there, and follows every word.
+            if !ids_are_known {
+                continue;
+            }
             let bounds = Bounds::new(&wrong, &[one, other], &editor.kinship);
             // Where the wrong version has a new name, the old one looks like a word that both added. A name
             // alone is no change, so it goes with a line that one of them removed.
@@ -329,18 +334,13 @@ fn a_wrong_shared_version_loses_nothing() {
                 !has_new_name || has_word(&wrong, word) || !has_word(&triple.shared, word)
             });
             if !lost.is_empty() {
-                failed.push(if ids_are_known {
-                    "lost"
-                } else {
-                    "lost by words"
-                });
+                failed.push("lost");
             }
         }
         failed
     };
     let failures = for_many(250, check);
-    // One of two equal lines went, and the other side wrote the second one again.
-    judge(&failures, 250, &[("lost by words", rarely())]);
+    judge(&failures, 250, &[]);
 }
 
 /// Puts things into a script that a file cannot say, as they come about in the app: several paragraphs in one

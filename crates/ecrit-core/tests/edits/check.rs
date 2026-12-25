@@ -116,6 +116,14 @@ impl Bounds {
                 *bounds.most.entry(word.clone()).or_default() += most + more.sum::<i32>() - added;
             }
         }
+        // A new name for BAKER changes BAKERY, too. If the other side has another name for him, one note tells
+        // of both, for all places together.
+        for (word, least) in &mut bounds.least {
+            let has_name = |name: &String| name.len() > 2 && word.starts_with(name.as_str());
+            if bounds.names.keys().any(has_name) {
+                *least = 1.min(*least);
+            }
+        }
         bounds
     }
 

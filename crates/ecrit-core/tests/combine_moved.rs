@@ -495,6 +495,122 @@ fn one_of_two_equal_lines_was_put_in_again_and_nobody_knows_which() {
     assert_eq!(combined(Some(&old), &other, &one, true).paras, paras);
 }
 
+/// The version that is taken for the shared one may have a passage twice, and each side has one of them. By words
+/// alone each may be taken for another one, and then both seem to have removed what they have.
+#[test]
+fn a_passage_that_stands_twice_in_the_shared_version_and_once_on_each_side() {
+    let bell = "Tobias reaches the bell. There is nobody on the rope.";
+    let rings = "She takes hold of it and rings.";
+    let sea = "The sea is louder than all of them together tonight.";
+    let copied = [
+        (1, Action, bell),
+        (2, Action, rings),
+        (3, Action, sea),
+        (4, Action, bell),
+        (5, Action, rings),
+    ];
+    let first = [copied[0], copied[1], copied[2]];
+    let still = (7, Dialogue, "Is it still there?");
+    let second = |bell, rings| [copied[2], (4, Action, bell), (5, Action, rings)];
+    let joined = format!("{bell} {rings}");
+    let named = "Odette reaches the bell. There is nobody on the rope.";
+    let (start, end) = ("Tobias reaches the bell.", "There is nobody on the rope.");
+    let other_ways: [Vec<Line>; 4] = [
+        second(bell, rings).to_vec(),
+        // With a new name, as one paragraph, and cut in two.
+        [
+            &second(named, rings)[..],
+            &[(6, Character, "ODETTE"), still],
+        ]
+        .concat(),
+        vec![copied[2], (4, Action, &joined)],
+        vec![copied[2], (4, Action, start), (6, Action, end), copied[4]],
+    ];
+    for (n, second) in other_ways.iter().enumerate() {
+        let (mut copied, mut first) = (copied.to_vec(), first.to_vec());
+        if n == 1 {
+            copied.extend([(6, Character, "TOBIAS"), still]);
+            first.extend([(6, Character, "TOBIAS"), still]);
+        }
+        let [old, one, other] = [&copied[..], &first, second].map(script);
+        for ids_are_known in [true, false] {
+            let paras = combined(Some(&old), &one, &other, ids_are_known).paras;
+            if !ids_are_known {
+                let texts = paras.iter().map(|para| para.text.as_str());
+                let text = texts.collect::<Vec<_>>().join(" ");
+                for words in ["reaches the bell. There is nobody on", rings] {
+                    assert!(text.contains(words), "{n} {words:?} {paras:#?}");
+                }
+            }
+            let swapped = combined(Some(&old), &other, &one, ids_are_known).paras;
+            assert_eq!(swapped, paras);
+        }
+    }
+}
+
+#[test]
+fn a_line_laid_out_anew_is_still_equal_though_its_note_was_broken() {
+    let line =
+        "Camp beds, a tea urn, a paper crown.[[Is it too much?\n  \nKeep it if the van stays.]]";
+    let anew =
+        "Camp beds, a tea urn,\na paper crown.[[Is it too\nmuch?\n\nKeep it if the van stays.]]";
+    let sea = (
+        2,
+        Action,
+        "The sea is louder than all of them together tonight.",
+    );
+    let old = [(1, Action, line), sea, (3, Action, line)];
+    let one = [(1, Action, line), sea];
+    let other = [sea, (3, Action, anew)];
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let paras = combined(Some(&old), &one, &other, false).paras;
+    let beds = paras
+        .iter()
+        .filter(|para| para.text.starts_with("Camp beds"));
+    assert_eq!(beds.count(), 1, "{paras:#?}");
+    assert_eq!(combined(Some(&old), &other, &one, false).paras, paras);
+}
+
+#[test]
+fn a_line_that_both_have_has_its_words_from_neither() {
+    // The shared version is the wrong one: it does not have what stands on both sides.
+    let yard = "The storm guards the yard, and her queue breaks.";
+    let fire = (4, Dialogue, "No fire is ever careful with a cold coat.");
+    let old = [(1, Dialogue, yard), (2, Dialogue, "No.")];
+    let joined = format!("{yard} No.");
+    let one = [
+        fire,
+        (5, Character, "OLD FISHERMAN Yes."),
+        (1, Dialogue, yard),
+        (2, Dialogue, "No."),
+    ];
+    let other = [
+        fire,
+        (5, Character, "OLD FISHERMAN"),
+        (1, Dialogue, joined.as_str()),
+    ];
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let paras = combined(Some(&old), &one, &other, true).paras;
+    assert!(paras.iter().any(|para| para.text == joined), "{paras:#?}");
+    assert_eq!(combined(Some(&old), &other, &one, true).paras, paras);
+
+    let hall = (2, SceneHeading, "INT. HALL - DAY");
+    let smash = (3, Transition, "SMASH CUT TO:");
+    let old = [(1, Transition, "CUT TO:")];
+    let one = [(5, Transition, "CUT TO:"), hall, smash];
+    let other = [hall, smash];
+    check(
+        &old,
+        &one,
+        &other,
+        &[
+            (Transition, "CUT TO:"),
+            (SceneHeading, hall.2),
+            (Transition, smash.2),
+        ],
+    );
+}
+
 #[test]
 fn the_cursor_stays_in_a_speech_that_was_joined_across_a_name() {
     let old = [
@@ -584,4 +700,19 @@ fn what_the_writer_cut_out_and_put_in_again_is_still_that_paragraph() {
     assert_eq!(ids, live.iter().map(|para| para.id).collect::<Vec<_>>());
     assert_eq!(now[2].text, typed);
     assert_eq!(now[3].text, "Rain, and then snow.");
+}
+
+#[test]
+fn the_cursor_stays_in_a_word_between_two_that_changed() {
+    let old = [HALL, (2, Action, "FROM THE BAR TO THE STREET.")];
+    let disk = [HALL, (2, Action, "FROM JO'S BAR TO JO'S STREET.")];
+    let [old, disk] = [&old[..], &disk].map(script);
+    let result = combined(Some(&old), &old, &disk, true);
+    let session = Session::new(old);
+    let changes = commands(&session.snapshot(), &result).unwrap();
+    let para = ParaId::from_u128(2);
+    let at = "FROM THE BA".len();
+    let place = changes.place_after(&session.snapshot(), Place { para, at });
+    let wanted = "FROM JO'S BA".len();
+    assert_eq!((place.para, place.at), (para, wanted));
 }

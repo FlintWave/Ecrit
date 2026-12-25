@@ -415,7 +415,10 @@ pub fn as_people_see_them(
     sides: [&[Paragraph]; 2],
     first_name: impl Fn(&str) -> String,
 ) -> [Script; 2] {
-    let was: HashSet<char> = numbered(shared).into_keys().collect();
+    let mut was: HashSet<char> = numbered(shared).into_keys().collect();
+    // What both have was there before, also if the shared version is the wrong one and does not have it.
+    let [of_one, of_other] = sides.map(numbered);
+    was.extend(of_one.into_keys().filter(|n| of_other.contains_key(n)));
     let read = |script: &[Paragraph]| -> Vec<Vec<(String, Option<char>)>> {
         let paras = script.iter().map(|para| words(&para.text));
         // The number of a scene says nothing about its heading.
@@ -441,6 +444,8 @@ pub fn as_people_see_them(
             .filter_map(|word| word.1);
         let same = put_elsewhere(&old, &read(side), &was, changed.collect());
         renumber(side, &same);
+        let same = cut_off(&old, shared, &read(side), side);
+        renumber(side, &same);
     }
     let [one, other] = &mut sides;
     let same = typed_again(&read(one), one, &read(other), other, &was);
@@ -465,6 +470,40 @@ fn renumber(script: &mut [Paragraph], same: &HashMap<char, char>) {
 }
 
 type Read = [Vec<(String, Option<char>)>];
+
+/// The words of a new paragraph near an old one that has just these words no more, at that end. Somebody who
+/// cuts a speech in two puts a line and a name between.
+fn cut_off(
+    old: &Read,
+    shared: &[Paragraph],
+    now: &Read,
+    paras: &[Paragraph],
+) -> HashMap<char, char> {
+    let text = |words: &[(String, _)]| -> Vec<String> {
+        words.iter().map(|word| word.0.clone()).collect()
+    };
+    let was: HashMap<ParaId, usize> = shared.iter().map(|para| para.id).zip(0..).collect();
+    let mut same = HashMap::new();
+    for (row, para) in paras.iter().enumerate() {
+        let Some(whole) = was.get(&para.id).map(|row| &old[*row]) else {
+            continue;
+        };
+        for piece in row.saturating_sub(6)..now.len().min(row + 7) {
+            if was.contains_key(&paras[piece].id) {
+                continue;
+            }
+            let is_below = piece > row;
+            let [first, second] = if is_below { [row, piece] } else { [piece, row] };
+            if text(&[&now[first][..], &now[second]].concat()) != text(whole) {
+                continue;
+            }
+            let start = if is_below { now[row].len() } else { 0 };
+            let numbers = now[piece].iter().zip(&whole[start..]);
+            same.extend(numbers.filter_map(|(now, old)| Some((now.1?, old.1?))));
+        }
+    }
+    same
+}
 
 /// New words that stand next to a word, or at the start or end of a paragraph, as an equal one does in `from`.
 fn typed_again(

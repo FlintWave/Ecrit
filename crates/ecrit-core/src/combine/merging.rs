@@ -841,11 +841,36 @@ impl<'a> Merging<'a> {
     }
 
     /// By their words alone, equal lines may have been taken for each other. So they are counted. With known
-    /// IDs that is so where one of them was cut out and put in again. Where
-    /// neither side has fewer than there were, nobody removed any, and there are as many as on the side
-    /// with more. Otherwise there are at least as many as both sides have, and what one side added comes on
-    /// top of what the other left.
+    /// IDs that is so where one of them was cut out and put in again. Where neither side has fewer than there
+    /// were, nobody removed any, and there are as many as on the side with more. Otherwise there are at least
+    /// as many as both sides have, and what one side added comes on top of what the other left. A line that
+    /// got a new name, was joined to another or was cut into pieces still counts.
     pub fn put_back_equal_lines(&mut self) {
+        // A line with a new name in it is still equal to the others.
+        let named = |sides: &[usize], paras: &[Paragraph]| -> Vec<Paragraph> {
+            let named = paras.iter().map(|para| {
+                let mut para = para.clone();
+                for side in sides {
+                    para.text = self.names[*side].put_into(&para.text).into_owned();
+                }
+                para
+            });
+            named.collect()
+        };
+        let has_new_names = self.names.iter().any(|names| !names.is_empty());
+        let named = has_new_names.then(|| {
+            let [one, other] = self.sides;
+            [
+                named(&[0, 1], self.old),
+                named(&[1], one),
+                named(&[0], other),
+            ]
+        });
+        let [old, first, second] = named
+            .as_ref()
+            .map_or([self.old, self.sides[0], self.sides[1]], |named| {
+                named.each_ref().map(Vec::as_slice)
+            });
         let is_pasted = |line: usize, old: &Paragraph| {
             let on = |side: usize| self.para(side, line);
             [0, 1]
@@ -853,26 +878,40 @@ impl<'a> Merging<'a> {
                 .filter_map(on)
                 .any(|para| para.id != old.id)
         };
-        let lines = self.old.iter().enumerate();
+        let lines = old.iter().enumerate();
         let pasted = lines.filter(|(line, old)| self.how.ids_are_known && is_pasted(*line, old));
         let pasted: HashSet<EqualLines> = pasted.map(|(_, old)| EqualLines::of(old)).collect();
         if self.how.ids_are_known && pasted.is_empty() {
             return;
         }
-        let gone = self.old.iter().enumerate().filter_map(|(line, old)| {
+        let gone = old.iter().enumerate().filter_map(|(line, old)| {
             let is_joined = self.lines.is_joined.iter().any(|joined| joined[line]);
-            let on_one = [0, 1].into_iter().find_map(|side| self.para(side, line));
-            let is_gone = self.stands[line].is_none() && !is_joined && !is_blank(old);
-            let text = on_one.filter(|_| is_gone)?.text.clone();
+            let at = self.lines.all[line].at;
+            let on = [at[0].map(|row| &first[row]), at[1].map(|row| &second[row])];
+            let is_there = on.iter().any(Option::is_some) && !is_joined;
+            if self.stands[line].is_some() || !is_there || is_blank(old) {
+                return None;
+            }
             let equal = EqualLines::of(old);
+            let mut whole = on.into_iter().flatten();
+            let whole = whole.find(|para| EqualLines::of(para) == equal);
             let may_be_another = !self.how.ids_are_known || pasted.contains(&equal);
-            may_be_another.then_some((line, equal, text))
+            may_be_another.then(|| {
+                (
+                    line,
+                    equal,
+                    whole.unwrap_or(old).text.clone(),
+                    whole.is_some(),
+                )
+            })
         });
-        let gone: Vec<(usize, EqualLines, String)> = gone.collect();
+        let mut gone: Vec<(usize, EqualLines, String, bool)> = gone.collect();
         if gone.is_empty() {
             return;
         }
-        let wanted = gone.iter().map(|(_, equal, _)| equal).collect();
+        // Those that a side cut into pieces come last.
+        gone.sort_by_key(|(.., is_whole)| !is_whole);
+        let wanted = gone.iter().map(|(_, equal, ..)| equal).collect();
         let count = |lines: &[Option<EqualLines>]| {
             let mut count: HashMap<EqualLines, usize> = HashMap::new();
             for line in lines.iter().flatten() {
@@ -886,15 +925,30 @@ impl<'a> Merging<'a> {
             text: line.text.clone(),
         });
         let standing: Vec<Paragraph> = standing.collect();
-        let [before, one, other] =
-            find_equal_lines([self.old, self.sides[0], self.sides[1]], &wanted);
-        let (before, on) = (count(&before), [count(&one), count(&other)]);
+        let [before, one, other] = find_equal_lines([old, first, second], &wanted);
+        let (before, mut on) = (count(&before), [count(&one), count(&other)]);
         let [standing, _, _] = find_equal_lines([&standing, &[], &[]], &wanted);
         let mut there = count(&standing);
+        for (side, paras) in [first, second].into_iter().enumerate() {
+            let on_side = |line: usize| {
+                let row = self.lines.all[line].at[side]?;
+                Some(([Some(row); 2], paras[row].text.as_str()))
+            };
+            for line in self.in_other_shapes(old, &wanted, on_side) {
+                *on[side].entry(line).or_default() += 1;
+            }
+        }
+        let standing = |line: usize| {
+            let text = self.stands[line].as_ref()?.text.as_str();
+            Some((self.lines.all[line].at, text))
+        };
+        for line in self.in_other_shapes(old, &wanted, standing) {
+            *there.entry(line).or_default() += 1;
+        }
         let get = |count: &HashMap<EqualLines, usize>, line: &EqualLines| {
             count.get(line).copied().unwrap_or(0)
         };
-        for (line, old, text) in &gone {
+        for (line, old, text, _) in &gone {
             let (before, one, other) = (get(&before, old), get(&on[0], old), get(&on[1], old));
             let least = if one.min(other) >= before {
                 one.max(other)
@@ -906,6 +960,43 @@ impl<'a> Merging<'a> {
                 self.stand(*line, text.clone());
             }
         }
+    }
+
+    /// Lines of the shared version that were joined to others or cut into pieces, and still have all their words
+    /// one after the other. `on` tells in which row of either side a line stands, and what it says.
+    fn in_other_shapes<'t>(
+        &self,
+        old: &[Paragraph],
+        wanted: &HashSet<&EqualLines>,
+        on: impl Fn(usize) -> Option<([Option<usize>; 2], &'t str)>,
+    ) -> Vec<EqualLines> {
+        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (line, first) in self.lines.group.iter().enumerate() {
+            if *first != line {
+                groups
+                    .entry(*first)
+                    .or_insert_with(|| vec![*first])
+                    .push(line);
+            }
+        }
+        let mut found = vec![];
+        for lines in groups.into_values() {
+            let olds = lines.iter().filter_map(|line| old.get(*line));
+            let olds: HashSet<EqualLines> = olds.map(EqualLines::of).collect();
+            let mut there: Vec<_> = lines.iter().filter_map(|line| on(*line)).collect();
+            // Lines that are decided together stand as one of the sides has them.
+            let has_all = |side: &usize| there.iter().all(|(at, _)| at[*side].is_some());
+            if let Some(side) = [0, 1].into_iter().find(has_all) {
+                there.sort_unstable_by_key(|(at, _)| at[side]);
+            }
+            let texts: Vec<&str> = there.iter().map(|(_, text)| *text).collect();
+            for line in olds.into_iter().filter(|line| wanted.contains(line)) {
+                let alone = texts.iter().filter(|text| line.are_all_of(text)).count();
+                let times = line.times_in(&texts.join(" ")).saturating_sub(alone);
+                found.extend(std::iter::repeat_n(line, times));
+            }
+        }
+        found
     }
 
     /// The combined script.
