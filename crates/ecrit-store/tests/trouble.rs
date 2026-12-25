@@ -7,6 +7,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use common::core::Random;
 use common::{
@@ -514,7 +515,7 @@ fn assert_beginnings(path: &Path, story: &Story, lost: &Numbers, what: &str) {
     }
 }
 
-fn spoil(path: &Path, change: impl Fn(&mut Vec<u8>)) {
+fn spoil(path: &Path, mut change: impl FnMut(&mut Vec<u8>)) {
     let mut bytes = std::fs::read(path).unwrap();
     change(&mut bytes);
     std::fs::write(path, bytes).unwrap();
@@ -581,6 +582,42 @@ fn a_lost_page_costs_what_was_on_it() {
     assert_eq!(on_leaves, count);
     let with_copy = sum(&|_, has_copy| has_copy);
     assert!(with_copy < 3 * count, "{with_copy}");
+}
+
+/// Every second page with rows is lost, so that each of them has to be passed over for itself. With a million edits
+/// and optimisation that took six seconds.
+#[test]
+fn half_of_all_pages_can_be_lost_and_opening_is_still_quick() {
+    side_by_side(2, |n| {
+        let is_packed = n == 0;
+        let mut life = Life::new("many-pages", Story::new(33, 1));
+        let mut history = life.begin();
+        life.story.goes_on(10_000);
+        life.writes_all(&mut history);
+        while is_packed && history.database_mut().pack_some(&[], 200).unwrap() {}
+        flush(&history);
+        history.close().unwrap();
+        let (mut leaves, mut damaged) = (0, 0);
+        spoil(&life.folder.history(1), |bytes| {
+            for page in bytes.chunks_mut(4_096).skip(1) {
+                leaves += usize::from(page[0] == 13);
+                if page[0] == 13 && leaves % 2 == 0 {
+                    page.fill(0x5a);
+                    damaged += 1;
+                }
+            }
+        });
+        assert!(damaged > if is_packed { 5 } else { 500 }, "{damaged}");
+        let what = format!("{damaged} pages, packed {is_packed}");
+        let begun = Instant::now();
+        let lost = assert_repaired(&life.folder, &life.story, false, &what).count();
+        let took = begun.elapsed();
+        println!("{what}: {took:.0?}");
+        // It takes a second.
+        assert!(took < Duration::from_secs(20), "{what}: {took:?}");
+        let half = life.story.len() / 2;
+        assert!((half / 2..half * 3 / 2).contains(&lost), "{what}: {lost}");
+    });
 }
 
 /// A thousand edits that are packed lie on many pages. When one of those is lost, what is on the pages before
@@ -1142,7 +1179,7 @@ fn a_repair_that_is_killed_is_told_all_the_same() {
         let (mut program, mut said) = repairs(left.path(), &own);
         let step = steps * kill / kills;
         assert!(said.nth(step).is_some(), "{step}");
-        std::thread::sleep(std::time::Duration::from_micros(random.below(1_500) as u64));
+        std::thread::sleep(Duration::from_micros(random.below(1_500) as u64));
         program.kill().unwrap();
         program.wait().unwrap();
 
