@@ -7,8 +7,8 @@ use std::sync::Arc;
 use common::*;
 use ecrit_core::ParaKind::*;
 use ecrit_core::{
-    Command, Document, Misfit, NEAR_THE_OLDEST, Origin, Paragraph, PartId, Past, Record, Refusal,
-    Selection, Session, Step, StepId,
+    Command, Document, DocumentKind, Misfit, NEAR_THE_OLDEST, Origin, Paragraph, PartId, Past,
+    Record, Refusal, Selection, Session, Step, StepId,
 };
 
 /// A writer with everything ever written, and a full copy after each edit.
@@ -676,9 +676,14 @@ fn a_stretch_of_other_steps_is_refused_and_changes_nothing() {
 
 #[test]
 fn a_stored_document_is_checked() {
-    let restore = |version, paras| Document::restore(DRAFT, version, paras);
+    let title = fields(&[("Title", "Salt")]);
+    let restore = |version, paras| {
+        Document::restore(DRAFT, DocumentKind::Plan, version, title.clone(), paras)
+    };
     let document = restore(7, small_script()).unwrap();
     assert_eq!((document.version(), document.part()), (7, DRAFT));
+    assert_eq!(document.kind(), DocumentKind::Plan);
+    assert_eq!(document.fields(), &title);
     assert_eq!(plain(document.paragraphs()), small_script());
     assert!(restore(0, vec![]).is_none());
     assert!(restore(0, vec![para(1, Action, "a"), para(1, Note, "b")]).is_none());

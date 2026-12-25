@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The names of kinds and origins, as Python sees them and as the history stores them. Stored histories
+//! The names of kinds and origins, as Python sees them or as the history stores them. Stored histories
 //! are read for good, so a name that is here stays.
 
 use std::borrow::Cow;
 
 use crate::command::Origin;
+use crate::document::DocumentKind;
 use crate::paragraph::ParaKind;
 
 const KINDS: [(ParaKind, &str); 14] = [
@@ -56,6 +57,20 @@ impl ParaKind {
         let kind = Self::Section(name.strip_prefix("section_")?.parse().ok()?);
         // Each kind has one name, so "section_02" and "section_+2" are not names.
         (kind.name() == name).then_some(kind)
+    }
+}
+
+impl DocumentKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Plan => "plan",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let mut all = [Self::Draft, Self::Plan].into_iter();
+        all.find(|kind| kind.name() == name)
     }
 }
 
@@ -134,5 +149,10 @@ mod tests {
             assert_eq!(Origin::from_name(origin(known)), Some(known));
         }
         assert_eq!(Origin::from_name("Typing"), None);
+        for (kind, name) in [(DocumentKind::Draft, "draft"), (DocumentKind::Plan, "plan")] {
+            assert_eq!(kind.name(), name);
+            assert_eq!(DocumentKind::from_name(name), Some(kind));
+        }
+        assert_eq!(DocumentKind::from_name("project"), None);
     }
 }

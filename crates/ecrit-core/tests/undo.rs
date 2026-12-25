@@ -31,26 +31,27 @@ fn undo_all(writer: &mut Writer) -> Vec<String> {
 fn there_and_back(seed: u64) {
     let mut random = Random(seed);
     let mut writer = Writer::new(small_script());
-    let start = writer.script();
+    let start = writer.session.document().clone();
     let mut edits = 0;
     while edits < 2_000 {
         edits += usize::from(writer.anything(&mut random).is_ok());
     }
-    let end = writer.script();
-    assert_ne!(start, end);
+    let end = writer.session.document().clone();
+    assert_ne!(start.paragraphs(), end.paragraphs());
+    assert_ne!(start.fields(), end.fields());
 
     let mut undone = 0;
     while writer.undo().is_ok() {
         undone += 1;
     }
-    assert_eq!(writer.script(), start);
+    assert_eq!(writer.session.document(), &start);
     assert_eq!(writer.undo(), Err(Refusal::Nothing));
 
     let mut redone = 0;
     while writer.redo().is_ok() {
         redone += 1;
     }
-    assert_eq!(writer.script(), end);
+    assert_eq!(writer.session.document(), &end);
     assert_eq!(writer.redo(), Err(Refusal::Nothing));
     assert_eq!(undone, redone);
     assert!(undone > 500, "only {undone} steps");
@@ -1259,13 +1260,13 @@ fn a_snapshot_that_follows_every_edit_equals_a_new_one() {
         }
         assert_eq!(snapshot.version(), writer.session.version());
         assert_eq!(snapshot.part(), writer.session.draft());
-        assert_eq!(plain(snapshot.paragraphs()), writer.script());
+        assert_eq!(snapshot, writer.session.snapshot());
         // Somebody else may hold a copy, which must not change with it.
         if n % 50 == 0 {
-            kept.push((snapshot.clone(), writer.script()));
+            kept.push((snapshot.clone(), Mirror::of(writer.session.document())));
         }
     }
-    for (snapshot, script) in kept {
-        assert_eq!(plain(snapshot.paragraphs()), script);
+    for (snapshot, copy) in kept {
+        assert_eq!(Mirror::of(&Document::from_snapshot(&snapshot)), copy);
     }
 }

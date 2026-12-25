@@ -508,7 +508,7 @@ fn drag(start: Place, end: Place, to: Place) -> Result<(Vec<Paragraph>, Place, u
         id(next)
     };
     let (commands, cursor) = move_range(&document, DRAFT, start, end, to, &mut new_ids)?;
-    let mut mirror = Mirror(five());
+    let mut mirror = Mirror(five(), vec![]);
     let (notices, reverse) = document.apply_all(&commands).unwrap();
     mirror.follow(&notices);
     let after = plain(document.paragraphs());
@@ -1049,7 +1049,7 @@ fn put_paras_over(
     let (notices, reverse) = document.apply_all(&commands).unwrap();
     document.check(cursor).unwrap();
     let after = plain(document.paragraphs());
-    let mut mirror = Mirror(script.clone());
+    let mut mirror = Mirror(script.clone(), vec![]);
     mirror.follow(&notices);
     assert_eq!(mirror.0, after);
     document.apply_all(&reverse).unwrap();

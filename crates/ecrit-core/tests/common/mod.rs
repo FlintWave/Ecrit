@@ -2,12 +2,14 @@
 //! Helpers shared by the tests. Each test program uses only some of them.
 #![allow(dead_code)]
 
+pub mod model;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use ecrit_core::{
-    Command, Document, Notice, Origin, Outcome, ParaId, ParaKind, Paragraph, PartId, Place,
-    Refusal, Selection, Session,
+    Command, Document, Field, FieldChange, Fields, Notice, Origin, Outcome, ParaId, ParaKind,
+    Paragraph, PartId, PartNotice, Place, Project, Refusal, Selection, Session,
 };
 
 pub const DRAFT: PartId = PartId::from_u128(0xd);
@@ -30,6 +32,18 @@ pub fn place(number: u128, at: usize) -> Place {
         para: id(number),
         at,
     }
+}
+
+pub fn field(name: &str, text: &str) -> Field {
+    Field {
+        name: name.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+pub fn fields(fields: &[(&str, &str)]) -> Fields {
+    let fields = fields.iter().map(|(name, text)| field(name, text));
+    Fields::new(fields.collect()).unwrap()
 }
 
 pub fn cursor(number: u128, at: usize) -> Selection {
@@ -76,12 +90,17 @@ fn wide(letters: &[char]) -> usize {
         .count()
 }
 
-/// A copy of the script that learns of changes only from notices. It is written without any of the
-/// core's own code, as the page will be.
+/// A copy of the script and its fields that learns of changes only from notices. It is written without any
+/// of the core's own code, as the page will be.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Mirror(pub Vec<Paragraph>);
+pub struct Mirror(pub Vec<Paragraph>, pub Vec<Field>);
 
 impl Mirror {
+    pub fn of(document: &Document) -> Self {
+        let fields = document.fields().as_slice().to_vec();
+        Self(plain(document.paragraphs()), fields)
+    }
+
     pub fn follow(&mut self, notices: &[Notice]) {
         for notice in notices {
             self.follow_one(notice);
@@ -105,6 +124,13 @@ impl Mirror {
                 self.0.remove(row)
             })
             .collect()
+    }
+
+    fn field_row(&self, name: &str) -> usize {
+        let named = |&n: &usize| self.1[n].name == name;
+        let rows: Vec<usize> = (0..self.1.len()).filter(named).collect();
+        assert_eq!(rows.len(), 1, "{name} must be in the copy exactly once");
+        rows[0]
     }
 
     fn follow_one(&mut self, notice: &Notice) {
@@ -178,6 +204,23 @@ impl Mirror {
                 let row = self.row_after(*after);
                 self.0.splice(row..row, moved);
             }
+            Notice::FieldSet { name, change } => match change {
+                FieldChange::Set(text) => {
+                    let row = self.field_row(name);
+                    self.1[row].text = text.clone();
+                }
+                FieldChange::Add { text, after } => {
+                    let row = after.as_ref().map_or(0, |name| {
+                        let named = |own: &Field| own.name.eq_ignore_ascii_case(name);
+                        1 + self.1.iter().position(named).unwrap()
+                    });
+                    self.1.insert(row, field(name, text));
+                }
+                FieldChange::Remove => {
+                    let row = self.field_row(name);
+                    self.1.remove(row);
+                }
+            },
         }
     }
 }
@@ -237,6 +280,18 @@ pub const KINDS: [ParaKind; 8] = [
     ParaKind::Note,
 ];
 
+/// Names of fields, those of title pages and others.
+pub const NAMES: [&str; 8] = [
+    "Title",
+    "Credit",
+    "Author",
+    "Draft date",
+    "Contact",
+    "Shooting place",
+    "漢字",
+    ":name",
+];
+
 /// Raw numbers that become a command once there is a document to aim it at. Most of the commands
 /// fit the document. About one in ten is refused.
 #[derive(Clone, Debug)]
@@ -289,7 +344,7 @@ impl Op {
         let other = self.c % (paras.len() + 1);
         let after = other.checked_sub(1).map(|row| paras[row].id);
         let at = self.place(document, row, self.b);
-        match self.what % 16 {
+        match self.what % 18 {
             0..=3 => Command::InsertText {
                 part: draft,
                 at,
@@ -337,7 +392,86 @@ impl Op {
                 ids,
                 after,
             },
+            15 | 16 => self.field_command(draft, document.fields()),
             _ => self.wrong_command(document, at, ids),
+        }
+    }
+
+    /// Sets, adds or removes a field. About one in eight is refused.
+    pub fn field_command(&self, part: PartId, fields: &Fields) -> Command {
+        let there = fields.as_slice();
+        let of_those = |n: usize| {
+            there
+                .get(n % there.len().max(1))
+                .map(|own| own.name.clone())
+        };
+        let any = NAMES[self.a % NAMES.len()].to_owned();
+        let bad = ["", "a:b", "a\nb", " a", "a\u{2028}"][self.c % 5].to_owned();
+        let text = if (self.what / 18).is_multiple_of(16) {
+            "a\rb".to_owned()
+        } else {
+            self.text()
+        };
+        let add = |after| FieldChange::Add {
+            text: text.clone(),
+            after,
+        };
+        let (name, change) = match self.b % 16 {
+            0..=5 => (of_those(self.c), FieldChange::Set(text.clone())),
+            6..=8 => (of_those(self.c), FieldChange::Remove),
+            // Its neighbor may be the field itself, which is not there yet.
+            9 => (None, add(Some(any.clone()))),
+            10 => (None, FieldChange::Remove),
+            11 => (Some(bad), add(None)),
+            _ => {
+                let row = self.c % (there.len() + 1);
+                (None, add(row.checked_sub(1).and_then(of_those)))
+            }
+        };
+        Command::SetField {
+            part,
+            name: name.unwrap_or(any),
+            change,
+        }
+    }
+
+    /// A command for some part of a project, or one that adds a part.
+    pub fn project_command(&self, project: &Project) -> Command {
+        let documents: Vec<&Document> = project.documents().collect();
+        let n = (self.id >> 8) as usize;
+        let some = documents.get(n % documents.len().max(1));
+        match (self.id as usize % 16, some) {
+            (0, _) | (_, None) => self.add_part(project, some.copied()),
+            (1, _) => self.field_command(project.part(), project.fields()),
+            // It has no paragraphs, so most of these are refused.
+            (2, _) => self.command(&Document::new(project.part(), small_script())),
+            (_, Some(document)) => self.command(document),
+        }
+    }
+
+    fn add_part(&self, project: &Project, from: Option<&Document>) -> Command {
+        let plan = Document::new_plan(project.part(), vec![para(self.id, self.kind(), "Plan")]);
+        let from = from.filter(|_| !self.a.is_multiple_of(3));
+        let mut copied_from = from.map(Document::part);
+        let from = from.unwrap_or(&plan);
+        let mut part = PartId::from_u128(self.id.rotate_left(17));
+        let mut paras = plain(from.paragraphs());
+        match self.c % 24 {
+            0 => part = project.part(),
+            1 => part = from.part(),
+            2 => copied_from = Some(project.part()),
+            3 => copied_from = Some(part),
+            4 => paras.clear(),
+            5 => paras.push(paras[0].clone()),
+            6 => paras[0].text.push('\r'),
+            _ => {}
+        }
+        Command::AddPart {
+            part,
+            kind: from.kind(),
+            fields: from.fields().clone(),
+            paras,
+            copied_from,
         }
     }
 
@@ -392,6 +526,60 @@ impl Op {
     }
 }
 
+/// The command that adds a document to a project just as it is.
+pub fn add_part(document: &Document, copied_from: Option<PartId>) -> Command {
+    Command::AddPart {
+        part: document.part(),
+        kind: document.kind(),
+        fields: document.fields().clone(),
+        paras: plain(document.paragraphs()),
+        copied_from,
+    }
+}
+
+pub const PROJECT: PartId = PartId::from_u128(0xecc);
+
+/// A copy of a project that learns of changes only from notices. The project itself comes first, and the
+/// others in the order in which they were added.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectMirror(pub Vec<(PartId, Mirror)>);
+
+impl ProjectMirror {
+    pub fn of(project: &Project) -> Self {
+        let itself = Mirror(vec![], project.fields().as_slice().to_vec());
+        let documents = project.documents().map(|own| (own.part(), Mirror::of(own)));
+        Self(
+            [(project.part(), itself)]
+                .into_iter()
+                .chain(documents)
+                .collect(),
+        )
+    }
+
+    pub fn follow(&mut self, notices: &[PartNotice]) {
+        for notice in notices {
+            match notice {
+                PartNotice::Changed { part, notice } => {
+                    let own = self.0.iter_mut().find(|(id, _)| id == part);
+                    own.unwrap().1.follow_one(notice);
+                }
+                PartNotice::Added { part, .. } => {
+                    assert!(self.0.iter().all(|(id, _)| *id != part.part()));
+                    let copy = Mirror::of(&Document::from_snapshot(part));
+                    self.0.push((part.part(), copy));
+                }
+            }
+        }
+    }
+
+    #[track_caller]
+    pub fn assert_is(&self, project: &Project) {
+        let mut ours = self.clone();
+        ours.0[1..].sort_by_key(|(id, _)| *id);
+        assert_eq!(ours, Self::of(project));
+    }
+}
+
 /// The promises every document keeps: at least one paragraph, and no ID twice.
 pub fn assert_sound(document: &Document) {
     let paras = document.paragraphs();
@@ -411,9 +599,12 @@ pub struct Writer {
 impl Writer {
     /// Starts with the cursor at the end of the script.
     pub fn new(paras: Vec<Paragraph>) -> Self {
-        let session = Session::new(paras);
-        let paras = plain(session.document().paragraphs());
-        let last = paras.last().unwrap();
+        Self::of(Session::new(paras))
+    }
+
+    pub fn of(session: Session) -> Self {
+        let mirror = Mirror::of(session.document());
+        let last = mirror.0.last().unwrap();
         let end = Place {
             para: last.id,
             at: last.text.chars().count(),
@@ -422,7 +613,7 @@ impl Writer {
             session,
             now: 1_000_000,
             selection: Selection::cursor(end),
-            mirror: Mirror(paras),
+            mirror,
         }
     }
 
@@ -454,7 +645,7 @@ impl Writer {
                 .unwrap();
             self.selection = outcome.selection;
         }
-        assert_eq!(self.mirror.0, self.script());
+        assert_eq!(self.mirror, Mirror::of(self.session.document()));
         assert_sound(self.session.document());
         result
     }
@@ -604,6 +795,16 @@ impl Writer {
                 };
                 self.moves_to(Selection { anchor, cursor });
                 self.put("", Origin::Typing)
+            }
+            16 if random.one_in(3) => {
+                let document = self.session.document();
+                let command = op.field_command(document.part(), document.fields());
+                let Command::SetField { name, change, .. } = command else {
+                    unreachable!("a field command");
+                };
+                let before = self.selection;
+                let result = self.session.set_field(before, &name, change, self.now);
+                self.take(result)
             }
             _ => {
                 let commands = vec![op.command(self.session.document())];

@@ -463,7 +463,8 @@ impl Database {
     /// next flush a power cut does not either.
     pub fn append(&mut self, stored: &Stored) -> Result<(), Fault> {
         let row = stored.to_row();
-        self.append_row(&row.ok_or(Fault::Misuse("An edit is of several drafts, or of none."))?)
+        let fault = Fault::Misuse("An edit is of several drafts or of none, or adds a part.");
+        self.append_row(&row.ok_or(fault)?)
     }
 
     /// As [`Database::append`], for an edit that another thread has already written as JSON.

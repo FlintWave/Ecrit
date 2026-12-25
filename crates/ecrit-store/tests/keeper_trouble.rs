@@ -1022,7 +1022,8 @@ fn erasing_loses_nothing_else_when_the_files_are_gone() {
             assert_eq!(findings, Findings::default(), "{what}, {number}");
             let rows = history.database().all_rows().unwrap();
             let rows: Vec<u64> = rows.iter().map(|row| row.id).collect();
-            assert_eq!(rows, (51..=120).collect::<Vec<_>>(), "{what}, {number}");
+            let last = desk.handed.len() as u64;
+            assert_eq!(rows, (51..=last).collect::<Vec<_>>(), "{what}, {number}");
             let draft = desk.writer.session.draft();
             let recalled = history.recall(draft, 10).unwrap().unwrap();
             let script = desk.writer.session.document();

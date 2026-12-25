@@ -264,38 +264,41 @@ fn rows_of_a_later_format_are_only_in_the_way_where_they_are_needed() {
     let database = filled(&folder, &story);
     let path = database.path().to_owned();
     database.close().unwrap();
-    write_later_row(&path, 41, None, 3);
+    // The random writer may have made one edit more than it was told to.
+    let (later, latest) = (story.len() + 1, story.len() + 2);
+    write_later_row(&path, later, None, 3);
     let mut database = Database::open(&path, 1).unwrap();
-    assert_eq!(database.newest(), 41);
-    assert_script(&database, &story, 41);
+    assert_eq!(database.newest(), later);
+    assert_script(&database, &story, later);
     // They are packed like all others, and stay what they are.
     let rows = database.all_rows().unwrap();
     while database.pack_some(&[], 100).unwrap() {}
     assert_eq!(database.all_rows().unwrap(), rows);
-    assert_eq!((rows[40].format, &rows[40].draft), (2, &None));
-    assert_script(&database, &story, 41);
+    let own = &rows[rows.len() - 1];
+    assert_eq!((own.id, own.format, &own.draft), (later, 2, &None));
+    assert_script(&database, &story, later);
     database.close().unwrap();
 
-    let version = story.script(0, 41).version();
-    write_later_row(&path, 42, Some(story.drafts[0]), version);
+    let version = story.script(0, later).version();
+    write_later_row(&path, latest, Some(story.drafts[0]), version);
     let mut database = Database::open(&path, 1).unwrap();
     for _ in 0..2 {
-        let mut stretch = database.stretch(story.drafts[0], 42).unwrap().unwrap();
+        let mut stretch = database.stretch(story.drafts[0], latest).unwrap().unwrap();
         while database.fetch(&mut stretch, 100).unwrap() {}
         let refused = stretch.read().map(|_| ()).map_err(Fault::from);
         assert_eq!(refused, Err(Fault::Newer(2)));
         // The other draft has nothing to do with it, and neither have the edits before it.
-        assert_script(&database, &story, 41);
-        let (past, bad) = read(&database, story.drafts[1], 42);
-        assert_eq!((past.document(), bad), (story.script(1, 42), None));
+        assert_script(&database, &story, later);
+        let (past, bad) = read(&database, story.drafts[1], latest);
+        assert_eq!((past.document(), bad), (story.script(1, latest), None));
         while database.pack_some(&[], 100).unwrap() {}
     }
 
     // A full copy of a later format.
-    let mut copy = story.copy(1, 42, false);
+    let mut copy = story.copy(1, latest, false);
     copy.data = zstd::encode_all(&br#"{"format":7,"scenes":[]}"#[..], 3).unwrap();
     database.put(&copy).unwrap();
-    let stretch = database.stretch(story.drafts[1], 42).unwrap().unwrap();
+    let stretch = database.stretch(story.drafts[1], latest).unwrap().unwrap();
     let refused = stretch.read().map(|_| ()).map_err(Fault::from);
     assert_eq!(refused, Err(Fault::Newer(7)));
 }
@@ -789,10 +792,11 @@ fn a_changed_pack_file_session_or_note_is_noticed() {
         let mut story = Story::of(8, 1, 40);
         let mut database = filled(&folder, &story);
         while database.pack_some(&[], 1_000).unwrap() {}
+        let packed = story.records.len();
         story.reopen();
         story.goes_on(3);
-        for n in [40, 41, 42] {
-            database.append(&story.records[n]).unwrap();
+        for stored in &story.records[packed..] {
+            database.append(stored).unwrap();
         }
         for n in 0..2 {
             let mut file = known(story.drafts[0], 1, FileState::Started, 3, "A");

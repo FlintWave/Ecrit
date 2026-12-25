@@ -11,7 +11,7 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::core::{Random, Writer, plain, small_script};
+use common::core::{Mirror, Random, Writer, small_script};
 use common::{Scratch, times};
 use ecrit_core::{Command, Origin, PartId, Past, Record, Refusal, Selection, Session, Step};
 use ecrit_store::history::folder::Folder;
@@ -190,14 +190,9 @@ impl Draft {
         tally.deepest = tally.deepest.max(down);
         // All steps have been read now.
         self.assert_same();
-        assert_eq!(
-            self.writer.session.document().paragraphs().len(),
-            small_script().len()
-        );
-        assert_eq!(
-            plain(self.writer.session.document().paragraphs()),
-            small_script()
-        );
+        let start = Mirror::of(self.writer.session.document());
+        assert_eq!(start.0.len(), small_script().len());
+        assert_eq!(start, Mirror(small_script(), vec![]));
         for _ in 0..down {
             self.replay(kept, false, tally).unwrap();
         }
@@ -263,7 +258,7 @@ fn life(seed: u64, tally: &mut Tally) {
             is_older,
         } = keeper.resume(draft.id, LONG).unwrap().unwrap();
         assert!(!is_older);
-        draft.writer.mirror.0 = plain(session.document().paragraphs());
+        draft.writer.mirror = Mirror::of(session.document());
         draft.writer.session = session;
         draft.open.end_step();
         assert_eq!(draft.writer.session.document(), draft.open.document());

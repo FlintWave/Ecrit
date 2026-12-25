@@ -209,7 +209,13 @@ says what became of erasing that was interrupted: `finished` or `not_done`.
 | `insert_paragraphs` | `after`: ID or `null`, `paragraphs`: list of `{"id", "kind", "text"}` | Puts paragraphs right below another, or at the start of the script |
 | `delete_paragraphs` | `ids` | Takes out paragraphs that stand next to each other, named from the top down |
 | `move_paragraphs` | `ids`, `after`: ID or `null` | Moves paragraphs that stand next to each other to right below another, or to the start |
+| `set_field` | `name`, `change` | Changes a field, such as a line of the title page |
 
+- **`change`** is `{"set": text}` for a field that is there, `{"add": {"text", "after": name or null}}` for a new one right below another
+  or at the top, or `"remove"`.
+- **A field** has a name and a text. No two fields of a draft have the same name, and capitals (A to Z) make no difference. A name
+  is one line that is not empty and has no space or tab at its start or end. A colon can only be its first character, and then
+  the field is one of Écrit's own and not on the title page.
 - **Kinds** are `scene_heading`, `action`, `character`, `dialogue`, `parenthetical`, `transition`, `lyric`, `centered`, `synopsis`,
   `note`, `page_break`, `cut_text`, `comic_page`, `comic_panel`, and `section_0` to `section_255`.
 - **Text** may hold `\n`, a line break inside the paragraph, and tabs. It holds no other control characters, no U+2028, U+2029,
@@ -243,6 +249,9 @@ numbers do not lead to such a copy. Otherwise it is 0.
 ```
 
 `version` is the `base` of the next edit of the draft.
+
+If there are fields, `fields` comes before `paragraphs`: a list of `{"name", "text"}` in their order. A plan document has
+`"type": "plan"` after `draft`. Without `type` it is a draft.
 
 ## `files`: script files on the disk
 

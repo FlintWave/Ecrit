@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use ecrit_core::fountain::Frame;
 use ecrit_core::{
-    Command, Document, Origin, ParaId, ParaKind, Paragraph, PartId, Place, Record, Selection,
-    SessionId, StepId,
+    Command, Document, DocumentKind, Field, FieldChange, Fields, Origin, ParaId, ParaKind,
+    Paragraph, PartId, Place, Record, Selection, SessionId, StepId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -146,6 +146,24 @@ enum CommandJson {
         ids: Vec<String>,
         after: Option<String>,
     },
+    SetField {
+        name: String,
+        change: ChangeJson,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ChangeJson {
+    Set(String),
+    Add { text: String, after: Option<String> },
+    Remove,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FieldJson {
+    name: String,
+    text: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -159,7 +177,12 @@ struct EditJson {
 struct CopyJson {
     format: u16,
     draft: String,
+    /// Left out for a draft.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
     version: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<FieldJson>,
     paragraphs: Vec<ParagraphJson>,
 }
 
@@ -179,7 +202,7 @@ struct FormatJson {
 
 impl Stored {
     /// The columns to store. `None` for a record that no core makes: one with commands for another draft
-    /// than its first, or without any.
+    /// than its first, or without any. Nor can a record be stored that adds a part.
     pub fn to_row(&self) -> Option<Row> {
         let record = &self.record;
         let draft = record.commands.first()?.part();
@@ -190,10 +213,11 @@ impl Stored {
         {
             return None;
         }
+        let commands = record.commands.iter().map(command_out);
         let edit = EditJson {
             before: selection_out(record.before),
             after: selection_out(record.after),
-            commands: record.commands.iter().map(command_out).collect(),
+            commands: commands.collect::<Option<_>>()?,
         };
         let step = record.step;
         Some(Row {
@@ -367,10 +391,14 @@ const FRAME_START: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 /// A full copy of the script with its IDs, compressed.
 pub fn pack_copy(document: &Document) -> Parsed<Vec<u8>> {
     let paragraphs = document.paragraphs().iter();
+    let fields = document.fields().as_slice().iter();
+    let kind = Some(document.kind()).filter(|kind| *kind != DocumentKind::Draft);
     let copy = CopyJson {
         format: FORMAT,
         draft: document.part().to_string(),
+        kind: kind.map(|kind| kind.name().to_owned()),
         version: document.version(),
+        fields: fields.map(field_out).collect(),
         paragraphs: paragraphs.map(|para| paragraph_out(para)).collect(),
     };
     compress(json(&copy).as_bytes())
@@ -381,8 +409,16 @@ pub fn unpack_copy(data: &[u8]) -> Parsed<Document> {
     number(copy.version)?;
     let paragraphs = copy.paragraphs.into_iter().map(paragraph_in);
     let paragraphs = paragraphs.collect::<Parsed<_>>()?;
-    let document = Document::restore(id(&copy.draft)?, copy.version, paragraphs);
-    document.ok_or(Unreadable::Damaged("A full copy is no script."))
+    let kind = copy.kind.map_or(Some(DocumentKind::Draft), |name| {
+        DocumentKind::from_name(&name)
+    });
+    let fields = Fields::new(copy.fields.into_iter().map(field_in).collect());
+    let no_script = Unreadable::Damaged("A full copy is no script.");
+    let (Some(kind), Ok(fields)) = (kind, fields) else {
+        return Err(no_script);
+    };
+    let document = Document::restore(id(&copy.draft)?, kind, copy.version, fields, paragraphs);
+    document.ok_or(no_script)
 }
 
 /// What surrounds the script in a file, compressed.
@@ -581,9 +617,24 @@ fn paragraph_in(para: ParagraphJson) -> Parsed<Paragraph> {
     })
 }
 
-fn command_out(command: &Command) -> CommandJson {
+fn field_out(field: &Field) -> FieldJson {
+    FieldJson {
+        name: field.name.clone(),
+        text: field.text.clone(),
+    }
+}
+
+fn field_in(field: FieldJson) -> Field {
+    Field {
+        name: field.name,
+        text: field.text,
+    }
+}
+
+/// `None` for a command that this format has no place for.
+fn command_out(command: &Command) -> Option<CommandJson> {
     let ids = |ids: &[ParaId]| ids.iter().map(ParaId::to_string).collect();
-    match command {
+    Some(match command {
         Command::InsertText { at, text, .. } => CommandJson::InsertText {
             at: place_out(*at),
             text: text.clone(),
@@ -624,7 +675,17 @@ fn command_out(command: &Command) -> CommandJson {
             ids: ids(moved),
             after: after.map(|id| id.to_string()),
         },
-    }
+        Command::SetField { name, change, .. } => CommandJson::SetField {
+            name: name.clone(),
+            change: match change.clone() {
+                FieldChange::Set(text) => ChangeJson::Set(text),
+                FieldChange::Add { text, after } => ChangeJson::Add { text, after },
+                FieldChange::Remove => ChangeJson::Remove,
+            },
+        },
+        // It belongs to no draft that is there already.
+        Command::AddPart { .. } => return None,
+    })
 }
 
 fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
@@ -695,6 +756,15 @@ fn command_in(command: CommandJson, draft: PartId) -> Parsed<Command> {
             part: draft,
             ids: ids(moved)?,
             after: after(above)?,
+        },
+        CommandJson::SetField { name, change } => Command::SetField {
+            part: draft,
+            name,
+            change: match change {
+                ChangeJson::Set(text) => FieldChange::Set(text),
+                ChangeJson::Add { text, after } => FieldChange::Add { text, after },
+                ChangeJson::Remove => FieldChange::Remove,
+            },
         },
     })
 }

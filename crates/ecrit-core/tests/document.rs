@@ -13,7 +13,7 @@ fn small() -> Document {
 /// reverse, one new version, a copy that follows along, and an exact return.
 fn check(command: Command, expected: Vec<Paragraph>, notices: Vec<Notice>, reverse: Vec<Command>) {
     let mut document = small();
-    let mut mirror = Mirror(plain(document.paragraphs()));
+    let mut mirror = Mirror(plain(document.paragraphs()), vec![]);
 
     let (told, back) = document.apply(&command).unwrap();
     assert_eq!(plain(document.paragraphs()), expected);
@@ -469,7 +469,7 @@ fn a_group_is_applied_in_order_and_its_reverse_undoes_it() {
         move_paras(&[9], None),
         join(9, 1),
     ];
-    let mut mirror = Mirror(small_script());
+    let mut mirror = Mirror(small_script(), vec![]);
     let (notices, reverse) = document.apply_all(&group).unwrap();
     assert_eq!(notices.len(), 4);
     assert_eq!(document.version(), 4);
@@ -675,7 +675,7 @@ fn places_in_long_paragraphs_stay_right_whatever_happens_to_them() {
         });
         let paras: Vec<Paragraph> = paras.collect();
         let mut document = Document::new(DRAFT, paras.clone());
-        let mut mirror = Mirror(paras);
+        let mut mirror = Mirror(paras, vec![]);
         let mut back: Vec<Command> = vec![];
         for _ in 0..200 {
             let op = Op::random(&mut random);
@@ -685,7 +685,7 @@ fn places_in_long_paragraphs_stay_right_whatever_happens_to_them() {
             };
             if let Ok((notices, reverse)) = document.apply(&command) {
                 mirror.follow(&notices);
-                assert_eq!(mirror.0, plain(document.paragraphs()), "{command:?}");
+                assert_eq!(mirror, Mirror::of(&document), "{command:?}");
                 back.extend(reverse);
             }
             let _ = document.check(op.place(&document, op.a, op.c));
@@ -745,6 +745,11 @@ fn a_refusal_explains_itself_in_plain_words() {
         Refusal::WouldEmpty,
         Refusal::Nothing,
         Refusal::BadText,
+        Refusal::UnknownField,
+        Refusal::DuplicatePart,
+        Refusal::DuplicateField,
+        Refusal::BadName,
+        Refusal::NoParagraphs,
     ] {
         let words = refusal.to_string();
         assert!(words.ends_with('.') && words.contains(' '), "{words:?}");

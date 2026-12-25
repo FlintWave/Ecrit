@@ -1,24 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The live script: an ordered list of paragraphs that only commands can change.
+//! A live script or plan document: an ordered list of paragraphs that only commands can change.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::command::{Command, Refusal};
+use crate::fields::{FieldChange, Fields};
 use crate::ids::{ParaId, PartId};
 use crate::notice::Notice;
 use crate::paragraph::{ParaKind, Paragraph, Place, admit};
 use crate::snapshot::Snapshot;
 use crate::text::{Before, is_clean};
 
-/// One draft of the script. It always has at least one paragraph, no two share an ID, and the text
-/// holds no character that the page would show as something else.
+/// The parts of a project that have paragraphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DocumentKind {
+    /// One draft of the script. Its fields are its title page.
+    Draft,
+    /// A document of the plan, which all drafts share.
+    Plan,
+}
+
+/// A draft of the script or a plan document. It always has at least one paragraph, no two share an ID,
+/// and the text holds no character that the page would show as something else.
 #[derive(Debug)]
 pub struct Document {
     part: PartId,
+    kind: DocumentKind,
     /// Goes up by one with every command applied.
     version: u64,
+    fields: Fields,
     paras: Vec<Arc<Paragraph>>,
     /// The row where the last search ended, tried first by the next one. It is only a guess: every
     /// search checks the ID found there, so a wrong guess costs time and nothing else.
@@ -35,10 +47,18 @@ pub struct Document {
 pub(crate) const ROW: usize = 16;
 
 impl Document {
-    fn of(part: PartId, version: u64, paras: Vec<Arc<Paragraph>>) -> Self {
+    fn of(
+        part: PartId,
+        kind: DocumentKind,
+        version: u64,
+        fields: Fields,
+        paras: Vec<Arc<Paragraph>>,
+    ) -> Self {
         Self {
             part,
+            kind,
             version,
+            fields,
             paras,
             guess: AtomicUsize::new(0),
             mark: Mutex::default(),
@@ -46,7 +66,7 @@ impl Document {
         }
     }
 
-    /// An empty list becomes one empty Action paragraph. If two paragraphs share an ID, the later one
+    /// A draft without a title page. An empty list becomes one empty Action paragraph. If two paragraphs share an ID, the later one
     /// keeps its text and gets a new ID. Text is cleaned as pasted text is, except that `\n` is a line
     /// break inside the paragraph. A paragraph cut in two keeps its ID on the first part.
     pub fn new(part: PartId, paras: Vec<Paragraph>) -> Self {
@@ -54,36 +74,86 @@ impl Document {
         if paras.is_empty() {
             paras.push(Paragraph::empty());
         }
-        Self::of(part, 0, paras.into_iter().map(Arc::new).collect())
+        let paras = paras.into_iter().map(Arc::new).collect();
+        Self::of(part, DocumentKind::Draft, 0, Fields::default(), paras)
+    }
+
+    /// A plan document without fields. The paragraphs are treated as in [`Document::new`].
+    pub fn new_plan(part: PartId, paras: Vec<Paragraph>) -> Self {
+        Self {
+            kind: DocumentKind::Plan,
+            ..Self::new(part, paras)
+        }
+    }
+
+    /// The same with these fields, such as the title page that a file has.
+    pub fn with_fields(self, fields: Fields) -> Self {
+        Self { fields, ..self }
     }
 
     /// A document exactly as it was stored. `None` if it is none: without a paragraph, with an ID that
     /// comes twice, with text that no paragraph can hold, or with a version that nobody can have reached.
-    pub fn restore(part: PartId, version: u64, paras: Vec<Paragraph>) -> Option<Self> {
+    pub fn restore(
+        part: PartId,
+        kind: DocumentKind,
+        version: u64,
+        fields: Fields,
+        paras: Vec<Paragraph>,
+    ) -> Option<Self> {
+        let document = Self::exactly(part, kind, version, fields, paras);
+        document.ok().filter(|_| version < 1 << 60)
+    }
+
+    /// A document of just these paragraphs, or the reason why they are none.
+    pub(crate) fn exactly(
+        part: PartId,
+        kind: DocumentKind,
+        version: u64,
+        fields: Fields,
+        paras: Vec<Paragraph>,
+    ) -> Result<Self, Refusal> {
+        if paras.is_empty() {
+            return Err(Refusal::WouldEmpty);
+        }
         let mut seen = HashSet::with_capacity(paras.len());
-        let is_sound = !paras.is_empty()
-            && version < 1 << 60
-            && paras
-                .iter()
-                .all(|para| seen.insert(para.id) && is_clean(&para.text));
-        is_sound.then(|| Self::of(part, version, paras.into_iter().map(Arc::new).collect()))
+        if !paras.iter().all(|para| seen.insert(para.id)) {
+            return Err(Refusal::DuplicateId);
+        }
+        if !paras.iter().all(|para| is_clean(&para.text)) {
+            return Err(Refusal::BadText);
+        }
+        let paras = paras.into_iter().map(Arc::new).collect();
+        Ok(Self::of(part, kind, version, fields, paras))
     }
 
     pub fn from_snapshot(snapshot: &Snapshot) -> Self {
-        let paras = snapshot.paragraphs().to_vec();
-        Self::of(snapshot.part(), snapshot.version(), paras)
+        Self::of(
+            snapshot.part(),
+            snapshot.kind(),
+            snapshot.version(),
+            snapshot.fields().clone(),
+            snapshot.paragraphs().to_vec(),
+        )
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot::new(self.part, self.version, &self.paras)
+        Snapshot::of(self)
     }
 
     pub fn part(&self) -> PartId {
         self.part
     }
 
+    pub fn kind(&self) -> DocumentKind {
+        self.kind
+    }
+
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    pub fn fields(&self) -> &Fields {
+        &self.fields
     }
 
     /// Every paragraph in order. There is always at least one.
@@ -153,6 +223,9 @@ impl Document {
             Command::InsertParas { after, paras, .. } => self.insert_paras(*after, paras),
             Command::DeleteParas { ids, .. } => self.delete_paras(ids),
             Command::MoveParas { ids, after, .. } => self.move_paras(ids, *after),
+            Command::SetField { name, change, .. } => self.set_field(name, change),
+            // Only a project can take in a part, and this one it has already.
+            Command::AddPart { .. } => Err(Refusal::DuplicatePart),
         }?;
         #[cfg(feature = "test-panic")]
         crate::test_panic::count();
@@ -205,6 +278,10 @@ impl Document {
             self.apply(command)
                 .expect("the reverse of a command that was just applied always fits");
         }
+        self.version = version;
+    }
+
+    pub(crate) fn set_version(&mut self, version: u64) {
         self.version = version;
     }
 
@@ -461,6 +538,16 @@ impl Document {
         ))
     }
 
+    fn set_field(
+        &mut self,
+        name: &str,
+        change: &FieldChange,
+    ) -> Result<(Notice, Command), Refusal> {
+        let applied = self.fields.set(self.part, name, change)?;
+        self.passed(self.fields.size());
+        Ok(applied)
+    }
+
     /// Where the paragraphs named begin, which must be one unbroken run in order.
     fn first_row(&self, ids: &[ParaId]) -> Result<usize, Refusal> {
         let first = ids.first().ok_or(Refusal::Nothing)?;
@@ -491,11 +578,13 @@ impl Clone for Document {
     }
 }
 
-/// Two documents are equal when they are the same draft with the same paragraphs. How they came to be
-/// that way, and so the version, does not count.
+/// Two documents are equal when they are the same part with the same fields and paragraphs. How they came
+/// to be that way, and so the version, does not count.
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
-        self.part == other.part && self.paras == other.paras
+        (self.part, self.kind) == (other.part, other.kind)
+            && self.fields == other.fields
+            && self.paras == other.paras
     }
 }
 

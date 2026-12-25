@@ -7,7 +7,9 @@
 use std::borrow::Cow;
 
 use ecrit_core::fountain::Unreadable;
-use ecrit_core::{Document, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal};
+use ecrit_core::{
+    Document, FieldChange, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal,
+};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
@@ -65,14 +67,19 @@ impl Refused {
         match self {
             Self::Core(Refusal::UnknownPart) | Self::UnknownDraft => "unknown_draft",
             Self::Core(Refusal::UnknownParagraph) | Self::BadId => "unknown_paragraph",
+            Self::Core(Refusal::UnknownField) => "unknown_field",
             Self::Core(Refusal::OutOfRange) | Self::InsideLetter => "out_of_range",
             Self::Core(Refusal::DuplicateId) => "duplicate_id",
+            Self::Core(Refusal::DuplicatePart) => "duplicate_part",
+            Self::Core(Refusal::DuplicateField) => "duplicate_field",
             Self::Core(Refusal::NotNeighbors) => "not_neighbors",
             Self::Core(Refusal::NotTogether) => "not_together",
             Self::Core(Refusal::WouldEmpty) => "would_empty",
             Self::Core(Refusal::Nothing) => "nothing",
             Self::Core(Refusal::NotYet) => "not_yet",
             Self::Core(Refusal::BadText) => "bad_text",
+            Self::Core(Refusal::BadName) => "bad_name",
+            Self::Core(Refusal::NoParagraphs) => "no_paragraphs",
             Self::UnknownKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",
             Self::Unreadable(Unreadable::NotUtf8 { .. }) => "not_utf8",
@@ -277,5 +284,12 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
         Notice::ParasMoved { ids: moved, after } => {
             ("paras_moved", ids(moved)?, after.as_ref().map(id)).into_pyobject(py)
         }
+        Notice::FieldSet { name, change } => match change {
+            FieldChange::Set(text) => ("field_set", name, text).into_pyobject(py),
+            FieldChange::Add { text, after } => {
+                ("field_added", after.as_ref(), name, text).into_pyobject(py)
+            }
+            FieldChange::Remove => ("field_removed", name).into_pyobject(py),
+        },
     }
 }

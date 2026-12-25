@@ -266,6 +266,36 @@ fn an_edit_that_does_not_follow_is_refused() {
     desk.close_and_check();
 }
 
+/// Format 1 has no place for a part that is added. If it were left out in silence, the edits after it would be
+/// about something that nobody knows.
+#[test]
+fn a_part_that_is_added_is_refused() {
+    let desk = Desk::new("adds", 18, quick());
+    let session = &desk.writer.session;
+    let at = desk.writer.selection;
+    for part in [ecrit_core::PartId::from_u128(1), session.draft()] {
+        let added = ecrit_core::Record {
+            format: ecrit_core::RECORD_FORMAT,
+            session: session.id(),
+            seq: 0,
+            base: 0,
+            origin: ecrit_core::Origin::Menu,
+            now_ms: 0,
+            step: None,
+            before: at,
+            after: at,
+            commands: vec![common::core::add_part(
+                &ecrit_core::Document::new(part, common::core::small_script()),
+                None,
+            )],
+        };
+        let refused = desk.kept.as_ref().unwrap().hand_over(&Arc::new(added));
+        assert!(matches!(refused, Err(Fault::Misuse(_))), "{refused:?}");
+        assert_eq!(desk.standing().handed_over, 0);
+        assert_eq!(desk.flush(), refused);
+    }
+}
+
 /// An edit that comes too late is nowhere, so no flush says that everything is safe.
 #[test]
 fn nothing_is_called_safe_once_the_history_is_closed() {

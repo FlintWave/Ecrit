@@ -18,7 +18,8 @@ const MOST_WORK: u64 = 64_000_000_000;
 /// How much work it is to go through a script once.
 fn size(document: &Document) -> u64 {
     let rows = document.paragraphs().iter();
-    rows.map(|para| (ROW + para.text.len()) as u64).sum()
+    let rows = rows.map(|para| (ROW + para.text.len()) as u64);
+    rows.sum::<u64>() + document.fields().size() as u64
 }
 
 /// The script as a stretch of its history left it, with the undo steps of that stretch.

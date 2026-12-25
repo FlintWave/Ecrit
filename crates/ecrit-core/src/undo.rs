@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::command::{Command, Origin, RECORD_FORMAT, Record, Refusal, StepId};
 use crate::document::Document;
+use crate::fields::is_own;
 use crate::ids::SessionId;
 use crate::notice::Notice;
 use crate::paragraph::Selection;
@@ -284,7 +285,17 @@ pub(crate) fn label(records: &[Arc<Record>]) -> &'static str {
         _ => {}
     }
     let typing = is_typing(first.origin);
-    let commands: Vec<&Command> = records.iter().flat_map(|r| &r.commands).collect();
+    let commands = records.iter().flat_map(|r| &r.commands);
+    let (fields, commands): (Vec<&Command>, Vec<&Command>) =
+        commands.partition(|command| matches!(command, Command::SetField { .. }));
+    if commands.is_empty() {
+        let is_own = |c: &&Command| matches!(c, Command::SetField { name, .. } if is_own(name));
+        return if fields.iter().all(is_own) {
+            "Change Details"
+        } else {
+            "Change Title Page"
+        };
+    }
     let any = |test: fn(&Command) -> bool| commands.iter().any(|command| test(command));
     if let [Command::Join { .. }] = commands[..] {
         return "Join Paragraphs";

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The named changes a script can go through, why one is refused, and how each is recorded.
+//! The named changes a project can go through, why one is refused, and how each is recorded.
 
 use std::fmt;
 
+use crate::document::DocumentKind;
+use crate::fields::{FieldChange, Fields};
 use crate::ids::{ParaId, PartId, SessionId};
 use crate::paragraph::{ParaKind, Paragraph, Place, Selection};
 
-/// One change to the script. Nothing else can change it.
+/// One change to one part of a project. Nothing else can change it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     InsertText {
@@ -54,9 +56,25 @@ pub enum Command {
         ids: Vec<ParaId>,
         after: Option<ParaId>,
     },
+    /// Sets, adds or removes a field. Capitals do not matter in the name of one that is there.
+    SetField {
+        part: PartId,
+        name: String,
+        change: FieldChange,
+    },
+    /// Adds a draft or a plan document. This is no step of undo, and there is no command that takes it back.
+    AddPart {
+        part: PartId,
+        kind: DocumentKind,
+        fields: Fields,
+        paras: Vec<Paragraph>,
+        /// The part it was made from. The paragraphs of both have the same IDs, by which they are compared.
+        copied_from: Option<PartId>,
+    },
 }
 
 impl Command {
+    /// The part that it changes or adds.
     pub fn part(&self) -> PartId {
         match self {
             Self::InsertText { part, .. }
@@ -66,7 +84,9 @@ impl Command {
             | Self::ChangeKind { part, .. }
             | Self::InsertParas { part, .. }
             | Self::DeleteParas { part, .. }
-            | Self::MoveParas { part, .. } => *part,
+            | Self::MoveParas { part, .. }
+            | Self::SetField { part, .. }
+            | Self::AddPart { part, .. } => *part,
         }
     }
 }
@@ -76,10 +96,15 @@ impl Command {
 pub enum Refusal {
     UnknownPart,
     UnknownParagraph,
+    UnknownField,
     /// A place past the end of a paragraph, or a range that ends before it starts.
     OutOfRange,
     /// A new paragraph would have the ID of another one.
     DuplicateId,
+    /// A new part would have the ID of another one.
+    DuplicatePart,
+    /// A new field would have the name of another one.
+    DuplicateField,
     /// The paragraphs to join are not one directly above the other.
     NotNeighbors,
     /// The paragraphs named are not one unbroken run in the order of the script.
@@ -92,6 +117,10 @@ pub enum Refusal {
     NotYet,
     /// The text holds characters that would show as something else, such as the end of a paragraph.
     BadText,
+    /// No field can have this name. See [`Field`](crate::Field).
+    BadName,
+    /// The part is the project itself, which has fields and no paragraphs.
+    NoParagraphs,
 }
 
 impl fmt::Display for Refusal {
@@ -99,14 +128,19 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Self::UnknownPart => "That part is not in the project.",
             Self::UnknownParagraph => "That paragraph is no longer in the script.",
+            Self::UnknownField => "That field is no longer there.",
             Self::OutOfRange => "That place is outside the text.",
             Self::DuplicateId => "A paragraph with that ID is already in the script.",
+            Self::DuplicatePart => "A part with that ID is already in the project.",
+            Self::DuplicateField => "There is already a field with that name.",
             Self::NotNeighbors => "Only a paragraph and the one right after it can be joined.",
             Self::NotTogether => "Those paragraphs are not next to each other.",
             Self::WouldEmpty => "A script must keep at least one paragraph.",
             Self::Nothing => "There is nothing to change.",
             Self::NotYet => "The older steps are still being read.",
             Self::BadText => "That text contains characters that a script cannot hold.",
+            Self::BadName => "A field cannot have that name.",
+            Self::NoParagraphs => "The project itself has no paragraphs.",
         })
     }
 }
@@ -176,6 +210,14 @@ impl Record {
                 paras.iter().map(|para| 100 + para.text.len()).sum()
             }
             Command::DeleteParas { ids, .. } | Command::MoveParas { ids, .. } => 40 * ids.len(),
+            Command::SetField { change, .. } => match change {
+                FieldChange::Set(text) | FieldChange::Add { text, .. } => 100 + text.len(),
+                FieldChange::Remove => 100,
+            },
+            Command::AddPart { fields, paras, .. } => {
+                let paras = paras.iter().map(|para| 100 + para.text.len());
+                100 + fields.size() + paras.sum::<usize>()
+            }
             _ => 100,
         });
         1 + bytes.sum::<usize>() / 800

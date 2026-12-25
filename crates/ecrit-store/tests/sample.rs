@@ -82,6 +82,8 @@ fn command(command: &Command) -> String {
             after: above,
             ..
         } => format!("move {} after {}", ids(moved), after(above)),
+        Command::SetField { name, change, .. } => format!("field {name:?}: {change:?}"),
+        Command::AddPart { .. } => unreachable!("no history of format 1 holds one"),
     }
 }
 

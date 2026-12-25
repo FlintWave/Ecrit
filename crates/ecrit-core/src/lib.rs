@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The script document at the heart of Écrit.
+//! The project at the heart of Écrit: its drafts, its plan documents and what is known about it.
 #![forbid(unsafe_code)]
 
 mod command;
 mod document;
 pub mod edit;
+mod fields;
 pub mod fountain;
 mod ids;
 mod names;
 mod notice;
 mod paragraph;
 mod past;
+mod project;
 mod session;
 mod snapshot;
 mod steps;
@@ -20,11 +22,13 @@ mod text;
 pub mod undo;
 
 pub use command::{Command, Origin, RECORD_FORMAT, Record, Refusal, StepId};
-pub use document::Document;
+pub use document::{Document, DocumentKind};
+pub use fields::{Field, FieldChange, Fields};
 pub use ids::{BadId, ParaId, PartId, SessionId};
-pub use notice::Notice;
+pub use notice::{Notice, PartNotice};
 pub use paragraph::{ParaKind, Paragraph, Place, Selection};
 pub use past::Past;
+pub use project::Project;
 pub use session::{Outcome, Session};
 pub use snapshot::Snapshot;
 pub use steps::{Misfit, NEAR_THE_OLDEST, Step};

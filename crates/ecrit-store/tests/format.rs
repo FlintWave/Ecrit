@@ -4,11 +4,11 @@ mod common;
 
 use std::sync::Arc;
 
-use common::core::{Random, Writer, long_script, para, place, small_script};
+use common::core::{Random, Writer, add_part, fields, long_script, para, place, small_script};
 use common::times;
 use ecrit_core::{
-    Command, Document, Origin, ParaId, ParaKind, Paragraph, PartId, Record, Selection, Session,
-    SessionId, StepId,
+    Command, Document, FieldChange, Origin, ParaId, ParaKind, Paragraph, PartId, Record, Selection,
+    Session, SessionId, StepId,
 };
 use ecrit_store::history::format::{
     FORMAT, Row, Stored, Unreadable, checksum, pack, pack_copy, unpack, unpack_copy, unpack_frame,
@@ -151,6 +151,8 @@ fn one_of_everything() -> Vec<Record> {
             ids: vec![id(5), id(6)],
             after: Some(id(1)),
         },
+        set_field("Author", FieldChange::Set("\"M\"\n\tJ é".to_owned())),
+        set_field(":name", FieldChange::Remove),
     ];
     let origins = [
         Origin::Typing,
@@ -189,7 +191,7 @@ fn one_of_everything() -> Vec<Record> {
                 Selection::cursor(place(3, n))
             },
             after: selected,
-            commands: commands[n % 10..].to_vec(),
+            commands: commands[n % commands.len()..].to_vec(),
         });
     }
     records
@@ -272,6 +274,76 @@ fn an_edit_is_written_like_this() {
     );
 }
 
+fn set_field(name: &str, change: FieldChange) -> Command {
+    Command::SetField {
+        part: DRAFT,
+        name: name.to_owned(),
+        change,
+    }
+}
+
+/// The exact text again, for what is not in the sample that is kept in the repository.
+#[test]
+fn a_field_is_written_like_this() {
+    let add = |after: Option<&str>| FieldChange::Add {
+        text: "Mara\nJonas".to_owned(),
+        after: after.map(str::to_owned),
+    };
+    let changes = [
+        (
+            FieldChange::Set("Mara".to_owned()),
+            r#"{"set":"Mara"}"#.to_owned(),
+        ),
+        (
+            add(Some("Title")),
+            r#"{"add":{"text":"Mara\nJonas","after":"Title"}}"#.to_owned(),
+        ),
+        (
+            add(None),
+            r#"{"add":{"text":"Mara\nJonas","after":null}}"#.to_owned(),
+        ),
+        (FieldChange::Remove, r#""remove""#.to_owned()),
+    ];
+    let mut record = one_of_everything().remove(0);
+    for (change, json) in changes {
+        record.commands = vec![set_field("Author", change)];
+        let row = stored(1, &record).to_row().unwrap();
+        let expected =
+            format!(r#""commands":[{{"set_field":{{"name":"Author","change":{json}}}}}]}}"#);
+        assert!(row.edit.ends_with(&expected), "{}", row.edit);
+        round_trip(&stored(1, &record));
+    }
+}
+
+#[test]
+fn a_full_copy_is_written_like_this() {
+    let paras = vec![para(0xa, ParaKind::Note, "a")];
+    let title = fields(&[("Title", "Salt\nand Water"), (":name", "")]);
+    let written = |document: &Document| {
+        let packed = pack_copy(document).unwrap();
+        let copy = unpack_copy(&packed).unwrap();
+        assert_eq!(&copy, document);
+        String::from_utf8(zstd::decode_all(&packed[..]).unwrap()).unwrap()
+    };
+    let draft = "000000000000000000000000000d4af7";
+    let paragraphs =
+        r#""paragraphs":[{"id":"0000000000000000000000000000000a","kind":"note","text":"a"}]"#;
+    let plain = Document::new(DRAFT, paras.clone());
+    assert_eq!(
+        written(&plain),
+        format!(r#"{{"format":1,"draft":"{draft}","version":0,{paragraphs}}}"#)
+    );
+    let of_plan = Document::new_plan(DRAFT, paras).with_fields(title);
+    let fields =
+        r#""fields":[{"name":"Title","text":"Salt\nand Water"},{"name":":name","text":""}]"#;
+    assert_eq!(
+        written(&of_plan),
+        format!(
+            r#"{{"format":1,"draft":"{draft}","type":"plan","version":0,{fields},{paragraphs}}}"#
+        )
+    );
+}
+
 /// The CRC-32 of zip and PNG, written out so that the crate is not its own judge.
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0_u32;
@@ -293,6 +365,9 @@ fn a_record_that_no_core_makes_is_not_written() {
         second: ParaId::from_u128(2),
     };
     assert_eq!(stored(1, &record).to_row(), None);
+    let itself = Document::new(DRAFT, small_script());
+    record.commands = vec![add_part(&itself, None)];
+    assert_eq!(stored(1, &record).to_row(), None);
     record.commands.clear();
     assert_eq!(stored(1, &record).to_row(), None);
 }
@@ -311,6 +386,12 @@ fn what_is_not_format_1_is_refused() {
     newer.edit = "{}".to_owned();
     assert_eq!(Stored::from_row(&newer), Err(Unreadable::Newer(2)));
     let packed = |json: &str| zstd::encode_all(json.as_bytes(), 3).unwrap();
+    let with = |more: &str| {
+        let id = "0000000000000000000000000000000a";
+        let paragraphs = format!(r#"[{{"id":"{id}","kind":"note","text":"a"}}]"#);
+        format!(r#"{{"format":1,"draft":"{id}","version":1,{more},"paragraphs":{paragraphs}}}"#)
+    };
+    assert!(unpack_copy(&packed(&with(r#""fields":[]"#))).is_ok());
     let newer = packed(r#"{"format":3,"scenes":1}"#);
     assert_eq!(unpack_copy(&newer), Err(Unreadable::Newer(3)));
     assert_eq!(unpack_frame(&newer), Err(Unreadable::Newer(3)));
@@ -319,6 +400,10 @@ fn what_is_not_format_1_is_refused() {
         r#"{"scenes":1}"#,
         r#"{"format":1,"top":"","end":"","line_ending":"\n\n"}"#,
         r#"{"format":1,"draft":"0000000000000000000000000000000a","version":1,"paragraphs":[]}"#,
+        &with(r#""type":"project""#),
+        &with(r#""fields":[{"name":"a:b","text":""}]"#),
+        &with(r#""fields":[{"name":"a","text":"\r"}]"#),
+        &with(r#""fields":[{"name":"a","text":""},{"name":"A","text":""}]"#),
         "",
     ] {
         let is_damaged = |unreadable| matches!(unreadable, Unreadable::Damaged(_));

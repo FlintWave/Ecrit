@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::command::{Command, Origin, Record, Refusal};
 use crate::document::Document;
 use crate::edit;
+use crate::fields::FieldChange;
 use crate::fountain;
 use crate::ids::{ParaId, PartId, SessionId};
 use crate::notice::Notice;
@@ -39,14 +40,21 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts with these paragraphs as a new draft. See [`Document::new`] for an empty list and for
-    /// repeated IDs.
+    /// Starts with these paragraphs as a new draft without a title page. See [`Document::new`] for an empty
+    /// list and for repeated IDs.
     pub fn new(paras: Vec<Paragraph>) -> Self {
+        Self::of(Document::new(PartId::random(), paras))
+    }
+
+    /// Starts with a document that nothing is known about from before, such as a script that was just read
+    /// from a file.
+    pub fn of(document: Document) -> Self {
         let id = SessionId::random();
+        let steps = Steps::new(document.version(), true);
         Self {
             id,
-            document: Document::new(PartId::random(), paras),
-            log: UndoLog::new(id, Steps::new(0, true)),
+            document,
+            log: UndoLog::new(id, steps),
         }
     }
 
@@ -348,6 +356,32 @@ impl Session {
             part: self.draft(),
             ids: ids.to_vec(),
             after,
+        };
+        self.run(vec![command], Origin::Menu, now_ms, before, before)
+    }
+
+    /// Changes a field of the draft, such as a line of its title page. Each time is a step of its own. The text
+    /// is cleaned as pasted text is, and every line ending in it starts a new line of the field.
+    pub fn set_field(
+        &mut self,
+        before: Selection,
+        name: &str,
+        change: FieldChange,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        let clean = |text: String| clean_lines(&text).join("\n");
+        let change = match change {
+            FieldChange::Set(text) => FieldChange::Set(clean(text)),
+            FieldChange::Add { text, after } => FieldChange::Add {
+                text: clean(text),
+                after,
+            },
+            FieldChange::Remove => FieldChange::Remove,
+        };
+        let command = Command::SetField {
+            part: self.draft(),
+            name: name.to_owned(),
+            change,
         };
         self.run(vec![command], Origin::Menu, now_ms, before, before)
     }

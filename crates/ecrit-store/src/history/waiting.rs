@@ -12,7 +12,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ecrit_core::{Document, PartId, Past, Record};
+use ecrit_core::{Command, Document, PartId, Past, Record};
 
 use super::Fault;
 use super::erase::Erased;
@@ -449,7 +449,10 @@ impl State {
             return Err(CLOSED);
         }
         let own = &mut self.sessions[session];
-        let is_own = |command: &ecrit_core::Command| command.part() == own.draft;
+        // The format has no place for a part that is added, so that is refused here, where the app hears of it.
+        let is_own = |command: &Command| {
+            command.part() == own.draft && !matches!(command, Command::AddPart { .. })
+        };
         if record.base != own.version
             || record.commands.is_empty()
             || !record.commands.iter().all(is_own)
