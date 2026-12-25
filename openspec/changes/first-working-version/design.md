@@ -194,9 +194,9 @@ Saltwater/
 - Everything a writer made on purpose is in the folder and readable without Écrit.
 - **The script opens even if `data/` is missing or damaged.** Settings come back from this
   computer's history if it has them, and paragraphs get their IDs back by comparison or get new ones.
-- Matching paragraphs after an outside edit uses the `similar` library, which finds moved text. It
-  worked in small tests. It is unproven on real edits, and names repeat too often to match by text
-  alone, so step 3 tests it on real edited scripts.
+- Matching paragraphs after an outside edit uses rules of our own, tested on 5.7 million paragraphs with
+  known answers: 0.07 wrong in 1,000. The move detection of the `similar` library made 1.39
+  (`2026-12-24-outside-changes`).
 - There are no lock files or databases in the project folder. Locks do not work through the Flatpak
   file portal in any released version checked (`packaging`).
 - Nothing depends on the folder's name. On macOS it can later be given an `.ecrit` ending so that it
@@ -233,13 +233,16 @@ Two paths that lead to one folder are not a copy.
 
 **How it is kept**
 
-- SQLite in write-ahead mode. Each command is committed as it arrives, and flushed to the disk at least
-  every half second and on save, paste, losing focus and closing. Macs use their stronger flush.
+- SQLite in write-ahead mode, with exclusive locking. Each edit is committed as it arrives. A thread of its own
+  flushes it to the disk at least every half second and on save, paste, losing focus and closing. Macs use
+  their stronger flush.
+- Every row has a checksum, because SQLite does not notice a changed byte. The app remembers outside the
+  database how far it was flushed, and watches that the file is still there.
 - Recent changes are rows. Closed sessions are packed with zstd. A full copy is kept every 10,000
   changes and before restores, imports and large outside changes.
-- **Why SQLite:** it is an existing, proven tool, and locks work normally in the app's own folder. We
-  have not crash-tested it ourselves. The kill and power-cut tests so far used a plain log, so step 3
-  repeats them on SQLite before anything relies on it.
+- **Why SQLite:** it is an existing, proven tool, and locks work normally in the app's own folder. It lost no
+  confirmed record in 3,300 forced kills and more than 7,000 power cuts of a virtual machine
+  (`2026-12-24-sqlite-history`). While the app runs, no other program can read the database.
 - **Size:** in a plain log, a million simulated changes to a 120-page script took about 1 MB, or about
   10 MB with the full copies. Step 3 measures SQLite with plan and notes included.
 
@@ -294,7 +297,8 @@ when the computer is shutting down.
 
 **What we aim to promise,** once step 3 has tested it on SQLite:
 
-- An app crash loses at most the last key.
+- An app crash loses at most the last key. If the disk is stalled at that moment, it loses what was typed since
+  the stall.
 - A power cut loses at most about a second, on drives that honour a flush.
 - If the disk stops responding, typing continues and the message row says so within a second. Until it
   recovers, those words exist only in memory and a crash would lose them.
@@ -305,18 +309,23 @@ Cloud folders, other programs and, later, git all come in this way. The app chec
 returning to the window, every few seconds, and before each save.
 
 - **It compares with the right version.** A cloud service can swap in a file from another computer that
-  never saw today's work. Comparing that with the last save would look like a deletion. So `data/` records
-  which script it describes and the recent saves it came from, and the app looks up the version both
-  sides share and combines from there.
+  never saw today's work. Comparing that with the last save would look like a deletion. So `data/` holds one
+  small file per computer, written only by that computer. It says which script it describes and, for each
+  computer, the number of the newest save the script contains. From these the app knows which version is
+  newer, and which one both sides share.
 - **When in doubt, nothing is removed.** If no shared version is found, words that are on only one side
   are kept and marked. If the file is simply an older version, perhaps a backup put back on purpose, the
   app asks which to keep.
 - **It never removes text this computer added without saying so.** The message row names what changed,
   with Undo.
 - Differences become one undoable step, "Changed outside Écrit". If both sides changed the same
-  paragraph, both versions are kept and shown. If one side deleted what the other changed, the changed
-  text stays.
-- Either computer gets the same result, and combining the same two files twice adds nothing.
+  paragraph, one version stands and the other is in a note directly below it, which does not print. If one
+  side deleted what the other changed, the changed text stays.
+- Either computer gets the same result, whichever side is "here". For that, both sides are matched by
+  paragraph ID only when `data/` describes both, and otherwise both by their words. The history remembers
+  every file it has combined, so combining the same two files twice adds nothing.
+- The app asks when the file is an older version, when less than 40% of its words are recognized, and when it
+  holds git's conflict marks.
 - Plan documents are treated like scripts.
 
 | A draft file is | What happens |

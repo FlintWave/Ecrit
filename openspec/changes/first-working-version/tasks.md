@@ -8,6 +8,10 @@ Each step is its own change with its own requirements and tasks. Tick a step her
 - [x] 1.2 Step 1, `typing-core`: A plain window that types, splits, moves and undoes, with Rust owning the text
 - [x] 1.3 Step 2, `fountain-file`: Any sample script opens and saves back unchanged
 - [ ] 1.4 Step 3, `project-and-history`: Projects save safely; force-quit and reopen loses nothing
+  - [ ] 1.4a `history-store`: every edit is on the disk within half a second, and undo works after closing and reopening
+  - [ ] 1.4b `combine-versions`: two versions of a script become one, without a lost word
+  - [ ] 1.4c `safe-saving`: a script is saved so that no crash, power cut or full disk damages it
+  - [ ] 1.4d `project-folder`: projects with drafts, and the right history after a folder is moved or copied
 - [ ] 1.5 Step 4, `linux-packages`: That window runs as a Flatpak and an AppImage
 - [ ] 1.6 Step 5, `screenplay-pages`: A script becomes a correct PDF from the command line
 - [ ] 1.7 Step 6, `app-frame`: Projects, new project, menus, settings and both themes
