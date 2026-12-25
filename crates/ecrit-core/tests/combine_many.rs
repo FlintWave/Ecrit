@@ -9,7 +9,7 @@ mod edits;
 use std::sync::atomic::AtomicBool;
 
 use common::{Random, plain};
-use ecrit_core::combine::{Version, combine, commands};
+use ecrit_core::combine::{Finding, Version, combine, commands};
 use ecrit_core::fountain::{read, write};
 use ecrit_core::{Origin, ParaKind, Paragraph, Place, Selection, Session};
 use edits::check::*;
@@ -216,9 +216,14 @@ fn typing_goes_on(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'st
     }
     // The combined script as it would have been, with the IDs of this one.
     let mut without_typing = Session::new(one.clone());
-    let wanted = commands(&without_typing.snapshot(), &combined)
-        .unwrap()
-        .commands;
+    let wanted = commands(&without_typing.snapshot(), &combined).unwrap();
+    // A word that the writer has just taken out may stand in a piece of its paragraph there.
+    for finding in &wanted.findings {
+        if let Finding::Split { para, pieces, .. } = finding {
+            pieces.iter().for_each(|piece| kinship.note(*piece, *para));
+        }
+    }
+    let wanted = wanted.commands;
     if !wanted.is_empty() && !run(&mut without_typing, wanted) {
         return vec!["refused"];
     }
@@ -239,18 +244,10 @@ fn typing_goes_on(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'st
 #[test]
 fn what_is_typed_meanwhile_stands() {
     let library = Library::new();
-    // Hardly ever a line is joined to another and changed there, and the cursor is only near its words.
-    let seldom = if number("ECRIT_ROUNDS", 1) > 1 {
-        1.0
-    } else {
-        0.0
-    };
-    let failures = for_many(300, |seed| typing_goes_on(&library, seed, true));
-    judge(&failures, 300, &[("cursor", seldom)]);
-    // Without IDs the test cannot tell that a word which the writer has just replaced stood in what is a new
-    // piece of the paragraph on the disk.
-    let failures = for_many(300, |seed| typing_goes_on(&library, seed, false));
-    judge(&failures, 300, &[("cursor", seldom), ("lost", seldom)]);
+    for ids_are_known in [true, false] {
+        let failures = for_many(300, |seed| typing_goes_on(&library, seed, ids_are_known));
+        judge(&failures, 300, &[]);
+    }
 }
 
 /// Two versions, and nobody knows what they share.

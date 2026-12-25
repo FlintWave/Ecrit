@@ -1265,6 +1265,23 @@ fn the_cursor_stays_with_its_words() {
     assert_eq!(after(&cut, 2, "clock"), "The |clock ticks. A door slams.");
     let joined = [hall, start[1], (3, "Rain. Ben waits.")];
     assert_eq!(after(&joined, 4, "waits"), "Rain. Ben |waits.");
+    // The same when other words changed with it.
+    let cut_and_changed = [
+        hall,
+        (2, "A bar."),
+        (9, "The clock ticks. A window slams."),
+        start[2],
+        start[3],
+    ];
+    assert_eq!(
+        after(&cut_and_changed, 2, "ticks"),
+        "The clock |ticks. A window slams."
+    );
+    let joined_and_changed = [hall, (2, "Dark. The clock ticks. A door slams. Rain.")];
+    assert_eq!(
+        after(&joined_and_changed, 2, "slams"),
+        "Dark. The clock ticks. A door |slams. Rain."
+    );
     let moved = [hall, start[3], start[1], start[2]];
     assert_eq!(after(&moved, 4, "waits"), "Ben |waits.");
     let gone = [hall, start[1], start[3]];

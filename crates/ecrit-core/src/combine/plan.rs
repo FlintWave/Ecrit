@@ -16,6 +16,11 @@ use crate::paragraph::{ParaKind, Paragraph, Place};
 use crate::snapshot::Snapshot;
 use crate::text::length;
 
+/// So many equal letters around a place are no accident.
+const ENOUGH_LETTERS: usize = 12;
+/// More of them say nothing new.
+const MOST_LETTERS: usize = 60;
+
 /// How to take a combined script into the live one.
 #[derive(Clone, Debug, Default)]
 pub struct Changes {
@@ -90,7 +95,8 @@ pub fn commands(live: &Snapshot, combined: &Combined) -> Result<Changes, Refusal
 
 impl Changes {
     /// Where a place in the live script is after the commands, such as the cursor. It stays with its words. If
-    /// its paragraph is gone, it is at the end of the nearest one above that is left, or else at the start.
+    /// they are gone with their paragraph, it is at the end of the nearest one above that is left, or else at
+    /// the start.
     pub fn place_after(&self, live: &Snapshot, at: Place) -> Place {
         let paras = live.paragraphs();
         let mut lengths: HashMap<ParaId, usize> = paras
@@ -99,6 +105,8 @@ impl Changes {
             .collect();
         let mut gone: HashSet<ParaId> = HashSet::new();
         let mut now = at;
+        // Whether the letter in front of it was taken out.
+        let mut is_apart = false;
         for command in &self.commands {
             match command {
                 Command::InsertText { at, text, .. } => {
@@ -112,6 +120,7 @@ impl Changes {
                     para, start, end, ..
                 } => {
                     if now.para == *para {
+                        is_apart |= (start + 1..=*end).contains(&now.at);
                         now.at -= now.at.min(*end) - now.at.min(*start);
                     }
                     let length = lengths.entry(*para).or_default();
@@ -146,7 +155,15 @@ impl Changes {
                 Command::ChangeKind { .. } | Command::MoveParas { .. } => {}
             }
         }
-        if !gone.contains(&now.para) {
+        let is_gone = gone.contains(&now.para);
+        if is_apart || is_gone {
+            let para = paras.iter().find(|para| para.id == at.para);
+            let found = para.and_then(|para| self.place_of_words(para, at.at));
+            if let Some(place) = found {
+                return place;
+            }
+        }
+        if !is_gone {
             return now;
         }
         let row = paras.iter().position(|para| para.id == now.para);
@@ -172,6 +189,46 @@ impl Changes {
             para: new.or(first).unwrap_or(now.para),
             at: 0,
         }
+    }
+
+    /// Words that were cut off or joined to others while some of them changed are taken out in one place and
+    /// put in at another. Finds the place among those with most of the same letters around it.
+    fn place_of_words(&self, para: &Paragraph, at: usize) -> Option<Place> {
+        let letters: Vec<char> = para.text.chars().collect();
+        let (before, after) = letters.split_at(at.min(letters.len()));
+        let last_word = before.iter().rev();
+        let last_word = last_word
+            .take_while(|letter| !letter.is_whitespace())
+            .count();
+        let mut best: Option<(usize, Place)> = None;
+        let mut look_in = |para: ParaId, start: usize, text: &str, is_near: bool| {
+            let text: Vec<char> = text.chars().collect();
+            for at in 1..=text.len() {
+                let (above, below) = text.split_at(at);
+                let same = |pair: &(&char, &char)| pair.0 == pair.1;
+                let above = above.iter().rev().zip(before.iter().rev());
+                let above = above.take(MOST_LETTERS).take_while(same).count();
+                let below = below.iter().zip(after).take(MOST_LETTERS).take_while(same);
+                let count = above + below.count();
+                let is_enough = count >= ENOUGH_LETTERS || is_near && above > last_word.max(1);
+                if above > 0 && is_enough && best.is_none_or(|(most, _)| count > most) {
+                    let at = start + at;
+                    best = Some((count, Place { para, at }));
+                }
+            }
+        };
+        for command in &self.commands {
+            match command {
+                Command::InsertText { at, text, .. } => look_in(at.para, at.at, text, false),
+                Command::InsertParas { paras, after, .. } => {
+                    for (n, new) in paras.iter().enumerate() {
+                        look_in(new.id, 0, &new.text, n == 0 && *after == Some(para.id));
+                    }
+                }
+                _ => {}
+            }
+        }
+        best.map(|(_, place)| place)
     }
 }
 
