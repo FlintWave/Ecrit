@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ecrit_core::fountain::Frame;
-use ecrit_core::{Document, DraftId, Past, Record, Session, SessionId};
+use ecrit_core::{Document, DraftId, Origin, Past, Record, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::{Folder, Reach};
@@ -101,20 +101,35 @@ impl Story {
                 1 => writer.redo(),
                 _ => writer.anything(&mut self.random),
             };
-            // Erasing and typing in one go makes two edits.
-            for record in &writer.session.records()[before..] {
-                let made = &mut self.scripts[draft];
-                let mut script = made[made.len() - 1].1.clone();
-                script.apply_all(&record.commands).unwrap();
-                let id = self.records.len() as u64 + 1;
-                made.push((id, script));
-                self.records.push(Stored {
-                    id,
-                    at_ms: 1_000 * id as i64,
-                    record: Record::clone(record),
-                });
-            }
+            self.keep(draft, before);
         }
+    }
+
+    /// Takes in what was written in a draft. Erasing and typing in one go makes two edits.
+    fn keep(&mut self, draft: usize, before: usize) {
+        for record in &self.writers[draft].session.records()[before..] {
+            let made = &mut self.scripts[draft];
+            let mut script = made[made.len() - 1].1.clone();
+            script.apply_all(&record.commands).unwrap();
+            let id = self.records.len() as u64 + 1;
+            made.push((id, script));
+            self.records.push(Stored {
+                id,
+                at_ms: 1_000 * id as i64,
+                record: Record::clone(record),
+            });
+        }
+    }
+
+    /// Someone pastes something, and may take it back at once.
+    pub fn pastes(&mut self, draft: usize, text: &str, and_undoes: bool) {
+        let writer = &mut self.writers[draft];
+        let before = writer.session.records().len();
+        writer.put(text, Origin::Paste).unwrap();
+        if and_undoes {
+            writer.undo().unwrap();
+        }
+        self.keep(draft, before);
     }
 
     /// The project is closed and opened again.

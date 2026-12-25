@@ -221,9 +221,9 @@ impl History {
         let follows = listing.histories.first().copied();
         if let Some(old) = follows {
             // Trouble is no reason to touch a file of a newer app, or one that another process has open.
-            match Database::look_at_remains(&folder.history(old), old) {
-                Err(fault @ (Fault::Newer(_) | Fault::InUse)) => return Err(fault),
-                Ok(_) | Err(_) => {}
+            let looked = Database::look_at_remains(&folder.history(old), old);
+            if let Err(fault @ (Fault::Newer(_) | Fault::InUse)) = looked {
+                return Err(fault);
             }
         }
         let mut number = listing.highest + 1;

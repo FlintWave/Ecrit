@@ -217,4 +217,4 @@ The frame is JSON:
 line endings, and settings that other programs put there. `line_ending` is the one used most in the file: `"\n"`, `"\r\n"` or `"\r"`.
 
 After erasing, rows with an `after_id` up to the chosen point have no `data` any more, and the edit they name is gone. Only that the file
-was known is left. Their `frame` is gone too, except in the newest row of each draft.
+was known is left. The `frame` is gone in all rows but the newest of each draft, because a title page can hold erased words too.
