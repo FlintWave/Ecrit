@@ -210,6 +210,10 @@ impl<'a> Pairing<'a> {
             self.let_headings_follow_their_scene(depth);
         }
         self.pair_gaps()?;
+        // A heading that was parted from one scene may have met another with the same heading.
+        for depth in 0..DEPTHS {
+            self.let_headings_follow_their_scene(depth);
+        }
         self.drop_names_without_their_lines();
         self.drop_short_lines_out_of_place();
         self.drop_names_without_their_lines();
@@ -807,8 +811,10 @@ impl<'a> Pairing<'a> {
                 *other_old == old && 2 * words > old_sizes[old]
                     || *other_new == new && 2 * words > *new_size
             });
-            // Under the same heading and between the same scenes it is the old one, written anew.
-            let is_same_place = self.old.says[old].same == self.new.says[new].same
+            // Under the same heading and between the same scenes it is the old one, written anew. Known IDs say
+            // that it is not.
+            let is_same_place = !self.ids_are_known
+                && self.old.says[old].same == self.new.says[new].same
                 && self.is_between_same_headings(depth, old, new);
             let is_another = both_say_something && !is_same_place
                 || self.ids_are_known && self.new.says[new].is_only_a_number();

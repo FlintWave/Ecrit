@@ -7,9 +7,14 @@ use std::sync::atomic::AtomicBool;
 
 use super::made::{made_comic, made_script};
 use super::{
-    Edit, Editor, Kinship, Material, Script, is_spoken, real_scripts, script, starts_scene,
+    Edit, Editor, Kinship, Material, Script, is_spoken, number, real_scripts, script, starts_scene,
 };
 use crate::common::Random;
+
+/// As many edits for each page as in a short piece.
+pub fn for_length(edits: usize) -> usize {
+    edits * usize::try_from(number("ECRIT_LENGTH", 90).div_ceil(90)).unwrap()
+}
 
 /// Scripts to take pieces from, and new lines for three different people.
 pub struct Library {
@@ -64,10 +69,13 @@ impl Library {
         }
     }
 
-    /// A few scenes, small enough that two people often meet in them.
+    /// A few scenes, small enough that two people often meet in them. With `ECRIT_LENGTH` up to that many
+    /// paragraphs.
     pub fn piece(&self, random: &mut Random, least: usize) -> Script {
         let from = random.pick(&self.scripts);
-        let length = random.between(least, 90).min(from.len() - 2);
+        let most = usize::try_from(number("ECRIT_LENGTH", 90)).unwrap();
+        let least = least.max(most / 2 - 45);
+        let length = random.between(least, most).min(from.len() - 2);
         let start = random.below(from.len() - length);
         let is_heading = |row: &usize| starts_scene(from[*row].0);
         let start = (start..from.len() - length).find(is_heading).unwrap_or(0);
@@ -112,6 +120,7 @@ impl Triple {
                 }
                 editor.script
             };
+        let [least, most] = [least, most].map(for_length);
         let times = random.between(least, most);
         let one = work_on(&shared, 0, &mut random, times);
         // Now and then both did something the same.

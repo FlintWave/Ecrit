@@ -16,7 +16,7 @@ use edits::Script;
 use edits::many::{for_many, judge, rarely};
 use edits::number;
 use edits::traced::*;
-use edits::triples::{Library, combined, run};
+use edits::triples::{Library, combined, for_length, run};
 
 const OTHER_VERSION: &str = "Other version:";
 
@@ -34,7 +34,7 @@ impl Case {
         let mut next = 0;
         let mut shared = library.piece(&mut random, 8);
         number_words(&mut shared, &HashSet::new(), &mut next);
-        let most = *random.pick(&[1, 2, 4, 8, 20]);
+        let most = for_length(*random.pick(&[1, 2, 4, 8, 20]));
         let mut names = HashMap::new();
         let sides = [0, 1].map(|person| {
             let seed = Random(random.next());

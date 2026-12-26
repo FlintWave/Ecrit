@@ -2062,6 +2062,56 @@ fn a_heading_that_became_action_is_no_line_that_was_added() {
     }
 }
 
+/// One wrote two new scenes under the heading of a scene that both took out.
+#[test]
+fn a_new_scene_keeps_its_heading_when_an_old_one_of_the_same_name_is_gone() {
+    let first = (1, "The clock on the wall of the station ticks loudly.");
+    let old = known(&[
+        first,
+        (2, "INT. BOAT"),
+        (3, "Somebody left the lamp on when they went ashore."),
+    ]);
+    let one = known(&[
+        first,
+        (11, "INT. BOAT"),
+        (12, "Nobody has mended the nets since the storm in March."),
+        (13, "INT. BOAT"),
+        (14, "Two gulls fight over the head of a herring."),
+    ]);
+    let other = known(&[
+        first,
+        (2, "The train is an hour late, and nobody says why."),
+    ]);
+    assert_eq!(times(&old, &one, &other, "INT. BOAT"), 2);
+}
+
+/// One took out a scene and wrote another one in its place, under the same heading. The other only gave the old
+/// one a new heading. With known IDs these are two scenes. By words alone the new one is the old one, written anew.
+#[test]
+fn a_scene_written_anew_is_another_one_if_its_id_is() {
+    let baker = (3, "INT. BAKERY");
+    let reads = (4, "The baker reads the newspaper at the long table.");
+    let old = known(&[
+        (1, "INT. SHOP"),
+        (2, "A man in a good suit looks at the bread in the window."),
+        baker,
+        reads,
+    ]);
+    let mut other = old.clone();
+    other.paras[0].text = "INT. STATION".to_owned();
+    let one = known(&[
+        (11, "INT. SHOP"),
+        (12, "Two children count their coins and leave again."),
+        baker,
+        reads,
+    ]);
+    for (heading, by_words) in [("INT. SHOP", 0), ("INT. STATION", 1)] {
+        assert_eq!(times(&old, &one, &other, heading), 1, "{heading}");
+        let [old, one, other] = [&old, &one, &other].map(without_ids);
+        assert_eq!(times(&old, &one, &other, heading), by_words, "{heading}");
+    }
+}
+
 /// "PANEL 1" is the heading of every page, so with known IDs a new one is never taken for one that is gone.
 #[test]
 fn a_new_page_of_a_comic_is_not_the_one_that_was_taken_out() {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs a check many times with different seeds. `ECRIT_ROUNDS` multiplies the work, `ECRIT_FROM` is the
 //! first seed, and `ECRIT_ONE` the number of seeds when only a few are looked at. `ECRIT_SEEDS` is how many
-//! failing seeds are printed for each check.
+//! failing seeds are printed for each check. `ECRIT_LENGTH` makes longer scripts, with as many edits for each
+//! page. More of them fail the checks that something may fail now and then.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
