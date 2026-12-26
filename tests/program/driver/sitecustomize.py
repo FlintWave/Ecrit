@@ -14,6 +14,8 @@ import sys
 import threading
 import time
 
+import typist
+
 
 def _use(file: str) -> None:
     """Has the program use another build of the core, one with a disk that obeys a test."""
@@ -59,6 +61,8 @@ def _remember(*args):
 
 
 core.History = _remember
+if os.environ.get("ECRIT_TYPIST"):
+    typist.remember_the_project()
 slow = {"seconds": 0, "runs": 0}
 _count_words = word_count.count_words
 
@@ -92,7 +96,12 @@ class Driver(QObject):
         os._exit(3)  # The test is gone.
 
     def obey(self, line: str) -> None:
-        command = json.loads(line)
+        window = shown_window()
+        more = self.do(json.loads(line))
+        tell(more | seen(window))
+
+    def do(self, command: dict) -> dict:
+        """Gives what there is to answer besides what the window shows."""
         window = shown_window()
         handle = window.windowHandle()
         match command.pop("do"):
@@ -103,20 +112,15 @@ class Driver(QObject):
                 for name in command["keys"]:
                     # Whatever this system uses for Undo, or else the keys themselves.
                     standard = getattr(QKeySequence.StandardKey, name, None)
-                    [keys, *_] = (
-                        [QKeySequence(name)]
-                        if standard is None
-                        else QKeySequence.keyBindings(standard)
-                    )
-                    key = keys[0]
+                    known = [] if standard is None else QKeySequence.keyBindings(standard)
+                    key = (known[0] if known else QKeySequence(name))[0]
                     QTest.keyClick(handle, key.key(), key.keyboardModifiers())
             case "click":
                 [button] = [own for own in buttons(window) if own.text() == command["name"]]
                 at = button.mapTo(window, button.rect().center())
                 QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=QPoint(at))
             case "menus":
-                tell(menus(window) | seen(window))
-                return
+                return menus(window)
             case "choose":
                 choose(window, command["menu"], command["entry"])
             case "resize":
@@ -142,11 +146,10 @@ class Driver(QObject):
             case "slow_count":
                 slow["seconds"] = command["seconds"]
             case "time_keys":
-                tell(time_keys(window, command["text"]) | seen(window))
-                return
+                return time_keys(window, command["text"])
         if window.isVisible():
             QApplication.processEvents()  # What was added to the window is shown only then.
-        tell(seen(window))
+        return {}
 
 
 def plant(where: str) -> None:
@@ -353,6 +356,9 @@ def _exec_with_driver(*_):
     assert QTest.qWaitForWindowActive(shown_window().windowHandle())
     driver = Driver()
     tell(seen(shown_window()))
+    if file := os.environ.get("ECRIT_TYPIST"):
+        window = shown_window()
+        driver.typist = typist.Typist(file, driver.do, lambda: seen(window), histories[-1])
     try:
         return _exec()
     finally:
