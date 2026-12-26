@@ -6,7 +6,7 @@ mod fountain;
 
 use ecrit_core::Field;
 use ecrit_core::ParaKind::{self, *};
-use ecrit_core::fountain::{Encoding, Unreadable, read};
+use ecrit_core::fountain::{Encoding, Look, Unreadable, read};
 use fountain::*;
 
 #[track_caller]
@@ -1023,7 +1023,6 @@ fn what_is_not_utf_8_is_refused_with_its_place() {
         refusal(b"Caf\xe9"),
         refusal(b"\xff\xfeA\0"),
         Unreadable::NotText,
-        Unreadable::TooLarge,
     ] {
         let words = error.to_string();
         assert!(words.ends_with('.') && words.len() > 30, "{words:?}");
@@ -1042,11 +1041,69 @@ fn a_file_full_of_control_characters_is_not_text() {
     assert_eq!(read(b"\n\t\r\n\t\t").unwrap().paras.len(), 0);
 }
 
+/// What is said about a file that comes from the disk in pieces of some size, and how many of them had to be read.
+fn looked_at(file: &[u8], size: usize) -> (Result<(), Unreadable>, usize) {
+    let mut look = Look::default();
+    for (n, piece) in file.chunks(size).enumerate() {
+        if let Err(error) = look.take(piece) {
+            return (Err(error), n + 1);
+        }
+    }
+    (look.end(), file.len().div_ceil(size))
+}
+
 #[test]
-fn a_file_too_large_to_be_a_script_is_refused() {
-    let file = vec![b'a'; 32 * 1024 * 1024 + 1];
-    assert_eq!(read(&file).unwrap_err(), Unreadable::TooLarge);
-    assert_eq!(read(&file[1..]).unwrap().paras.len(), 1);
+fn a_file_is_judged_the_same_in_pieces_and_whole() {
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let files = [
+        "INT. A\r\n\r\nÉtoile 🎬 Ende.\r\r\n\n".as_bytes().to_vec(),
+        b"INT. A\r\n\r\nCaf\xe9.\r\n".to_vec(),
+        b"ends in the middle \xf0\x9f".to_vec(),
+        b"one\rtwo\r\nthree \xf0\x9f\x8e \n".to_vec(),
+        utf16("INT. X\n\nHi."),
+        utf16("INT. É\n\nHi."),
+        b"abc\xc3\x28 \x01 defghi".to_vec(),
+        b"12345678\0".to_vec(),
+        vec![],
+    ];
+    for file in files {
+        for size in 1..=file.len().max(1) {
+            let whole = read(&file).map(drop);
+            match (looked_at(&file, size).0, whole) {
+                // What an old file is written in is guessed from what was read of it.
+                (
+                    Err(Unreadable::NotUtf8 { at, line, .. }),
+                    Err(Unreadable::NotUtf8 {
+                        at: also,
+                        line: same,
+                        ..
+                    }),
+                ) => assert_eq!((at, line), (also, same), "{file:?} by {size}"),
+                (looked, whole) => assert_eq!(looked, whole, "{file:?} by {size}"),
+            }
+        }
+    }
+}
+
+/// What is no text is refused at its beginning, however long it is, and a text of the same length is not.
+#[test]
+fn a_film_is_refused_at_once_and_a_long_text_is_read() {
+    const PIECE: usize = 1 << 20;
+    let mut film = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2mp41".to_vec();
+    film.extend((0..64 * PIECE).map(|n| (n * 31 % 251) as u8));
+    assert!(matches!(
+        looked_at(&film, PIECE),
+        (Err(Unreadable::NotUtf8 { .. }), 1)
+    ));
+    let (said, pieces) = looked_at(&vec![0; 64 * PIECE], PIECE);
+    assert_eq!((said, pieces), (Err(Unreadable::NotText), 16));
+
+    let line = "The lamp turns, étoile.\n\n";
+    let text = line.repeat(40 * PIECE / line.len());
+    let read = read(text.as_bytes()).unwrap();
+    assert_eq!(read.paras.len(), 40 * PIECE / line.len());
+    assert_eq!(read.paras.last().unwrap().text, line.trim());
 }
 
 #[test]

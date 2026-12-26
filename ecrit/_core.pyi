@@ -124,7 +124,6 @@ type Reason = Literal[
     "wrong_neighbor",
     "not_utf8",
     "not_text",
-    "too_large",
 ]
 
 class CoreRefusal(ValueError):
@@ -687,12 +686,22 @@ class WrittenScript:
         kinds are the same when the words come back as several paragraphs, join the speech above, or
         lose the spaces in front of a spoken or sung line. Empty paragraphs are not named here."""
 
+@final
+class TextLook:
+    """Looks whether a file is text while it is read piece by piece, so that a film that was picked
+    by mistake is refused at its first bytes. `read_fountain` looks at the whole again."""
+
+    def __new__(cls) -> TextLook: ...
+    def take(self, piece: bytes) -> None:
+        """Looks at the next piece. Raises the same `CoreRefusal` as `read_fountain` would, as soon
+        as no file that begins like this can be read."""
+
 def read_fountain(data: bytes) -> OpenedScript:
     """Reads a Fountain file. Every visible character of it is in a field or in a paragraph,
     except marks and the hidden settings of Beat, which `source` keeps.
 
     A file that is not UTF-8 text is refused with `CoreRefusal`, and nothing is guessed at. The
-    `reason` is `not_utf8`, `not_text` or `too_large`, and the message names the line.
+    `reason` is `not_utf8` or `not_text`, and the message names the line. A file can have any size.
     """
 
 def write_fountain(snapshot: Snapshot, source: FountainSource) -> WrittenScript:

@@ -20,7 +20,7 @@ mod _core {
     use crate::convert::CoreRefusal;
     #[pymodule_export]
     use crate::fountain::{
-        FountainSource, OpenedScript, WrittenScript, read_fountain, write_fountain,
+        FountainSource, OpenedScript, TextLook, WrittenScript, read_fountain, write_fountain,
     };
     #[pymodule_export]
     use crate::history::{Found, History, HistoryFault, KnownFile, Standing};

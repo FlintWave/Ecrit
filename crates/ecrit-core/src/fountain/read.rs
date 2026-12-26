@@ -13,53 +13,22 @@ use super::rustwell::screenplay::{Dialogue, DialogueElement, Element};
 use super::source::{File, Kept, Space, line_ending};
 use super::spell::open_marks;
 use super::title::Title;
-use super::{Encoding, Opened, Source, Unreadable};
+use super::{Look, Opened, Source, Unreadable};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::{is_foreign, without_foreign};
 
-/// More than a hundred feature films. What is larger was picked by mistake.
-const MOST_BYTES: usize = 32 * 1024 * 1024;
-
 pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
-    if file.len() > MOST_BYTES {
-        return Err(Unreadable::TooLarge);
-    }
-    let file = std::str::from_utf8(file).map_err(|error| not_utf8(file, error.valid_up_to()))?;
-    if !is_text(file) {
-        return Err(Unreadable::NotText);
-    }
+    let mut look = Look::default();
+    look.take(file)?;
+    look.end()?;
+    let file = std::str::from_utf8(file).map_err(|_| Unreadable::NotText)?;
     Ok(open(file))
-}
-
-fn not_utf8(file: &[u8], at: usize) -> Unreadable {
-    let has_mark = file.starts_with(&[0xff, 0xfe]) || file.starts_with(&[0xfe, 0xff]);
-    // Every second byte of most text in UTF-16 is one of these. In the old encodings none is.
-    let is_odd = |byte: &&u8| **byte < 0x20 && !b"\t\n\r\x0c\x1a".contains(byte);
-    let odd = file.iter().filter(is_odd).count();
-    let looks_like = if has_mark || odd * 4 >= file.len() {
-        Some(Encoding::Utf16)
-    } else {
-        (odd == 0).then_some(Encoding::OldWindows)
-    };
-    let before = View::new(std::str::from_utf8(&file[..at]).unwrap_or_default());
-    Unreadable::NotUtf8 {
-        at,
-        line: before.text.matches('\n').count() + 1,
-        looks_like,
-    }
 }
 
 /// Whether a character has no place in a text file.
 pub(super) fn is_control(letter: char) -> bool {
     letter.is_control() && !matches!(letter, '\t' | '\n' | '\r')
-}
-
-/// A file in UTF-16 can pass for UTF-8 that is full of control characters. A few of them are found in
-/// real scripts and do no harm.
-pub(super) fn is_text(file: &str) -> bool {
-    let odd = file.chars().filter(|letter| is_control(*letter)).count();
-    odd * 10 <= file.chars().count()
 }
 
 /// A file as the parser sees it: without a byte order mark, and with `\n` for every line ending.

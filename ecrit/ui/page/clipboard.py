@@ -21,8 +21,6 @@ from ecrit.ui.page.look import is_kind
 
 FORMAT = "application/x-ecrit-paragraphs"
 VERSION = 1
-MOST_BYTES = 32 * 1024 * 1024
-"""Several times the longest script. More than this is not read."""
 
 _JUNK = re.compile("[\ud800-\udfff\ufdd0\ufdd1\ufeff\ufffc]")
 _ID = re.compile("[0-9a-f]{32}")
@@ -64,11 +62,8 @@ def unpack(source: QMimeData) -> Copied | None:
     """The paragraphs in there, or `None` if there are none or anything about them is wrong."""
     if not source.hasFormat(FORMAT):
         return None
-    data = source.data(FORMAT)
-    if data.size() > MOST_BYTES:
-        return None
     try:
-        given = json.loads(data.data())
+        given = json.loads(source.data(FORMAT).data())
         if given["version"] != VERSION or not isinstance(given["lines"], bool):
             return None
         paras = [_para(para["id"], para["kind"], para["text"]) for para in given["paragraphs"]]

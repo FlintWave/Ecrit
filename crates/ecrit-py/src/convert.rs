@@ -97,7 +97,6 @@ impl Refused {
             Self::UnknownCommand => "unknown_command",
             Self::Unreadable(Unreadable::NotUtf8 { .. }) => "not_utf8",
             Self::Unreadable(Unreadable::NotText) => "not_text",
-            Self::Unreadable(Unreadable::TooLarge) => "too_large",
             Self::Stopped(_) => "stopped",
         }
     }

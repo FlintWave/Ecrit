@@ -422,6 +422,12 @@ or went moved all rows below it, and every change in a long paragraph moved the 
   A rope for everything would have made typing, snapshots and every reader slower or more complicated, for something that one edit in many thousands needs.
 - A split tells whoever shows the script the ID and kind of the new paragraph, and no longer its text.
 
+**How a script file of any size is read.** The core looks at every piece while it comes from the disk (`fountain::Look`), so a film is refused at its first megabyte. The
+beginning is judged for control characters too, once 16 MB of it are there: a disk image can be nothing but zeros, and those are UTF-8. A script of 100 MB with
+1.7 million paragraphs, in a release build and without the page: read in 1.8 s, a word replaced in 420,000 places in 0.3 s, opened again in 3.3 s, undone in 0.4 s, with
+1.7 GB of memory (`crates/ecrit-store/tests/size.rs`). What is left as an end is the memory of the computer: a text file larger than that cannot be opened. The page is
+slower than all this. With 10 MB, Qt takes 2 s to lay it out and 70 ms for a letter, which is no matter of the store.
+
 **What stays are bounds for files that are damaged or made to do harm.** A few bytes can say that they unpack to a gigabyte, and without a bound such a file would
 take all memory of the computer. These bounds grow with the size of the file, and Écrit writes everything so that it is within them, however large. A test makes
 sure of that with sizes far beyond any real script. If a bound ever stands in the way of something that Écrit made itself, that is a mistake in the bound.

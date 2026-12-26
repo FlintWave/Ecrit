@@ -7,7 +7,8 @@
 
 use std::borrow::Cow;
 
-use super::read::{Line, Script, View, is_control, is_text, read_lines};
+use super::look::is_text;
+use super::read::{Line, Script, View, is_control, read_lines};
 use super::rustwell::parser::scanner::{breaks_note, is_blank};
 use super::source::{Kept, Source, ends_everything, holds_speech, is_blank_text, is_held};
 use super::spell::{JOINER, open_marks, spell};

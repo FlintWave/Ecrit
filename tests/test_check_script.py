@@ -10,6 +10,7 @@ import pytest
 
 import ecrit.check_script as module
 from ecrit.__main__ import main
+from ecrit._core import TextLook
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = (
@@ -74,6 +75,38 @@ def test_a_file_that_is_refused_gets_the_words_of_the_core(tmp_path: Path, capsy
         "saved in an old Windows encoding.",
         f"{good}: comes back unchanged",
     ]
+
+
+@pytest.mark.parametrize(
+    ("start", "most", "words"),
+    [
+        (b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2mp41\xff", 1, "not UTF-8 text"),
+        (b"", 16, "does not look like a text file"),
+    ],
+    ids=["a film", "an empty disk"],
+)
+def test_what_is_no_text_is_refused_at_once_however_long_it_is(
+    tmp_path: Path, capsys, monkeypatch, start: bytes, most: int, words: str
+) -> None:
+    looked = []
+
+    class Look:
+        def __init__(self) -> None:
+            self.look = TextLook()
+
+        def take(self, piece: bytes) -> None:
+            looked.append(len(piece))
+            self.look.take(piece)
+
+    monkeypatch.setattr(module, "TextLook", Look)
+    path = put(tmp_path, "film.fountain", start)
+    os.truncate(path, 200 << 20)  # It takes no room on the disk.
+
+    code, lines = check(capsys, path)
+
+    assert code == 1
+    assert words in lines[0]
+    assert len(looked) <= most and sum(looked) <= most << 20
 
 
 def test_a_file_that_is_not_there(tmp_path: Path, capsys) -> None:
