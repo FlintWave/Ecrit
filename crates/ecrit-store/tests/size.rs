@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! No size is too large: a script beyond any real one.
+//! No size is too large: a script beyond any real one, and more edits than anybody makes while a disk hangs.
 //!
-//! On CI it is smaller than what `openspec/changes/project-backbone/specs/app-backbone/spec.md` says, so that it takes
-//! seconds. The whole size, a script of 100 MB, runs by hand, and has to fit in 4 GB:
+//! On CI both are smaller than what `openspec/changes/project-backbone/specs/app-backbone/spec.md` says, so that they take
+//! seconds. The whole size, a script of 100 MB and a million edits, runs by hand, and has to fit in 4 GB:
 //! `ECRIT_WHOLE_SIZE=1 cargo test --release -p ecrit-store --test size -- --nocapture --test-threads=1`
 mod common;
 
@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use common::Scratch;
-use common::core::DRAFT;
-use common::desk::{Bell, LONG, older, opens};
+use common::core::{DRAFT, long_script};
+use common::desk::{Bell, Desk, Does, LONG, older, opens, quick};
 use ecrit_core::{Command, Document, Origin, Place, Refusal, Selection, Session};
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::Pace;
@@ -143,4 +143,81 @@ fn a_script_beyond_any_real_one() {
     drop(kept);
     keeper.close(LONG).unwrap();
     clock.says("closed");
+}
+
+/// The disk hangs or refuses, and the writer goes on for longer than anybody ever would. Every edit is kept and can be undone,
+/// and all of them are written as soon as the disk is back.
+#[test]
+fn a_disk_that_is_away_for_hours() {
+    let count = sized(1_000_000, 10_000);
+    for away in [Does::Hangs, Does::Refuses(std::io::ErrorKind::Other)] {
+        println!("{away:?}");
+        let mut clock = Clock(Instant::now());
+        let mut desk = Desk::with("away", 1, quick(), long_script(1_000));
+        desk.flush().unwrap();
+        desk.disk.does(away);
+        let ids: Vec<_> = desk
+            .writer
+            .session
+            .document()
+            .paragraphs()
+            .iter()
+            .map(|para| para.id)
+            .collect();
+        let kept = desk.kept.as_ref().unwrap();
+        let session = &mut desk.writer.session;
+        for n in 0..count {
+            // Never twice in the same paragraph, so that each of them is a step of its own.
+            let at = Place {
+                para: ids[n % ids.len()],
+                at: 0,
+            };
+            let here = Selection::cursor(at).within(session.draft());
+            let text = ["a", "b", " "][n % 3].to_owned();
+            let edit = vec![Command::InsertText {
+                part: session.draft(),
+                at,
+                text,
+            }];
+            session.run(edit, Origin::Menu, 0, here, here).unwrap();
+            kept.hand_over(session.records().last().unwrap()).unwrap();
+        }
+        clock.says("written while the disk is away");
+        let standing = desk.keeper.standing();
+        assert_eq!((standing.handed_over, standing.flushed), (count as u64, 0));
+        let written = session.document().clone();
+        let first = desk.first.document(session.draft()).unwrap().clone();
+
+        desk.disk.does(Does::Works);
+        assert_eq!(desk.flush(), Ok(count as u64));
+        clock.says("flushed");
+        desk.reopens(quick());
+        clock.says("closed and opened again");
+        assert!(
+            *desk.writer.session.document() == written,
+            "it is not all there"
+        );
+        let mut undone = 0;
+        while undone < count {
+            let kept = desk.kept.as_ref().unwrap();
+            let session = &mut desk.writer.session;
+            assert_eq!(older(session, kept), None);
+            match session.undo(0) {
+                Ok(_) => undone += 1,
+                Err(Refusal::NotYet) => desk.bell.until("the older steps arrive", || {
+                    assert_eq!(older(session, kept), None);
+                    !session.wants_older()
+                }),
+                Err(other) => panic!("{undone} undone, then {other:?}"),
+            }
+        }
+        assert_eq!(desk.writer.session.undo(0), Err(Refusal::Nothing));
+        assert!(
+            *desk.writer.session.document() == first,
+            "it is not taken back"
+        );
+        clock.says("undone one by one");
+        desk.keeper.close(LONG).unwrap();
+        clock.says("closed");
+    }
 }

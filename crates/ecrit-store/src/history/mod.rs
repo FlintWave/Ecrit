@@ -68,8 +68,6 @@ pub enum Fault {
     NoAnswer,
     /// Someone has deleted, moved or replaced the file while it was open.
     Gone,
-    /// So many edits were waiting for the disk that the oldest had to make room.
-    TooMany,
     /// A mistake in Écrit itself has stopped a thread.
     Panicked(String),
     /// The app asked for something that cannot be. Nothing is wrong with the history.
@@ -87,7 +85,6 @@ impl fmt::Display for Fault {
             Self::Interrupted => f.write_str("Something more urgent came up."),
             Self::NoAnswer => f.write_str("The disk does not answer."),
             Self::Gone => f.write_str("The file of the history was deleted or moved."),
-            Self::TooMany => f.write_str("Too many edits were waiting for the disk."),
             Self::Panicked(said) => write!(f, "Écrit made a mistake. {said}"),
             Self::Misuse(what) => write!(f, "The history was used in a wrong way. {what}"),
         }

@@ -3,7 +3,7 @@
 
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ecrit_core::{Paragraph, PartId, Project, Record, Refusal};
@@ -93,6 +93,11 @@ impl Disk {
         Arc::new(Self(Mutex::new(now), Condvar::new(), between.0, between.1))
     }
 
+    /// What it does now, also after it has panicked because a test asked for that.
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Does something once, between two writes. Then all files are as a crash at that moment leaves them.
     pub fn between_writes(&self, work: impl FnOnce() + Send + 'static) {
         self.before_write(0, work);
@@ -148,7 +153,7 @@ impl Disk {
         if let Some(work) = &mut *self.3.lock().unwrap() {
             work(step);
         }
-        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut now = self.now();
         now.asked += 1;
         let is_flusher = std::thread::current().name() == Some("history flusher");
         let is_in_use =
@@ -211,34 +216,34 @@ impl Disk {
     }
 
     pub fn writes(&self, does: Does) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).writes = does;
+        self.now().writes = does;
         self.1.notify_all();
     }
 
     pub fn takes_over(&self, does: Does) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).takes_over = does;
+        self.now().takes_over = does;
         self.1.notify_all();
     }
 
     pub fn removes(&self, does: Does) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).removes = Some(does);
+        self.now().removes = Some(does);
         self.1.notify_all();
     }
 
     pub fn flushes(&self, does: Does) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).flushes = does;
+        self.now().flushes = does;
         self.1.notify_all();
     }
 
     pub fn flusher(&self, does: Does) {
-        self.0.lock().unwrap().flusher = Some(does);
+        self.now().flusher = Some(does);
         self.1.notify_all();
     }
 
     /// Lets the thread that flushes have one answer, and waits until it asks for the next.
     pub fn answers_flusher_once(&self) {
         self.flusher(Does::WorksOnce);
-        let mut now = self.0.lock().unwrap();
+        let mut now = self.now();
         while now.flusher != Some(Does::Hangs) || now.stuck == 0 {
             let waited = self.1.wait_timeout(now, LONG).unwrap();
             assert!(!waited.1.timed_out(), "nothing is flushed");
@@ -247,37 +252,42 @@ impl Disk {
     }
 
     pub fn in_use(&self, does: Does) {
-        self.0.lock().unwrap().in_use = Some(does);
+        self.now().in_use = Some(does);
         self.1.notify_all();
     }
 
     /// What happens when an old file is written once more, after somebody has deleted it.
     pub fn once_more(&self, does: Does) {
-        self.0.lock().unwrap().once_more = Some(does);
+        self.now().once_more = Some(does);
         self.1.notify_all();
     }
 
     /// What happens when a file is read for that.
     pub fn reads_deleted(&self, does: Does) {
-        self.0.lock().unwrap().reads_deleted = does;
+        self.now().reads_deleted = does;
         self.1.notify_all();
     }
 
     /// What happens when a second copy is to take the place of the old one.
     pub fn second_copy(&self, does: Does) {
-        self.0.lock().unwrap().second_copy = Some(does);
+        self.now().second_copy = Some(does);
         self.1.notify_all();
     }
 
     /// How often it was asked for something.
     pub fn asked_so_far(&self) -> usize {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).asked
+        self.now().asked
     }
 
     /// Lets making the second copy fail once, and waits until it has.
     pub fn refuses_second_copy(&self, kind: ErrorKind) {
-        let mut now = self.0.lock().unwrap();
-        now.second_copy = Some(Does::RefusesOnce(kind));
+        self.second_copy(Does::RefusesOnce(kind));
+        self.has_refused_second_copy();
+    }
+
+    /// Waits until making it has failed.
+    pub fn has_refused_second_copy(&self) {
+        let mut now = self.now();
         while now.second_copy != Some(Does::Works) {
             let waited = self.1.wait_timeout(now, LONG).unwrap();
             assert!(!waited.1.timed_out(), "no second copy is made");
@@ -297,7 +307,7 @@ impl Disk {
 
     /// Waits until so many threads are.
     pub fn are_stuck(&self, threads: usize) {
-        let mut now = self.0.lock().unwrap();
+        let mut now = self.now();
         while now.stuck < threads {
             let waited = self.1.wait_timeout(now, LONG).unwrap();
             assert!(!waited.1.timed_out(), "nobody asks the disk for anything");

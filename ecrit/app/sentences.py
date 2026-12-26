@@ -65,8 +65,6 @@ _WHY_NOT_KEPT = {
     f"being kept right now. {_COMES_BACK}",
     "damaged": "The place where Écrit keeps your changes is damaged, so they are not being kept "
     f"right now. {_COMES_BACK}",
-    "too_many": "The disk has been too slow for too long, so your changes are not being kept "
-    f"right now. {_COMES_BACK}",
 }
 _MISTAKEN = f"Écrit made a mistake, so your changes are not being kept right now. {_COMES_BACK}"
 
@@ -85,7 +83,6 @@ _WHY_STILL_OPEN = {
     "no_answer": "The disk does not answer. Wait a little, then close the window again.",
     "disk": "The disk refuses to store them. Wait a little, then close the window again.",
     "gone": "The folder where Écrit keeps them was deleted or moved, and cannot be made again.",
-    "too_many": "The disk was too slow for too long, and some changes could not be kept.",
 }
 
 

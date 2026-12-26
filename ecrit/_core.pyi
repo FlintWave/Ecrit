@@ -444,7 +444,6 @@ type FaultReason = Literal[
     "disk",
     "no_answer",
     "gone",
-    "too_many",
     "misuse",
     "mistake",
 ]
@@ -608,8 +607,9 @@ class History:
         disk the edits are still in memory, and it can be asked again. Edits that were made after
         the history was closed are not kept.
 
-        If so many were waiting that some had to make room and are gone, the reason is `too_many`,
-        every time until `acknowledge()` was called with them. All others are on the disk then."""
+        If a file that somebody has deleted cannot even be read any more, that is a `HistoryFault`
+        every time, until `acknowledge()` was called with what is gone. All other edits are on the
+        disk then."""
 
     def close(self, limit_ms: int = ...) -> tuple[str, ...]:
         """Closes the project and the history. Edits that are made later are not kept.

@@ -360,7 +360,6 @@ impl Writer {
         let mut at = self.shared.lock().committed;
         match job {
             Job::Nothing => return Ok(()),
-            Job::Gap => return Err(Fault::TooMany),
             Job::Edits(mut edits) => {
                 edits.truncate(few_enough(&edits, self.shared.pace.copy_every));
                 let before = at.edit;
@@ -496,10 +495,6 @@ impl Writer {
     fn line_at(&mut self, edit: u64) -> Result<Option<Line>, Fault> {
         let scripts = self.shared.scripts();
         let before = self.shared.lock().before;
-        if edit < before {
-            // Edits that were not written have made room, and the projects are past this point.
-            return Err(Fault::TooMany);
-        }
         let Some(first) = scripts.of(edit) else {
             return Ok(None);
         };
@@ -606,7 +601,7 @@ impl Writer {
         {
             let mut state = self.shared.lock();
             state.flushed.edit = at;
-            state.is_all_flushed();
+            state.was_flushed = None;
         }
         self.shared.wake_all();
         Ok(erased)
@@ -933,14 +928,14 @@ impl Writer {
         let is_saved = saved.is_ok() && begun.is_ok();
         let begun = begun.and_then(|()| self.begin_from_memory());
         self.shared.lock().writing = None;
-        let begun = begun.and_then(|(history, at, before, files)| {
+        let begun = begun.and_then(|(history, at, files)| {
             self.history = Some(history);
             // Somebody may have put another history there just before the old one was set aside. Nothing may come over
             // from that.
             if saved.is_ok() && !self.held.are_in(&self.folder) {
                 return Err(Fault::Gone);
             }
-            self.go_on(at, before, &files, saved.err())
+            self.go_on(at, &files, saved.err())
         });
         if let Err(fault) = begun {
             if self.history.is_some() {
@@ -1009,8 +1004,8 @@ impl Writer {
     }
 
     /// Begins a new file from the projects and from all edits that are in memory. Also says how far that goes,
-    /// after which edit it begins, and what is known about script files that is still to be written.
-    fn begin_from_memory(&self) -> Result<(History, At, u64, Files), Fault> {
+    /// and what is known about script files that is still to be written.
+    fn begin_from_memory(&self) -> Result<(History, At, Files), Fault> {
         let scripts = self.shared.scripts();
         let (at, before, sittings, starts, files, next_file, found) = {
             let state = self.shared.lock();
@@ -1051,19 +1046,13 @@ impl Writer {
             found,
         };
         let history = History::begin_again(&self.folder, &beginning)?;
-        Ok((history, at, before, files))
+        Ok((history, at, files))
     }
 
     /// The new file is there, with everything up to a point. What was known about script files comes next. Only
     /// when that is in it too, the file goes to the thread that flushes: whatever that puts on the disk is
     /// called safe. `unsaved` says why an old file is not in the folder.
-    fn go_on(
-        &mut self,
-        at: At,
-        before: u64,
-        files: &Files,
-        unsaved: Option<Fault>,
-    ) -> Result<(), Fault> {
+    fn go_on(&mut self, at: At, files: &Files, unsaved: Option<Fault>) -> Result<(), Fault> {
         if unsaved.is_some() {
             self.is_tried_later();
         }
@@ -1085,12 +1074,6 @@ impl Writer {
                 state.has_trouble(fault);
             }
             state.unsaved = unsaved;
-            if state.flushed.edit < before {
-                // They may be in the old file. What becomes of them is known when it has come over.
-                let flushed = state.flushed.edit;
-                state.dropped.add(flushed + 1, before);
-                state.was_flushed.get_or_insert(flushed);
-            }
             state.flushed.edit = at.edit;
             if files.is_empty() {
                 let done = (at.notes - state.flushed.notes) as usize;

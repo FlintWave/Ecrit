@@ -401,7 +401,7 @@ Decided by the owner on 2026-12-25: Écrit does not limit how large anything is 
 |---|---|
 | A script file of more than 32 MB is refused | A file of any size is opened. Whether it is text is looked at piece by piece from the start, so a film that was picked by mistake is still refused at once, for what it is and not for its size |
 | One edit that goes over the script more than 2,000 times, and over 64 GB in all, is refused | Écrit never refuses a change of its own for its size: replacing everywhere, combining two versions, a paste. Finding the place is cheap enough now, whatever the order of the changes is (see below) |
-| When 200,000 edits wait for a disk that hangs, the oldest are dropped from undo | They wait for as long as it takes. Memory is the only end of that |
+| When 200,000 edits wait for a disk that hangs, the oldest are dropped from undo | They wait for as long as it takes. Memory is the only end of that: a million edits that are steps of their own take 800 MB in the session, and 48 MB more for waiting. They are written in 4 to 6 s when the disk is back |
 
 After damage, undo in a very large project could end earlier than it had to, because looking for more was too much work for one go. That work goes on in the
 background now.

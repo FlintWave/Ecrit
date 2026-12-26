@@ -124,7 +124,7 @@ fn finish(shared: &Shared, task: Task, done: Result<(), Fault>) {
             state.notes.drain(..notes);
             state.flushed = task.at;
             if task.is_whole {
-                state.is_all_flushed();
+                state.was_flushed = None;
             }
         }
         Err(fault) => {

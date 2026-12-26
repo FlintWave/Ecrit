@@ -94,9 +94,13 @@ copy as soon as possible.
 - **WHEN** something in an old file or in the second copy could not be read, or an edit is missing
 - **THEN** that file stays in the folder through all later repairs, until the writer erases the history
 
-#### Scenario: Edits that had to make room
-- **WHEN** too many edits waited for the disk and some of them are gone
-- **THEN** everyone who flushes or closes hears it, until the app has shown which ones
+#### Scenario: A disk that is away for hours
+- **WHEN** nothing can be written while the writer makes any number of edits
+- **THEN** all of them stay in memory and can be undone, and all are written as soon as the disk is back
+
+#### Scenario: A deleted file that nobody can read any more
+- **WHEN** somebody has deleted a file of the history, and it cannot be written once more because reading it fails
+- **THEN** everyone who flushes or closes hears it, until the app has shown which edits are gone
 
 ### Requirement: Erased means gone
 After erasing, no file of the history SHALL contain a word that was only in the erased part.

@@ -418,7 +418,6 @@ impl Keeper {
         }
         let found = std::mem::take(&mut state.found.findings);
         state.found.findings = found.without(shown);
-        state.dropped = state.dropped.without(&shown.lost);
         state.is_known_to_be_lost();
         state.add_note(What::Found);
         self.shared().wake_writer(state);
@@ -469,11 +468,9 @@ impl Keeper {
     ///
     /// While the last record of an edit of several parts is still missing, this is refused: nothing of the edit is
     /// kept until then. An edit that was refused is in no memory of the keeper. After one, this is never `Ok` again: not once
-    /// the history is closed, and not when a session has left out an edit. When so many edits were waiting
-    /// that some had to make room and are gone, this says [`Fault::TooMany`] to everyone, until the app has
-    /// shown which ones: see [`Keeper::found`] and [`Keeper::acknowledge`]. All others are on the disk then. The
-    /// same goes for edits that were in a file that somebody has deleted, when that cannot even be read any more:
-    /// then this says why it could not.
+    /// the history is closed, and not when a session has left out an edit. When edits were in a file that somebody has
+    /// deleted, and that cannot even be read any more, this says to everyone why it could not, until the app has shown which
+    /// ones are gone: see [`Keeper::found`] and [`Keeper::acknowledge`]. All others are on the disk then.
     pub fn flush(&self, limit: Duration) -> Result<u64, Fault> {
         self.shared().check_process()?;
         let state = self.shared().lock();
@@ -509,9 +506,7 @@ impl Keeper {
                 return Err(fault);
             }
             let Some(left) = by.checked_duration_since(Instant::now()) else {
-                let has_dropped = state.has_dropped(goal).then_some(Fault::TooMany);
-                let why_not = state.why_not().or(has_dropped);
-                return Err(why_not.unwrap_or(Fault::NoAnswer));
+                return Err(state.why_not().unwrap_or(Fault::NoAnswer));
             };
             state = wait(&shared.done, state, Some(left));
         }
