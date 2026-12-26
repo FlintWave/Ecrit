@@ -174,11 +174,22 @@ impl Bounds {
             }
         }
         // A new name for BAKER changes BAKERY, too. If the other side has another name for him, one note tells
-        // of both, for all places together.
+        // of both, for all places together. If it has none, and neither is left on the side with the new name,
+        // the new name stands everywhere, also in what the other side wrote.
+        let was = count(shared);
+        let now: Vec<Count> = sides.iter().map(|side| count(side.iter())).collect();
         for (word, least) in &mut bounds.least {
-            let has_name = |name: &String| name.len() > 2 && word.starts_with(name.as_str());
-            if bounds.names.keys().any(has_name) {
-                *least = 1.min(*least);
+            let has_name = |name: &&String| name.len() > 2 && word.starts_with(name.as_str());
+            let is_replaced = |name: &String| {
+                let is_gone = |now: &&Count, word: &str| get(&was, word) > 0 && get(now, word) == 0;
+                let sides = now.iter();
+                let sides = sides.filter(|now| is_gone(now, name) && is_gone(now, word));
+                sides.count() == 1
+            };
+            let mut names = bounds.names.keys().filter(has_name).peekable();
+            if names.peek().is_some() {
+                let most = i32::from(!names.any(is_replaced));
+                *least = most.min(*least);
             }
         }
         bounds

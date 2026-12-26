@@ -85,6 +85,12 @@ The long runs of task 4.1 showed that this takes more than deciding line by line
 - **Of equal headings, what stands under them tells which is which.** A new scene is not the old one because it has the same heading. With known
   IDs that is so even if it stands at the same place.
 
+Words can stand twice where both sides put them somewhere else: each joined the same line to a different paragraph, or one took out "I don't
+know." and wrote it again elsewhere. This happens to about 3 of 10,000 heavily edited scripts with known IDs.
+
+**Open:** if one side joins a short line to the paragraph above it, and the other writes the same words there and keeps the line too, both paragraphs
+say the same. They stand once, and the line goes, though one side still had it. The long runs showed it once in 20,000 comics (task 4.1.1).
+
 By words alone there is something that no program can know. One person takes out "CUT TO:", and the other takes it out too, writes a new passage and ends
 it with "CUT TO:". The three files are the same as if the second person had left the line alone and written around it, so it goes. This
 happens to 3 to 10 of 100,000 heavily edited scripts, only with short lines, and never with known IDs. The tests count it apart from losses that

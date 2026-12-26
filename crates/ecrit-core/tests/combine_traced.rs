@@ -688,9 +688,12 @@ fn typing_goes_on(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'st
     }
     // What was typed is not put away into a note.
     let (was, typed) = (numbered(one), numbered(&live));
+    // The number of a page was there before, also if something else was typed over "PAGE".
+    let places = places([&one[..], &live[..]]);
     let hidden = typed.iter().filter(|(number, word)| {
         let is_other = |row: usize, script: &[Paragraph]| is_other_version(&script[row]);
         !was.contains_key(number)
+            && !places.contains(number)
             && !is_other(word.row, &live)
             && there
                 .get(number)
