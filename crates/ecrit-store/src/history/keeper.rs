@@ -384,7 +384,7 @@ impl Keeper {
                 troubles: 1,
                 last_trouble: Some(fault.clone()),
                 mistake: Some(fault),
-                is_reading_older: false,
+                is_reading_older: true, // Nobody can know it here.
             };
         }
         let state = self.shared().lock();

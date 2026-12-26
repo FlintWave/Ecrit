@@ -530,7 +530,8 @@ for n in range(20):
     child = os.fork()
     if child == 0:
         types(project, "from the child")
-        assert history.standing().keeping == "not_kept"
+        now = history.standing()
+        assert (now.keeping, now.is_reading_older) == ("not_kept", True)
         for work in (history.flush, history.close, history.last_file):
             try:
                 work()
