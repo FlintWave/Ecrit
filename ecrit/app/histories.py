@@ -35,6 +35,8 @@ a history."""
 PATIENCE = 1.0
 """So many seconds the opening of a script waits at most for drives with other scripts. It is less
 than `LOCK_MS`, or another window could end up without a history because of such a drive."""
+CLOSING_MS = 1_000
+"""So long it waits for another window that is just closing one of the other histories."""
 FORMAT = 1
 _SHA256 = re.compile("[0-9a-f]{64}")
 _HISTORY = re.compile("history(-[0-9a-f]+)?")
@@ -174,17 +176,18 @@ def others(root: Path, place: Place, opened: Path, drives: Drives | None = None)
 
 def has_changes(place: Place) -> bool | None:
     """Whether the writer has ever changed anything there. What cannot be read may have had
-    changes. `None` if another window has it open and has not written down any change so far, which
-    it does twice a second."""
+    changes. `None` if another window has it open or is closing it, and has not written down any
+    change so far, which it does twice a second."""
     if not place.history.is_dir():
         return False  # The app ended right after it had written the note.
     known = edits_on_disk(place.history)
     if known:
         return True
     try:
-        history = History(place.history)
+        history = History(place.history, limit_ms=CLOSING_MS)
     except HistoryFault as fault:
-        return None if fault.reason == "in_use" and known is not None else True
+        is_taken = fault.reason in ("in_use", "still_closing")
+        return None if is_taken and known is not None else True
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException:  # A panic in the core is no `Exception`.

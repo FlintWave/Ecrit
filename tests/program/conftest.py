@@ -155,8 +155,12 @@ class Program:
 
     def closes(self) -> None:
         """Closes the window, and the program ends with that."""
-        assert not self._ask("close")["is_open"], self.sees
+        self.disappears()
         self.ends()
+
+    def disappears(self) -> None:
+        """Closes the window. The program behind it may still be busy."""
+        assert not self._ask("close")["is_open"], self.sees
 
     def stays_open(self) -> dict:
         assert self._ask("close")["is_open"]

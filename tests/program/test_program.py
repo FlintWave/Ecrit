@@ -503,6 +503,51 @@ def test_two_programs_on_the_same_script(desk) -> None:
     writer.closes()
 
 
+def is_busy(program) -> None:
+    """The program does not end before its last job has. From now on that takes less time than
+    opening waits, and more than a slow computer needs to get there."""
+    runs = program.sees["runs"]
+    program.counting_takes(7)
+    program.types("b")
+    program.until("it counts", lambda sees: sees["runs"] > runs)
+    program.until("it is on the disk", lambda sees: sees["unflushed"] == 0)
+
+
+def test_a_script_is_opened_again_while_the_program_before_is_ending(
+    desk, core_for_tests: ModuleType
+) -> None:
+    first = desk.starts(core=core_for_tests)
+    first.types("a")
+    is_busy(first)
+    first.disk("hangs")
+    first.disappears()
+    assert first.process.poll() is None
+    second = desk.starts()
+    assert (second.sees["page"][0], second.sees["words"]) == ("abINT. HUT - DAY", [KEPT])
+    first.ends()
+    second.types("c")
+    second.closes()
+    writer = desk.starts()
+    assert writer.sees["page"][0] == "cabINT. HUT - DAY"
+    writer.closes()
+
+
+def test_a_script_is_opened_again_after_closing_it_anyway(desk, core_for_tests: ModuleType) -> None:
+    first = desk.starts(core=core_for_tests)
+    first.is_impatient()
+    is_busy(first)
+    first.disk("hangs")
+    first.types("c")
+    first.stays_open()
+    first.clicks("Close Anyway")
+    assert first.process.poll() is None
+    second = desk.starts()
+    # Everything that had reached the disk, and it is kept again.
+    assert (second.sees["page"][0], second.sees["words"]) == ("bINT. HUT - DAY", [KEPT])
+    first.ends()
+    second.closes()
+
+
 def loses_what_was_typed(folder: Path) -> None:
     """Damages a history so much that only the script from the file is left in it."""
     (folder / "second-copy.db").unlink()

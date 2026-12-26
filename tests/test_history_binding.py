@@ -276,16 +276,61 @@ EDITS = 23_000
 
 
 def long_ago(core: ModuleType, folder: Path) -> tuple[str, str]:
-    """A history so long that not all of it is read at once. Every edit is a step of its own. Gives
-    the IDs of the draft and of its only paragraph."""
+    """A history so long that not all of it is read at once. Every edit is a step of its own. It is
+    closed with all that belongs to it, however slow the computer is. Gives the IDs of the draft and
+    of its only paragraph."""
     history = core.History(folder)
     project = kept(history, [(None, "action", "One")], core=core)
     draft, place = project.draft, (paras_of(project)[0][0], 0)
     for n in range(EDITS):
         kind = "action" if n % 2 else "dialogue"
         project.change_kind(draft, [place[0]], kind, 0, place, place)
-    history.close()
+    assert history.close(limit_ms=LONG * 1_000) == ()
     return draft, place[0]
+
+
+def test_a_history_can_be_opened_again_while_it_is_still_being_closed(
+    tmp_path: Path, disk: ModuleType
+) -> None:
+    history = disk.History(tmp_path)
+    Typist(kept(history, core=disk)).types("a", "b")
+    history.flush()
+    disk.disk_for_test("hangs")
+    assert "close_file" in history.close(limit_ms=50)
+    with pytest.raises(disk.HistoryFault) as caught:
+        disk.History(tmp_path, limit_ms=50)
+    assert (caught.value.reason, str(caught.value)) == (
+        "still_closing",
+        "This history is still being closed.",
+    )
+    # Longer than anybody waits for a history that is not being closed.
+    works = threading.Timer(1.5, disk.disk_for_test, ["works"])
+    works.start()
+    again = disk.History(tmp_path)
+    works.join()
+    assert not again.found().has_crashed
+    assert Typist(disk.Project.resume(again)).text == "ab"
+    assert again.close() == ()
+
+
+def test_a_history_that_was_left_is_no_longer_open(tmp_path: Path, disk: ModuleType) -> None:
+    history = disk.History(tmp_path)
+    writer = Typist(kept(history, core=disk))
+    writer.types("a")
+    history.flush()
+    disk.disk_for_test("hangs")
+    writer.types("b")
+    history.leave()
+    with pytest.raises(disk.HistoryFault) as caught:
+        disk.History(tmp_path, limit_ms=50)
+    assert caught.value.reason == "still_closing"
+    with pytest.raises(disk.HistoryFault) as caught:
+        history.close(limit_ms=50)
+    assert caught.value.reason == "no_answer"
+    disk.disk_for_test("works")
+    again = disk.History(tmp_path)
+    assert Typist(disk.Project.resume(again)).text == "ab"
+    again.close()
 
 
 def test_undo_waits_for_steps_that_are_still_being_read(tmp_path: Path, disk: ModuleType) -> None:

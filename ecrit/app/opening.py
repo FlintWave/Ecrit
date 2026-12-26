@@ -84,7 +84,7 @@ def _kept_of(root: Path, script: Path) -> tuple[histories.Place, ...]:
 def words_in(place: histories.Place) -> tuple[str, bool] | None:
     """A script as the writer has left it, with its title and its plan documents, and whether some
     of it may be missing. `None` if nothing of it is left."""
-    history = History(place.history)
+    history = History(place.history, limit_ms=histories.CLOSING_MS)
     try:
         project = Project.resume(history)
         if project is None:

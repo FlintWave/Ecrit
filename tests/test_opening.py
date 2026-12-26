@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from PySide6.QtCore import QLockFile
@@ -669,6 +670,35 @@ def test_the_other_history_is_open_in_another_window(desk: Desk, has_changes: bo
     assert desk.hears(copy) == named
 
 
+def test_the_other_history_is_just_being_closed(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, core_for_tests: ModuleType
+) -> None:
+    """Nobody can say yet whether something was changed there, and it is not waited for long."""
+    place = desk.opens().place
+    monkeypatch.setattr(histories, "History", core_for_tests.History)
+    monkeypatch.setattr(histories, "HistoryFault", core_for_tests.HistoryFault)
+    monkeypatch.setattr(histories, "CLOSING_MS", 50)
+    place = place._replace(name="history-1")
+    closing = core_for_tests.History(place.history)
+    closing.flush()
+    core_for_tests.disk_for_test("hangs")
+    try:
+        assert "close_file" in closing.close(limit_ms=50)
+        assert edits_on_disk(place.history) == 0
+        assert histories.has_changes(place) is None
+        # Whoever wants to copy it has the window open meanwhile.
+        monkeypatch.setattr(opening, "History", core_for_tests.History)
+        began = time.monotonic()
+        with pytest.raises(core_for_tests.HistoryFault) as caught:
+            words_in(place)
+        assert caught.value.reason == "still_closing"
+        assert time.monotonic() - began < 5
+    finally:
+        core_for_tests.disk_for_test("works")
+    closing.close()  # It waits until the files are let go of.
+    assert histories.has_changes(place) is False
+
+
 def test_what_cannot_be_read_may_have_had_changes(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -701,11 +731,15 @@ def test_what_cannot_be_read_may_have_had_changes(
     class Panic(BaseException):
         pass
 
-    def breaks(*_: object) -> None:
+    broke = []
+
+    def breaks(*_: object, **__: object) -> None:
+        broke.append(True)
         raise Panic("for a test")
 
     monkeypatch.setattr(histories, "History", breaks)
     assert histories.has_changes(opened.place)
+    assert broke
 
 
 def test_a_script_that_is_gone_and_was_never_changed_here(desk: Desk) -> None:

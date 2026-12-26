@@ -636,5 +636,7 @@ class Program(QObject):
 
     def close_anyway(self) -> None:
         log.warning("The window was closed although not everything was kept.")
+        if self.history is not None:
+            self.history.leave()
         self._may_go = True
         self.window.close()

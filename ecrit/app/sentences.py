@@ -81,6 +81,8 @@ _MISTAKEN = f"Écrit made a mistake, so your changes are not being kept right no
 
 _WHY_NOT_AT_ALL = {
     "in_use": "This script is already open in another window of Écrit.",
+    "still_closing": "Écrit is still busy closing this script. Close this window, wait a little "
+    "and open the script again.",
     "newer": "A newer version of Écrit was used for this script, and this version cannot read what "
     "it has kept.",
     "damaged": "What Écrit has kept of your changes to this script is damaged and cannot be read.",
