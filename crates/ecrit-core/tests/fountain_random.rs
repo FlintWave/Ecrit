@@ -10,7 +10,7 @@ mod common;
 mod fountain;
 
 use common::{Random, Writer};
-use ecrit_core::fountain::{Written, read, write};
+use ecrit_core::fountain::{Source, Written, read, write};
 use ecrit_core::{Command, Document, ParaId, Paragraph, PartId, Session};
 use fountain::*;
 
@@ -381,4 +381,95 @@ fn everything_undone_is_the_file_that_was_opened() {
         let written = write(&writer.session.snapshot(), &source);
         assert_same_bytes(&written.file, file.as_bytes());
     });
+}
+
+#[test]
+fn random_scripts_are_opened_again() {
+    repeat(20_000, |random| {
+        let script = Session::new(random_paras(random, 8)).snapshot();
+        if std::env::var("ECRIT_ONLY").is_ok() {
+            println!("{script:#?}");
+        }
+        let mut source = Source::default();
+        for _ in 0..3 {
+            source = opens_again(&script, &source);
+        }
+    });
+}
+
+/// Edits a script, and closes and opens it again now and then. In the end everything is undone, and the file is the one
+/// that was opened first, although it was read many times since.
+#[test]
+fn random_edits_between_closing_and_opening() {
+    let scripts = sample_scripts();
+    repeat(2_000, |random| {
+        let (_, file) = random.pick(&scripts);
+        let lines: Vec<&str> = file.split_inclusive('\n').collect();
+        let start = random.below(lines.len().max(1));
+        let file = if random.one_in(2) {
+            random_file(random, 30)
+        } else {
+            lines.iter().skip(start).take(60).copied().collect()
+        };
+        if read(file.as_bytes()).is_err() {
+            return;
+        }
+        let opened = open(&file);
+        let mut writer = Writer::of(desk(&opened));
+        let mut source = opened.source;
+        for _ in 0..20 {
+            change(&mut writer, random);
+            if std::env::var("ECRIT_ONLY").is_ok() {
+                println!("{:?}", shape(&writer.script()));
+            }
+            if random.one_in(3) {
+                source = opens_again(&writer.session.snapshot(), &source);
+            }
+        }
+        while writer.undo().is_ok() {}
+        opens_again(&writer.session.snapshot(), &source);
+    });
+}
+
+/// Another program changes some lines of a file. All of that is taken in, and then the script says what the file says, so
+/// writing it changes nothing.
+#[test]
+fn random_changes_by_another_program() {
+    let scripts = sample_scripts();
+    let same = std::cell::Cell::new(0);
+    repeat(5_000, |random| {
+        let (_, file) = random.pick(&scripts);
+        let lines: Vec<&str> = file.split_inclusive('\n').collect();
+        let start = random.below(lines.len().max(1));
+        let piece = lines.iter().skip(start).take(40);
+        let mut lines: Vec<String> = piece.map(|line| (*line).to_owned()).collect();
+        if read(lines.concat().as_bytes()).is_err() {
+            return;
+        }
+        let mut desk = Desk::new(&lines.concat());
+        for _ in 0..3 {
+            for _ in 0..random.below(3) + 1 {
+                let row = random.below(lines.len() + 1);
+                match random.below(4) {
+                    0 => lines.insert(row, random_file(random, 5) + "\n"),
+                    1 => lines.insert(row, "\n".to_owned()),
+                    _ if row == lines.len() => {}
+                    2 => drop(lines.remove(row)),
+                    _ => lines[row].insert_str(0, random.pick(&["!", " ", "@", "~", "Oh, "])),
+                }
+            }
+            let file = lines.concat();
+            if read(file.as_bytes()).is_err() {
+                return;
+            }
+            desk.takes_in(&file);
+            // Combining may add a name to a speech that would be without one.
+            if shape(&desk.writer.script()) == shape(&read(file.as_bytes()).unwrap().paras) {
+                assert_same_bytes(desk.file().as_bytes(), file.as_bytes());
+                same.set(same.get() + 1);
+            }
+            opens_again(&desk.writer.session.snapshot(), &desk.source);
+        }
+    });
+    assert!(same.get() > 0);
 }

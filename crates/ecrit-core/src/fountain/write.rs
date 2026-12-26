@@ -71,6 +71,8 @@ enum Outcome {
     Same,
     /// Its words are there, as this kind or as several paragraphs, and it cannot be helped.
     Differs(ParaKind),
+    /// Its words are there, but not the spaces that a new spelling would have.
+    Worse(ParaKind),
     /// Not as it was meant.
     Wrong(ParaKind),
 }
@@ -105,6 +107,8 @@ struct Writer<'a> {
     source: &'a Source,
     /// Whether control characters are left out of everything that is copied.
     is_clean: bool,
+    /// Whether this is the script that the opened file was written from.
+    is_untouched: bool,
     top: Top<'a>,
     parts: Vec<Part<'a>>,
 }
@@ -119,22 +123,38 @@ pub(super) fn write(script: &Snapshot, source: &Source) -> Written {
 pub(super) fn as_saved(script: &Snapshot, source: &Source) -> Saved {
     let (writer, file) = Writer::settled(script, source);
     let read = read_lines(&file);
-    let (mut paras, places) = paragraphs_of(read.lines);
-    // The part of the script that was written where each paragraph starts.
-    let parts = &writer.parts;
+    let (mut paras, places) = paragraphs_of(&read.lines);
+    let parts = writer.parts.iter();
+    let parts: Vec<_> = parts.map(|part| (part.start, part.para.id)).collect();
+    let reshaped = give_ids(&mut paras, &places, &parts);
+    Saved {
+        paras,
+        fields: read.title.fields,
+        reshaped,
+    }
+}
+
+/// Gives the paragraphs of a file the IDs of those that were written where they stand, and tells which ones begin or end elsewhere.
+/// `parts` are the paragraphs of the script: where each starts in the file, and its ID.
+pub(super) fn give_ids(
+    paras: &mut [Paragraph],
+    places: &[std::ops::Range<usize>],
+    parts: &[(usize, ParaId)],
+) -> Vec<Reshaped> {
+    // The part of the script that was written where a paragraph starts.
     let part_at = |place: &std::ops::Range<usize>| {
-        let above = parts.partition_point(|part| part.start <= place.start);
+        let above = parts.partition_point(|(start, _)| *start <= place.start);
         above.checked_sub(1)
     };
     // The parts that each paragraph is made of, and with it those that share one of them.
     let mut reshaped: Vec<(std::ops::Range<usize>, Vec<ParaId>)> = vec![];
     let mut last: Option<usize> = None;
     let mut pieces = 0;
-    for (para, place) in paras.iter_mut().zip(&places) {
+    for (para, place) in paras.iter_mut().zip(places) {
         let Some(written) = part_at(place) else {
             continue;
         };
-        let id = parts[written].para.id;
+        let id = parts[written].1;
         if last == Some(written) {
             pieces += 1;
             para.id = made_for(id, &format!("piece {pieces}"));
@@ -145,7 +165,7 @@ pub(super) fn as_saved(script: &Snapshot, source: &Source) -> Saved {
         last = Some(written);
         // What was written further down in the same paragraph has become a part of it.
         let inside = parts[written + 1..].iter();
-        let inside = inside.take_while(|part| part.start < place.end);
+        let inside = inside.take_while(|(start, _)| *start < place.end);
         let end = written + 1 + inside.count();
         match reshaped
             .last_mut()
@@ -162,20 +182,25 @@ pub(super) fn as_saved(script: &Snapshot, source: &Source) -> Saved {
         .into_iter()
         .filter(|(parts, ids)| parts.len() > 1 || ids.len() > 1);
     let reshaped = reshaped.map(|(range, in_file)| Reshaped {
-        in_script: parts[range].iter().map(|part| part.para.id).collect(),
+        in_script: parts[range].iter().map(|(_, id)| *id).collect(),
         in_file,
     });
-    Saved {
-        paras,
-        fields: read.title.fields,
-        reshaped: reshaped.collect(),
-    }
+    reshaped.collect()
 }
 
 impl<'a> Writer<'a> {
     /// The finished file, and the writer that knows where everything stands in it.
     fn settled(script: &'a Snapshot, source: &'a Source) -> (Self, String) {
         let mut writer = Self::new(script, source, false);
+        if writer.is_untouched {
+            // Where Fountain cannot say what a paragraph is, there are several ways to store it. It stays with the one that the
+            // file has, also if today another one would be found first.
+            writer.find_roles();
+            writer.spell_all();
+            let file = writer.assemble();
+            writer.review(&read_lines(&file), 0);
+            return (writer, file);
+        }
         let mut file = writer.settle();
         if !is_text(&file) {
             // Copied control characters do no harm among enough words. When most of the words are gone,
@@ -216,11 +241,25 @@ impl<'a> Writer<'a> {
                 outcome: Outcome::Same,
             }
         });
+        let parts: Vec<Part<'_>> = parts.collect();
+        let above = [None]
+            .into_iter()
+            .chain(parts.iter().map(|part| Some(part.para.id)));
+        let is_in_place = |(part, above): (&Part<'_>, Option<ParaId>)| {
+            let space = part
+                .opened
+                .map(|kept| kept.space.as_ref().map(|space| space.after));
+            space == Some(above)
+        };
         Self {
             source,
             is_clean,
+            is_untouched: file.is_from_script
+                && top.is_as_opened
+                && parts.len() == file.paras.len()
+                && parts.iter().zip(above).all(is_in_place),
             top,
-            parts: parts.collect(),
+            parts,
         }
     }
 
@@ -331,6 +370,7 @@ impl<'a> Writer<'a> {
         match part.role {
             Role::Blank if copy.is_some_and(is_blank_text) => {}
             Role::Held if copy.is_some_and(is_held) => {}
+            _ if self.is_untouched => {}
             Role::Blank | Role::Held => {
                 let line = if part.role == Role::Held { "  " } else { "" };
                 let lines = vec![line; text.split('\n').count()];
@@ -387,6 +427,9 @@ impl<'a> Writer<'a> {
     /// What stands before the first paragraph.
     fn top(&self) -> String {
         let file = &self.source.opened;
+        if self.is_untouched {
+            return file.top.clone();
+        }
         let Top { title, space, .. } = &self.top;
         // In the opened file everything stands as it should, unless there was no paragraph yet.
         let is_new = if self.top.is_as_opened {
@@ -400,15 +443,18 @@ impl<'a> Writer<'a> {
                 push(&mut top, self.line_ending());
             }
             // The title page needs a blank line below it. One with a word joiner in it is none there.
+            // An empty paragraph may have been that line, and it is gone or has words now.
             let first = space.split(['\n', '\r']).next().unwrap_or_default();
-            if is_new && space.is_empty() || first.contains(JOINER) {
+            let is_blank = |part: &Part<'_>| part.role == Role::Blank;
+            let is_near = is_new || !self.parts.first().is_none_or(is_blank);
+            if is_near && space.is_empty() || first.contains(JOINER) {
                 push(&mut top, self.line_ending());
             }
         }
         push(&mut top, space);
-        // And a paragraph needs a line of its own.
-        let view = View::new(space);
-        if is_new && !view.text.is_empty() && !view.text.ends_with('\n') {
+        // And a paragraph needs a line of its own. Only a byte order mark at the start of the file may stand in it.
+        let is_mark = title.is_empty() && space == "\u{feff}";
+        if is_new && !space.is_empty() && !is_mark && !space.ends_with(['\n', '\r']) {
             push(&mut top, self.line_ending());
         }
         top
@@ -418,6 +464,9 @@ impl<'a> Writer<'a> {
     fn end(&self) -> Cow<'a, str> {
         let file = &self.source.opened;
         let end = self.copied(&file.end);
+        if self.is_untouched {
+            return end;
+        }
         let last = self.parts.last();
         let missing = if file.is_bare && !self.is_bare() {
             if end.is_empty() { 1 } else { 2 }
@@ -450,8 +499,16 @@ impl<'a> Writer<'a> {
     /// paragraphs and still means the same.
     fn space_above(&self, row: usize) -> Cow<'a, str> {
         let (above, below) = (&self.parts[row - 1], &self.parts[row]);
+        if self.is_untouched
+            && let Some(space) = self.space_as_opened(row)
+        {
+            return Cow::Borrowed(&space.text);
+        }
         let fitting = self.blank_lines_between(row);
-        if let Some(space) = self.space_as_opened(row)
+        // An empty paragraph that got no line of its own in the file has nothing between it and the next one.
+        if let Some(space) = self
+            .space_as_opened(row)
+            .filter(|space| ends_line(&space.text))
             && !(above.role.is_in_speech() && space.blank_lines > 0 && space.holds_speech)
             && (fitting.contains(&space.blank_lines)
                 || !is_part_of_speech(below)
@@ -570,7 +627,7 @@ impl<'a> Writer<'a> {
             } else {
                 judge(part, own)
             };
-            let is_wrong = matches!(outcome, Outcome::Wrong(_));
+            let is_wrong = matches!(outcome, Outcome::Wrong(_) | Outcome::Worse(_));
             // Only the one that misled the reader is changed, and not those that it misled about.
             let touches = above_is_wrong && self.touches_above(row);
             let is_misled = is_swallowed
@@ -666,7 +723,7 @@ impl<'a> Writer<'a> {
     fn finish(self, file: String) -> Written {
         let differing = self.parts.iter().filter_map(|part| match part.outcome {
             Outcome::Same => None,
-            Outcome::Differs(kind) | Outcome::Wrong(kind) => {
+            Outcome::Differs(kind) | Outcome::Worse(kind) | Outcome::Wrong(kind) => {
                 Some((part.para.id, part.para.kind, kind))
             }
         });
@@ -686,6 +743,10 @@ fn without_controls(text: Cow<'_, str>) -> Cow<'_, str> {
     text.split(is_control)
         .for_each(|piece| push(&mut clean, piece));
     Cow::Owned(clean)
+}
+
+fn ends_line(space: &str) -> bool {
+    space.contains(['\n', '\r'])
 }
 
 /// Adds a piece to the file. Where an old Mac line ending and a Unix one meet, they would become a single
@@ -787,14 +848,38 @@ fn judge(part: &Part<'_>, lines: &[Line]) -> Outcome {
     };
     let is_as_meant = lines.iter().enumerate().all(is_meant);
     if is_as_meant && words(&read).eq(words(&para.text)) {
+        // A copy has all the words, too, if another program has changed only the spaces.
+        if part.way == Way::Opened && !has_same_spaces(part, &read) {
+            return Outcome::Worse(other);
+        }
         Outcome::Differs(other)
     } else {
         Outcome::Wrong(other)
     }
 }
 
+/// Whether what was read has the spaces of a paragraph, as far as a file can say them: those in front of a line of action or in
+/// a note, and the blank lines inside a speech.
+fn has_same_spaces(part: &Part<'_>, read: &str) -> bool {
+    let is_exact = matches!(
+        part.para.kind,
+        ParaKind::Action | ParaKind::Note | ParaKind::CutText
+    );
+    let settled = |text: &str| {
+        let lines = text.split('\n').map(|line| match line {
+            _ if is_blank_text(line) => "",
+            _ if is_exact => line,
+            _ => line.trim_matches(is_blank),
+        });
+        let is_word = |line: &&str| part.role == Role::Speech || !line.is_empty();
+        let lines: Vec<&str> = lines.filter(is_word).collect();
+        lines.join("\n").trim_matches('\n').to_owned()
+    };
+    settled(read) == settled(&part.para.text)
+}
+
 /// The lines of a text that have something in them.
-fn words(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn words(text: &str) -> impl Iterator<Item = &str> {
     let lines = text.split('\n').map(|line| line.trim_matches(is_blank));
     lines.filter(|line| !line.is_empty())
 }

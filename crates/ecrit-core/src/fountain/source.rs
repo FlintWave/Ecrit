@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Remembers how each paragraph was spelled in a file, so that what nobody touched goes back as it came.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
-use super::read::View;
+use super::read::{Script, View};
 use super::rustwell::parser::scanner::holds_blank_line;
 use super::title::Title;
+use crate::fields::Fields;
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::is_foreign;
@@ -43,6 +46,8 @@ pub(super) struct File {
     pub is_bare: bool,
     pub line_ending: &'static str,
     pub paras: HashMap<ParaId, Kept>,
+    /// Whether the file was written from these paragraphs, and has not been touched since.
+    pub is_from_script: bool,
 }
 
 impl Default for File {
@@ -54,6 +59,7 @@ impl Default for File {
             is_bare: true,
             line_ending: "\n",
             paras: HashMap::new(),
+            is_from_script: false,
         }
     }
 }
@@ -151,11 +157,50 @@ pub(super) fn line_ending(file: &str) -> &'static str {
     }
 }
 
+/// A paragraph, and where it stands in a file.
+#[derive(Clone, Debug)]
+pub(super) struct Stand<'a> {
+    pub para: Cow<'a, Paragraph>,
+    pub place: Range<usize>,
+}
+
 impl Source {
-    pub(super) fn opened(file: File) -> Self {
+    /// How the paragraphs of a script are spelled in this file. They are given in the order in which they stand there.
+    pub(super) fn of(
+        file: &str,
+        script: &Script,
+        stands: &[Stand<'_>],
+        is_from_script: bool,
+    ) -> Self {
+        let above = [None].into_iter().chain(stands.iter().map(Some));
+        let kept = stands
+            .iter()
+            .zip(above)
+            .map(|(Stand { para, place }, above)| {
+                let space = above.map(|above| {
+                    let space = &file[above.place.end..place.start];
+                    Space::new(above.para.id, space)
+                });
+                (para.id, Kept::read(para, &file[place.clone()], space))
+            });
+        let (first, last) = (stands.first(), stands.last());
+        let top = &file[..first.map_or(script.hidden, |stand| stand.place.start)];
         Self {
-            opened: Arc::new(file),
+            opened: Arc::new(File {
+                top: top.to_owned(),
+                end: file[last.map_or(script.hidden, |stand| stand.place.end)..].to_owned(),
+                title: script.title.clone().within(top),
+                is_bare: script.lines.is_empty(),
+                line_ending: line_ending(file),
+                paras: kept.collect(),
+                is_from_script,
+            }),
         }
+    }
+
+    /// The title page of the opened file.
+    pub(super) fn fields(&self) -> Fields {
+        self.opened.title.fields.clone()
     }
 
     /// What stood around the script in the opened file.

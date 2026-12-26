@@ -6,6 +6,7 @@
 //! is for: it stands beside the document and remembers how each paragraph was spelled in the file. The
 //! document knows nothing about files.
 
+mod again;
 mod look;
 mod paste;
 mod read;
@@ -121,6 +122,22 @@ pub struct Written {
 /// settings and the blank space between paragraphs are in [`Opened::source`].
 pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
     read::read(file)
+}
+
+/// Reads a file that was written from this script and that nobody has touched since, with the IDs that the paragraphs have.
+///
+/// [`Opened::source`] belongs to the paragraphs of the script, also where the file says something else about them. So while the
+/// script stays as it is, [`write()`] gives the same bytes. [`Opened::paras`] are those of the file, as [`as_saved`] names them.
+pub fn read_again(file: &[u8], script: &Snapshot) -> Result<Opened, Unreadable> {
+    again::read_again(file, script, true)
+}
+
+/// Reads a file that another program has changed, after everything new in it has been taken into this script.
+///
+/// [`Opened::source`] belongs to the paragraphs of the script that are in the file. What the script has and the file does not have
+/// yet will be written. A paragraph of [`Opened::paras`] that is not in the script has a new ID.
+pub fn read_changed(file: &[u8], script: &Snapshot) -> Result<Opened, Unreadable> {
+    again::read_again(file, script, false)
 }
 
 /// Writes a script. `source` is that of the file it was opened from, and an empty one for a new script.

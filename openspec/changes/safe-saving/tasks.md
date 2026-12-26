@@ -4,7 +4,7 @@ Starts when `history-store`, `project-backbone` and `combine-versions` are merge
 
 ## 1. Files
 
-- [ ] 1.1 Reading a file again with known IDs (D5). Closing, opening and saving gives the same bytes, also for paragraphs that Fountain stores differently.
+- [x] 1.1 Reading a file again with known IDs (D5). Closing, opening and saving gives the same bytes, also for paragraphs that Fountain stores differently.
 - [ ] 1.2 The folder that was opened once, and links (D3).
 - [ ] 1.3 The swap and the spare (D1, D2), permissions, attributes, hard links, on three systems.
 

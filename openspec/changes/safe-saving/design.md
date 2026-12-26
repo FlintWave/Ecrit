@@ -7,7 +7,7 @@ disks and methods: S2 to S8 of `openspec/research/2026-12-23-safe-to-use-gate.md
 
 | Part | Does |
 |---|---|
-| `ecrit-core`, `fountain` | Reading a file again with the IDs that are already known |
+| `ecrit-core`, `fountain/again.rs` | Reading a file again with the IDs that are already known |
 | `ecrit-store/src/files/place.rs` | A folder that was opened once, and files in it, without following links |
 | `.../files/swap.rs` | Writing a whole file so that the old or the new one is there at every moment |
 | `.../script.rs` | One open script: session, history, file, and what to do in which order |
@@ -47,6 +47,13 @@ The table "On opening" in the design decides: the file is the last finished save
 something else. A damaged piece is recognized by the recorded size and hash, before anything is taken for an outside change. It is set
 aside, never deleted. After a crash the newer edits from the history are in the script, with the number of words recovered.
 The file is read with the IDs from the history. Closing, opening and saving without an edit writes the same bytes.
+IDs alone are not enough for that. Two speeches in a row are one in the file, and an empty paragraph is a blank line, so each paragraph of
+the script also has to know in which bytes it stands. Two ways, because the same file can mean two things:
+- `read_again`: the hash says that this file was written from this script. Whatever the file says about a paragraph, the script knows better.
+  The words of the script are laid over the lines of the file, and while nobody edits, the file is written as it is, also if a newer
+  version of the program would choose another spelling.
+- `read_changed`: another program changed the file, and that has been taken into the script. The paragraphs are found by their words
+  (`match_paras`). What the script has and the file has not is still to be written, also if it is only another kind or some spaces.
 A file without a history gets a new one. A file that cannot be read is not opened, and nothing is written.
 
 ### D6. Changes from outside
