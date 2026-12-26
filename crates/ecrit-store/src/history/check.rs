@@ -92,15 +92,21 @@ impl Database {
     }
 
     /// A copy is only ever made at a point, and says nothing about the others without it.
-    fn look_for_point(&self, copy: &Copy) -> Result<(), Fault> {
+    pub(super) fn look_for_point(&self, copy: &Copy) -> Result<(), Fault> {
         let is_there = self.has_point(copy.after)?
             || self.takes_over()?.is_some()
             || self.lost_copies().points.holds(copy.after);
-        is_there.then_some(()).ok_or_else(damaged_row::<PointRow>)
+        let what = || {
+            format!(
+                "A full copy is after edit {}, but there is no point.",
+                copy.after
+            )
+        };
+        is_there.then_some(()).ok_or_else(|| damaged(&what()))
     }
 
     /// Everything that a point lists has to be there. Says how much work it was to look for that.
-    fn look_for_copies(&self, point: &PointRow) -> Result<usize, Fault> {
+    pub(super) fn look_for_copies(&self, point: &PointRow) -> Result<usize, Fault> {
         let documents = match point.overview() {
             // It is of a later version, and that knows what has to be there.
             Err(Unreadable::Newer(_)) => return Ok(LOOK),

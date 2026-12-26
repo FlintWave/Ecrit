@@ -849,6 +849,21 @@ impl Database {
         Ok(present)
     }
 
+    /// The first edit after one that is here, packed or not.
+    pub(super) fn next_present(&self, after: u64) -> Result<Option<u64>, Fault> {
+        let mut next = None;
+        for query in [
+            "SELECT id FROM records WHERE id > ?1 ORDER BY id LIMIT 1",
+            "SELECT first_id FROM packs WHERE first_id > ?1 ORDER BY first_id LIMIT 1",
+        ] {
+            let mut query = self.prepare(query)?;
+            let id = query.query_row([number_to_find(after)], |row| row.get::<_, i64>(0));
+            next = next.into_iter().chain(id.optional()?).min();
+        }
+        let number = |next| u64::try_from(next).map_err(|_| damaged("A number is negative."));
+        next.map(number).transpose()
+    }
+
     /// Takes the place of every row about sessions.
     pub(super) fn set_sessions(&self, sessions: &[Sitting]) -> Result<(), Fault> {
         self.conn().execute_batch("DELETE FROM sessions")?;

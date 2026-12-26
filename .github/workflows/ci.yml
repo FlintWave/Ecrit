@@ -73,6 +73,8 @@ jobs:
           if curl -sS --max-time 5 https://github.com >/dev/null 2>&1; then echo "The network is still on."; exit 1; fi
           cargo test --workspace --offline --locked | tee /tmp/cargo.txt
           if grep -qE "[1-9][0-9]* ignored" /tmp/cargo.txt; then echo "Ignored tests count as failures here."; exit 1; fi
+          # With one core the threads of the history come to their work in another order, and some faults show only then.
+          ECRIT_ONLY="far away" taskset --cpu-list 0 cargo test --workspace --offline --locked --test erase --test hostile --test keeper --test keeper_erase --test keeper_undo
           python -m pytest -q --import-mode=importlib -p no:cacheprovider -W error::pytest.PytestUnhandledThreadExceptionWarning | tee /tmp/pytest.txt
           if grep -qE "[0-9]+ skipped" /tmp/pytest.txt; then echo "Skipped tests count as failures here."; exit 1; fi
           cd / && python -m ecrit --self-check

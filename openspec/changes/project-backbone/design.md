@@ -247,6 +247,12 @@ always stays, and the answer names each draft that did, and why: something later
 - When something is known to be lost before the chosen edit, all of it up to there is looked through first. New damage behind an old loss would otherwise be erased
   together with the only files that may still have what was lost.
 - The first point of the new file is written at the end, because only then it is clear which drafts stay.
+- Before the old files go, erasing looks whether what stays belongs together: every full copy has its point, and every point has the copies that it lists. The app looks
+  for that by itself, but only when nothing was written for three seconds, and whoever erases sooner would take the damage along into the new file. The next opening
+  would find it there, when the second copy is gone, which may have been the only file that still had what is missing. So erasing is refused, the file is
+  repaired, and it can be tried again, as with every other damage. For 1,330 points with 45 documents each this takes 0.05 seconds. Linux CI found it (run 51898325303): with
+  few cores somebody erases before the app has looked, and with many after it, so `hostile.rs` erases every file in both orders now.
+- Edits that are lost are passed over in one go. A damaged file can say that nine thousand million million of them are lost, and in portions that would never end.
 
 **Looked at and left as it is:**
 
