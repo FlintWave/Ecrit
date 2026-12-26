@@ -611,6 +611,49 @@ def test_a_part_that_lost_something_is_named(tmp_path: Path) -> None:
     history.close()
 
 
+def test_a_part_of_which_nothing_is_left_is_named(tmp_path: Path) -> None:
+    history = History(tmp_path)
+    project = kept(history, [(None, "action", "One")])
+    place = paras_of(project)[0][0], 0
+    here = project.draft, place, place
+    [(second, _, _, _)] = project.add_part("draft", [], [], None, 0, here).changes
+    history.close()
+    history = History(tmp_path)
+    Typist(Project.resume(history)).types(" two")
+    history.close()
+    (tmp_path / "second-copy.db").unlink()
+    with contextlib.closing(sqlite3.connect(tmp_path / "history-1.db")) as database:
+        database.execute("UPDATE copies SET data = x'00' WHERE part = ?", [second])
+        database.execute("DELETE FROM packs WHERE first_id = 1")  # In which it was added.
+        database.commit()
+    history = History(tmp_path)
+    project = Project.resume(history)
+    assert paras_of(project)[0][2] == "One two"
+    found = history.found()
+    assert (found.older, found.missing) == ((), (second,))
+    history.close()
+
+
+def test_what_was_written_before_it_was_kept_is_there_too(tmp_path: Path) -> None:
+    project = Project([(None, "action", "One")])
+    writer = Typist(project)
+    writer.types(" two", " three")
+    history = History(tmp_path)
+    project.keep(history)
+    writer.types(" four")
+    history.flush()
+    standing = history.standing()
+    assert (standing.keeping, standing.troubles, standing.mistake) == ("kept", 0, None)
+    assert standing.handed_over == 1
+    history.close()
+    history = History(tmp_path)
+    writer = Typist(Project.resume(history))
+    assert writer.text == "One two three four"
+    writer.undo()
+    assert writer.text == "One two three"
+    history.close()
+
+
 def test_a_mistake_of_our_own_is_remembered(tmp_path: Path, disk: ModuleType) -> None:
     """The history puts it right in a new file, so somebody has to be told."""
     rang = threading.Event()

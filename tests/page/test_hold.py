@@ -58,6 +58,9 @@ def test_what_is_being_composed_is_finished_first(open_page, input_method) -> No
 
 def test_another_part_is_not_held(open_page, live_part) -> None:
     writer = open_page("One")
+    before = writer.page.accessibleDescription()
     writer.page.hold()
+    assert writer.page.accessibleDescription() != before
     writer.page.set_part(live_part([(None, "action", "Two")]))
     assert not writer.page.isReadOnly()
+    assert writer.page.accessibleDescription() == before

@@ -128,9 +128,11 @@ def test_a_click_on_a_button_leaves_the_keyboard_on_the_page(window: Window) -> 
 
 
 def test_the_page_gets_the_keyboard_when_its_message_goes(window: Window) -> None:
+    """Also if there is another message, which would be next in line."""
     window.messages.tell("a", "One", [("Fine", lambda: window.messages.take_back("a"))])
+    window.messages.tell("b", "Two", [("Good", lambda: None)])
     press(window, ESCAPE, Qt.Key.Key_Tab, Qt.Key.Key_Return)
-    assert window.messages.text("a") is None
+    assert (window.messages.text("a"), window.messages.text("b")) == (None, "Two")
     assert window.page.hasFocus()
 
 

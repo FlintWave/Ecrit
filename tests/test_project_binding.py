@@ -20,6 +20,7 @@ from ecrit._core import (
     count_words,
     write_fountain,
 )
+from ecrit.app.live import LivePart
 
 ONE, TWO, THREE, CARD = (f"{n:032x}" for n in (1, 2, 3, 9))
 
@@ -356,6 +357,19 @@ def test_any_thread_can_use_a_snapshot(film: Film) -> None:
 # A core that stops.
 
 
+def test_a_line_break_in_a_command_is_one_in_the_file(film: Film) -> None:
+    """Qt has a letter of its own for it, and the core and the file have the usual one."""
+    commands = [
+        ("insert_text", film.first, ONE, 0, "up\u2028"),
+        ("insert_paras", film.first, ONE, [(THREE, "action", "a\u2028b")]),
+    ]
+    film.project.run(commands, "menu", 0, film.here, film.here)
+    assert film.words(film.first)[:2] == ["up\u2028Rain 😀 falls.", "a\u2028b"]
+    written = write_fountain(film.project.snapshot(film.first), FountainSource()).file.decode()
+    assert "up\nRain 😀 falls.\n\na\nb\n" in written
+    assert "\u2028" not in written
+
+
 def test_a_project_that_stopped_still_has_every_part(
     core_for_tests: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -364,8 +378,15 @@ def test_a_project_that_stopped_still_has_every_part(
     film = Film()
     project = film.project
     film.types(film.plan, CARD, "New ")
-    before = [(part, project.snapshot(part).paragraphs()) for part, _, _ in project.parts()]
-    parts = project.parts()
+    project.add_field(project.id, "note", "Ours", None, 0, film.here)
+    project.open_draft(film.second)
+
+    def all_of_it() -> list:
+        whole = [project.snapshot(part) for part, _, _ in project.parts()]
+        return [(own.part, own.version, own.paragraphs(), own.fields()) for own in whole]
+
+    before, parts = all_of_it(), project.parts()
+    assert before[-1] == (project.id, 1, [], (("note", "Ours"),))
     core.panic_after_for_test(1)
     commands = [
         ("delete_text", film.plan, CARD, 0, 4),
@@ -374,15 +395,38 @@ def test_a_project_that_stopped_still_has_every_part(
     with pytest.raises(core.CoreRefusal) as caught:
         project.run(commands, "menu", 0, film.here, film.here)
     assert caught.value.reason == "stopped"
-    assert (project.parts(), project.draft) == (parts, film.first)
-    after = [(part, project.snapshot(part).paragraphs()) for part, _, _ in project.parts()]
-    assert after == before
+    assert (project.parts(), project.draft) == (parts, film.second)
+    assert all_of_it() == before
     assert core.count_words(project.snapshot(film.first)) == 2
     for refused in (
-        lambda: project.open_draft(film.second),
+        lambda: project.open_draft(film.first),
         lambda: film.adds("plan", []),
         lambda: project.run(commands, "menu", 0, film.here, film.here),
     ):
         with pytest.raises(core.CoreRefusal) as caught:
             refused()
         assert caught.value.reason == "stopped"
+
+
+def test_a_part_hears_nothing_of_the_others(film: Film) -> None:
+    """Undo takes back what was done last, wherever that was."""
+    draft, plan = LivePart(film.project, film.first), LivePart(film.project, film.plan)
+    film.types(film.first, ONE, "a")
+    film.types(film.plan, CARD, "b", now=60_000)
+    change = draft.undo(120_000)
+    assert (change.notices, change.selection, change.label) == ((), None, "Typing")
+    assert (draft.text(ONE), plan.text(CARD)) == ("aRain 😀 falls.", "A card.")
+    change = plan.undo(180_000)
+    assert (change.notices, change.selection) == ((), None)
+    change = draft.redo(240_000)
+    assert change.notices == (("text_inserted", ONE, 0, "a"),)
+    assert change.selection is not None
+
+    there = film.first, (ONE, 0), (ONE, 0)
+    commands = [
+        ("insert_text", film.plan, CARD, 0, "p"),
+        ("insert_text", film.first, ONE, 0, "d"),
+    ]
+    film.project.run(commands, "menu", 300_000, there, there)
+    assert draft.undo(360_000).notices == (("text_deleted", ONE, 0, 1),)
+    assert plan.redo(420_000).notices == (("text_inserted", CARD, 0, "p"),)

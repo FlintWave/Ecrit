@@ -36,17 +36,16 @@ impl Change {
                 }
             };
             let known = changes.iter().rposition(|own| own.part == part);
+            // A part that was added has no notice before that one.
             let known = known.unwrap_or_else(|| {
                 changes.push(Self {
                     part,
-                    added: None,
+                    added,
                     notices: vec![],
                 });
                 changes.len() - 1
             });
-            let change = &mut changes[known];
-            change.added = change.added.take().or(added);
-            change.notices.extend(notice);
+            changes[known].notices.extend(notice);
         }
         changes
     }

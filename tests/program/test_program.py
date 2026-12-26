@@ -321,6 +321,23 @@ def test_damage_is_told_once(desk) -> None:
     writer.closes()
 
 
+def test_a_history_of_which_nothing_is_left_is_told_as_it_is(desk) -> None:
+    writer = desk.starts()
+    writer.types("a")
+    writer.closes()
+    for file in (desk.data / "histories").glob("*/history/*"):
+        file.write_bytes(b"This is no history. " * 1_000)
+    writer = desk.starts()
+    [found, line] = writer.sees["words"]
+    assert "cannot be read. You see the script as it is in the file" in found
+    assert (writer.sees["page"], line) == (AS_IN_THE_FILE, KEPT)
+    writer.types("b")
+    writer.closes()
+    writer = desk.starts()
+    assert (writer.sees["page"][0], writer.sees["words"]) == ("bINT. HUT - DAY", [KEPT])
+    writer.closes()
+
+
 def test_a_mistake_of_our_own_is_told(desk, core_for_tests: ModuleType) -> None:
     """The history puts it right by itself. No other test here may pass when it happens."""
     writer = desk.starts(core=core_for_tests)
