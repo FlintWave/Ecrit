@@ -50,6 +50,17 @@ fn speeches_that_became_one_in_the_file_are_still_two() {
     assert_eq!(new, "BOB\nHello.\n    Goodbye.\n\nHe goes.\n");
 }
 
+/// A note with nothing but empty lines is no part of a script, unless its marks were typed into a speech.
+#[test]
+fn the_marks_of_an_empty_note_in_a_speech_are_words() {
+    for ending in ["\n", "\r\n", "\r"] {
+        let file = "Word.\n\nBOB\nHello.\n".replace('\n', ending);
+        let new = saved_and_opened(&file, |paras| paras[2].text = "[[\n]]\nHello.".into());
+        let wanted = "Word.\n\nBOB\n[[\n]]\nHello.\n".replace('\n', ending);
+        assert_eq!(new, wanted);
+    }
+}
+
 #[test]
 fn a_speech_without_a_name_keeps_its_bytes() {
     let file = "BOB\n  Hello.\n\nHe goes.\n";

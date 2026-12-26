@@ -127,7 +127,11 @@ impl<'a> Layout<'a> {
         let is_nothing = |line: &Line, next: Option<&Option<Cow<'_, str>>>| {
             let may_be_words = !has_nothing(line.kind, &line.text)
                 || matches!(line.kind, ParaKind::Note | ParaKind::CutText);
-            let is_next = |mark| next.is_some_and(|next| next.as_deref() == Some(mark));
+            // A note may have only empty lines, and then its marks stand in two of them.
+            let is_next = |mark| match (lines_with_words(mark).next(), next) {
+                (Some(mark), Some(next)) => next.as_deref() == Some(mark),
+                _ => false,
+            };
             let mark = self.mark_of(line);
             mark.is_some_and(|mark| !(may_be_words && is_next(mark)))
         };
@@ -161,7 +165,9 @@ impl<'a> Layout<'a> {
                     continue;
                 }
                 if has_nothing(line.kind, &line.text) {
-                    left.next();
+                    for mark in lines_with_words(&self.file[line.start..line.end]) {
+                        left.next_if(|wanted| wanted.as_deref() == Some(mark))?;
+                    }
                 }
                 for piece in pieces(line.kind, &line.text) {
                     left.next_if(|wanted| is_piece(&piece, wanted))?;
@@ -517,6 +523,13 @@ impl<'a> Layout<'a> {
         stands.sort_by_key(|stand| stand.place.start);
         stands
     }
+}
+
+/// Like `words`, for a piece of a file, whose lines may end in another way.
+fn lines_with_words(piece: &str) -> impl Iterator<Item = &str> {
+    let lines = piece.split(['\r', '\n']);
+    let lines = lines.map(|line| line.trim_matches(is_blank));
+    lines.filter(|line| !line.is_empty())
 }
 
 /// The lines of a piece of a file, without their endings. The first and the last one may be parts of lines.
