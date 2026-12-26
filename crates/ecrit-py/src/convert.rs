@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 
 use ecrit_core::fountain::Unreadable;
+use ecrit_core::scenes::To;
 use ecrit_core::{
     Document, DocumentKind, FieldChange, Fields, Notice, Origin, ParaId, ParaKind, Paragraph,
     PartId, Place, Project, Refusal, Selection, Spot,
@@ -89,6 +90,7 @@ impl Refused {
             Self::Core(Refusal::NoParagraphs) => "no_paragraphs",
             Self::Core(Refusal::WrongNeighbor) => "wrong_neighbor",
             Self::Core(Refusal::NoDraft) => "no_draft",
+            Self::Core(Refusal::NoScene) => "no_scene",
             Self::Core(Refusal::OtherDraft(_)) => "other_draft",
             Self::Core(Refusal::TwoDrafts) => "two_drafts",
             Self::Core(Refusal::NotAlone) => "not_alone",
@@ -231,6 +233,32 @@ impl FromPyObject<'_, '_> for Source {
         let name: PyBackedStr = value.extract()?;
         let origin = origin_in(&name).ok_or_else(|| Refused::UnknownOrigin.raise(value.py()))?;
         Ok(Self(origin))
+    }
+}
+
+/// Where a scene goes: a word, or a word and the ID of another scene.
+pub struct Goal(pub To);
+
+impl FromPyObject<'_, '_> for Goal {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let to = if let Ok(way) = value.extract::<PyBackedStr>() {
+            match &*way {
+                "up" => Some(To::Up),
+                "down" => Some(To::Down),
+                _ => None,
+            }
+        } else {
+            let (side, Id(scene)) = value.extract::<(PyBackedStr, Id)>()?;
+            match &*side {
+                "above" => Some(To::Above(scene)),
+                "below" => Some(To::Below(scene)),
+                _ => None,
+            }
+        };
+        to.map(Self)
+            .ok_or_else(|| Refused::UnknownCommand.raise(value.py()))
     }
 }
 

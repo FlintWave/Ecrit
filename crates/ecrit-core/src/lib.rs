@@ -16,6 +16,7 @@ mod notice;
 mod paragraph;
 mod past;
 mod project;
+pub mod scenes;
 mod session;
 mod snapshot;
 mod steps;

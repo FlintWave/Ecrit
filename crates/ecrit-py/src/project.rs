@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
+use ecrit_core::scenes;
 use ecrit_core::undo::Labels;
 use ecrit_core::{
     Command, Document, DocumentKind, Field, FieldChange, Fields, Origin, ParaId, Paragraph, PartId,
@@ -19,8 +20,8 @@ use pyo3::types::{PyString, PyTuple};
 
 use crate::commands::{Given, convert};
 use crate::convert::{
-    Id, Kind, Part, PartKind, Refused, Source, WidePlace, WideSpot, document_of, kind_of_part,
-    text_in, text_out, tuple,
+    Goal, Id, Kind, Part, PartKind, Refused, Source, WidePlace, WideSpot, document_of,
+    kind_of_part, text_in, text_out, tuple,
 };
 use crate::history::{History, raise};
 use crate::outcome::{Answer, Change, Outcome};
@@ -33,6 +34,8 @@ type Core = ecrit_core::Session;
 /// of nothing but line breaks is 65,536 paragraphs.
 const SMALL: usize = 64 * 1024;
 const FEW: usize = 200;
+/// In a script with up to this many paragraphs, finding a scene and moving it takes less than that too.
+const SHORT: usize = 20_000;
 
 /// Every part as the last edit that went well left it, and the draft that was open.
 struct Good {
@@ -612,6 +615,37 @@ impl Project {
                 Ok(core.move_paras(before, &ids, after.map(|id| id.0), now_ms)?)
             },
         )
+    }
+
+    fn move_scene(
+        &self,
+        py: Python<'_>,
+        part: Part,
+        scene: Id,
+        to: Goal,
+        now_ms: u64,
+        anchor: WidePlace,
+        cursor: WidePlace,
+    ) -> PyResult<Outcome> {
+        self.edit(
+            py,
+            |core| {
+                let document = core.project().document(part.0);
+                document.is_none_or(|own| own.paragraphs().len() <= SHORT)
+            },
+            |core| {
+                let before = spot(core, part.0, anchor, cursor)?;
+                Ok(core.move_scene(before, scene.0, to.0, now_ms)?)
+            },
+        )
+    }
+
+    fn scene_of(&self, py: Python<'_>, part: Part, para: Id) -> PyResult<Option<String>> {
+        let scene = self.read(py, |project, _| {
+            let document = document_of(project, part.0)?;
+            Ok(scenes::scene_of(document, para.0)?.map(|scene| scene.to_string()))
+        });
+        scene.map_err(|refused: Refused| refused.raise(py))
     }
 
     fn set_field(

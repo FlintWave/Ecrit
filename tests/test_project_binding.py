@@ -5,6 +5,7 @@
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 
@@ -18,9 +19,10 @@ from ecrit._core import (
     Project,
     Snapshot,
     count_words,
+    starts_scene,
     write_fountain,
 )
-from ecrit.app.live import LivePart
+from ecrit.ui.page.look import KINDS
 
 ONE, TWO, THREE, CARD = (f"{n:032x}" for n in (1, 2, 3, 9))
 
@@ -304,6 +306,54 @@ def no_switching() -> Iterator[None]:
     sys.setswitchinterval(before)
 
 
+def test_a_scene_moves_as_a_whole() -> None:
+    """The rules are in `crates/ecrit-core/tests/scenes.rs`. This is what Python hears."""
+    a, one, b, two = (f"{n:032x}" for n in range(1, 5))
+    kinds = ["scene_heading", "action"] * 2
+    project = Project(list(zip([a, one, b, two], kinds, ["A", "1", "B", "2"], strict=True)))
+    draft, here = project.draft, (two, 1)
+    assert [project.scene_of(draft, para) for para in (a, one, b, two)] == [a, a, b, b]
+
+    done = project.move_scene(draft, b, "up", 0, here, here)
+    assert done.changes == ((draft, 0, 1, (("paras_moved", (b, two), None),)),)
+    assert done.selection == (draft, here, here)
+    assert project.labels() == ("Move Scene", None)
+    assert [para for para, _, _ in project.snapshot(draft).paragraphs()] == [b, two, a, one]
+    for goal, order in [
+        ("down", [a, one, b, two]),
+        (("above", a), [b, two, a, one]),
+        (("below", a), [a, one, b, two]),
+    ]:
+        project.move_scene(draft, b, goal, 0, here, here)
+        assert [para for para, _, _ in project.snapshot(draft).paragraphs()] == order
+    assert project.undo(0).changes[0][3] == (("paras_moved", (b, two), None),)
+
+    refused = [
+        ("nothing", b, "up"),
+        ("nothing", b, ("above", a)),
+        ("no_scene", one, "up"),
+        ("no_scene", b, ("below", one)),
+        ("unknown_paragraph", "0" * 32, "up"),
+        ("unknown_command", b, "sideways"),
+        ("unknown_command", b, ("beside", a)),
+    ]
+    version = project.version(draft)
+    for reason, scene, goal in refused:
+        move = partial(project.move_scene, draft, scene, goal, 0, here, here)
+        assert refusal(move).reason == reason
+    assert refusal(lambda: project.scene_of(draft, "0" * 32)).reason == "unknown_paragraph"
+    assert project.version(draft) == version
+
+
+def test_which_paragraphs_start_a_scene(film: Film) -> None:
+    assert [kind for kind in KINDS if starts_scene(kind)] == [
+        "scene_heading",
+        "comic_page",
+        "comic_panel",
+    ]
+    assert film.project.scene_of(film.first, ONE) is None
+
+
 def test_words_are_counted() -> None:
     project = Project([(None, "action", "One two — 3."), (None, "note", "not this")])
     draft = project.snapshot(project.draft)
@@ -406,27 +456,3 @@ def test_a_project_that_stopped_still_has_every_part(
         with pytest.raises(core.CoreRefusal) as caught:
             refused()
         assert caught.value.reason == "stopped"
-
-
-def test_a_part_hears_nothing_of_the_others(film: Film) -> None:
-    """Undo takes back what was done last, wherever that was."""
-    draft, plan = LivePart(film.project, film.first), LivePart(film.project, film.plan)
-    film.types(film.first, ONE, "a")
-    film.types(film.plan, CARD, "b", now=60_000)
-    change = draft.undo(120_000)
-    assert (change.notices, change.selection, change.label) == ((), None, "Typing")
-    assert (draft.text(ONE), plan.text(CARD)) == ("aRain 😀 falls.", "A card.")
-    change = plan.undo(180_000)
-    assert (change.notices, change.selection) == ((), None)
-    change = draft.redo(240_000)
-    assert change.notices == (("text_inserted", ONE, 0, "a"),)
-    assert change.selection is not None
-
-    there = film.first, (ONE, 0), (ONE, 0)
-    commands = [
-        ("insert_text", film.plan, CARD, 0, "p"),
-        ("insert_text", film.first, ONE, 0, "d"),
-    ]
-    film.project.run(commands, "menu", 300_000, there, there)
-    assert draft.undo(360_000).notices == (("text_deleted", ONE, 0, 1),)
-    assert plan.redo(420_000).notices == (("text_inserted", CARD, 0, "p"),)

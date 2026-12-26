@@ -5,7 +5,7 @@ use ecrit_core::{Document, DocumentKind, Fields, PartId, Project, Refusal};
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyTuple};
 
-use crate::convert::{Refused, fields_out, kind_of_part, para_out};
+use crate::convert::{Kind, Refused, fields_out, kind_of_part, para_out};
 use crate::fountain::detached;
 
 /// The project itself is no document, because it has no paragraphs.
@@ -100,6 +100,11 @@ pub fn parts_of(project: &Project) -> Vec<(PartId, Option<DocumentKind>, u64)> {
     let documents = documents.map(|own: &Document| (own.part(), Some(own.kind()), own.version()));
     let itself = (project.part(), None, project.version());
     documents.chain([itself]).collect()
+}
+
+#[pyfunction]
+pub fn starts_scene(kind: Kind) -> bool {
+    kind.0.starts_scene()
 }
 
 #[pyfunction]

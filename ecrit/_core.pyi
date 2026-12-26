@@ -95,6 +95,11 @@ type Command = (
 are those at the moment when the commands before it are done. A new paragraph without an ID gets
 one."""
 
+type SceneGoal = Literal["up", "down"] | tuple[Literal["above", "below"], str]
+"""Where a scene goes: past its neighbor, or beside another scene, by the ID of its heading. A
+neighbor is of its own rank or a higher one. So a page of a comic goes past a whole page, and is
+never put between the panels of one. A panel goes from page to page."""
+
 type Reason = Literal[
     "nothing",
     "not_yet",
@@ -108,6 +113,7 @@ type Reason = Literal[
     "unknown_command",
     "unknown_part",
     "no_draft",
+    "no_scene",
     "no_paragraphs",
     "other_draft",
     "two_drafts",
@@ -392,6 +398,18 @@ class Project:
         cursor: Place,
     ) -> Outcome:
         """Moves neighbors, named from the top down, to after another paragraph or to the start."""
+
+    def move_scene(
+        self, part: str, scene: str, to: SceneGoal, now_ms: int, anchor: Place, cursor: Place
+    ) -> Outcome:
+        """Moves a scene, a page or a panel whole: its heading, whose ID names it, and everything up
+        to the next heading. Refused with `nothing` if there is nothing to move it past or it is
+        there already, and with `no_scene` if the paragraph is not such a heading."""
+
+    def scene_of(self, part: str, para: str) -> str | None:
+        """The scene, page or panel that a paragraph belongs to, by the ID of its heading. `None`
+        for what stands before the first one, or between the heading of an act and its first
+        scene."""
 
     def set_field(self, part: str, name: str, text: str, now_ms: int, before: Spot) -> Outcome:
         """Gives a field another text. Every kind of line ending starts a new line of it, and
@@ -700,6 +718,10 @@ def write_fountain(snapshot: Snapshot, source: FountainSource) -> WrittenScript:
 
     This never leaves out a word. It touches no file on disk. Python's other threads run meanwhile.
     """
+
+def starts_scene(kind: Kind) -> bool:
+    """Whether a paragraph of this kind is the heading of a scene, or of a page or a panel of a
+    comic. A section heading, such as that of an act, is not."""
 
 def count_words(snapshot: Snapshot) -> int:
     """How many words a draft or a plan document has. A word is a stretch without blank space that

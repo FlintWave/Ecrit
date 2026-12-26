@@ -135,6 +135,8 @@ pub enum Refusal {
     WrongNeighbor,
     /// The part is no draft, so it cannot be the open one.
     NoDraft,
+    /// The paragraph starts no scene, page or panel, so none can be moved by it.
+    NoScene,
     /// The step to undo or redo also changes this draft, which is not open.
     OtherDraft(PartId),
     /// The edit changes two drafts. Whichever were open, the other would keep it from being undone.
@@ -165,6 +167,7 @@ impl fmt::Display for Refusal {
             Self::NoParagraphs => "The project itself has no paragraphs.",
             Self::WrongNeighbor => "Fields of the title page and others are kept apart.",
             Self::NoDraft => "That part is not a draft.",
+            Self::NoScene => "No scene starts with that paragraph.",
             Self::OtherDraft(_) => "That step also changed another draft. Open that one first.",
             Self::TwoDrafts => "One edit cannot change two drafts.",
             Self::NotAlone => "Undo leaves some of that alone, so it takes more than one edit.",

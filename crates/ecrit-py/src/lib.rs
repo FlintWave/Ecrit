@@ -29,7 +29,7 @@ mod _core {
     #[pymodule_export]
     use crate::project::Project;
     #[pymodule_export]
-    use crate::snapshot::{Snapshot, count_words};
+    use crate::snapshot::{Snapshot, count_words, starts_scene};
     #[cfg(feature = "test-disk")]
     #[pymodule_export]
     use crate::test_disk::disk_for_test;

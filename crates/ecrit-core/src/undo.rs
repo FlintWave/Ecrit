@@ -357,7 +357,12 @@ pub(crate) fn label(records: &[Arc<Record>], touched: Touched) -> &'static str {
         return "Join Paragraphs";
     }
     if any(|c| matches!(c, Command::MoveParas { .. })) {
-        return "Move Paragraphs";
+        let is_scene = first.origin == Origin::StoryMap;
+        return if is_scene {
+            "Move Scene"
+        } else {
+            "Move Paragraphs"
+        };
     }
     if !any(|c| !matches!(c, Command::ChangeKind { .. })) {
         return "Change Type";

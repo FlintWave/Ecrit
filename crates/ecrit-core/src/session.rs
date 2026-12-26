@@ -14,6 +14,7 @@ use crate::notice::PartNotice;
 use crate::paragraph::{ParaKind, Paragraph, Place, Selection, Spot};
 use crate::past::Past;
 use crate::project::{Project, Touched, Unfit};
+use crate::scenes::{self, To};
 use crate::snapshot::Snapshot;
 use crate::steps::{Misfit, Step, Steps};
 use crate::text::{clean_lines, length};
@@ -410,6 +411,19 @@ impl Session {
             after,
         };
         self.run(vec![command], Origin::Menu, now_ms, before, before)
+    }
+
+    /// Moves a scene, a page or a panel whole, which is named by its heading. See [`scenes`](crate::scenes).
+    pub fn move_scene(
+        &mut self,
+        before: Spot,
+        scene: ParaId,
+        to: To,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
+        let document = self.project.to_write(before.part)?;
+        let command = scenes::move_scene(document, scene, to)?;
+        self.run(vec![command], Origin::StoryMap, now_ms, before, before)
     }
 
     /// Changes a field of any part, such as a line of the title page of a draft. Each time is a step of its own, or
