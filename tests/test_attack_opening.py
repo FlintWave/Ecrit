@@ -108,6 +108,19 @@ def test_a_script_on_a_drive_that_was_away_for_a_while(computer: Computer) -> No
     assert str(copy) in said(opened) and "changes" in said(opened)
 
 
+def test_a_script_that_is_a_link_to_another_one_now(computer: Computer) -> None:
+    """Had somebody written the other words into the file, it would not be opened, and the message
+    would say why. The name is the same, and the writer knows nothing of links."""
+    script = computer.writes("salt.fountain", OURS)
+    computer.opens_and_types(script, "MINE ")
+    script.unlink()
+    script.symlink_to(computer.writes("castle.fountain", "INT. CASTLE\n\nSnow.\n"))
+    opened = computer.opens(script)
+    if opened.history is not None:
+        opened.history.close()
+    assert "salt.fountain" in said(opened) and "changes" in said(opened)
+
+
 def test_a_script_that_is_gone_and_was_never_changed_here(computer: Computer) -> None:
     """Écrit has nothing of it, so it must not say that it still has the changes."""
     script = computer.writes("salt.fountain", OURS)
