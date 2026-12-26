@@ -1,0 +1,534 @@
+format 1
+number 1
+project 0000000000000000000000000000cafe
+made new
+follows 
+lost 26-27
+session 5e5510 of 0.1.0: 1798126212000 to Some(1798126226500)
+session 5e5511 of 0.1.0: 1798126212500 to None
+edit 1: typing, step 0 of 5e5510, part d4af7 version 1, 0 to come, open d4af7, session 5e5510 number 0, at 1798126213000
+  selected 1:1 in d4af7, then 4:7 in d4af7
+  insert text at 4:5 " F"
+edit 2: typing, step 1 of 5e5510, part d4af7 version 2, 0 to come, open d4af7, session 5e5510 number 1, at 1798126214000
+  selected 1:1 in d4af7, then 4:10 in d4af7
+  insert text at 4:7 "og."
+edit 3: typing, step 2 of 5e5510, part d4af7 version 3, 0 to come, open d4af7, session 5e5510 number 2, at 1798126215000
+  selected 1:1 in d4af7, then 5:0 in d4af7
+  split at 4:5 into 5 action
+  delete text in 5 from 0 to 1
+edit 4: menu, step 3 of 5e5510, part d4af7 version 5, 0 to come, open d4af7, session 5e5510 number 3, at 1798126216000
+  selected 1:1 in d4af7, then 4:1 to 5:2 in d4af7
+  change kind of 5 to scene_heading
+  change kind of 5 to action
+  change kind of 5 to character
+  change kind of 5 to dialogue
+  change kind of 5 to parenthetical
+  change kind of 5 to transition
+  change kind of 5 to lyric
+  change kind of 5 to centered
+  change kind of 5 to section_0
+  change kind of 5 to section_2
+  change kind of 5 to section_255
+  change kind of 5 to synopsis
+  change kind of 5 to note
+  change kind of 5 to page_break
+  change kind of 5 to cut_text
+  change kind of 5 to comic_page
+  change kind of 5 to comic_panel
+  change kind of 5 to action
+edit 5: dictation, step 4 of 5e5510, part d4af8 version 1, 0 to come, open d4af8, session 5e5510 number 4, at 1798126217000
+  selected 21:1 in d4af8, then 21:9 in d4af8
+  insert text at 21:0 "Not yet: "
+edit 6: paste, step 5 of 5e5510, part d4af7 version 23, 0 to come, open d4af7, session 5e5510 number 5, at 1798126218000
+  selected 1:1 in d4af7, then 20:0 in d4af7
+  insert after 5: 10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+edit 7: menu, step 6 of 5e5510, part 91a4 version 1, 2 to come, open d4af7, session 5e5510 number 6, at 1798126219000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  insert text at 41:12 " And the island?"
+edit 8: menu, step 6 of 5e5510, part d4af7 version 24, 1 to come, open d4af7, session 5e5510 number 7, at 1798126219000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  field "Title": Set("Salt and iron")
+  field "Author": Remove
+edit 9: menu, step 6 of 5e5510, part cafe version 0, 0 to come, open d4af7, session 5e5510 number 8, at 1798126219000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  field "Genre": Add { text: "Drama", after: None }
+edit 10: menu, no step, part d4af9 version 0, 1 to come, open d4af7, session 5e5510 number 9, at 1798126222000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  add a part: Draft, copy of Some("d4af7"), fields [":name" is "Before the storm"], 1 scene_heading "INT. LIGHTHOUSE - NIGHT", 2 character "MARA", 3 dialogue "a😀e\u{301}🇨🇦z", 4 action "Rain.", 5 action "Fog.", 10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+edit 11: menu, no step, part d4af7 version 26, 0 to come, open d4af7, session 5e5510 number 10, at 1798126222000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  field ":kept": Add { text: "yes", after: None }
+edit 12: undo, step 6 of 5e5510, part cafe version 1, 2 to come, open d4af7, session 5e5510 number 11, at 1798126224000
+  selected 1:2 in d4af7, then 1:1 in d4af7
+  field "Genre": Remove
+edit 13: undo, step 6 of 5e5510, part d4af7 version 27, 1 to come, open d4af7, session 5e5510 number 12, at 1798126224000
+  selected 1:2 in d4af7, then 1:1 in d4af7
+  field "Author": Add { text: "Mara", after: Some("Title") }
+  field "Title": Set("Salt")
+edit 14: undo, step 6 of 5e5510, part 91a4 version 2, 0 to come, open d4af7, session 5e5510 number 13, at 1798126224000
+  selected 1:2 in d4af7, then 1:1 in d4af7
+  delete text in 41 from 12 to 28
+edit 15: undo, step 5 of 5e5510, part d4af7 version 29, 0 to come, open d4af7, session 5e5510 number 14, at 1798126227000
+  selected 20:0 in d4af7, then 1:1 in d4af7
+  delete 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20
+edit 16: redo, step 5 of 5e5510, part d4af7 version 30, 0 to come, open d4af7, session 5e5511 number 0, at 1798126228000
+  selected 1:1 in d4af7, then 20:0 in d4af7
+  insert after 5: 10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»", 20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+edit 17: redo, step 6 of 5e5510, part 91a4 version 3, 2 to come, open d4af7, session 5e5511 number 1, at 1798126229000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  insert text at 41:12 " And the island?"
+edit 18: redo, step 6 of 5e5510, part d4af7 version 31, 1 to come, open d4af7, session 5e5511 number 2, at 1798126229000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  field "Title": Set("Salt and iron")
+  field "Author": Remove
+edit 19: redo, step 6 of 5e5510, part cafe version 2, 0 to come, open d4af7, session 5e5511 number 3, at 1798126229000
+  selected 1:1 in d4af7, then 1:2 in d4af7
+  field "Genre": Add { text: "Drama", after: None }
+edit 20: drop, step 0 of 5e5511, part d4af7 version 33, 0 to come, open d4af7, session 5e5511 number 4, at 1798126232000
+  selected 1:1 in d4af7, then 12:10 in d4af7
+  delete text in 11 from 0 to 20
+  insert text at 12:1 " \"quoted\""
+edit 21: input_method, step 1 of 5e5511, part d4af7 version 35, 0 to come, open d4af7, session 5e5511 number 5, at 1798126233000
+  selected 1:1 in d4af7, then 4:1 in d4af7
+  insert text at 4:0 "漢"
+edit 22: story_map, step 2 of 5e5511, part d4af7 version 36, 0 to come, open d4af7, session 5e5511 number 6, at 1798126234000
+  selected 1:1 in d4af7, then 10:0 in d4af7
+  move 10 11 after the start
+  move 12 after 1
+edit 23: outside_file, step 3 of 5e5511, part d4af7 version 38, 0 to come, open d4af7, session 5e5511 number 7, at 1798126235000
+  selected 10:1 in d4af7, then 4:0 in d4af7
+  join 4 and 5
+edit 24: restore, step 4 of 5e5511, part d4af7 version 39, 0 to come, open d4af7, session 5e5511 number 8, at 1798126236000
+  selected 10:1 in d4af7, then 30:0 in d4af7
+  delete 1f 20
+  insert after the start: 30 note ""
+edit 25: co_writer, no step, part d4af7 version 41, 0 to come, open d4af7, session 5e5511 number 9, at 1798126237000
+  selected 30:0 in d4af7, then 2:11 in d4af7
+  insert text at 2:4 " (V.O.)"
+edit 28: typing, step 8 of 5e5511, part d4af7 version 44, 0 to come, open d4af7, session 5e5511 number 12, at 1798126240000
+  selected 30:0 in d4af7, then 1:4 in d4af7
+  insert text at 1:0 "Not "
+point after 0: the history begins anew
+point after 15: the history goes on
+point after 27: the history begins anew
+project cafe after 0: version 0, open d4af7, missing None, fields [":name" is "Salt"]
+  Plan 91a4 version 1, fields []
+    41 note "Who is Mara?"
+  Draft d4af7 version 1, fields ["Title" is "Salt", "Author" is "Mara"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+  Draft d4af8 version 1, fields []
+    21 action "Another ending."
+project cafe after 1: version 0, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af7 version 2, fields ["Title" is "Salt", "Author" is "Mara"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain. F"
+project cafe after 2: version 0, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af7 version 3, fields ["Title" is "Salt", "Author" is "Mara"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain. Fog."
+project cafe after 3: version 0, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af7 version 5, fields ["Title" is "Salt", "Author" is "Mara"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+project cafe after 4: version 0, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af7 version 23, fields ["Title" is "Salt", "Author" is "Mara"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+project cafe after 5: version 0, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af8 version 2, fields []
+    21 action "Not yet: Another ending."
+project cafe after 6: version 0, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af7 version 24, fields ["Title" is "Salt", "Author" is "Mara"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 7: version 0, open d4af7, missing Some(7), fields [":name" is "Salt"]
+project cafe after 8: version 0, open d4af7, missing Some(7), fields [":name" is "Salt"]
+project cafe after 9: version 1, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Plan 91a4 version 2, fields []
+    41 note "Who is Mara? And the island?"
+  Draft d4af7 version 26, fields ["Title" is "Salt and iron"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 10: version 1, open d4af7, missing Some(10), fields ["Genre" is "Drama", ":name" is "Salt"]
+project cafe after 11: version 1, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 27, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+  Draft d4af9 version 1, fields [":name" is "Before the storm"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 12: version 1, open d4af7, missing Some(12), fields ["Genre" is "Drama", ":name" is "Salt"]
+project cafe after 13: version 1, open d4af7, missing Some(12), fields ["Genre" is "Drama", ":name" is "Salt"]
+project cafe after 14: version 2, open d4af7, missing None, fields [":name" is "Salt"]
+  Plan 91a4 version 3, fields []
+    41 note "Who is Mara?"
+  Draft d4af7 version 29, fields ["Title" is "Salt", "Author" is "Mara", ":kept" is "yes"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 15: version 2, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af7 version 30, fields ["Title" is "Salt", "Author" is "Mara", ":kept" is "yes"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+project cafe after 16: version 2, open d4af7, missing None, fields [":name" is "Salt"]
+  Draft d4af7 version 31, fields ["Title" is "Salt", "Author" is "Mara", ":kept" is "yes"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 17: version 2, open d4af7, missing Some(17), fields [":name" is "Salt"]
+project cafe after 18: version 2, open d4af7, missing Some(17), fields [":name" is "Salt"]
+project cafe after 19: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Plan 91a4 version 4, fields []
+    41 note "Who is Mara? And the island?"
+  Draft d4af7 version 33, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 20: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 35, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 21: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 36, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "漢Rain."
+    5 action "Fog."
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 22: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 38, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "漢Rain."
+    5 action "Fog."
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 23: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 39, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "漢Rain.Fog."
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1f comic_page "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    20 comic_panel "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 24: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 41, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    30 note ""
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    2 character "MARA"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "漢Rain.Fog."
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 25: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 42, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    30 note ""
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    1 scene_heading "INT. LIGHTHOUSE - NIGHT"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    2 character "MARA (V.O.)"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "漢Rain.Fog."
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 26: version 3, open d4af7, missing Some(26), fields ["Genre" is "Drama", ":name" is "Salt"]
+project cafe after 27: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 44, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    30 note ""
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    1 scene_heading "lostlostINT. LIGHTHOUSE - NIGHT"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    2 character "MARA (V.O.)"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "漢Rain.Fog."
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+project cafe after 28: version 3, open d4af7, missing None, fields ["Genre" is "Drama", ":name" is "Salt"]
+  Draft d4af7 version 45, fields ["Title" is "Salt and iron", ":kept" is "yes"]
+    30 note ""
+    10 scene_heading "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    11 action "d\ta tab 😀 e\u{301} 漢字 «é»"
+    1 scene_heading "Not lostlostINT. LIGHTHOUSE - NIGHT"
+    12 character "a \"quoted\" \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    2 character "MARA (V.O.)"
+    3 dialogue "a😀e\u{301}🇨🇦z"
+    4 action "漢Rain.Fog."
+    13 dialogue "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    14 parenthetical "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    15 transition "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    16 lyric "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    17 centered "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    18 section_0 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    19 section_2 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1a section_255 "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1b synopsis "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1c note "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1d page_break "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+    1e cut_text "a \"quoted\" \\ line\nand\ta tab 😀 e\u{301} 漢字 «é»"
+file 1 of draft d4af7: Finished at 1798126216000, 1171 bytes, a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1, after 4, saves {}
+  top "Title: Salt\n\n", end "\n", lines end with "\n"
+file 2 of draft d4af7: Read at 1798126216001, 1171 bytes, a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1, after 4, saves {}
+  top "Title: Salt\n\n", end "\n", lines end with "\n"
+file 4 of draft d4af7: Combined at 1798126232003, 1173 bytes, a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3, after 20, saves {}
+  top "\u{feff}Title: Salt\r\nAuthor: Mara\r\n\r\n", end "\r\n\r\n/* BEAT: {} END_BEAT */\r\n", lines end with "\r\n"
+  1 scene_heading "EXT. HARBOR - DAY"
+file 5 of draft d4af7: Started at 1798126240004, 1174 bytes, a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4, after 28, saves {}
+  top "\u{feff}Title: Salt\r\nAuthor: Mara\r\n\r\n", end "\r\n\r\n/* BEAT: {} END_BEAT */\r\n", lines end with "\r\n"
+file 3 of draft d4af8: Finished at 1798126217002, 1187 bytes, b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1, after 5, saves {}
+  top "Title: Salt, the other ending\n\n", end "\n", lines end with "\n"

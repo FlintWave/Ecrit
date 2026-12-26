@@ -4,8 +4,9 @@
 mod common;
 mod fountain;
 
+use ecrit_core::Field;
 use ecrit_core::ParaKind::{self, *};
-use ecrit_core::fountain::{Encoding, Unreadable, read};
+use ecrit_core::fountain::{Encoding, Look, Unreadable, read};
 use fountain::*;
 
 #[track_caller]
@@ -75,7 +76,7 @@ fn the_samples_are_read_as_written_down_by_hand() {
                 .iter()
                 .map(entry)
                 .collect();
-            assert_eq!(opened.title_page.entries, title, "in {name:?}");
+            assert_eq!(opened.fields.as_slice(), as_fields(&title), "in {name:?}");
         }
     }
     assert!(compared >= 48, "only {compared} samples were found");
@@ -148,6 +149,21 @@ fn scene_headings() {
     check("\t .POV\n", &[(SceneHeading, "POV")]);
     check("So.\n.POV\n", &[(Action, "So.\n.POV")]);
     check(".POV\n.POV\n", &[(SceneHeading, "POV"), (Action, ".POV")]);
+}
+
+#[test]
+fn a_heading_may_have_nothing_but_a_space_behind_its_first_word() {
+    for heading in ["INT ", "est ", "I/E  ", "INT./EXT ", "INT [[where?]]"] {
+        check(
+            &format!("A.\n\n{heading}\n\nB."),
+            &[(Action, "A."), (SceneHeading, heading), (Action, "B.")],
+        );
+    }
+    check("  EXT \n", &[(SceneHeading, "EXT ")]);
+    // Without the space, or with something else in its place, it is none.
+    for action in ["INT", "INT\t", "INT\u{a0}", "INT[[x]]"] {
+        check(action, &[(Action, action)]);
+    }
 }
 
 #[test]
@@ -293,6 +309,27 @@ fn names() {
         &[(Action, "BOB"), (Note, "loud"), (Action, "Hello.")],
     );
     check("BOB\n[[loud]]", &[(Action, "BOB"), (Note, "loud")]);
+}
+
+#[test]
+fn a_bracket_that_is_never_closed_is_part_of_the_name() {
+    // So what is behind it has to be in capitals, too.
+    for name in ["BOB (V.O.", "BOB (a) (V.O.", "BOB ((V.O.)", "BOB (a (b) c)"] {
+        check(
+            &format!("{name}\nHello."),
+            &[(Character, name), (Dialogue, "Hello.")],
+        );
+    }
+    // Action whose lines were broken in the middle of a bracket.
+    for action in [
+        "MARTHA (60s, tall\nand thin) waits by the door.",
+        "BOB (a) (b\nc)",
+        "BOB (A (b)\nc)",
+        "(MUSIC SWELLS\nand fades)",
+        "23 (A\nb)",
+    ] {
+        check(action, &[(Action, action)]);
+    }
 }
 
 #[test]
@@ -464,6 +501,21 @@ fn centered_text() {
         "So.\n> x <\nB.",
         &[(Action, "So."), (Centered, "x"), (Action, "B.")],
     );
+}
+
+#[test]
+fn centered_text_has_no_blank_space_at_its_ends() {
+    for (line, text) in [
+        ("> x < [[n]]", "x [[n]]"),
+        ("[[n]] >  x  <", "[[n]] x"),
+        ("> <  [[n]]", "[[n]]"),
+        ("[[n]]  > <", "[[n]]"),
+        // The space outside of the marks stays.
+        ("[[n]] >< /* m */ ", "[[n]]  /* m */"),
+        ("> [[n]] <", "[[n]]"),
+    ] {
+        check(line, &[(Centered, text)]);
+    }
 }
 
 #[test]
@@ -649,6 +701,25 @@ fn sections_and_synopses() {
 
 // Title pages.
 
+/// The fields that the keys of a title page make. One that comes twice is one field.
+fn as_fields(entries: &[(String, Vec<String>)]) -> Vec<Field> {
+    let mut found: Vec<(String, Vec<String>)> = vec![];
+    for (key, values) in entries {
+        match found
+            .iter_mut()
+            .find(|(name, _)| key.eq_ignore_ascii_case(name))
+        {
+            Some((_, own)) => own.extend(values.clone()),
+            None => found.push((key.clone(), values.clone())),
+        }
+    }
+    let fields = found.into_iter().map(|(name, values)| Field {
+        name,
+        text: values.join("\n"),
+    });
+    fields.collect()
+}
+
 #[track_caller]
 fn title(file: &str, entries: &[(&str, &[&str])], paras: &[(ParaKind, &str)]) {
     let opened = open(file);
@@ -657,7 +728,7 @@ fn title(file: &str, entries: &[(&str, &[&str])], paras: &[(ParaKind, &str)]) {
         ((*key).to_owned(), values.collect::<Vec<_>>())
     };
     let entries: Vec<_> = entries.iter().map(entry).collect();
-    assert_eq!(opened.title_page.entries, entries);
+    assert_eq!(opened.fields.as_slice(), as_fields(&entries));
     check(file, paras);
 }
 
@@ -717,6 +788,28 @@ fn a_title_page_starts_with_a_known_key() {
 }
 
 #[test]
+fn the_key_of_a_title_page_is_judged_by_what_can_be_seen_of_it() {
+    for (line, key) in [
+        ("Ti\u{200b}tle: x", "Title"),
+        ("\u{202a}Title\u{202c}: x", "Title"),
+        ("Draft\u{2028}date: x", "Draft date"),
+        ("Title : x", "Title"),
+    ] {
+        title(
+            &format!("{line}\n\nA."),
+            &[(key, &["x"])],
+            &[(Action, "A.")],
+        );
+    }
+    // A colon with nothing in front of it is no key.
+    title(
+        "Title: x\n: y\n\nA.",
+        &[("Title", &["x", ": y"])],
+        &[(Action, "A.")],
+    );
+}
+
+#[test]
 fn a_title_page_ends_at_the_first_blank_line() {
     title(
         "\n \nTitle:\n\t_**BIG**_\n    FISH\nContact: Me\n   Phone: 5\nHome\nOdd Key: a: b\nFADE IN:\n\nBOB\nHi.",
@@ -742,11 +835,10 @@ fn a_title_page_ends_at_the_first_blank_line() {
         &[("Notes", &["[[ x"])],
         &[(Action, "A. ]]")],
     );
-    assert_eq!(
-        open("\r\n\u{feff}Title: x\r\n\ty\r\n\r\nA.")
-            .title_page
-            .text,
-        "\u{feff}Title: x\r\n\ty"
+    title(
+        "\r\n\u{feff}Title: x\r\n\ty\r\n\r\nA.",
+        &[("Title", &["x", "y"])],
+        &[(Action, "A.")],
     );
 }
 
@@ -866,6 +958,40 @@ fn the_hidden_block_of_beat_stays_at_the_end() {
     check(&format!("A. {block}"), &[(Action, &format!("A. {block}"))]);
 }
 
+#[test]
+fn cut_text_with_other_words_beside_the_settings_of_beat_is_shown() {
+    let sentence = "If you're seeing this, you can remove the following stuff -";
+    for shown in [
+        "BEAT: {} END_BEAT Call her.",
+        "If you're seeing this, call her. BEAT: {} END_BEAT",
+        "BEAT: {}",
+        "BEAT\u{2060}: {} END_BEAT",
+        "\u{200b}BEAT: {} END_BEAT",
+    ] {
+        let text = shown.replace(['\u{2060}', '\u{200b}'], "");
+        check(
+            &format!("A.\n\n/*{shown}*/"),
+            &[(Action, "A."), (CutText, &text)],
+        );
+    }
+    // Stars and blank space are no words.
+    for hidden in [
+        "BEAT:END_BEAT".to_owned(),
+        // Beat reads them up to the last of these words.
+        "BEAT: {\"a\": \"END_BEAT\"} END_BEAT".to_owned(),
+        "* * BEAT: {} END_BEAT **".to_owned(),
+        format!("** {sentence}\n*BEAT: {{}}\nEND_BEAT\n"),
+        format!("{} BEAT: {{}} END_BEAT", sentence.replace('\'', "’")),
+    ] {
+        check(&format!("A.\n\n/*{hidden}*/"), &[(Action, "A.")]);
+    }
+    // What is blank behind them belongs to the end of the file, even where it would hold a speech.
+    check(
+        "BOB\nHi.\n/*BEAT:{}END_BEAT*/\n  \n",
+        &[(Character, "BOB"), (Dialogue, "Hi.")],
+    );
+}
+
 // Refusals.
 
 #[test]
@@ -897,7 +1023,6 @@ fn what_is_not_utf_8_is_refused_with_its_place() {
         refusal(b"Caf\xe9"),
         refusal(b"\xff\xfeA\0"),
         Unreadable::NotText,
-        Unreadable::TooLarge,
     ] {
         let words = error.to_string();
         assert!(words.ends_with('.') && words.len() > 30, "{words:?}");
@@ -916,9 +1041,81 @@ fn a_file_full_of_control_characters_is_not_text() {
     assert_eq!(read(b"\n\t\r\n\t\t").unwrap().paras.len(), 0);
 }
 
+/// What is said about a file that comes from the disk in pieces of some size, and how many of them had to be read.
+fn looked_at(file: &[u8], size: usize) -> (Result<(), Unreadable>, usize) {
+    let mut look = Look::default();
+    for (n, piece) in file.chunks(size).enumerate() {
+        if let Err(error) = look.take(piece) {
+            return (Err(error), n + 1);
+        }
+    }
+    (look.end(), file.len().div_ceil(size))
+}
+
 #[test]
-fn a_file_too_large_to_be_a_script_is_refused() {
-    let file = vec![b'a'; 32 * 1024 * 1024 + 1];
-    assert_eq!(read(&file).unwrap_err(), Unreadable::TooLarge);
-    assert_eq!(read(&file[1..]).unwrap().paras.len(), 1);
+fn a_file_is_judged_the_same_in_pieces_and_whole() {
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let files = [
+        "INT. A\r\n\r\nÉtoile 🎬 Ende.\r\r\n\n".as_bytes().to_vec(),
+        b"INT. A\r\n\r\nCaf\xe9.\r\n".to_vec(),
+        b"ends in the middle \xf0\x9f".to_vec(),
+        b"one\rtwo\r\nthree \xf0\x9f\x8e \n".to_vec(),
+        utf16("INT. X\n\nHi."),
+        utf16("INT. É\n\nHi."),
+        b"abc\xc3\x28 \x01 defghi".to_vec(),
+        b"12345678\0".to_vec(),
+        vec![],
+    ];
+    for file in files {
+        for size in 1..=file.len().max(1) {
+            let whole = read(&file).map(drop);
+            match (looked_at(&file, size).0, whole) {
+                // What an old file is written in is guessed from what was read of it.
+                (
+                    Err(Unreadable::NotUtf8 { at, line, .. }),
+                    Err(Unreadable::NotUtf8 {
+                        at: also,
+                        line: same,
+                        ..
+                    }),
+                ) => assert_eq!((at, line), (also, same), "{file:?} by {size}"),
+                (looked, whole) => assert_eq!(looked, whole, "{file:?} by {size}"),
+            }
+        }
+    }
+}
+
+/// What is no text is refused at its beginning, however long it is, and a text of the same length is not.
+#[test]
+fn a_film_is_refused_at_once_and_a_long_text_is_read() {
+    const PIECE: usize = 1 << 20;
+    let mut film = b"\0\0\0\x20ftypisom\0\0\x02\0isomiso2mp41".to_vec();
+    film.extend((0..64 * PIECE).map(|n| (n * 31 % 251) as u8));
+    assert!(matches!(
+        looked_at(&film, PIECE),
+        (Err(Unreadable::NotUtf8 { .. }), 1)
+    ));
+    let (said, pieces) = looked_at(&vec![0; 64 * PIECE], PIECE);
+    assert_eq!((said, pieces), (Err(Unreadable::NotText), 16));
+
+    let line = "The lamp turns, étoile.\n\n";
+    let text = line.repeat(40 * PIECE / line.len());
+    let read = read(text.as_bytes()).unwrap();
+    assert_eq!(read.paras.len(), 40 * PIECE / line.len());
+    assert_eq!(read.paras.last().unwrap().text, line.trim());
+}
+
+#[test]
+fn what_surrounds_the_script_can_be_had() {
+    let frame = |file: &str| read(file.as_bytes()).unwrap().source.frame();
+    let top = "\u{feff}Title: Salt\r\n\r\n";
+    let end = "\r\n\r\n/* If you're seeing this, you can remove the following stuff - BEAT:\r\n{}\r\nEND_BEAT */\r\n";
+    let around = frame(&format!("{top}INT. BOAT - DAY{end}"));
+    assert_eq!((&around.top[..], &around.end[..]), (top, end));
+    assert_eq!(around.line_ending, "\r\n");
+    let bare = frame("");
+    assert_eq!((&bare.top[..], &bare.end[..]), ("", ""));
+    assert_eq!(bare.line_ending, "\n");
+    assert_eq!(bare, ecrit_core::fountain::Source::default().frame());
 }

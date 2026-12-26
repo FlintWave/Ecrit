@@ -114,21 +114,21 @@ def test_a_line_break_alone_is_pasted_as_one(open_page) -> None:
 
 
 def test_a_scene_that_is_cut_and_pasted_is_the_same_scene(script) -> None:
-    before = script.session.paragraphs()
+    before = script.part.paragraphs()
     cut(script, 0, 0, 4, 0)
     assert script.paras == SCRIPT[4:]
     script.page.undo()
-    assert script.session.paragraphs() == before
+    assert script.part.paragraphs() == before
     script.page.redo()
 
     paste(script, 1, 0)
-    assert script.session.paragraphs() == [before[4], *before[:4]]
+    assert script.part.paragraphs() == [before[4], *before[:4]]
     script.page.undo()
-    assert script.session.paragraphs() == before[4:]
+    assert script.part.paragraphs() == before[4:]
 
 
 def test_a_scene_that_is_copied_is_a_new_scene(script) -> None:
-    before = script.session.paragraphs()
+    before = script.part.paragraphs()
     copy(script, 0, 0, 2, 0)
     paste(script, 5, 0)
 
@@ -138,71 +138,71 @@ def test_a_scene_that_is_copied_is_a_new_scene(script) -> None:
 
 
 def test_pasting_paragraphs_over_a_selection_is_one_step(script) -> None:
-    before = script.session.paragraphs()
+    before = script.part.paragraphs()
     copy(script, 2, 0, 4, 0)
     paste(script, 0, 0, 2, 0)
     assert script.paras == [*SCRIPT[2:4], *SCRIPT[2:]]
     script.page.undo()
 
-    assert script.session.paragraphs() == before
+    assert script.part.paragraphs() == before
     assert script.selection == (0, 0, 2, 0)
 
 
 def undo_once(writer) -> str | None:
     """Takes back one step, gives its name, and makes sure that it was the only one."""
-    name = writer.session.labels()[0]
+    name = writer.part.labels()[0]
     writer.standard(Standard.Undo)
     writer.check_look()
-    assert writer.session.labels()[0] is None
+    assert writer.part.labels()[0] is None
     return name
 
 
 def test_pasting_a_scene_over_itself_keeps_it_the_same_scene(script) -> None:
-    before = script.session.paragraphs()
+    before = script.part.paragraphs()
     copy(script, 0, 0, 2, 0)
     paste(script, 0, 0, 2, 0)
 
-    assert script.session.paragraphs() == before
+    assert script.part.paragraphs() == before
     assert undo_once(script) == "Paste"
-    assert script.session.paragraphs() == before
+    assert script.part.paragraphs() == before
 
 
 def test_pasting_the_whole_script_over_itself(script) -> None:
-    before = script.session.paragraphs()
+    before = script.part.paragraphs()
     script.select_all()
     script.standard(Standard.Copy)
     script.standard(Standard.Paste)
     script.check_look()
 
     # The empty last line is only touched by the selection, so it is not copied.
-    assert script.session.paragraphs() == before[:5]
+    assert script.part.paragraphs() == before[:5]
     assert undo_once(script) == "Paste"
-    assert script.session.paragraphs() == before
+    assert script.part.paragraphs() == before
 
 
 def test_pasting_other_paragraphs_over_the_whole_script(script, open_page) -> None:
-    before = script.session.paragraphs()
+    before = script.part.paragraphs()
     other = open_page(("character", "Tomás"), ("dialogue", "Yes."), "end")
     copy(other, 0, 0, 2, 0)
     script.select_all()
     script.standard(Standard.Paste)
     script.check_look()
 
-    assert script.session.paragraphs() == other.session.paragraphs()[:2]
+    assert script.part.paragraphs() == other.part.paragraphs()[:2]
     assert script.selection == (1, 4, 1, 4)
     assert undo_once(script) == "Paste"
-    assert script.session.paragraphs() == before
+    assert script.part.paragraphs() == before
 
 
 def test_pasting_paragraphs_into_an_empty_script(script, open_page) -> None:
     copy(script, 2, 0, 4, 0)
     empty = open_page()
-    first = empty.session.paragraphs()
+    first = empty.part.paragraphs()
     paste(empty, 0, 0)
 
-    assert empty.session.paragraphs() == script.session.paragraphs()[2:4]
+    assert empty.part.paragraphs() == script.part.paragraphs()[2:4]
     assert undo_once(empty) == "Paste"
-    assert empty.session.paragraphs() == first
+    assert empty.part.paragraphs() == first
     empty.standard(Standard.Redo)
     empty.check_look()
     assert empty.ids == script.ids[2:4]
@@ -230,11 +230,11 @@ def test_the_words_of_one_paragraph_keep_their_kind_on_a_line_of_their_own(scrip
 @pytest.mark.parametrize("ends", [(4, 26), (0, 19), (18, 20), (0, 31)])
 def test_a_line_break_in_copied_words_survives(open_page, ends: tuple[int, int]) -> None:
     writer = open_page(("lyric", "Row the light home,\u2028row it slow"), ("dialogue", "So  then"))
-    before = writer.session.paragraphs()
+    before = writer.part.paragraphs()
     start, end = ends
     cut(writer, 0, start, 0, end)
     writer.standard(Standard.Paste)
-    assert writer.session.paragraphs() == before
+    assert writer.part.paragraphs() == before
     writer.check_look()
 
     paste(writer, 1, 3)
@@ -281,7 +281,7 @@ def test_paragraphs_with_nothing_in_them(open_page, text: str) -> None:
     writer = open_page("one", "two")
     paste_data(writer, changed(paragraphs=paras))
     assert writer.texts == ["one", "two"]
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
 
     paste(writer, 1, 3)
     assert writer.paras == [("action", "one"), ("action", "two"), ("note", ""), ("lyric", "")]
@@ -296,7 +296,7 @@ def test_dragging_whole_paragraphs_with_ctrl_makes_new_ones(script) -> None:
 
     assert script.paras == [*SCRIPT[:5], *SCRIPT[:2]]
     assert len(set(script.ids)) == 7
-    assert script.session.labels()[0] == "Drop"
+    assert script.part.labels()[0] == "Drop"
     script.page.undo()
     assert script.paras == SCRIPT
 
@@ -395,15 +395,12 @@ def test_damaged_data_falls_back_to_the_words(open_page, name: str) -> None:
     assert writer.paras == [("action", "plain")]
 
 
-def test_too_much_data_falls_back_to_the_words(open_page, monkeypatch) -> None:
-    writer = open_page("one")
-    monkeypatch.setattr(clipboard, "MOST_BYTES", len(changed()) - 1)
-    paste_data(writer, changed())
-    assert writer.paras == [("action", "plain")]
-
-    monkeypatch.setattr(clipboard, "MOST_BYTES", len(changed()))
-    paste_data(writer, changed())
-    assert writer.paras == [("note", "inside")]
+def test_paragraphs_of_any_size_keep_what_they_are() -> None:
+    copied = clipboard.Copied([("0" * 32, "note", "Salt. " * 6_000_000), (None, "lyric", "")], True)
+    mime = QMimeData()
+    mime.setData(clipboard.FORMAT, clipboard.pack(copied))
+    assert mime.data(clipboard.FORMAT).size() > 32 << 20
+    assert clipboard.unpack(mime) == copied
 
 
 def test_strange_characters_and_repeated_ids_in_the_data(open_page) -> None:
@@ -439,10 +436,10 @@ def test_a_pasted_scene_arrives_with_its_kinds(open_page) -> None:
 
     assert writer.paras == [("action", "Before."), *SCENE_READ]
     assert writer.selection == (5, 9, 5, 9)
-    assert writer.session.labels()[0] == "Paste"
+    assert writer.part.labels()[0] == "Paste"
     writer.standard(Standard.Undo)
     assert writer.paras == [("action", "Before.")]
-    assert writer.session.labels()[0] is None
+    assert writer.part.labels()[0] is None
 
 
 def test_a_scene_pasted_into_a_word_leaves_the_words_around_it(open_page) -> None:
@@ -475,7 +472,7 @@ def test_a_scene_dropped_from_another_program_keeps_its_shape(open_page) -> None
 
     assert writer.drop(0, 7, SCENE, Drop.MoveAction) == Drop.MoveAction
     assert writer.paras == [("action", "Before."), *SCENE_READ]
-    assert writer.session.labels()[0] == "Drop"
+    assert writer.part.labels()[0] == "Drop"
     writer.check_look()
 
 

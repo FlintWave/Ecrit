@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [workspace]
 resolver = "3"
-members = ["crates/ecrit-core", "crates/ecrit-py"]
+members = ["crates/ecrit-core", "crates/ecrit-py", "crates/ecrit-store"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,16 +10,31 @@ rust-version = "1.90"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+crc32fast = "=1.5.6"
 ecrit-core = { path = "crates/ecrit-core" }
+ecrit-store = { path = "crates/ecrit-store" }
 getrandom = "0.4.4"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
+# With SQLite 3.55.0 inside. The history relies on how that version behaves.
+rusqlite = { version = "=0.44.0", default-features = false, features = ["blob", "bundled", "cache", "hooks"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+zstd = { version = "=0.14.6", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
+
+# The tests take a third of the time with this, and all assertions and checks for overflow stay.
+[profile.dev]
+opt-level = 1
+
+# SQLite and zstd among them. Nobody debugs them here.
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

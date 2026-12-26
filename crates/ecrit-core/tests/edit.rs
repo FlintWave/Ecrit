@@ -4,7 +4,7 @@ mod common;
 use common::*;
 use ecrit_core::ParaKind::*;
 use ecrit_core::edit::{insert_paras, move_range, replace_range, split};
-use ecrit_core::{Command, Document, DraftId, ParaId, Paragraph, Place, Refusal};
+use ecrit_core::{Command, Document, ParaId, Paragraph, PartId, Place, Refusal};
 
 /// Plans an edit of `paras`, applies it, and gives the script and the place the cursor ends at. New
 /// paragraphs are numbered from 100.
@@ -119,7 +119,7 @@ fn enter_in_the_middle_is_one_split_and_nothing_else() {
     assert_eq!(
         commands,
         [Command::Split {
-            draft: DRAFT,
+            part: DRAFT,
             at: place(2, 2),
             new_id: id(100),
             new_kind: Action,
@@ -135,7 +135,7 @@ fn erasing_a_paragraph_break_is_one_join_and_nothing_else() {
     assert_eq!(
         commands,
         [Command::Join {
-            draft: DRAFT,
+            part: DRAFT,
             first: id(2),
             second: id(3),
         }]
@@ -261,10 +261,10 @@ fn places_that_do_not_exist_are_refused() {
     assert_eq!(try_edit(place(1, 0), place(2, 6)), Refusal::OutOfRange);
 
     let document = Document::new(DRAFT, three());
-    let other = DraftId::from_u128(1);
+    let other = PartId::from_u128(1);
     let at = place(1, 0);
     let refusal = replace_range(&document, other, at, at, "x", &mut ParaId::random);
-    assert_eq!(refusal, Err(Refusal::UnknownDraft));
+    assert_eq!(refusal, Err(Refusal::UnknownPart));
 }
 
 /// What the edit should give, worked out on one long string with `\n` between paragraphs.
@@ -508,7 +508,7 @@ fn drag(start: Place, end: Place, to: Place) -> Result<(Vec<Paragraph>, Place, u
         id(next)
     };
     let (commands, cursor) = move_range(&document, DRAFT, start, end, to, &mut new_ids)?;
-    let mut mirror = Mirror(five());
+    let mut mirror = Mirror(five(), vec![]);
     let (notices, reverse) = document.apply_all(&commands).unwrap();
     mirror.follow(&notices);
     let after = plain(document.paragraphs());
@@ -1049,7 +1049,7 @@ fn put_paras_over(
     let (notices, reverse) = document.apply_all(&commands).unwrap();
     document.check(cursor).unwrap();
     let after = plain(document.paragraphs());
-    let mut mirror = Mirror(script.clone());
+    let mut mirror = Mirror(script.clone(), vec![]);
     mirror.follow(&notices);
     assert_eq!(mirror.0, after);
     document.apply_all(&reverse).unwrap();

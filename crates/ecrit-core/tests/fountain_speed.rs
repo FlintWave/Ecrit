@@ -6,8 +6,9 @@ mod common;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+use common::DRAFT;
 use ecrit_core::fountain::{Source, read, write};
-use ecrit_core::{ParaId, ParaKind, Paragraph, Session};
+use ecrit_core::{Document, Fields, ParaId, ParaKind, Paragraph, Session};
 
 const ACTION: &str = "The lamp turns. Mara counts the seconds between flashes, lips moving, one hand flat \
                       against the cold glass, and the glass answers.";
@@ -55,7 +56,7 @@ fn a_script_of_120_pages() {
 
     let opened = read(file.as_bytes()).unwrap();
     assert_eq!(opened.paras.len(), 4_200);
-    let untouched = Session::new(opened.paras.clone()).snapshot();
+    let untouched = opened.draft(DRAFT).snapshot();
     let source = &opened.source;
     let taken = median(|| drop(black_box(write(&untouched, source))));
     within("write them untouched", taken, limit(10));
@@ -63,7 +64,8 @@ fn a_script_of_120_pages() {
     let mut paras = opened.paras.clone();
     paras[2_001].text = "BOB\nleaves.".to_owned();
     paras.remove(2_005);
-    let edited = Session::new(paras).snapshot();
+    let edited = Document::new(DRAFT, paras).with_fields(opened.fields.clone());
+    let edited = edited.snapshot();
     let taken = median(|| drop(black_box(write(&edited, source))));
     within(
         "write them after two edits that need marks",
@@ -121,6 +123,7 @@ fn odd_files(many: usize) -> Vec<(&'static str, String)> {
             "# a\n= b\n~c\n> d <\n> e\n@f\n\n".repeat(many / 5),
         ),
         ("a long title page", "Title: a\n".repeat(many)),
+        ("many keys", many_keys(many / 2)),
         ("old Mac line endings", "a b\r\r".repeat(many)),
         ("Windows line endings", "a b\r\n\r\n".repeat(many)),
         (
@@ -129,6 +132,12 @@ fn odd_files(many: usize) -> Vec<(&'static str, String)> {
         ),
         ("hidden blocks", "/* BEAT: END_BEAT */\n".repeat(many)),
     ]
+}
+
+/// A title page with so many keys, of which a third comes twice.
+fn many_keys(count: usize) -> String {
+    let line = |n: usize| format!("Key {:06}: abcd\n", n % (count * 2 / 3));
+    "Title: a\n".to_owned() + &(0..count).map(line).collect::<String>()
 }
 
 /// Reads a file, writes it untouched, as a new script, and changed in every way. Tells how long each
@@ -140,7 +149,7 @@ fn time_everything(file: &str) -> [(&'static str, Duration); 4] {
         (start.elapsed(), done)
     }
     let (reading, opened) = timed(|| read(file.as_bytes()).unwrap());
-    let snapshot = Session::new(opened.paras.clone()).snapshot();
+    let snapshot = opened.draft(DRAFT).snapshot();
     let (untouched, written) = timed(|| write(&snapshot, &opened.source));
     assert!(written.file == file.as_bytes());
     let (new, _) = timed(|| write(&snapshot, &Source::default()));
@@ -163,7 +172,13 @@ fn time_everything(file: &str) -> [(&'static str, Duration); 4] {
         kind: ParaKind::Dialogue,
         text: "]] */".to_owned(),
     });
-    let snapshot = Session::new(changed).snapshot();
+    // Every second field changes, too.
+    let mut fields = opened.fields.as_slice().to_vec();
+    for field in fields.iter_mut().step_by(2) {
+        field.text.push_str("\n and more");
+    }
+    let fields = Fields::new(fields).unwrap();
+    let snapshot = Document::new(DRAFT, changed).with_fields(fields).snapshot();
     let (changed, _) = timed(|| write(&snapshot, &opened.source));
     [
         ("read", reading),

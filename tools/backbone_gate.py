@@ -51,13 +51,14 @@ def problems(root: Path, branch: str = "") -> list[str]:
 
 
 def _missing_proof(root: Path, part: str, proof: str) -> list[str]:
-    named = re.fullmatch(r"`([^`]+)::(\w+)`", proof)
-    if named is None:
+    """A part may need more than one test, with a comma between them. Each has to be there."""
+    if re.fullmatch(r"`[^`]+::\w+`(, `[^`]+::\w+`)*", proof) is None:
         return [f"“{part}” is called connected without a test that proves it."]
-    path = root / named[1]
-    if not path.is_file() or f" {named[2]}(" not in path.read_text("utf-8"):
-        return [f"The proof of “{part}” is not there: {proof}"]
-    return []
+    return [
+        f"The proof of “{part}” is not there: `{file}::{test}`"
+        for file, test in re.findall(r"`([^`]+)::(\w+)`", proof)
+        if not (root / file).is_file() or f" {test}(" not in (root / file).read_text("utf-8")
+    ]
 
 
 if __name__ == "__main__":

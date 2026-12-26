@@ -16,7 +16,8 @@
 //!
 //! Text with settings that would be hidden, or that the reader refuses, never has a shape.
 
-use super::read::{is_text, paragraphs_of, read_lines};
+use super::look::is_text;
+use super::read::{paragraphs_of, read_lines};
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::clean_lines;
 
@@ -46,10 +47,11 @@ pub(crate) fn as_script(text: &str, into: ParaKind) -> Option<Vec<Paragraph>> {
         return None;
     }
     let mut paras = paragraphs_of(script.lines).0;
-    let title = script.title_page.text;
+    let title = script.title.lines(&text);
     if !title.is_empty() {
+        let title = title.strip_suffix('\n').unwrap_or(title);
         let title = Paragraph {
-            text: clean_lines(&title).join("\n"),
+            text: clean_lines(title).join("\n"),
             ..Paragraph::empty()
         };
         paras.insert(0, title);

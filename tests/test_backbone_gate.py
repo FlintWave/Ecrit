@@ -63,6 +63,17 @@ def test_an_open_gate_lets_features_through(project) -> None:
 @pytest.mark.parametrize("proof", ["", "It works.", "`proof.py::test_other`", "`gone.py::test_it`"])
 def test_connected_needs_a_test_that_is_there(project, proof: str) -> None:
     assert problems(project("closed", ("connected", proof)))
+    assert problems(project("closed", ("connected", f"{PROOF}, {proof}")))
+    assert problems(project("closed", ("connected", f"{proof}, {PROOF}")))
+
+
+def test_a_part_may_need_more_than_one_test(project) -> None:
+    root = project("closed", ("connected", f"{PROOF}, `proof.py::test_more`"))
+    assert len(problems(root)) == 1
+
+    with (root / "proof.py").open("a", encoding="utf-8") as proof:
+        proof.write("def test_more():\n    assert True\n")
+    assert problems(root) == []
 
 
 def test_no_later_step_is_done_while_the_gate_is_closed(project) -> None:

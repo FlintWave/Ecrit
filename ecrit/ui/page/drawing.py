@@ -13,7 +13,7 @@ from ecrit.ui.page.look import Look, kind_of
 from ecrit.ui.page.places import Places
 
 if TYPE_CHECKING:
-    from ecrit._core import Notice, Para
+    from ecrit._core import Notice, Para, Place
 
 _KEEP = QTextCursor.MoveMode.KeepAnchor
 _BREAK = "\u2029"
@@ -31,9 +31,11 @@ class Drawing:
         self._places = places
         self._look = look
         self._pen = QTextCursor(places.document)
-        self._last_row: int | None = None
-        self.row = 0
-        """Where the last change was."""
+        self.row: int | None = None
+        """Where the last change was. `None` while nothing on the page has changed."""
+        self.carried: list[tuple[Place, bool]] = []
+        """Places that go along with the words they stand at, and which of them go behind words
+        that are put in right there."""
 
     def __enter__(self) -> Drawing:
         self._pen.beginEditBlock()
@@ -46,6 +48,11 @@ class Drawing:
         """Positions in a notice are those at that moment, so the order matters."""
         ids = self._places.ids
         for notice in notices:
+            if self.carried:
+                self.carried = [
+                    (self._places.carried(place, notice, after=after), after)
+                    for place, after in self.carried
+                ]
             match notice:
                 case "text_inserted", para, at, text:
                     block = self._go(self._places.row(para))
@@ -54,7 +61,7 @@ class Drawing:
                 case "text_deleted", para, start, end:
                     block = self._go(self._places.row(para))
                     self._erase(block.position() + start, block.position() + end)
-                case "split", para, at, (new, kind, _):
+                case "split", para, at, (new, kind):
                     row = self._places.row(para)
                     self._split(row, at, kind)
                     ids.insert(row + 1, new)
@@ -78,6 +85,8 @@ class Drawing:
                     ]
                     self.drop(row, len(paras))
                     self.put(0 if after is None else self._places.row(after) + 1, moved)
+                case (("field_set" | "field_added" | "field_removed"), *_):
+                    pass  # The page shows the script. The title page is not on it.
                 case _:
                     raise ValueError(f"The page does not know the notice {notice[0]!r}.")
 
@@ -155,8 +164,8 @@ class Drawing:
 
     def _go(self, row: int) -> QTextBlock:
         """The block in a row, about to be changed."""
-        if self._last_row is not None and abs(row - self._last_row) > FAR:
+        if self.row is not None and abs(row - self.row) > FAR:
             self._pen.endEditBlock()
             self._pen.beginEditBlock()
-        self._last_row = self.row = row
+        self.row = row
         return self._places.block(row)

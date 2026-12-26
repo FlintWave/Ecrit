@@ -45,6 +45,16 @@ def test_start_fails_without_core(no_core: None) -> None:
     assert main([]) == 1
 
 
+@pytest.mark.parametrize(
+    "arguments", [[], ["a.fountain", "--self-check"], ["a.fountain", "--typing-test", "3"]]
+)
+def test_start_says_what_it_needs(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as ended:
+        main(arguments)
+    assert ended.value.code == 2
+    assert "script" in capsys.readouterr().err
+
+
 def test_check_reports_a_core_from_other_source(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ecrit.selfcheck, "core_version", lambda: "9.9.9")
 

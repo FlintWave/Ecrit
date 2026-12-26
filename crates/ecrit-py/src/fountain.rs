@@ -3,17 +3,18 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use ecrit_core::fountain::{Opened, Source, Unreadable, Written, read, write};
+use ecrit_core::fountain::{Look, Opened, Source, Unreadable, Written, read, write};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
-use crate::convert::{Refused, kind_out, para_out, tuple};
-use crate::session::{Session, said};
+use crate::convert::{Refused, fields_out, para_out, tuple};
+use crate::project::said;
+use crate::snapshot::Snapshot;
 
 /// How a script was spelled in a file.
 #[pyclass(frozen, module = "ecrit._core")]
 pub struct FountainSource {
-    source: Source,
+    pub source: Source,
 }
 
 #[pymethods]
@@ -31,7 +32,7 @@ impl FountainSource {
 pub struct OpenedScript {
     paragraphs: Py<PyTuple>,
     source: Py<FountainSource>,
-    title_page: Py<PyTuple>,
+    fields: Py<PyTuple>,
 }
 
 /// A script on its way to a file.
@@ -42,9 +43,30 @@ pub struct WrittenScript {
     stored_differently: Py<PyTuple>,
 }
 
+/// Looks whether a file is text, while it is read.
+#[pyclass(module = "ecrit._core")]
+pub struct TextLook {
+    look: Look,
+}
+
+#[pymethods]
+impl TextLook {
+    #[new]
+    fn new() -> Self {
+        Self {
+            look: Look::default(),
+        }
+    }
+
+    fn take(&mut self, py: Python<'_>, piece: &Bound<'_, PyBytes>) -> PyResult<()> {
+        let looked = self.look.take(piece.as_bytes());
+        looked.map_err(|unreadable| Refused::from(unreadable).raise(py))
+    }
+}
+
 /// Does something long while Python's other threads run. If the core panics, that is an ordinary
 /// refusal, so that the app goes on.
-fn detached<T: Send>(
+pub fn detached<T: Send>(
     py: Python<'_>,
     work: impl FnOnce() -> Result<T, Unreadable> + Send,
 ) -> PyResult<T> {
@@ -61,35 +83,31 @@ pub fn read_fountain(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Open
     let Opened {
         paras,
         source,
-        title_page,
+        fields,
     } = detached(py, || read(data))?;
-    let entries = title_page.entries.iter();
-    let title_page = tuple(py, entries, |(key, values)| {
-        (key, PyTuple::new(py, values)?).into_pyobject(py)
-    })?;
     Ok(OpenedScript {
         paragraphs: tuple(py, paras.iter(), |para| para_out(py, para))?.unbind(),
         source: Py::new(py, FountainSource { source })?,
-        title_page: title_page.unbind(),
+        fields: fields_out(py, &fields)?.unbind(),
     })
 }
 
 #[pyfunction]
 pub fn write_fountain(
     py: Python<'_>,
-    session: &Session,
+    snapshot: &Snapshot,
     source: &FountainSource,
 ) -> PyResult<WrittenScript> {
-    let script = session.snapshot(py);
+    let script = snapshot.document().map_err(|refused| refused.raise(py))?;
     let source = &source.source;
     let Written {
         file,
         source,
         stored_differently,
-    } = detached(py, || Ok(write(&script, source)))?;
+    } = detached(py, || Ok(write(script, source)))?;
     let differ = stored_differently.iter();
     let differ = tuple(py, differ, |(id, from, to)| {
-        (id.to_string(), kind_out(*from), kind_out(*to)).into_pyobject(py)
+        (id.to_string(), from.name(), to.name()).into_pyobject(py)
     })?;
     Ok(WrittenScript {
         file: PyBytes::new(py, &file).unbind(),

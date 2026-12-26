@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "ecrit-store"
+description = "Keeps the history of a project on the disk. No Python, Qt or network code."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+ecrit-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+# A test makes the largest value that SQLite takes smaller.
+rusqlite = { workspace = true, features = ["limits"] }
+
+# Programs that are started by hand. Being built with the tests keeps them up to date.
+[[example]]
+name = "power-cuts"
+path = "../../tests/power/cuts.rs"
+
+[lints]
+workspace = true

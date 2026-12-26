@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::command::{Command, Refusal};
 use crate::document::Document;
-use crate::ids::{DraftId, ParaId};
+use crate::ids::{ParaId, PartId};
 use crate::paragraph::{ParaKind, Paragraph, Place, admit};
 use crate::text::{byte_at, clean_lines, length};
 
@@ -27,13 +27,13 @@ use crate::text::{byte_at, clean_lines, length};
 /// usable in it is refused, so that a damaged clipboard cannot erase anything.
 pub fn replace_range(
     document: &Document,
-    draft: DraftId,
+    part: PartId,
     start: Place,
     end: Place,
     text: &str,
     new_ids: &mut dyn FnMut() -> ParaId,
 ) -> Result<(Vec<Command>, Place), Refusal> {
-    let mut plan = Plan::new(document, draft, new_ids)?;
+    let mut plan = Plan::new(document, part, new_ids)?;
     let span = Span::new(document, start, end)?;
     let lines = clean_lines(text);
     let erasing = lines == [""];
@@ -61,12 +61,12 @@ pub fn replace_range(
 /// above when the place is at the start of the words.
 pub fn split(
     document: &Document,
-    draft: DraftId,
+    part: PartId,
     at: Place,
     kind: ParaKind,
     new_ids: &mut dyn FnMut() -> ParaId,
 ) -> Result<(Vec<Command>, Place), Refusal> {
-    let mut plan = Plan::new(document, draft, new_ids)?;
+    let mut plan = Plan::new(document, part, new_ids)?;
     let row = document.check(at)?;
     let cursor = if at.at == 0 && plan.length(row) > 0 {
         let empty = plan.new_para(kind, String::new());
@@ -85,13 +85,13 @@ pub fn split(
 /// An ID that is in the script is replaced by a new one, unless only a paragraph that goes has it.
 pub fn insert_paras(
     document: &Document,
-    draft: DraftId,
+    part: PartId,
     start: Place,
     end: Place,
     paras: Vec<Paragraph>,
     new_ids: &mut dyn FnMut() -> ParaId,
 ) -> Result<(Vec<Command>, Place), Refusal> {
-    let mut plan = Plan::new(document, draft, new_ids)?;
+    let mut plan = Plan::new(document, part, new_ids)?;
     let span = Span::new(document, start, end)?;
     if paras.is_empty() {
         return Err(Refusal::Nothing);
@@ -110,13 +110,13 @@ pub fn insert_paras(
 /// between.
 pub fn move_range(
     document: &Document,
-    draft: DraftId,
+    part: PartId,
     start: Place,
     end: Place,
     to: Place,
     new_ids: &mut dyn FnMut() -> ParaId,
 ) -> Result<(Vec<Command>, Place), Refusal> {
-    let mut plan = Plan::new(document, draft, new_ids)?;
+    let mut plan = Plan::new(document, part, new_ids)?;
     let span = Span::new(document, start, end)?;
     let row = document.check(to)?;
     if start == end || span.holds(row, to.at) {
@@ -149,7 +149,12 @@ struct Span {
 impl Span {
     fn new(document: &Document, start: Place, end: Place) -> Result<Self, Refusal> {
         let from = (document.check(start)?, start.at);
-        let to = (document.check(end)?, end.at);
+        // The two are the same for nearly every letter that is typed.
+        let to = if end == start {
+            from
+        } else {
+            (document.check(end)?, end.at)
+        };
         let ((first, start), (last, end)) = (from.min(to), from.max(to));
         Ok(Self {
             first,
@@ -167,7 +172,7 @@ impl Span {
 /// The commands gathered so far, and the script they are for as it is before them. The small helpers
 /// leave out commands that would change nothing.
 struct Plan<'a> {
-    draft: DraftId,
+    part: PartId,
     paras: &'a [Arc<Paragraph>],
     new_ids: &'a mut dyn FnMut() -> ParaId,
     commands: Vec<Command>,
@@ -176,14 +181,14 @@ struct Plan<'a> {
 impl<'a> Plan<'a> {
     fn new(
         document: &'a Document,
-        draft: DraftId,
+        part: PartId,
         new_ids: &'a mut dyn FnMut() -> ParaId,
     ) -> Result<Self, Refusal> {
-        if draft != document.draft() {
-            return Err(Refusal::UnknownDraft);
+        if part != document.part() {
+            return Err(Refusal::UnknownPart);
         }
         Ok(Self {
-            draft,
+            part,
             paras: document.paragraphs(),
             new_ids,
             commands: vec![],
@@ -349,7 +354,7 @@ impl<'a> Plan<'a> {
         self.insert_paras(after, paras);
         if let Some(holder) = holder {
             self.commands.push(Command::DeleteParas {
-                draft: self.draft,
+                part: self.part,
                 ids: vec![holder.id],
             });
         }
@@ -501,7 +506,7 @@ impl<'a> Plan<'a> {
     fn delete_text(&mut self, row: usize, range: Range<usize>) {
         if !range.is_empty() {
             self.commands.push(Command::DeleteText {
-                draft: self.draft,
+                part: self.part,
                 para: self.paras[row].id,
                 start: range.start,
                 end: range.end,
@@ -517,7 +522,7 @@ impl<'a> Plan<'a> {
         };
         if !text.is_empty() {
             self.commands.push(Command::InsertText {
-                draft: self.draft,
+                part: self.part,
                 at,
                 text,
             });
@@ -529,7 +534,7 @@ impl<'a> Plan<'a> {
     fn split(&mut self, at: Place, new_kind: ParaKind) -> ParaId {
         let new_id = (self.new_ids)();
         self.commands.push(Command::Split {
-            draft: self.draft,
+            part: self.part,
             at,
             new_id,
             new_kind,
@@ -539,7 +544,7 @@ impl<'a> Plan<'a> {
 
     fn join(&mut self, first: ParaId, second_row: usize) {
         self.commands.push(Command::Join {
-            draft: self.draft,
+            part: self.part,
             first,
             second: self.paras[second_row].id,
         });
@@ -548,7 +553,7 @@ impl<'a> Plan<'a> {
     fn insert_paras(&mut self, after: Option<ParaId>, paras: Vec<Paragraph>) {
         if !paras.is_empty() {
             self.commands.push(Command::InsertParas {
-                draft: self.draft,
+                part: self.part,
                 after,
                 paras,
             });
@@ -562,7 +567,7 @@ impl<'a> Plan<'a> {
     fn delete_paras(&mut self, rows: Range<usize>) {
         if !rows.is_empty() {
             self.commands.push(Command::DeleteParas {
-                draft: self.draft,
+                part: self.part,
                 ids: self.ids(rows),
             });
         }
@@ -579,7 +584,7 @@ impl<'a> Plan<'a> {
         let is_there = !grown && (after == self.above(rows.start) || after == ids.last().copied());
         if !ids.is_empty() && !is_there {
             self.commands.push(Command::MoveParas {
-                draft: self.draft,
+                part: self.part,
                 ids,
                 after,
             });

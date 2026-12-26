@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::collections::HashSet;
 
-use ecrit_core::{DraftId, ParaId, SessionId};
+use ecrit_core::{ParaId, PartId, SessionId};
 
 #[test]
 fn a_hundred_thousand_random_ids_all_differ() {
@@ -29,7 +29,7 @@ fn the_text_form_is_32_lowercase_hex_characters_and_reads_back() {
         let id = ParaId::random();
         assert_eq!(id.to_string().parse(), Ok(id));
     }
-    let draft = DraftId::random();
+    let draft = PartId::random();
     assert_eq!(draft.to_string().parse(), Ok(draft));
     let session = SessionId::random();
     assert_eq!(session.to_string().parse(), Ok(session));

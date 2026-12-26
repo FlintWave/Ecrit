@@ -10,8 +10,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
+from ecrit.ui.kinds import KINDS, name_of
 from ecrit.ui.page import ScriptPage
-from ecrit.ui.page.look import KINDS, name_of
+from ecrit.ui.page.places import row_of
 
 ALL = [(kind, f"Words of {kind}") for kind in KINDS]
 
@@ -19,7 +20,7 @@ ALL = [(kind, f"Words of {kind}") for kind in KINDS]
 def test_shows_the_script_it_is_given(open_page) -> None:
     writer = open_page(*ALL)
 
-    assert writer.shown() == writer.session.paragraphs()
+    assert writer.shown() == writer.part.paragraphs()
     writer.check_look()
 
 
@@ -33,7 +34,7 @@ def test_showing_another_script_replaces_the_first(open_page) -> None:
     writer = open_page("one", "two")
     other = open_page(("dialogue", "three"))
 
-    writer.page.set_session(other.session)
+    writer.page.set_part(other.part)
 
     assert writer.page.ids == other.ids
     assert writer.page.toPlainText() == "three"
@@ -161,6 +162,22 @@ def test_a_new_width_leaves_no_layout_for_later(open_page) -> None:
     assert finished - resized < resized - start
 
 
+def test_undoing_a_change_of_the_title_page_leaves_the_page_where_it_is(open_page) -> None:
+    writer = open_page(*(f"Line {n}" for n in range(300)))
+    writer.place(200, 3)
+    bar = writer.page.verticalScrollBar()
+    before = bar.value()
+    assert before > 0
+    here = (writer.ids[200], 3)
+    live, draft = writer.part.live, writer.part.id
+    live.edit("add_field", draft, "Title", "Salt", None, 0, (draft, here, here))
+    for do, fields in [(writer.page.undo, ()), (writer.page.redo, (("Title", "Salt"),))]:
+        do()
+        assert live.snapshot(draft).fields() == fields
+        assert bar.value() == before
+        writer.check()
+
+
 def test_a_page_without_a_script_ignores_the_keyboard(qtbot) -> None:
     page = ScriptPage()
     qtbot.addWidget(page)
@@ -169,3 +186,12 @@ def test_a_page_without_a_script_ignores_the_keyboard(qtbot) -> None:
     page.move_up()
 
     assert page.toPlainText() == ""
+
+
+def test_a_row_is_found_from_anywhere() -> None:
+    ids = [f"p{n}" for n in range(700)]
+    for near in (0, 1, 350, 698, 699, 5_000):
+        assert [row_of(ids, f"p{n}", near) for n in range(700)] == list(range(700))
+        with pytest.raises(ValueError):
+            row_of(ids, "gone", near)
+    assert row_of(["p0"], "p0", 0) == 0

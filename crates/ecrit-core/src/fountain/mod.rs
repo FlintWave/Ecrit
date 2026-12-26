@@ -6,23 +6,30 @@
 //! is for: it stands beside the document and remembers how each paragraph was spelled in the file. The
 //! document knows nothing about files.
 
+mod look;
 mod paste;
 mod read;
 #[allow(dead_code)]
 mod rustwell;
 mod source;
 mod spell;
+mod title;
 mod write;
 
+use std::borrow::Cow;
 use std::fmt;
 
 pub(crate) use paste::as_script;
 
-pub use source::Source;
+pub use look::Look;
+pub use source::{Frame, Source};
 
-use crate::ids::ParaId;
+use crate::document::Document;
+use crate::fields::Fields;
+use crate::ids::{ParaId, PartId};
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::snapshot::Snapshot;
+use rustwell::parser::scanner::scan_from;
 
 /// A file that was read.
 #[derive(Clone, Debug)]
@@ -30,16 +37,15 @@ pub struct Opened {
     /// The paragraphs, with new IDs. There are none when the file holds no script.
     pub paras: Vec<Paragraph>,
     pub source: Source,
-    pub title_page: TitlePage,
+    /// The title page: every key with its lines, in order. A key that comes twice is one field.
+    pub fields: Fields,
 }
 
-/// The lines at the top that name the script and its authors.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TitlePage {
-    /// The lines as they stand in the file. Empty when there is no title page.
-    pub text: String,
-    /// Every key and its values, in order.
-    pub entries: Vec<(String, Vec<String>)>,
+impl Opened {
+    /// The draft that is in the file. It has the title page, which [`write()`] would otherwise take away.
+    pub fn draft(&self, part: PartId) -> Document {
+        Document::new(part, self.paras.clone()).with_fields(self.fields.clone())
+    }
 }
 
 /// What an old file is probably written in.
@@ -61,7 +67,6 @@ pub enum Unreadable {
     },
     /// The bytes are UTF-8, but too many of them are control characters.
     NotText,
-    TooLarge,
 }
 
 impl fmt::Display for Unreadable {
@@ -85,7 +90,6 @@ impl fmt::Display for Unreadable {
             Self::NotText => f.write_str(
                 "This does not look like a text file. It may have been saved as UTF-16.",
             ),
-            Self::TooLarge => f.write_str("This file is far too large to be a script."),
         }
     }
 }
@@ -109,11 +113,12 @@ pub struct Written {
     pub stored_differently: Vec<(ParaId, ParaKind, ParaKind)>,
 }
 
-/// Reads a file. A file that is not UTF-8 text is refused, and nothing in it is guessed at.
+/// Reads a file of any size. A file that is not UTF-8 text is refused, and nothing in it is guessed at. [`Look`] says so while
+/// the file is still on its way from the disk.
 ///
-/// Everything that can be seen in the file is in the title page or in one paragraph, except the marks
-/// that only say what a line is, and the settings that Beat hides at the end of its files. Those marks,
-/// the title page, the settings and the blank space between paragraphs are in [`Opened::source`].
+/// Everything that can be seen in the file is in a field or in one paragraph, except the marks that only
+/// say what a line is, and the settings that Beat hides at the end of its files. Those marks, the
+/// settings and the blank space between paragraphs are in [`Opened::source`].
 pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
     read::read(file)
 }
@@ -124,9 +129,22 @@ pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
 /// it if the paragraph above is still the same. Every other one is spelled plainly, and gets a mark if it
 /// would be read as something else. What is written has been read again.
 ///
+/// The title page is written from the fields of the script, apart from those of our own. A field that is
+/// as it was in the file is copied, too, and all of them come back as they are.
+///
 /// This never fails and never leaves out a word, and no word of a note or cut text is ever written where
 /// it would be printed. Where Fountain cannot say what a paragraph is, its words are stored as something
 /// else, and [`Written::stored_differently`] names it.
 pub fn write(script: &Snapshot, source: &Source) -> Written {
-    write::write(script.paragraphs(), source)
+    write::write(script, source)
+}
+
+/// The text of a paragraph without the notes and the cut text inside it.
+pub(crate) fn without_notes(text: &str) -> Cow<'_, str> {
+    if !text.contains("[[") && !text.contains("/*") {
+        return Cow::Borrowed(text);
+    }
+    let lines = scan_from(text, 0).lines;
+    let lines: Vec<Cow<'_, str>> = lines.iter().map(|line| line.text(text)).collect();
+    Cow::Owned(lines.join("\n"))
 }

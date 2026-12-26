@@ -9,11 +9,16 @@ import re
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ecrit._core import CoreRefusal, Session, read_fountain, write_fountain
+from ecrit._core import CoreRefusal, Project, TextLook, read_fountain, write_fountain
+
+if TYPE_CHECKING:
+    from ecrit._core import Snapshot
 
 SUFFIXES = (".fountain", ".txt")
 _LINE_END = re.compile(rb"\r\n|\r|\n")
+_PIECE = 1 << 20
 
 
 def run(paths: Sequence[str]) -> int:
@@ -37,7 +42,10 @@ def run(paths: Sequence[str]) -> int:
 
 def read_file(path: Path) -> bytes:
     """What is in a file, opened for reading only. Where the system allows it, not even the time of
-    the last read changes. Anything but a file is refused, as a pipe would be waited for."""
+    the last read changes. Anything but a file is refused, as a pipe would be waited for.
+
+    A script can have any size. What is no text is refused with `CoreRefusal` as soon as that can be
+    seen, so a film that was picked by mistake is not read to its end."""
     if not stat.S_ISREG(path.stat().st_mode):
         raise OSError(0, "Not a file")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -45,8 +53,12 @@ def read_file(path: Path) -> bytes:
         handle = os.open(path, flags | getattr(os, "O_NOATIME", 0))
     except PermissionError:  # Only the owner of a file may leave that time alone.
         handle = os.open(path, flags)
+    look, pieces = TextLook(), []
     with open(handle, "rb") as file:
-        return file.read()
+        while piece := file.read(_PIECE):
+            look.take(piece)
+            pieces.append(piece)
+    return b"".join(pieces)
 
 
 def _say(path: Path, words: str) -> None:
@@ -78,32 +90,35 @@ def _check(path: Path) -> str | None:
     except CoreRefusal as refusal:
         return str(refusal)
 
-    session = Session(script.paragraphs)
-    file = write_fountain(session, script.source).file
+    project = Project(script.paragraphs, script.fields)
+    draft = project.draft
+    file = write_fountain(project.snapshot(draft), script.source).file
     if file != data:
         return f"saved as it is, it differs at line {_first_difference(data, file)}"
 
     # One word at the end of the longest action. A word at the end of another kind can change what
     # it is, a parenthetical for one, and that is no fault of the file.
-    actions = [(para, text) for para, kind, text in session.paragraphs() if kind == "action"]
+    paras = project.snapshot(draft).paragraphs()
+    actions = [(para, text) for para, kind, text in paras if kind == "action"]
     if not actions:
         return None
     para, text = max(actions, key=lambda action: len(action[1]))
     end = para, len(text.encode("utf-16-le")) // 2
-    session.replace(end, end, " word" if text else "word", "typing", 0, end, end)
-    session.undo(0)
-    file = write_fountain(session, script.source).file
+    project.replace(draft, end, end, " word" if text else "word", "typing", 0, end, end)
+    project.undo(0)
+    file = write_fountain(project.snapshot(draft), script.source).file
     if file != data:
         return f"after an edit is undone, it differs at line {_first_difference(data, file)}"
 
-    session.redo(0)
-    file = write_fountain(session, script.source).file
-    return _misread(session, file)
+    project.redo(0)
+    saved = project.snapshot(draft)
+    file = write_fountain(saved, script.source).file
+    return _misread(saved, file)
 
 
-def _misread(session: Session, file: bytes) -> str | None:
+def _misread(saved: Snapshot, file: bytes) -> str | None:
     """Whether what was saved reads as another script than the one that was saved."""
-    ours = [(kind, text) for _, kind, text in session.paragraphs()]
+    ours = [(kind, text) for _, kind, text in saved.paragraphs()]
     theirs = [(kind, text) for _, kind, text in read_fountain(file).paragraphs]
     if ours == theirs:
         return None

@@ -6,16 +6,16 @@
 //! safer spelling, and the file is read again, until nothing is left that could be better.
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
-use super::read::{Line, Script, View, is_control, is_text, read_lines};
+use super::look::is_text;
+use super::read::{Line, Script, View, is_control, read_lines};
 use super::rustwell::parser::scanner::{breaks_note, is_blank};
-use super::source::{
-    Kept, Source, ends_everything, holds_speech, is_blank_text, is_held, is_nothing,
-};
+use super::source::{Kept, Source, ends_everything, holds_speech, is_blank_text, is_held};
 use super::spell::{JOINER, open_marks, spell};
+use super::title::Top;
 use super::{Written, source::Space};
 use crate::paragraph::{ParaKind, Paragraph};
+use crate::snapshot::Snapshot;
 
 /// Ways to spell a paragraph, from the one that changes least to the one that always works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,10 +103,11 @@ struct Writer<'a> {
     source: &'a Source,
     /// Whether control characters are left out of everything that is copied.
     is_clean: bool,
+    top: Top<'a>,
     parts: Vec<Part<'a>>,
 }
 
-pub(super) fn write(script: &[Arc<Paragraph>], source: &Source) -> Written {
+pub(super) fn write(script: &Snapshot, source: &Source) -> Written {
     let mut writer = Writer::new(script, source, false);
     let mut file = writer.settle();
     if !is_text(&file) {
@@ -119,8 +120,16 @@ pub(super) fn write(script: &[Arc<Paragraph>], source: &Source) -> Written {
 }
 
 impl<'a> Writer<'a> {
-    fn new(script: &'a [Arc<Paragraph>], source: &'a Source, is_clean: bool) -> Self {
-        let parts = script.iter().map(|para| {
+    fn new(script: &'a Snapshot, source: &'a Source, is_clean: bool) -> Self {
+        let file = &source.opened;
+        let mut top = file
+            .title
+            .top_with(&file.top, script.fields(), file.line_ending);
+        if is_clean {
+            top.title = without_controls(top.title);
+            top.space = without_controls(top.space);
+        }
+        let parts = script.paragraphs().iter().map(|para| {
             let opened = source.opened.paras.get(&para.id);
             let opened = opened.filter(|kept| kept.is_of(para));
             Part {
@@ -144,6 +153,7 @@ impl<'a> Writer<'a> {
         Self {
             source,
             is_clean,
+            top,
             parts: parts.collect(),
         }
     }
@@ -279,18 +289,16 @@ impl<'a> Writer<'a> {
     }
 
     fn copied(&self, text: &'a str) -> Cow<'a, str> {
-        if !self.is_clean || !text.contains(is_control) {
-            return Cow::Borrowed(text);
+        if self.is_clean {
+            without_controls(Cow::Borrowed(text))
+        } else {
+            Cow::Borrowed(text)
         }
-        let mut clean = String::with_capacity(text.len());
-        text.split(is_control)
-            .for_each(|piece| push(&mut clean, piece));
-        Cow::Owned(clean)
     }
 
     /// Puts the file together and notes where everything stands.
     fn assemble(&mut self) -> String {
-        let mut file = self.top().into_owned();
+        let mut file = self.top();
         for row in 0..self.parts.len() {
             if row > 0 {
                 let space = self.space_above(row);
@@ -311,22 +319,33 @@ impl<'a> Writer<'a> {
     }
 
     /// What stands before the first paragraph.
-    fn top(&self) -> Cow<'a, str> {
+    fn top(&self) -> String {
         let file = &self.source.opened;
-        let top = self.copied(&file.top);
-        if !file.is_bare || self.is_bare() {
-            return top;
+        let Top { title, space, .. } = &self.top;
+        // In the opened file everything stands as it should, unless there was no paragraph yet.
+        let is_new = if self.top.is_as_opened {
+            file.is_bare && !self.is_bare()
+        } else {
+            !self.is_bare() || !file.end.is_empty()
+        };
+        let mut top = title.clone().into_owned();
+        if !title.is_empty() {
+            if is_new && !title.ends_with(['\n', '\r']) {
+                push(&mut top, self.line_ending());
+            }
+            // The title page needs a blank line below it. One with a word joiner in it is none there.
+            let first = space.split(['\n', '\r']).next().unwrap_or_default();
+            if is_new && space.is_empty() || first.contains(JOINER) {
+                push(&mut top, self.line_ending());
+            }
         }
-        // There was no paragraph yet. One needs a line of its own, and a blank line after a title page.
-        let view = View::new(&top);
-        let is_inside_line = !view.text.is_empty() && !view.text.ends_with('\n');
-        let title = view.text.trim_end_matches(is_nothing);
-        let ended = view.text[title.len()..].matches('\n').count();
-        let needed = if file.has_title_page { 2 } else { 0 };
-        let missing = usize::from(is_inside_line).max(needed - ended.min(needed));
-        let mut top = top.clone().into_owned();
-        (0..missing).for_each(|_| push(&mut top, self.line_ending()));
-        Cow::Owned(top)
+        push(&mut top, space);
+        // And a paragraph needs a line of its own.
+        let view = View::new(space);
+        if is_new && !view.text.is_empty() && !view.text.ends_with('\n') {
+            push(&mut top, self.line_ending());
+        }
+        top
     }
 
     /// What stands after the last paragraph.
@@ -593,9 +612,19 @@ impl<'a> Writer<'a> {
     }
 }
 
+fn without_controls(text: Cow<'_, str>) -> Cow<'_, str> {
+    if !text.contains(is_control) {
+        return text;
+    }
+    let mut clean = String::with_capacity(text.len());
+    text.split(is_control)
+        .for_each(|piece| push(&mut clean, piece));
+    Cow::Owned(clean)
+}
+
 /// Adds a piece to the file. Where an old Mac line ending and a Unix one meet, they would become a single
 /// Windows one, and a blank line would be gone.
-fn push(file: &mut String, piece: &str) {
+pub(super) fn push(file: &mut String, piece: &str) {
     if file.ends_with('\r') && piece.starts_with('\n') {
         file.push('\r');
     }

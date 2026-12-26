@@ -19,6 +19,14 @@ def _pages_or_file(text: str) -> int | Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ecrit")
+    parser.add_argument("file", nargs="?", type=Path, metavar="FILE", help="the script to open")
+    parser.add_argument(
+        "--data-folder",
+        type=Path,
+        metavar="FOLDER",
+        help="keep the changes, the settings and the log in this folder, and not where this "
+        "account has them",
+    )
     parser.add_argument("--self-check", action="store_true", help="check that the app is complete")
     parser.add_argument(
         "--typing-test",
@@ -26,8 +34,8 @@ def main(argv: list[str] | None = None) -> int:
         const=120,
         type=_pages_or_file,
         metavar="PAGES or FILE",
-        help="open a plain window to type in, with a long sample script or a Fountain file of "
-        "yours. Nothing is saved",
+        help="try the window with a long sample script or a Fountain file of yours. Nothing is "
+        "kept, and the file is not changed",
     )
     parser.add_argument(
         "--check-script",
@@ -36,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
         help="say whether Fountain files, or all in a folder, come back unchanged. Writes nothing",
     )
     args = parser.parse_args(argv)
+    if args.file and (args.self_check or args.typing_test):
+        parser.error("a script comes alone, or behind --typing-test")
 
     problems = check()
     if problems:
@@ -51,9 +61,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.typing_test:
         from ecrit.app import typing_test
 
-        return typing_test.run(args.typing_test)
+        return typing_test.run(args.typing_test, args.data_folder)
+    elif args.file is None:
+        parser.error("say which script to open, for example: ecrit script.fountain")
     else:
-        print("Écrit has no window yet. See openspec/ROADMAP.md.")
+        from ecrit.app import start
+
+        return start.run(args.file, args.data_folder)
     return 0
 
 

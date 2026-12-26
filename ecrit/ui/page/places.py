@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtGui import QTextBlock, QTextDocument
 
 if TYPE_CHECKING:
-    from ecrit._core import Place
+    from ecrit._core import Notice, Place
 
 # A flag is two of these in a row.
 _FLAG_HALVES = re.compile("[\U0001f1e6-\U0001f1ff]*$")
@@ -31,6 +31,19 @@ def text_of(block: QTextBlock) -> str | None:
     return text if block.length() - 1 == units(text) else None
 
 
+def row_of(ids: list[str], para: str, near: int) -> int:
+    """The row of a paragraph. Edits come in clusters, so it looks around the last row found first,
+    and then further and further away. Otherwise an edit in every third paragraph of a long script
+    would go over the whole script for each of them."""
+    reach = 2
+    while reach < len(ids):
+        try:
+            return ids.index(para, max(0, near - reach), near + reach)
+        except ValueError:
+            reach *= 16
+    return ids.index(para)
+
+
 class Places:
     """The ID of every block, in order. The list is kept in step by whoever draws on the page.
 
@@ -44,15 +57,8 @@ class Places:
         self._near = 0
 
     def row(self, para: str) -> int:
-        """The row of a paragraph. Edits come in clusters, so the last one found is tried first."""
-        ids = self.ids
-        for row in (self._near, self._near + 1, self._near - 1):
-            if 0 <= row < len(ids) and ids[row] == para:
-                break
-        else:
-            row = ids.index(para)
-        self._near = row
-        return row
+        self._near = row_of(self.ids, para, self._near)
+        return self._near
 
     def block(self, row: int) -> QTextBlock:
         return self.document.findBlockByNumber(row)
@@ -67,6 +73,30 @@ class Places:
         position = self.beside(position, after=after)
         block = self.document.findBlock(position)
         return self.ids[block.blockNumber()], position - block.position()
+
+    def carried(self, place: Place, notice: Notice, *, after: bool) -> Place:
+        """Where a place is once this has happened. It has to be asked before that is drawn. A place
+        stays with the words around it, wherever they go. `after` says that it goes behind words
+        that are put in right there, and otherwise it stays in front of them."""
+        para, at = place
+        match notice:
+            case "text_inserted", changed, start, text if changed == para:
+                if start < at or (after and start == at):
+                    return para, at + units(text)
+            case "text_deleted", changed, start, end if changed == para and start < at:
+                return para, max(start, at - (end - start))
+            case "split", changed, start, (new, *_) if changed == para:
+                if start < at or (after and start == at):
+                    return new, at - start
+            case "joined", first, length, second if second == para:
+                return first, length + at
+            case "paras_deleted", gone if para in gone:
+                below = self.row(gone[-1]) + 1
+                if below < len(self.ids):
+                    return self.ids[below], 0
+                above = self.row(gone[0]) - 1
+                return self.ids[above], self.block(above).length() - 1
+        return place
 
     def beside(self, position: int, *, after: bool) -> int:
         """The position itself, unless it is inside an emoji or a flag. Then it is the one in front

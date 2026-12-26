@@ -85,6 +85,21 @@ A queue of records waiting in the app was not modelled.
 A kill between a session's last record and its packing left that session unpacked for good in the test
 program. Pack every closed, unpacked session on opening.
 
+**With the real program** (2026-12-25, `tests/program/test_kills.py`). The program itself is killed while it writes in the
+script, the title and plan documents, while it starts and while it closes. Whatever `History.standing()` had called
+committed has to be there on the next start, each edit as a whole, with undo back to the file.
+
+| Run | Kills | Edits | Problems |
+|---|---|---|---|
+| By hand | 520 | 305,038 | **0** |
+| Each time in CI | 32 | about 19,000 | 0 |
+| Control: edits are called safe before they are, on a slow disk | until found | | found |
+| Control: the last third of the `-wal` is cut off | until found | | found |
+| Control: rows are deleted from `records` | until found | | found |
+
+In 12 of the 520 the newest edit was in the file, but the program had been killed before it could say what that edit was.
+There the number was checked and the content was not.
+
 ## 4. Power cut
 
 **Method.** QEMU, with `dm-log-writes` inside the guest
@@ -111,6 +126,21 @@ The two ext4 failures were the filesystem refusing to mount after a torn sector.
 the ext4 superblock checksum was wrong; after `e2fsck` all 9,000 records were there. This needs a drive
 that tears a 4 KB write, and it is not SQLite's doing. The second copy does not help, being on the same
 disk.
+
+**With the real history** (2026-12-25, `tests/power/run.sh`). The same method with the code of `ecrit-store`: 4,008 edits
+in script, title and plan, 19 times closed and opened, 4 times a new file after trouble. At each of about 250 moments a
+mark in the log says which edit `History.standing()` called flushed. After each cut the history is opened by the real code,
+has to have all of these, each edit as a whole, has to tell nothing that is not so, and has to undo everything.
+
+| Run | ext4 | btrfs |
+|---|---|---|
+| **As it is** | **0 bad of 300** | **0 bad of 300** |
+| Control: `fsync` and `fdatasync` do nothing | 99 bad of 100 | 100 bad of 100 |
+| Control: the drive throws flushes away | 99 bad of 100 | 95 bad of 100, 48 of them did not mount |
+
+Seed 976365968. In the 300 cuts, 1,255 and 1,123 edits more than promised were there. No filesystem was broken without a
+control. The first control is a coarse one: without any flush almost nothing reaches the disk in so short a time, and most
+cuts find no history at all.
 
 ## 5. Trouble
 
@@ -151,6 +181,29 @@ disk.
 | `VACUUM INTO`, packed | 43 ms (backup API 65 ms) |
 
 Measure sizes again with the core's records; made-up typing may compress differently.
+
+**With the real core** (2026-12-25, `tests/year_of_writing.py`, release build): 1,500,041 edits in 299 sessions, letter by
+letter, in a script that stays at about 120 pages, its title and 12 plan documents, with splits, pastes, cuts and undo.
+
+| Measure | Result |
+|---|---|
+| Size | **99.5 MB**, and 97.9 MB for the second copy |
+| Of that, the edits | 24 MB, 16 bytes for each |
+| Of that, 706 full copies of a part | 72 MB |
+| Writing all of it | 69 s; the process had 129 MB at most |
+| Closing | 1.4 s at most |
+| Open, from the disk | 144 ms, and 28 MB of memory |
+| Open, when the system still has the files in memory | 60 ms |
+| First undo | 0.07 ms |
+| The real program, until somebody can write | 340 ms; 220 ms where nobody has written yet |
+| Its memory | 127 MB at most; 102 MB where nobody has written yet |
+| Its slowest key of 25 | 6 ms; 4 ms where nobody has written yet |
+| Undo of the whole year, back to the file | 60,438 steps in 7 s, and all of them again |
+
+It is almost twice the 53 MB from above because of the full copies. There are more of them, because each session leaves two
+or three. Undoing the whole year takes **1.75 GB** of memory, about 1.2 KB for each edit, because everything that was undone or can be
+undone is held. Nobody presses undo 60,000 times, but a session is that expensive for as long as it is open: 10,000 edits
+are about 12 MB.
 
 ## 7. Erase
 

@@ -12,7 +12,7 @@ The one living list. Update it whenever work finishes, plans change or problems 
 | 0 | `rebuild-foundation` | Core builds in CI, old app tagged, roadmap in place | Done 2026-12-24 |
 | 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | Done 2026-12-24 |
 | 2 | `fountain-file` | Any sample script opens and saves back unchanged | Done 2026-12-24 |
-| 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | In progress. This is the backbone, in five parts: `history-store`, `project-backbone`, `combine-versions`, `safe-saving`, `project-folder`. Steps 4 to 13 wait until every part in `BACKBONE.md` is connected |
+| 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | In progress. This is the backbone, in five parts: `history-store` and `project-backbone` (done 2026-12-26), `combine-versions`, `safe-saving`, `project-folder`. Steps 4 to 13 wait until every part in `BACKBONE.md` is connected |
 | 4 | `linux-packages` | That window runs as a Flatpak and an AppImage | Not started |
 | 5 | `screenplay-pages` | A script becomes a correct PDF from the command line | Not started |
 | 6 | `app-frame` | Projects, new project, menus, settings and both themes | Not started |
@@ -28,8 +28,9 @@ The one living list. Update it whenever work finishes, plans change or problems 
 
 From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`) and from building step 2:
 
-- **Step 3:** files over 32 MB are not opened. So a script that grew that large, by a paste gone wrong, must not be saved
-  without a word about it. A file of 32 MB with millions of tiny paragraphs needs up to 7 GB of memory.
+- **Very large scripts:** there is no limit on size any more (task 2.5 of `project-backbone`). The page is what is slow with
+  them: with 10 MB, which is some 60 films, Qt takes 2 s to lay it out and 70 ms for a letter. In Python 100 MB of tiny
+  paragraphs take more than 4 GB of memory.
 - **Step 6:** follow the system's dark style and its large text setting. At 200% in half a screen, no box may cut off its text.
 - **Step 7:** a screen reader says nothing after Move Up, Move Down, Undo, Redo, Enter and Tab. It has to say what was
   undone, where a paragraph went, and the type of a new line. Arrow keys in the closed line type box change the script at
@@ -41,21 +42,44 @@ From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`) an
   Panel, and the section depths. An announcement of its own would get through.
 - **Step 8:** repeat the desktop check with emoji pickers, KDE, X11, a touchpad, high contrast and a real core failure.
 
+From the last test of `project-backbone`, in which a project has two drafts:
+
+- **Step 10, before there is a way to make a second draft:** Copy Kept Changes and Copy Everything take only the open draft
+  and the plan, so another draft would be left out without a word. And the program opens the draft that was open last under the name
+  of the script's file, and says nowhere which draft it is.
+- **Step 11:** the scene list shows the color of a scene as the note that it is, `[[COLOR BLUE]]`.
+
+From `reopen-at-once`:
+
+- **Step 6:** the window comes only after the script has been opened. If the disk is slow and Écrit is still busy closing the same
+  script, there is nothing to see for as long as ten seconds. The window has to come first and say what it waits for.
+
 From the CI of `page-width-and-escape`:
 
-- **Before a macOS version:** try on a real Mac that the keyboard is back where it was after Escape closes a list or the
-  menu. On GitHub's Macs, offscreen, no window is active once a popup has closed, although the window still remembers
-  the box or the page. Whether a real Mac does the same cannot be told without one.
+- **Before a macOS version:** try on a real Mac that the keyboard is back where it was after Escape closes a list, such as the
+  line type box. For the menus it was tried on 2026-12-26 with real menus, and the page has the keyboard again (D12 of
+  `project-backbone`).
 
 ## After that
 
 In rough order: Final Draft files and spell check, podcast and audio play formats, stage plays, git and cloud
 sync, sharing, voice read-back through Vocalist, dictation through Hex, alternates, a map of drafts
-(`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion, plugins,
+(`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion (see below), plugins,
 game scripts with branching dialogue, more languages.
 
-Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
-took 12.6 ms, against 16 ms for a whole frame.
+**Android and iOS** (the owner, 2026-12-25: wanted later, not to be planned yet). They get apps of their own, in Kotlin and in Swift, on the same Rust crates. So
+whatever a phone would need too belongs in Rust: the project, undo, the history, files, combining versions, pages and PDF. Python has the windows and what holds
+them together, and no rule about scripts. Apple's store needs more rights than the GPL gives, so the
+terms for contributors have to cover that.
+What goes through a store costs a few dollars there. The code stays open source, and the same app stays free to download from the project itself.
+
+**Code from other people** waits for a legal review of the terms for contributors. What is planned is in `CONTRIBUTING.md`.
+
+Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines every emoji in a
+paragraph makes each key in the same paragraph 0.3 ms slower, and symbols such as ☂ 0.2 ms: with 60 of them a key takes 24 ms, against
+16 ms for a whole frame. Other paragraphs are as fast as before. It is the same with a release core, letters with accents and Chinese
+characters cost nothing extra, and on Linux emoji do not either. So it is Qt on Windows, and most of the time goes into the layout
+of the paragraph, not into painting it (measured 2026-12-26).
 
 ## The 55 features of the September prototype
 

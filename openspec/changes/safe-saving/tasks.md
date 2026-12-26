@@ -14,10 +14,12 @@ Starts when `history-store`, `project-backbone` and `combine-versions` are merge
 - [ ] 2.2 Saving in the order of D1, with a kill between any two steps.
 - [ ] 2.3 When it saves (D4), and one save at a time.
 - [ ] 2.4 Outside changes (D6), questions, and an open composition.
-- [ ] 2.5 Closing (D7), states (D8), and files that are too large (D9).
+- [ ] 2.5 Closing (D7), states (D8), and a test with a very large script (D9).
 
 ## 3. The app
 
+- [ ] 3.0 Jobs that have to be finished (`project-backbone` D7): never dropped, run in order, and closing waits for them and says so if one cannot end. Saving is their
+  first user. `ecrit/app/jobs.py` has only jobs for the screen until then.
 - [ ] 3.1 The live project saves by itself, and closing waits for it. The table for a changed file in `project-backbone` D10 is replaced.
 - [ ] 3.2 The plain window with a line for the state, recovered words and questions. `tests/program/` saves, and finds the words in the file. Typing speed is as before.
 

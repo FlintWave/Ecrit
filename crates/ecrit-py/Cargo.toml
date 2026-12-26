@@ -16,9 +16,12 @@ doctest = false
 [features]
 # Lets a test stop the core in the middle of an edit. Never on in a build for use.
 test-panic = ["ecrit-core/test-panic"]
+# Lets a test have the disk hang or be full. Never on in a build for use.
+test-disk = []
 
 [dependencies]
 ecrit-core.workspace = true
+ecrit-store.workspace = true
 pyo3.workspace = true
 
 [lints]

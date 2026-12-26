@@ -1,23 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ast
-import importlib.machinery
-import importlib.util
 import inspect
-import json
-import os
 import random
-import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
 from ecrit import _core
-from ecrit._core import CoreRefusal, Session
+from ecrit._core import CoreRefusal, Project
 
 ROOT = Path(__file__).resolve().parent.parent
 MIXED = "a😀é\u0301🇨🇦z"
@@ -54,37 +49,69 @@ def cut(text: str, start: int, end: int | None = None) -> str:
     return units(text)[start * 2 : None if end is None else end * 2].decode("utf-16-le")
 
 
+class Done(NamedTuple):
+    """What an edit did to the draft."""
+
+    notices: tuple[tuple, ...]
+    anchor: tuple[str, int]
+    cursor: tuple[str, int]
+    label: str | None
+
+
 class Page:
-    """A session, its selection, and a copy that learns of changes only from notices."""
+    """A project, the selection in its draft, and a copy of that which learns of changes only from
+    notices."""
 
     def __init__(self, *texts: str, kind: str = "action") -> None:
-        self.session = Session([(f"{n:032x}", kind, text) for n, text in enumerate(texts, 1)])
-        self.copy = self.session.paragraphs()
+        self.project = Project([(f"{n:032x}", kind, text) for n, text in enumerate(texts, 1)])
+        self.draft = self.project.draft
+        self.copy = self.paragraphs()
+        self.fields = list(self.known_fields())
         self.now = 0
         self.anchor = self.cursor = (self.copy[-1][0], length(self.copy[-1][2]))
 
+    def paragraphs(self) -> list[tuple[str, str, str]]:
+        return self.project.snapshot(self.draft).paragraphs()
+
+    def known_fields(self) -> tuple[tuple[str, str], ...]:
+        return self.project.snapshot(self.draft).fields()
+
+    @property
+    def version(self) -> int:
+        return self.project.version(self.draft)
+
     @property
     def texts(self) -> list[str]:
-        return [text for _, _, text in self.session.paragraphs()]
+        return [text for _, _, text in self.paragraphs()]
 
-    def do(self, name: str, *args: Any) -> _core.Outcome:
+    def do(self, name: str, *args: Any) -> Done:
         """Calls a method with the clock and the selection, and follows what it answers."""
-        selection = () if name in ("undo", "redo") else (self.anchor, self.cursor)
-        outcome = getattr(self.session, name)(*args, self.now, *selection)
-        for notice in outcome.notices:
+        before, call = self.version, getattr(self.project, name)
+        if name in ("undo", "redo"):
+            outcome = call(self.now)
+        elif name.endswith("_field"):
+            outcome = call(self.draft, *args, self.now, (self.draft, self.anchor, self.cursor))
+        else:
+            outcome = call(self.draft, *args, self.now, self.anchor, self.cursor)
+        [(part, was, now, notices)] = outcome.changes
+        assert (part, was, now) == (self.draft, before, before + len(notices))
+        for notice in notices:
             self.follow(*notice)
-        assert self.copy == self.session.paragraphs()
-        assert outcome.version == self.session.version
-        for para, at in (outcome.anchor, outcome.cursor):
-            text = self.session.text(para)
+        assert self.copy == self.paragraphs()
+        assert tuple(self.fields) == self.known_fields()
+        assert now == self.version
+        document, anchor, cursor = outcome.selection
+        assert document == self.draft
+        for para, at in (anchor, cursor):
+            text = self.project.text(self.draft, para)
             assert cut(text, 0, at) + cut(text, at) == text
-        self.anchor, self.cursor = outcome.anchor, outcome.cursor
-        return outcome
+        self.anchor, self.cursor = anchor, cursor
+        return Done(notices, anchor, cursor, outcome.label)
 
-    def put(self, text: str, origin: str = "typing") -> _core.Outcome:
+    def put(self, text: str, origin: str = "typing") -> Done:
         return self.do("replace", self.anchor, self.cursor, text, origin)
 
-    def paste(self, paras: list[tuple[str | None, str, str]]) -> _core.Outcome:
+    def paste(self, paras: list[tuple[str | None, str, str]]) -> Done:
         return self.do("insert_paras", self.anchor, self.cursor, paras, "paste")
 
     def row(self, para: str) -> int:
@@ -94,6 +121,9 @@ class Page:
     def after(self, para: str | None) -> int:
         return 0 if para is None else self.row(para) + 1
 
+    def field(self, name: str) -> int:
+        return [own for own, _ in self.fields].index(name)
+
     def follow(self, name: str, *args: Any) -> None:
         match name, *args:
             case "text_inserted", para, at, new:
@@ -102,10 +132,10 @@ class Page:
             case "text_deleted", para, start, end:
                 para, kind, text = self.copy[row := self.row(para)]
                 self.copy[row] = (para, kind, cut(text, 0, start) + cut(text, end))
-            case "split", para, at, new:
+            case "split", para, at, (new, new_kind):
                 para, kind, text = self.copy[row := self.row(para)]
-                assert new[2] == cut(text, at)
-                self.copy[row : row + 1] = [(para, kind, cut(text, 0, at)), new]
+                below = (new, new_kind, cut(text, at))
+                self.copy[row : row + 1] = [(para, kind, cut(text, 0, at)), below]
             case "joined", first, at, second:
                 para, kind, text = self.copy[row := self.row(first)]
                 assert (length(text), self.copy[row + 1][0]) == (at, second)
@@ -126,6 +156,12 @@ class Page:
                 del self.copy[row : row + len(ids)]
                 row = self.after(after)
                 self.copy[row:row] = moved
+            case "field_set", name, text:
+                self.fields[self.field(name)] = (name, text)
+            case "field_added", after, name, text:
+                self.fields.insert(0 if after is None else self.field(after) + 1, (name, text))
+            case "field_removed", name:
+                del self.fields[self.field(name)]
             case _:
                 raise AssertionError(f"unknown notice {name}")
 
@@ -152,7 +188,7 @@ def test_every_position_in_mixed_text(at: int) -> None:
         ):
             assert refusal(lambda n=name, a=args: page.do(n, *a)).reason == "out_of_range"
         assert page.texts == [MIXED]
-        assert page.session.version == 0
+        assert page.version == 0
         return
 
     outcome = page.put("x")
@@ -197,30 +233,38 @@ def test_half_a_letter_in_the_text_is_refused() -> None:
     page = Page("one")
     error = refusal(lambda: page.put("a\ud83d"))
     assert error.reason == "bad_text"
-    assert refusal(lambda: Session([(None, "action", "\ude00")])).reason == "bad_text"
+    assert refusal(lambda: Project([(None, "action", "\ude00")])).reason == "bad_text"
     assert page.texts == ["one"]
 
 
 def test_line_breaks_inside_a_paragraph_are_those_of_qt() -> None:
     page = Page("a\u2028b\nc")
     assert page.texts == ["a\u2028b\u2028c"]
-    assert page.session.text(page.cursor[0]) == "a\u2028b\u2028c"
+    assert page.project.text(page.draft, page.cursor[0]) == "a\u2028b\u2028c"
     outcome = page.put("d\u2028e\vf")
     assert outcome.notices[0][3] == "d\u2028e\u2028f"
     page.anchor = page.cursor = (page.cursor[0], 1)
-    assert page.put("\n").notices[0][3][2] == "\u2028b\u2028cd\u2028e\u2028f"
+    page.put("\n")
+    assert page.texts == ["a", "\u2028b\u2028cd\u2028e\u2028f"]
 
 
 # Edits.
 
 
-def test_a_new_session() -> None:
-    [(para, kind, text)] = Session().paragraphs()
+def paras_of(project: Any) -> list[tuple[str, str, str]]:
+    return project.snapshot(project.draft).paragraphs()
+
+
+def test_a_new_project() -> None:
+    project = Project()
+    [(para, kind, text)] = paras_of(project)
     assert (len(para), kind, text) == (32, "action", "")
-    assert Session([]).version == 0
+    assert project.parts() == ((project.draft, "draft", 0), (project.id, "project", 0))
+    assert not project.is_older
 
     same = "0" * 31 + "7"
-    paras = Session([(same, "note", "a"), (None, "lyric", "b"), (same, "action", "c")]).paragraphs()
+    paras = [(same, "note", "a"), (None, "lyric", "b"), (same, "action", "c")]
+    paras = paras_of(Project(paras))
     assert paras[0] == (same, "note", "a")
     assert [(kind, text) for _, kind, text in paras[1:]] == [("lyric", "b"), ("action", "c")]
     assert len({para for para, _, _ in paras}) == 3
@@ -243,7 +287,7 @@ def test_split_change_kind_and_move() -> None:
     first, second = page.copy[0][0], page.copy[1][0]
     outcome = page.do("split", (first, 9), "action")
     [(name, para, at, new)] = outcome.notices
-    assert (name, para, at, new[1:]) == ("split", first, 9, ("action", ""))
+    assert (name, para, at, new[1:]) == ("split", first, 9, ("action",))
     assert outcome.cursor == (new[0], 0)
 
     outcome = page.do("change_kind", [second, new[0]], "section_3")
@@ -307,7 +351,7 @@ def test_insert_paras() -> None:
     assert labels == ["Paste", "Drop", "Paste", "Paste", "Delete"]
     assert page.texts == ["😀one", "", "three"]
 
-    before = page.session.version
+    before = page.version
     for place, paras, reason in (
         ((first, 1), [(None, "note", "x")], "out_of_range"),
         ((first, 0), [], "nothing"),
@@ -317,7 +361,7 @@ def test_insert_paras() -> None:
     ):
         error = refusal(lambda p=place, q=paras: page.do("insert_paras", p, p, q, "paste"))
         assert error.reason == reason
-    assert page.session.version == before
+    assert page.version == before
 
 
 def test_insert_paras_over_a_range() -> None:
@@ -404,20 +448,20 @@ def test_enter_gives_back_what_backspace_joined() -> None:
 
 def test_steps_and_labels() -> None:
     page = Page("")
-    assert page.session.labels() == (None, None)
+    assert page.project.labels() == (None, None)
     for letter in "ab":
         page.put(letter)
-    page.session.end_step()
+    page.project.end_step()
     page.put("c")
     page.now += 2_000
     page.put("d")
-    assert page.session.labels() == ("Typing", None)
+    assert page.project.labels() == ("Typing", None)
     left = []
-    while page.session.labels()[0]:
+    while page.project.labels()[0]:
         page.do("undo")
         left.append(page.texts[0])
     assert left == ["abc", "ab", ""]
-    assert page.session.labels() == (None, "Typing")
+    assert page.project.labels() == (None, "Typing")
     assert refusal(lambda: page.do("undo")).reason == "nothing"
     page.do("redo")
     assert page.texts == ["ab"]
@@ -440,7 +484,7 @@ def test_a_copy_follows_random_edits(seed: int) -> None:
         if pick.random() < 0.2:
             page.cursor = place()
             page.anchor = place(page.row(page.cursor[0])) if pick.random() < 0.5 else page.cursor
-            page.session.end_step()
+            page.project.end_step()
         first = pick.randrange(len(page.copy))
         ids = [para for para, _, _ in page.copy[first : first + pick.randint(1, 3)]]
         after = pick.choice([None, *(para for para, _, _ in page.copy)])
@@ -471,7 +515,7 @@ def test_a_copy_follows_random_edits(seed: int) -> None:
         except CoreRefusal as error:
             assert error.reason == "nothing"
     assert done > 700
-    while page.session.labels()[0]:
+    while page.project.labels()[0]:
         page.do("undo")
     assert page.texts == [MIXED, "", "Rain. 😀", MIXED]
 
@@ -481,12 +525,12 @@ def test_a_copy_follows_random_edits(seed: int) -> None:
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_every_kind_comes_back_as_it_went_in(kind: str) -> None:
-    assert Session([(None, kind, "x")]).paragraphs()[0][1] == kind
+    assert paras_of(Project([(None, kind, "x")]))[0][1] == kind
 
 
 @pytest.mark.parametrize("kind", ["", "Action", "section", "section_", "section_256", "section_01"])
 def test_unknown_kinds_are_refused(kind: str) -> None:
-    assert refusal(lambda: Session([(None, kind, "")])).reason == "unknown_kind"
+    assert refusal(lambda: Project([(None, kind, "")])).reason == "unknown_kind"
 
 
 @pytest.mark.parametrize("origin", ORIGINS)
@@ -498,7 +542,7 @@ def test_every_origin_is_known(origin: str) -> None:
 def test_unknown_origins_are_refused(origin: str) -> None:
     page = Page("")
     assert refusal(lambda: page.put("x", origin)).reason == "unknown_origin"
-    assert page.session.version == 0
+    assert page.version == 0
 
 
 def test_a_refusal_is_a_value_error_in_plain_words() -> None:
@@ -515,13 +559,61 @@ def test_a_refusal_is_a_value_error_in_plain_words() -> None:
     for (name, *args), reason, words in cases:
         error = refusal(lambda name=name, args=args: page.do(name, *args))
         assert isinstance(error, ValueError)
-        assert error.reason == reason
+        assert (error.reason, error.draft) == (reason, None)
         assert words in str(error)
         assert error.__cause__ is None
     page.anchor = gone
     assert refusal(lambda: page.put("x")).reason == "unknown_paragraph"
-    assert refusal(lambda: page.session.text(gone[0])).reason == "unknown_paragraph"
-    assert (page.texts, page.session.version) == (["one"], 0)
+    assert refusal(lambda: page.project.text(page.draft, gone[0])).reason == "unknown_paragraph"
+    assert (page.texts, page.version) == (["one"], 0)
+
+
+def test_fields_are_changed_and_undone() -> None:
+    page = Page("one")
+    assert page.fields == []
+    outcome = page.do("add_field", "Title", "Salt 😀\r\nand\u2028Water\u200b", None)
+    assert outcome.notices == (("field_added", None, "Title", "Salt 😀\nand\nWater"),)
+    page.do("add_field", "Author", "", "TITLE")
+    page.do("add_field", "Date", "3 May", None)
+    assert [name for name, _ in page.fields] == ["Date", "Title", "Author"]
+    assert page.do("set_field", "author", "Mara").notices == (("field_set", "Author", "Mara"),)
+    assert page.do("remove_field", "title").notices == (("field_removed", "Title"),)
+    assert page.known_fields() == (("Date", "3 May"), ("Author", "Mara"))
+    assert page.project.labels() == ("Change Title", None)
+
+    assert page.do("undo").label == "Change Title"
+    assert page.fields[1] == ("Title", "Salt 😀\nand\nWater")
+    for _ in range(4):
+        page.do("undo")
+    assert page.known_fields() == ()
+    for _ in range(5):
+        page.do("redo")
+    assert page.known_fields() == (("Date", "3 May"), ("Author", "Mara"))
+
+
+def test_a_field_that_cannot_be_is_refused_in_plain_words() -> None:
+    page = Page("one")
+    page.do("add_field", "Title", "Salt", None)
+    for (name, *args), reason, words in [
+        (("add_field", "TITLE", "x", None), "duplicate_field", "already a field"),
+        (("add_field", "a:b", "x", None), "bad_name", "cannot have that name"),
+        (("add_field", "", "x", None), "bad_name", "cannot have that name"),
+        (("add_field", "Date", "x", "Author"), "unknown_field", "no longer there"),
+        (("add_field", ":name", "x", "Title"), "wrong_neighbor", "title page"),
+        (("set_field", "Author", "x"), "unknown_field", "no longer there"),
+        (("set_field", "Title", "Salt"), "nothing", "nothing"),
+        (("set_field", "Title", "\ud83d"), "bad_text", ""),
+        (("remove_field", "Author"), "unknown_field", "no longer there"),
+    ]:
+        error = refusal(lambda name=name, args=args: page.do(name, *args))
+        assert (error.reason, words in str(error)) == (reason, True), name
+    assert page.known_fields() == (("Title", "Salt"),)
+    for fields, reason in [
+        ([("a", ""), ("A", "")], "duplicate_field"),
+        ([("a:b", "")], "bad_name"),
+        ([("a", "\r")], "bad_text"),
+    ]:
+        assert refusal(lambda fields=fields: Project(fields=fields)).reason == reason
 
 
 def test_the_stub_and_the_module_have_the_same_names() -> None:
@@ -541,7 +633,10 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
         empty = inspect.Parameter.empty
         return [(p.name, p.default is not empty) for p in found if p.name != "self"]
 
-    for name in ("FountainSource", "OpenedScript", "Outcome", "Session", "WrittenScript"):
+    for name in (
+        *("Found", "FountainSource", "History", "KnownFile", "OpenedScript", "Outcome"),
+        *("Project", "Snapshot", "Standing", "WrittenScript"),
+    ):
         real = getattr(_core, name)
         methods = {node.name: node for node in described[name].body if hasattr(node, "args")}
         assert {method for method in methods if method != "__new__"} == {
@@ -553,7 +648,7 @@ def test_the_stub_and_the_module_have_the_same_names() -> None:
             assert is_property == inspect.isdatadescriptor(found), method
             if not is_property:
                 assert parameters(node) == signature(found), method
-    for name in ("core_version", "read_fountain", "write_fountain"):
+    for name in ("core_version", "count_words", "read_fountain", "write_fountain"):
         assert parameters(described[name]) == signature(getattr(_core, name))
 
 
@@ -575,7 +670,7 @@ def test_nothing_in_an_outcome_can_be_changed() -> None:
     ]
     for outcome in outcomes:
         assert outcome.notices
-        assert holds_only_tuples((outcome.notices, outcome.anchor, outcome.cursor))
+        assert holds_only_tuples(outcome)
 
 
 # Threads.
@@ -603,21 +698,21 @@ def test_other_threads_run_during_a_large_edit_only(text: str, others_run: bool)
     other.start()
     here = page.cursor
     start.set()
-    page.session.replace(here, here, text, "paste", 0, here, here)
+    page.project.replace(page.draft, here, here, text, "paste", 0, here, here)
     did_run = ran.is_set()
     other.join()
     assert did_run == others_run
 
 
-def test_threads_can_share_a_session() -> None:
+def test_threads_can_share_a_project() -> None:
     page = Page("")
     here = (page.cursor[0], 0)
     large = "line\n" * 200
 
     def write(text: str) -> None:
         for _ in range(100):
-            page.session.replace(here, here, text, "typing", 0, here, here)
-            page.session.paragraphs()
+            page.project.replace(page.draft, here, here, text, "typing", 0, here, here)
+            page.paragraphs()
 
     threads = [threading.Thread(target=write, args=(text,)) for text in ("a", "b", large)]
     for thread in threads:
@@ -631,93 +726,77 @@ def test_threads_can_share_a_session() -> None:
 # A panic in the core.
 
 
-@pytest.fixture(scope="module")
-def core_that_panics() -> ModuleType:
-    """The same module, built with a method that panics. The normal build does not have it."""
-    command = ["cargo", "rustc", "--offline", "--locked", "--package", "ecrit-py", "--lib"]
-    command += ["--features", "test-panic", "--message-format", "json-render-diagnostics"]
-    if sys.platform == "darwin":
-        command += ["--", "-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
-    environment = os.environ | {"PYO3_BUILD_EXTENSION_MODULE": "1", "PYO3_PYTHON": sys.executable}
-    built = subprocess.run(
-        command, cwd=ROOT, env=environment, check=True, stdout=subprocess.PIPE, text=True
-    )
-    files = [
-        file
-        for line in built.stdout.splitlines()
-        if (message := json.loads(line)).get("target", {}).get("name") == "_core"
-        for file in message.get("filenames", [])
-        if file.endswith((".so", ".dylib", ".dll"))
-    ]
-    assert len(files) == 1
-    loader = importlib.machinery.ExtensionFileLoader("_core", files[0])
-    spec = importlib.util.spec_from_file_location("_core", files[0], loader=loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+@pytest.fixture
+def core_that_panics(core_for_tests: ModuleType) -> ModuleType:
+    return core_for_tests
 
 
 def test_the_normal_build_cannot_be_made_to_panic() -> None:
     assert not hasattr(_core, "panic_after_for_test")
+    assert not hasattr(_core, "disk_for_test")
 
 
 @pytest.mark.parametrize("after", [1, 2, 3])
 @pytest.mark.parametrize("large", [False, True])
-def test_a_panic_halfway_stops_the_session_and_keeps_every_word(
+def test_a_panic_halfway_stops_the_project_and_keeps_every_word(
     core_that_panics: ModuleType, after: int, large: bool
 ) -> None:
     core = core_that_panics
     paras = [(None, "action", "one two"), (None, "dialogue", "three"), (None, "note", "four")]
-    session = core.Session(paras)
-    first, second, third = (para for para, _, _ in session.paragraphs())
+    project = core.Project(paras)
+    draft = project.draft
+    first, second, third = (para for para, _, _ in paras_of(project))
     here = (second, 5)
-    session.replace(here, here, " x", "typing", 0, here, here)
-    session.replace((second, 7), (second, 7), "y", "typing", 0, here, here)
-    script = session.paragraphs()
+    project.replace(draft, here, here, " x", "typing", 0, here, here)
+    project.replace(draft, (second, 7), (second, 7), "y", "typing", 0, here, here)
+    script = paras_of(project)
     assert [text for _, _, text in script] == ["one two", "three xy", "four"]
 
     # Both edits take words out before they put any in, and are longer than three commands.
     core.panic_after_for_test(after)
     with pytest.raises(core.CoreRefusal, match="The script core stopped") as caught:
         if large:
-            session.move_range((first, 3), (second, 2), (third, 1), 0, here, here)
+            project.move_range(draft, (first, 3), (second, 2), (third, 1), 0, here, here)
         else:
-            session.replace((first, 0), (first, 7), "a\nb\nc", "typing", 0, here, here)
+            project.replace(draft, (first, 0), (first, 7), "a\nb\nc", "typing", 0, here, here)
     assert caught.value.reason == "stopped"
     assert isinstance(caught.value.__cause__, RuntimeError)
     assert str(caught.value.__cause__) == "a test asked for this"
 
-    assert session.paragraphs() == script
-    assert session.version == 2
-    assert [session.text(para) for para, _, _ in script] == [text for _, _, text in script]
-    assert session.labels() == (None, None)
+    assert paras_of(project) == script
+    assert project.version(draft) == 2
+    assert project.parts() == ((draft, "draft", 2), (project.id, "project", 0))
+    assert [project.text(draft, para) for para, _, _ in script] == [text for _, _, text in script]
+    assert project.labels() == (None, None)
 
     edits: list[Callable[[], object]] = [
-        lambda: session.replace(here, here, "x", "typing", 0, here, here),
-        lambda: session.move_range((first, 0), (first, 1), here, 0, here, here),
-        lambda: session.insert_paras(here, here, [(None, "note", "x")], "paste", 0, here, here),
-        lambda: session.paste(here, here, "INT. A\nx", "paste", 0, here, here),
-        lambda: session.split(here, "note", 0, here, here),
-        lambda: session.change_kind([first], "note", 0, here, here),
-        lambda: session.move([first], None, 0, here, here),
-        lambda: session.undo(0),
-        lambda: session.redo(0),
+        lambda: project.replace(draft, here, here, "x", "typing", 0, here, here),
+        lambda: project.move_range(draft, (first, 0), (first, 1), here, 0, here, here),
+        lambda: project.insert_paras(
+            draft, here, here, [(None, "note", "x")], "paste", 0, here, here
+        ),
+        lambda: project.paste(draft, here, here, "INT. A\nx", "paste", 0, here, here),
+        lambda: project.split(draft, here, "note", 0, here, here),
+        lambda: project.change_kind(draft, [first], "note", 0, here, here),
+        lambda: project.move(draft, [first], None, 0, here, here),
+        lambda: project.undo(0),
+        lambda: project.redo(0),
     ]
     for edit in edits:
         with pytest.raises(core.CoreRefusal, match="The script core stopped") as caught:
             edit()
         assert caught.value.reason == "stopped"
         assert caught.value.__cause__ is None
-    session.end_step()
-    assert session.paragraphs() == script
-    written = core.write_fountain(session, core.FountainSource())
+    project.end_step()
+    assert paras_of(project) == script
+    written = core.write_fountain(project.snapshot(draft), core.FountainSource())
     assert written.file == b"one two\n\nthree xy\n\n[[four]]\n"
 
-    # Only that session has stopped.
-    other = core.Session()
-    here = (other.paragraphs()[0][0], 0)
-    assert other.replace(here, here, "x", "typing", 0, here, here).version == 1
+    # Only that project has stopped.
+    other = core.Project()
+    here = (paras_of(other)[0][0], 0)
+    other.replace(other.draft, here, here, "x", "typing", 0, here, here)
+    assert other.version(other.draft) == 1
 
 
 @pytest.mark.parametrize("after", [1, 2])
@@ -727,28 +806,29 @@ def test_a_script_whose_core_stopped_is_saved_whole(
     core = core_that_panics
     data = (ROOT / "tests" / "scripts" / "odd" / "kinds-side-by-side.fountain").read_bytes()
     script = core.read_fountain(b"Title: Low Water\r\n\r\n\t" + data)
-    session = core.Session(script.paragraphs)
-    first, last = session.paragraphs()[0][0], session.paragraphs()[-1][0]
+    project = core.Project(script.paragraphs, script.fields)
+    draft = project.draft
+    first, last = paras_of(project)[0][0], paras_of(project)[-1][0]
     here = (first, 0)
-    session.replace(here, here, "New words ", "typing", 0, here, here)
-    whole = core.write_fountain(session, script.source).file
+    project.replace(draft, here, here, "New words ", "typing", 0, here, here)
+    whole = core.write_fountain(project.snapshot(draft), script.source).file
     assert whole.count(b"New words") == 1
 
     # A paste over everything takes all the words out before it puts new ones in.
     core.panic_after_for_test(after)
     with pytest.raises(core.CoreRefusal, match="The script core stopped"):
-        session.replace(here, (last, 0), "gone\nx", "paste", 0, here, here)
-    assert core.write_fountain(session, script.source).file == whole
+        project.replace(draft, here, (last, 0), "gone\nx", "paste", 0, here, here)
+    assert core.write_fountain(project.snapshot(draft), script.source).file == whole
 
 
 def test_a_panic_during_undo_keeps_the_words(core_that_panics: ModuleType) -> None:
     core = core_that_panics
-    session = core.Session([(None, "action", "one"), (None, "action", "two")])
-    (first, _, _), (second, _, _) = session.paragraphs()
+    project = core.Project([(None, "action", "one"), (None, "action", "two")])
+    (first, _, _), (second, _, _) = paras_of(project)
     start, end = (first, 1), (second, 2)
-    session.replace(start, end, "x", "typing", 0, start, end)
-    script = session.paragraphs()
+    project.replace(project.draft, start, end, "x", "typing", 0, start, end)
+    script = paras_of(project)
     core.panic_after_for_test(1)
     with pytest.raises(core.CoreRefusal, match="The script core stopped"):
-        session.undo(0)
-    assert session.paragraphs() == script == [(first, "action", "oxo")]
+        project.undo(0)
+    assert paras_of(project) == script == [(first, "action", "oxo")]

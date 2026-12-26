@@ -196,6 +196,8 @@ Checked on 2026-12-24, after building.
 
   None of these loses a word. Without them, 297 of 2.9 million texts differ, all for one reason: a line of spaces behind the
   hidden settings of Beat. Ours is right there.
+
+  Since 2026-12-25 none of this differs any more. How each was decided is under D2 in the design of `project-backbone`.
 - **An attack** by an agent that did not write the code: 6 million random files and 11 million saves in random sessions. No
   word was lost, changed, doubled or moved. Seven smaller faults were found and fixed.
 - **Real scripts:** Big Fish, the two other fountain.io samples and the Fountain files on the owner's computer come back

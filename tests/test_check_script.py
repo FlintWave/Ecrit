@@ -10,6 +10,7 @@ import pytest
 
 import ecrit.check_script as module
 from ecrit.__main__ import main
+from ecrit._core import TextLook
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = (
@@ -74,6 +75,38 @@ def test_a_file_that_is_refused_gets_the_words_of_the_core(tmp_path: Path, capsy
         "saved in an old Windows encoding.",
         f"{good}: comes back unchanged",
     ]
+
+
+@pytest.mark.parametrize(
+    ("start", "most", "words"),
+    [
+        (b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2mp41\xff", 1, "not UTF-8 text"),
+        (b"", 16, "does not look like a text file"),
+    ],
+    ids=["a film", "an empty disk"],
+)
+def test_what_is_no_text_is_refused_at_once_however_long_it_is(
+    tmp_path: Path, capsys, monkeypatch, start: bytes, most: int, words: str
+) -> None:
+    looked = []
+
+    class Look:
+        def __init__(self) -> None:
+            self.look = TextLook()
+
+        def take(self, piece: bytes) -> None:
+            looked.append(len(piece))
+            self.look.take(piece)
+
+    monkeypatch.setattr(module, "TextLook", Look)
+    path = put(tmp_path, "film.fountain", start)
+    os.truncate(path, 200 << 20)  # It takes no room on the disk.
+
+    code, lines = check(capsys, path)
+
+    assert code == 1
+    assert words in lines[0]
+    assert len(looked) <= most and sum(looked) <= most << 20
 
 
 def test_a_file_that_is_not_there(tmp_path: Path, capsys) -> None:
@@ -201,22 +234,21 @@ def test_no_qt_is_loaded(tmp_path: Path) -> None:
 def test_the_longest_action_is_the_one_edited(tmp_path: Path, capsys, monkeypatch) -> None:
     path = put(tmp_path, "a.fountain")
     edits = []
-    real = module.Session
+    real = module.Project
 
     class Spy:
-        def __init__(self, paras) -> None:
-            self.session = real(paras)
+        def __init__(self, paras, fields) -> None:
+            self.project = real(paras, fields)
 
         def __getattr__(self, name):
             if name == "replace":
-                return lambda start, end, text, *rest: (
-                    edits.append((self.session.text(start[0]), start[1], text)),
-                    self.session.replace(start, end, text, *rest),
+                return lambda part, start, end, text, *rest: (
+                    edits.append((self.project.text(part, start[0]), start[1], text)),
+                    self.project.replace(part, start, end, text, *rest),
                 )[1]
-            return getattr(self.session, name)
+            return getattr(self.project, name)
 
-    monkeypatch.setattr(module, "Session", Spy)
-    monkeypatch.setattr(module, "write_fountain", lambda spy, source: WRITE(spy.session, source))
+    monkeypatch.setattr(module, "Project", Spy)
     assert check(capsys, path)[0] == 0
     assert edits == [("She waits by the door.", 22, " word")]
 
@@ -230,8 +262,8 @@ class Spoiled:
     def __init__(self, when: int, old: bytes, new: bytes) -> None:
         self.asked, self.when, self.old, self.new = 0, when, old, new
 
-    def __call__(self, session, source):
-        written = WRITE(session, source)
+    def __call__(self, snapshot, source):
+        written = WRITE(snapshot, source)
         self.asked += 1
         if self.asked != self.when:
             return written

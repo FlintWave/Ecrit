@@ -5,9 +5,14 @@
 //! paragraph a line break is `\n` in the core and U+2028 in Qt.
 
 use std::borrow::Cow;
+use std::convert::Infallible;
 
 use ecrit_core::fountain::Unreadable;
-use ecrit_core::{Document, Notice, Origin, ParaId, ParaKind, Paragraph, Place, Refusal};
+use ecrit_core::scenes::To;
+use ecrit_core::{
+    Document, DocumentKind, FieldChange, Fields, Notice, Origin, ParaId, ParaKind, Paragraph,
+    PartId, Place, Project, Refusal, Selection, Spot,
+};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
@@ -17,7 +22,8 @@ pyo3::create_exception!(
     ecrit._core,
     CoreRefusal,
     PyValueError,
-    "The core did not do what was asked, and nothing changed. `reason` says why in one word."
+    "The core did not do what was asked, and nothing changed. `reason` says why in one word. `draft` is the ID of the \
+     draft to open first, if that is the reason, and otherwise None."
 );
 
 /// Why something was not done.
@@ -27,8 +33,11 @@ pub enum Refused {
     /// A position between the two halves of a letter that UTF-16 counts as two.
     InsideLetter,
     BadId,
+    BadPartId,
     UnknownKind,
+    UnknownPartKind,
     UnknownOrigin,
+    UnknownCommand,
     Unreadable(Unreadable),
     /// The core panicked, now or earlier. The text is what it said, if that was now.
     Stopped(Option<String>),
@@ -53,7 +62,10 @@ impl Refused {
             Self::InsideLetter => "That place is in the middle of a letter.".to_owned(),
             Self::BadId => "That is not the ID of a paragraph.".to_owned(),
             Self::UnknownKind => "There is no such type of paragraph.".to_owned(),
+            Self::BadPartId => "That is not the ID of a part.".to_owned(),
+            Self::UnknownPartKind => "There is no such type of document.".to_owned(),
             Self::UnknownOrigin => "There is no such origin of a change.".to_owned(),
+            Self::UnknownCommand => "There is no such command.".to_owned(),
             Self::Unreadable(unreadable) => unreadable.to_string(),
             Self::Stopped(_) => "The script core stopped.".to_owned(),
         }
@@ -61,20 +73,33 @@ impl Refused {
 
     fn reason(&self) -> &'static str {
         match self {
-            Self::Core(Refusal::UnknownDraft) => "unknown_draft",
+            Self::Core(Refusal::UnknownPart) | Self::BadPartId => "unknown_part",
             Self::Core(Refusal::UnknownParagraph) | Self::BadId => "unknown_paragraph",
+            Self::Core(Refusal::UnknownField) => "unknown_field",
             Self::Core(Refusal::OutOfRange) | Self::InsideLetter => "out_of_range",
             Self::Core(Refusal::DuplicateId) => "duplicate_id",
+            Self::Core(Refusal::DuplicatePart) => "duplicate_part",
+            Self::Core(Refusal::DuplicateField) => "duplicate_field",
             Self::Core(Refusal::NotNeighbors) => "not_neighbors",
             Self::Core(Refusal::NotTogether) => "not_together",
             Self::Core(Refusal::WouldEmpty) => "would_empty",
             Self::Core(Refusal::Nothing) => "nothing",
+            Self::Core(Refusal::NotYet) => "not_yet",
             Self::Core(Refusal::BadText) => "bad_text",
-            Self::UnknownKind => "unknown_kind",
+            Self::Core(Refusal::BadName) => "bad_name",
+            Self::Core(Refusal::NoParagraphs) => "no_paragraphs",
+            Self::Core(Refusal::WrongNeighbor) => "wrong_neighbor",
+            Self::Core(Refusal::NoDraft) => "no_draft",
+            Self::Core(Refusal::NoPlan) => "no_plan",
+            Self::Core(Refusal::NoScene) => "no_scene",
+            Self::Core(Refusal::OtherDraft(_)) => "other_draft",
+            Self::Core(Refusal::TwoDrafts) => "two_drafts",
+            Self::Core(Refusal::NotAlone) => "not_alone",
+            Self::UnknownKind | Self::UnknownPartKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",
+            Self::UnknownCommand => "unknown_command",
             Self::Unreadable(Unreadable::NotUtf8 { .. }) => "not_utf8",
             Self::Unreadable(Unreadable::NotText) => "not_text",
-            Self::Unreadable(Unreadable::TooLarge) => "too_large",
             Self::Stopped(_) => "stopped",
         }
     }
@@ -85,7 +110,13 @@ impl Refused {
         if let Self::Stopped(Some(said)) = &self {
             error.set_cause(py, Some(PyRuntimeError::new_err(said.clone())));
         }
-        match error.value(py).setattr("reason", self.reason()) {
+        let draft = match self {
+            Self::Core(Refusal::OtherDraft(draft)) => Some(draft.to_string()),
+            _ => None,
+        };
+        let value = error.value(py);
+        let told = value.setattr("reason", self.reason());
+        match told.and_then(|()| value.setattr("draft", draft)) {
             Ok(()) => error,
             Err(other) => other,
         }
@@ -105,6 +136,78 @@ impl FromPyObject<'_, '_> for Id {
     }
 }
 
+/// The ID of a part, which looks the same.
+pub struct Part(pub PartId);
+
+impl FromPyObject<'_, '_> for Part {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let text: PyBackedStr = value.extract()?;
+        let id = text.parse();
+        let id = id.map_err(|_| Refused::BadPartId.raise(value.py()))?;
+        Ok(Self(id))
+    }
+}
+
+/// An ID on its way out. Every letter that somebody types sends five of them, and this takes a fraction of the time
+/// of `to_string`.
+pub struct IdOut(u128);
+
+impl From<ParaId> for IdOut {
+    fn from(id: ParaId) -> Self {
+        Self(id.as_u128())
+    }
+}
+
+impl From<PartId> for IdOut {
+    fn from(id: PartId) -> Self {
+        Self(id.as_u128())
+    }
+}
+
+impl<'py> IntoPyObject<'py> for IdOut {
+    type Target = PyString;
+    type Output = Bound<'py, PyString>;
+    type Error = Infallible;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Infallible> {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = [0; 32];
+        let (pairs, _) = text.as_chunks_mut();
+        for (pair, byte) in pairs.iter_mut().zip(self.0.to_be_bytes()) {
+            *pair = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
+        }
+        let text = str::from_utf8(&text).expect("digits and letters");
+        Ok(PyString::new(py, text))
+    }
+}
+
+/// What a part is called. The project itself has no kind in the core.
+pub fn kind_of_part(kind: Option<DocumentKind>) -> &'static str {
+    match kind {
+        Some(DocumentKind::Draft) => "draft",
+        Some(DocumentKind::Plan) => "plan",
+        None => "project",
+    }
+}
+
+/// The kind of a document that is to be added.
+pub struct PartKind(pub DocumentKind);
+
+impl FromPyObject<'_, '_> for PartKind {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let name: PyBackedStr = value.extract()?;
+        match &*name {
+            "draft" => Ok(Self(DocumentKind::Draft)),
+            "plan" => Ok(Self(DocumentKind::Plan)),
+            _ => Err(Refused::UnknownPartKind.raise(value.py())),
+        }
+    }
+}
+
 /// The name of a kind. Sections carry their depth in it, as in `section_2`.
 pub struct Kind(pub ParaKind);
 
@@ -113,7 +216,8 @@ impl FromPyObject<'_, '_> for Kind {
 
     fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
         let name: PyBackedStr = value.extract()?;
-        let kind = kind_in(&name).ok_or_else(|| Refused::UnknownKind.raise(value.py()))?;
+        let kind =
+            ParaKind::from_name(&name).ok_or_else(|| Refused::UnknownKind.raise(value.py()))?;
         Ok(Self(kind))
     }
 }
@@ -128,6 +232,32 @@ impl FromPyObject<'_, '_> for Source {
         let name: PyBackedStr = value.extract()?;
         let origin = origin_in(&name).ok_or_else(|| Refused::UnknownOrigin.raise(value.py()))?;
         Ok(Self(origin))
+    }
+}
+
+/// Where a scene goes: a word, or a word and the ID of another scene.
+pub struct Goal(pub To);
+
+impl FromPyObject<'_, '_> for Goal {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let to = if let Ok(way) = value.extract::<PyBackedStr>() {
+            match &*way {
+                "up" => Some(To::Up),
+                "down" => Some(To::Down),
+                _ => None,
+            }
+        } else {
+            let (side, Id(scene)) = value.extract::<(PyBackedStr, Id)>()?;
+            match &*side {
+                "above" => Some(To::Above(scene)),
+                "below" => Some(To::Below(scene)),
+                _ => None,
+            }
+        };
+        to.map(Self)
+            .ok_or_else(|| Refused::UnknownCommand.raise(value.py()))
     }
 }
 
@@ -167,6 +297,73 @@ impl WidePlace {
     }
 }
 
+/// What is selected, and in which document, as Python counts it.
+#[derive(Clone, Copy)]
+pub struct WideSpot {
+    pub part: PartId,
+    pub anchor: WidePlace,
+    pub cursor: WidePlace,
+}
+
+impl FromPyObject<'_, '_> for WideSpot {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let (Part(part), anchor, cursor) = value.extract()?;
+        Ok(Self {
+            part,
+            anchor,
+            cursor,
+        })
+    }
+}
+
+impl WideSpot {
+    pub fn new(project: &Project, spot: Spot) -> Result<Self, Refused> {
+        let document = document_of(project, spot.part)?;
+        let Selection { anchor, cursor } = spot.selection;
+        let wide = WidePlace::new(document, anchor)?;
+        Ok(Self {
+            part: spot.part,
+            anchor: wide,
+            cursor: if cursor == anchor {
+                wide
+            } else {
+                WidePlace::new(document, cursor)?
+            },
+        })
+    }
+
+    pub fn find(self, project: &Project) -> Result<Spot, Refused> {
+        self.find_in(document_of(project, self.part)?)
+    }
+
+    /// The same in a copy of the document.
+    pub fn find_in(self, document: &Document) -> Result<Spot, Refused> {
+        let selection = Selection {
+            anchor: self.anchor.find(document)?,
+            cursor: self.cursor.find(document)?,
+        };
+        Ok(selection.within(self.part))
+    }
+
+    pub fn out(self, py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+        let (anchor, cursor) = (place_out(py, self.anchor)?, place_out(py, self.cursor)?);
+        (IdOut::from(self.part), anchor, cursor).into_pyobject(py)
+    }
+}
+
+/// A document to write in, or the reason why there is none.
+pub fn document_of(project: &Project, part: PartId) -> Result<&Document, Refused> {
+    let document = project.document(part);
+    let is_itself = part == project.part();
+    let refusal = || match is_itself {
+        true => Refusal::NoParagraphs,
+        false => Refusal::UnknownPart,
+    };
+    document.ok_or_else(|| refusal().into())
+}
+
 /// Turns a position in UTF-16 into code points. The core refuses one past the end of the text.
 fn code_points(text: &str, wide_at: usize) -> Result<usize, Refused> {
     let has_wide_letters = text.bytes().any(|byte| byte >= 0xf0);
@@ -201,66 +398,21 @@ pub fn text_out(text: &str) -> Cow<'_, str> {
     }
 }
 
-const KINDS: [(ParaKind, &str); 14] = [
-    (ParaKind::SceneHeading, "scene_heading"),
-    (ParaKind::Action, "action"),
-    (ParaKind::Character, "character"),
-    (ParaKind::Dialogue, "dialogue"),
-    (ParaKind::Parenthetical, "parenthetical"),
-    (ParaKind::Transition, "transition"),
-    (ParaKind::Lyric, "lyric"),
-    (ParaKind::Centered, "centered"),
-    (ParaKind::Synopsis, "synopsis"),
-    (ParaKind::Note, "note"),
-    (ParaKind::PageBreak, "page_break"),
-    (ParaKind::CutText, "cut_text"),
-    (ParaKind::ComicPage, "comic_page"),
-    (ParaKind::ComicPanel, "comic_panel"),
-];
-
-fn kind_in(name: &str) -> Option<ParaKind> {
-    if let Some((kind, _)) = KINDS.iter().find(|(_, known)| *known == name) {
-        return Some(*kind);
-    }
-    let kind = ParaKind::Section(name.strip_prefix("section_")?.parse().ok()?);
-    // Each kind has one name, so "section_02" and "section_+2" are not names.
-    (kind_out(kind) == name).then_some(kind)
-}
-
-pub fn kind_out(kind: ParaKind) -> Cow<'static, str> {
-    if let ParaKind::Section(depth) = kind {
-        return Cow::Owned(format!("section_{depth}"));
-    }
-    let known = KINDS.iter().find(|(known, _)| *known == kind);
-    Cow::Borrowed(known.expect("every kind but sections is in the table").1)
-}
-
 /// Undo and redo are missing, because only the core itself may use them.
 fn origin_in(name: &str) -> Option<Origin> {
-    Some(match name {
-        "typing" => Origin::Typing,
-        "paste" => Origin::Paste,
-        "drop" => Origin::Drop,
-        "input_method" => Origin::InputMethod,
-        "menu" => Origin::Menu,
-        "story_map" => Origin::StoryMap,
-        "outside_file" => Origin::OutsideFile,
-        "restore" => Origin::Restore,
-        "dictation" => Origin::Dictation,
-        "co_writer" => Origin::CoWriter,
-        _ => return None,
-    })
+    let origin = Origin::from_name(name);
+    origin.filter(|origin| !matches!(origin, Origin::Undo | Origin::Redo))
 }
 
 /// A place as `(id, position)`.
 pub fn place_out(py: Python<'_>, place: WidePlace) -> PyResult<Bound<'_, PyTuple>> {
-    (place.para.to_string(), place.at).into_pyobject(py)
+    (IdOut::from(place.para), place.at).into_pyobject(py)
 }
 
 /// A paragraph as `(id, kind, text)`.
 pub fn para_out<'py>(py: Python<'py>, para: &Paragraph) -> PyResult<Bound<'py, PyTuple>> {
-    let (kind, text) = (kind_out(para.kind), text_out(&para.text));
-    (para.id.to_string(), kind, text).into_pyobject(py)
+    let (kind, text) = (para.kind.name(), text_out(&para.text));
+    (IdOut::from(para.id), kind, text).into_pyobject(py)
 }
 
 /// Many of something as a tuple. An outcome holds no list anywhere, because someone could put the
@@ -274,9 +426,15 @@ pub fn tuple<'py, T>(
     PyTuple::new(py, items)
 }
 
+/// The fields of a part, each as its name and its text.
+pub fn fields_out<'py>(py: Python<'py>, fields: &Fields) -> PyResult<Bound<'py, PyTuple>> {
+    let fields = fields.as_slice().iter();
+    tuple(py, fields, |own| (&own.name, &own.text).into_pyobject(py))
+}
+
 /// A notice as a tuple that starts with its name.
 pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, PyTuple>> {
-    let id = |id: &ParaId| id.to_string();
+    let id = |id: &ParaId| IdOut::from(*id);
     let ids = |ids: &[ParaId]| PyTuple::new(py, ids.iter().map(id));
     match notice {
         Notice::TextInserted {
@@ -300,7 +458,11 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
             at,
             wide_before,
             new,
-        } => ("split", id(para), at + wide_before, para_out(py, new)?).into_pyobject(py),
+            kind,
+        } => {
+            let new = (id(new), kind.name());
+            ("split", id(para), at + wide_before, new).into_pyobject(py)
+        }
         Notice::Joined {
             first,
             at,
@@ -308,7 +470,7 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
             second,
         } => ("joined", id(first), at + wide_before, id(second)).into_pyobject(py),
         Notice::KindChanged { para, kind } => {
-            ("kind_changed", id(para), kind_out(*kind)).into_pyobject(py)
+            ("kind_changed", id(para), kind.name()).into_pyobject(py)
         }
         Notice::ParasInserted { after, paras } => {
             let paras = tuple(py, paras.iter(), |para| para_out(py, para))?;
@@ -318,5 +480,12 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
         Notice::ParasMoved { ids: moved, after } => {
             ("paras_moved", ids(moved)?, after.as_ref().map(id)).into_pyobject(py)
         }
+        Notice::FieldSet { name, change } => match change {
+            FieldChange::Set(text) => ("field_set", name, text).into_pyobject(py),
+            FieldChange::Add { text, after } => {
+                ("field_added", after.as_ref(), name, text).into_pyobject(py)
+            }
+            FieldChange::Remove => ("field_removed", name).into_pyobject(py),
+        },
     }
 }

@@ -27,7 +27,14 @@ fn paste_over(
         anchor: start,
         cursor: end,
     };
-    session.paste(before, start, end, text, Origin::Paste, 0)?;
+    session.paste(
+        before.within(session.draft()),
+        start,
+        end,
+        text,
+        Origin::Paste,
+        0,
+    )?;
     Ok(session)
 }
 
@@ -168,8 +175,8 @@ fn what_has_no_shape_goes_in_as_before() {
         "one\n\n===\n\ntwo",
         "Call me.\n\next. 204 is mine",
         // What a program hides at the end of its files would be lost.
-        "Rain.\n\nMore rain.\n\n/* If you're seeing this, BEAT: {} END_BEAT */",
-        "INT. HUT - DAY\n\nRain.\n\n/* If you're seeing this, BEAT: {} END_BEAT */",
+        "Rain.\n\nMore rain.\n\n/* If you're seeing this, you can remove the following stuff - BEAT: {} END_BEAT */",
+        "INT. HUT - DAY\n\nRain.\n\n/* If you're seeing this, you can remove the following stuff - BEAT: {} END_BEAT */",
     ];
     for text in cases {
         for kind in [Action, Dialogue] {

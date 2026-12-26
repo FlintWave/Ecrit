@@ -6,59 +6,29 @@
 
 use std::borrow::Cow;
 
+use super::rustwell::parser::parse_lines;
 use super::rustwell::parser::scanner::{LogicalLine, Segment, is_blank, scan_from};
-use super::rustwell::parser::{parse_lines, parse_title};
 use super::rustwell::range::Range as Span;
 use super::rustwell::screenplay::{Dialogue, DialogueElement, Element};
 use super::source::{File, Kept, Space, line_ending};
 use super::spell::open_marks;
-use super::{Encoding, Opened, Source, TitlePage, Unreadable};
+use super::title::Title;
+use super::{Look, Opened, Source, Unreadable};
 use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::{is_foreign, without_foreign};
 
-/// More than a hundred feature films. What is larger was picked by mistake.
-const MOST_BYTES: usize = 32 * 1024 * 1024;
-
 pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
-    if file.len() > MOST_BYTES {
-        return Err(Unreadable::TooLarge);
-    }
-    let file = std::str::from_utf8(file).map_err(|error| not_utf8(file, error.valid_up_to()))?;
-    if !is_text(file) {
-        return Err(Unreadable::NotText);
-    }
+    let mut look = Look::default();
+    look.take(file)?;
+    look.end()?;
+    let file = std::str::from_utf8(file).map_err(|_| Unreadable::NotText)?;
     Ok(open(file))
-}
-
-fn not_utf8(file: &[u8], at: usize) -> Unreadable {
-    let has_mark = file.starts_with(&[0xff, 0xfe]) || file.starts_with(&[0xfe, 0xff]);
-    // Every second byte of most text in UTF-16 is one of these. In the old encodings none is.
-    let is_odd = |byte: &&u8| **byte < 0x20 && !b"\t\n\r\x0c\x1a".contains(byte);
-    let odd = file.iter().filter(is_odd).count();
-    let looks_like = if has_mark || odd * 4 >= file.len() {
-        Some(Encoding::Utf16)
-    } else {
-        (odd == 0).then_some(Encoding::OldWindows)
-    };
-    let before = View::new(std::str::from_utf8(&file[..at]).unwrap_or_default());
-    Unreadable::NotUtf8 {
-        at,
-        line: before.text.matches('\n').count() + 1,
-        looks_like,
-    }
 }
 
 /// Whether a character has no place in a text file.
 pub(super) fn is_control(letter: char) -> bool {
     letter.is_control() && !matches!(letter, '\t' | '\n' | '\r')
-}
-
-/// A file in UTF-16 can pass for UTF-8 that is full of control characters. A few of them are found in
-/// real scripts and do no harm.
-pub(super) fn is_text(file: &str) -> bool {
-    let odd = file.chars().filter(|letter| is_control(*letter)).count();
-    odd * 10 <= file.chars().count()
 }
 
 /// A file as the parser sees it: without a byte order mark, and with `\n` for every line ending.
@@ -120,7 +90,7 @@ pub(super) struct Line {
 }
 
 pub(super) struct Script {
-    pub title_page: TitlePage,
+    pub title: Title,
     pub lines: Vec<Line>,
     /// Where the hidden block at the end starts, if there is one, and otherwise the end of the file.
     pub hidden: usize,
@@ -130,7 +100,7 @@ pub(super) struct Script {
 pub(super) fn read_lines(file: &str) -> Script {
     let view = View::new(file);
     let src: &str = &view.text;
-    let (title, start) = parse_title(src);
+    let (title, start) = Title::read(&view);
     let scanned = scan_from(src, start).lines;
     let shown = without_hidden_blocks(src, &scanned);
     let elements = parse_lines(src, &scanned);
@@ -196,25 +166,8 @@ pub(super) fn read_lines(file: &str) -> Script {
     let hidden = scanned
         .get(shown)
         .map_or(src.len(), |line| line.range.start);
-    let title_page = title.map_or_else(TitlePage::default, |title| {
-        let first = title
-            .entries
-            .first()
-            .map_or(0, |entry| entry.key.span.start);
-        let first = src[..first].rfind('\n').map_or(0, |end| end + 1);
-        let last = src[..start].strip_suffix('\n').map_or(start, str::len);
-        let entries = title.entries.iter().map(|entry| {
-            let values = entry.values.iter();
-            let values = values.map(|value| without_foreign(&src[value.span]));
-            (without_foreign(&src[entry.key.span]), values.collect())
-        });
-        TitlePage {
-            text: file[view.place(first)..view.place(last)].to_owned(),
-            entries: entries.collect(),
-        }
-    });
     Script {
-        title_page,
+        title,
         lines,
         hidden: view.place(hidden),
     }
@@ -281,18 +234,20 @@ fn without_hidden_blocks(src: &str, lines: &[LogicalLine]) -> usize {
     shown
 }
 
-/// Whether cut text is what Beat keeps at the end of a file, and holds nothing else. Its settings stand
-/// between two words, behind a sentence for people who open the file elsewhere.
+/// Whether cut text is what Beat keeps at the end of a file, and holds nothing else but blank space and
+/// stars. Its settings stand between two words, behind a sentence for people who open the file elsewhere.
 pub(super) fn is_settings_of_beat(cut: &str) -> bool {
+    const SENTENCE: &str = "If you're seeing this, you can remove the following stuff -";
+    let is_edge = |letter: char| is_blank(letter) || letter == '\n' || letter == '*';
     let inside = cut
         .strip_prefix("/*")
         .and_then(|cut| cut.strip_suffix("*/"));
     let Some((before, settings)) = inside.and_then(|inside| inside.split_once("BEAT:")) else {
         return false;
     };
-    let sentence = before.trim_start_matches('*').trim().replace('’', "'");
-    let is_known = sentence.is_empty() || sentence.starts_with("If you're seeing this");
-    is_known && !sentence.contains('\n') && settings.trim_end().ends_with("END_BEAT")
+    let before = before.trim_matches(is_edge);
+    let is_known = before.is_empty() || before.replace('’', "'") == SENTENCE;
+    is_known && settings.trim_end_matches(is_edge).ends_with("END_BEAT")
 }
 
 /// The text of a line without its marks.
@@ -340,6 +295,13 @@ fn text_of(src: &str, kind: ParaKind, line: &LogicalLine) -> String {
         let start = line.range.end - rest.len();
         text.push_str(src[start.min(closer)..closer].trim_end_matches(skip));
         rest = src[closer + 1..line.range.end].trim_end_matches(skip);
+        // Without words between the marks, blank space beside a note may still be at an end.
+        if text.is_empty() {
+            rest = rest.trim_start_matches(skip);
+        }
+        if rest.is_empty() {
+            text.truncate(text.trim_end_matches(skip).len());
+        }
     }
     text.push_str(rest);
     without_foreign(&text)
@@ -412,14 +374,15 @@ fn open(file: &str) -> Opened {
     let source = Source::opened(File {
         top: file[..first.map_or(script.hidden, |place| place.start)].to_owned(),
         end: file[last.map_or(script.hidden, |place| place.end)..].to_owned(),
-        has_title_page: !script.title_page.entries.is_empty(),
+        title: script.title,
         is_bare: paras.is_empty(),
         line_ending: line_ending(file),
         paras: kept.collect(),
     });
+    let fields = source.opened.title.fields.clone();
     Opened {
         paras,
         source,
-        title_page: script.title_page,
+        fields,
     }
 }

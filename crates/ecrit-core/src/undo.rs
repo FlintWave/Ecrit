@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What one press of Undo takes back, and how changes are gathered into such steps.
 
-use std::ops::Range;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::command::{Command, Origin, RECORD_FORMAT, Record, Refusal, StepId};
-use crate::document::Document;
-use crate::ids::SessionId;
-use crate::notice::Notice;
-use crate::paragraph::Selection;
+use crate::ids::{PartId, SessionId};
+use crate::notice::PartNotice;
+use crate::paragraph::Spot;
+use crate::plan;
+use crate::project::{Project, Touched, Unfit};
+use crate::steps::{Edit, Side, Step, Steps, end_of_edit, is_before};
 
 /// Typing that starts this long after the last change is a new step.
 pub const PAUSE_MS: u64 = 2_000;
@@ -17,15 +20,17 @@ pub const MOST_CHANGES: usize = 200;
 /// An edit that was just applied, and all that is needed to take it back.
 #[derive(Clone, Debug)]
 pub struct Change {
+    /// Those for the same part stand together.
     pub commands: Vec<Command>,
     /// The commands that take it back, in the order to apply them.
     pub reverse: Vec<Command>,
-    /// The version of the script it was applied to.
-    pub base: u64,
+    pub touched: Touched,
     pub origin: Origin,
     pub now_ms: u64,
-    pub before: Selection,
-    pub after: Selection,
+    /// The draft that was open.
+    pub open: PartId,
+    pub before: Spot,
+    pub after: Spot,
     /// The space after a finished sentence was just typed.
     pub ends_sentence: bool,
 }
@@ -33,8 +38,9 @@ pub struct Change {
 /// One step that was just undone or redone.
 #[derive(Clone, Debug)]
 pub struct Replay {
-    pub notices: Vec<Notice>,
-    pub selection: Selection,
+    pub notices: Vec<PartNotice>,
+    /// Nothing when the step left it in a draft that is not open, or where it no longer is.
+    pub selection: Option<Spot>,
     pub label: &'static str,
 }
 
@@ -45,213 +51,272 @@ pub struct Labels {
     pub redo: Option<&'static str>,
 }
 
-/// Remembers changes and takes them back. Undo and redo apply the commands to the document
-/// themselves. If the document refuses, neither it nor the provider changes.
+/// Remembers changes and takes them back. Undo and redo apply the commands to the project
+/// themselves. If the project refuses, neither it nor the provider changes.
+///
+/// What is next depends on the draft that is open. In reach are that draft, the plan and the project itself.
 pub trait UndoProvider {
-    /// Takes note of a change that was just applied.
-    fn record(&mut self, change: Change);
+    /// Takes note of a change that was just applied to this project.
+    fn record(&mut self, project: &Project, change: Change);
     /// The next change starts a new step.
     fn end_step(&mut self);
-    fn undo(&mut self, document: &mut Document, now_ms: u64) -> Result<Replay, Refusal>;
-    fn redo(&mut self, document: &mut Document, now_ms: u64) -> Result<Replay, Refusal>;
-    fn labels(&self) -> Labels;
+    fn undo(&mut self, project: &mut Project, open: PartId, now_ms: u64)
+    -> Result<Replay, Refusal>;
+    fn redo(&mut self, project: &mut Project, open: PartId, now_ms: u64)
+    -> Result<Replay, Refusal>;
+    /// A step that also changes another draft has a name too, though it is refused.
+    fn labels(&self, open: PartId) -> Labels;
 }
 
-/// What one press of Undo takes back.
-#[derive(Clone, Debug)]
-pub struct Step {
-    records: Range<usize>,
-    /// The commands that take the step back, the one to apply first standing last.
-    reverse: Vec<Command>,
-    set_aside: bool,
-}
-
-impl Step {
-    /// The records the step was made by, as positions among the records of the session.
-    pub fn records(&self) -> Range<usize> {
-        self.records.clone()
-    }
-
-    /// The step was undone, and then something else was written. Redo no longer reaches it.
-    pub fn is_set_aside(&self) -> bool {
-        self.set_aside
-    }
-}
-
-/// Every edit of a session and the steps they make up, in the order they were made. None is ever
-/// removed. The edits of undo and redo are among the records, and belong to no step of their own.
+/// The edits of a session and the steps they make up. Where a history was read back, the steps of earlier
+/// sessions are among them. The edits of undo and redo are among the records, and belong to no step of
+/// their own.
 #[derive(Clone, Debug)]
 pub struct UndoLog {
     session: SessionId,
-    records: Vec<Record>,
-    steps: Vec<Step>,
-    /// The steps that Undo takes back, as positions in `steps`. The next one stands last.
-    done: Vec<usize>,
-    /// The steps that Redo brings back. The next one stands last.
-    undone: Vec<usize>,
-    /// More typing may still join the last step. Its records are then the last ones there are.
+    /// The edits of this session.
+    records: Vec<Arc<Record>>,
+    /// How many steps this session has made.
+    made: u64,
+    /// How many edits it has made.
+    written: u64,
+    steps: Steps,
+    /// More typing may still join the last step, which is then the one written last.
     open: bool,
 }
 
 impl UndoLog {
-    pub fn new(session: SessionId) -> Self {
+    pub(crate) fn new(session: SessionId, steps: Steps) -> Self {
         Self {
             session,
             records: vec![],
-            steps: vec![],
-            done: vec![],
-            undone: vec![],
+            made: 0,
+            written: 0,
+            steps,
             open: false,
         }
     }
 
-    pub fn records(&self) -> &[Record] {
+    pub fn records(&self) -> &[Arc<Record>] {
         &self.records
     }
 
-    pub fn steps(&self) -> &[Step] {
+    pub(crate) fn steps(&self) -> &Steps {
         &self.steps
+    }
+
+    pub(crate) fn steps_mut(&mut self) -> &mut Steps {
+        &mut self.steps
+    }
+
+    /// Whether the next step to undo was made by this session.
+    pub(crate) fn is_next_undo_own(&self, open: PartId) -> bool {
+        let next = self.steps.peek(Side::Done, open);
+        next.is_ok_and(|step| step.id().session == self.session)
     }
 
     /// The command that would take back the last command of the very last edit, and whether the edit
     /// was that command alone. `None` if undo or redo came last.
+    ///
+    /// The last edit may be of an earlier session. The writer sees the same script and does the same
+    /// thing, so it has to end the same.
     pub(crate) fn way_back(&self) -> Option<(&Command, bool)> {
-        let step = self.steps.last()?;
-        let last = self.records.last()?;
-        let is_last = step.records.end == self.records.len();
-        let back = step.reverse.last().filter(|_| is_last)?;
-        Some((back, last.commands.len() == 1))
-    }
-
-    fn records_of(&self, step: usize) -> &[Record] {
-        &self.records[self.steps[step].records()]
-    }
-
-    fn label(&self, step: usize) -> &'static str {
-        label(self.records_of(step))
+        let step = self.steps.just_written()?;
+        let last = self.steps.last()?;
+        let was_alone = last.commands.len() == 1 && step.ends_in_one_part();
+        Some((step.way_back().next()?, was_alone))
     }
 
     /// Whether more typing carries on where the last step stopped.
     fn is_continued_by(&self, change: &Change) -> bool {
-        let (Some(step), Some(last)) = (self.steps.last(), self.records.last()) else {
+        let (Some(step), Some(last)) = (self.steps.just_written(), self.steps.last()) else {
             return false;
         };
-        let stopped_at = last.after.cursor;
+        let part = last.part();
+        let goes_on = if change.commands.iter().any(is_field) {
+            // Letters in a field do not move the cursor in the document.
+            let same = |own| {
+                change
+                    .commands
+                    .iter()
+                    .all(|command| is_same_field(own, command))
+            };
+            last.commands.iter().all(same)
+        } else {
+            let stopped_at = last.after.selection.cursor;
+            let selected = change.before.selection;
+            !last.commands.iter().any(is_field)
+                && change.before.part == last.after.part
+                && (selected.anchor == stopped_at || selected.cursor == stopped_at)
+        };
         change.now_ms.saturating_sub(last.now_ms) < PAUSE_MS
-            && step.reverse.len() + change.reverse.len() <= MOST_CHANGES
-            && (change.before.anchor == stopped_at || change.before.cursor == stopped_at)
+            && step.way_back().len() + change.commands.len() <= MOST_CHANGES
+            && goes_on
+            && change.commands.iter().all(|own| Some(own.part()) == part)
+    }
+
+    /// Lets go of every edit that was made before a point, given by the versions that the parts had there.
+    pub(crate) fn forget_before(&mut self, point: &BTreeMap<PartId, u64>) {
+        let mut left = vec![];
+        let mut rest = &self.records[..];
+        while !rest.is_empty() {
+            let (edit, more) = rest.split_at(end_of_edit(rest, 0));
+            if !edit.iter().any(|record| is_before(record, point)) {
+                left.extend_from_slice(edit);
+            }
+            rest = more;
+        }
+        self.records = left;
+        self.steps.forget_before(point);
+        self.open = false;
+    }
+
+    /// Makes a record for every part that an edit has changed, and says how many.
+    fn keep(&mut self, project: &Project, step: Option<StepId>, change: Change) -> usize {
+        let count = change.commands.chunk_by(is_same_part).count();
+        let mut commands = change.commands;
+        for rest in (0..count).rev() {
+            let size = commands.chunk_by(is_same_part).next().map_or(0, <[_]>::len);
+            let later = commands.split_off(size);
+            // Every command has made one version.
+            let version = project.version_of(commands[0].part()).unwrap_or_default();
+            self.records.push(Arc::new(Record {
+                format: RECORD_FORMAT,
+                session: self.session,
+                seq: self.written,
+                rest: rest as u32,
+                base: version - size as u64,
+                origin: change.origin,
+                now_ms: change.now_ms,
+                step,
+                open: change.open,
+                before: change.before,
+                after: change.after,
+                commands: std::mem::replace(&mut commands, later),
+            }));
+            self.written += 1;
+        }
+        count
     }
 
     /// Applies the commands of a step one way or the other, and records that.
     fn replay(
         &mut self,
-        document: &mut Document,
-        step: usize,
-        commands: Vec<Command>,
-        origin: Origin,
+        project: &mut Project,
+        side: Side,
+        open: PartId,
         now_ms: u64,
     ) -> Result<Replay, Refusal> {
-        let records = self.records_of(step);
-        let start = records.first().ok_or(Refusal::Nothing)?.before;
-        let end = records.last().ok_or(Refusal::Nothing)?.after;
-        let (before, after) = match origin {
-            Origin::Undo => (end, start),
-            _ => (start, end),
+        let step = self.steps.next(side, open)?;
+        let (id, label, touched) = (step.id(), step.label(), step.touched());
+        let (origin, before, after, commands): (_, _, _, Vec<Command>) = match side {
+            Side::Done => (
+                Origin::Undo,
+                step.after(),
+                step.before(),
+                step.way_back().cloned().collect(),
+            ),
+            Side::Undone => (
+                Origin::Redo,
+                step.before(),
+                step.after(),
+                step.commands().cloned().collect(),
+            ),
         };
-        let label = self.label(step);
-        let base = document.version();
-        let (notices, _) = document.apply_all(&commands)?;
+        let mut notices = Vec::with_capacity(commands.len());
+        let tell = |notice| notices.push(notice);
+        let applied = project.replay(commands.iter(), touched, before, after, tell);
+        applied.map_err(Unfit::refusal)?;
         self.open = false;
         let change = Change {
             commands,
             reverse: vec![],
-            base,
+            touched,
             origin,
             now_ms,
+            open,
             before,
             after,
             ends_sentence: false,
         };
-        self.keep(step, change);
+        let count = self.keep(project, Some(id), change);
+        let records = &self.records[self.records.len() - count..];
+        self.steps.moved(side, Edit { records, touched });
+        let is_there =
+            |spot: &Spot| project.is_in_reach(spot.part, open) && project.check(*spot).is_ok();
         Ok(Replay {
             notices,
-            selection: after,
+            selection: Some(after).filter(is_there),
             label,
         })
-    }
-
-    fn keep(&mut self, step: usize, change: Change) {
-        self.records.push(Record {
-            format: RECORD_FORMAT,
-            session: self.session,
-            seq: self.records.len() as u64,
-            base: change.base,
-            origin: change.origin,
-            now_ms: change.now_ms,
-            step: StepId {
-                session: self.session,
-                number: step as u64,
-            },
-            before: change.before,
-            after: change.after,
-            commands: change.commands,
-        });
     }
 }
 
 impl UndoProvider for UndoLog {
-    fn record(&mut self, mut change: Change) {
-        for step in self.undone.drain(..) {
-            self.steps[step].set_aside = true;
+    fn record(&mut self, project: &Project, mut change: Change) {
+        let touched = change.touched;
+        let reverse = std::mem::take(&mut change.reverse);
+        if change.commands.iter().any(Command::is_no_step) {
+            self.open = false;
+            let count = self.keep(project, None, change);
+            let records = &self.records[self.records.len() - count..];
+            return self.steps.wrote(Edit { records, touched }, reverse, false);
         }
         let typing = is_typing(change.origin);
-        let continues = typing && change.commands.iter().all(is_text);
-        if !(self.open && continues && self.is_continued_by(&change)) {
-            self.done.push(self.steps.len());
-            self.steps.push(Step {
-                records: self.records.len()..self.records.len(),
-                reverse: vec![],
-                set_aside: false,
-            });
+        let is_field = change.commands.iter().all(is_field);
+        let continues = typing && (is_field || change.commands.iter().all(is_text));
+        let joined = self.steps.just_written().map(Step::id);
+        let joined = joined.filter(|_| self.open && continues && self.is_continued_by(&change));
+        let id = joined.unwrap_or(StepId {
+            session: self.session,
+            number: self.made,
+        });
+        if joined.is_none() {
+            self.made += 1;
         }
         // Typing over several paragraphs cannot continue a step, but the letters after it belong to it.
-        self.open = typing && !change.ends_sentence && stays_in_line(&change.commands);
-        let number = self.steps.len() - 1;
-        let step = &mut self.steps[number];
-        step.records.end += 1;
-        step.reverse.extend(change.reverse.drain(..).rev());
-        self.keep(number, change);
+        let stays = is_field || stays_in_line(&change.commands);
+        self.open = typing && !change.ends_sentence && stays;
+        let count = self.keep(project, Some(id), change);
+        let records = &self.records[self.records.len() - count..];
+        self.open &= count == 1;
+        self.steps
+            .wrote(Edit { records, touched }, reverse, joined.is_some());
     }
 
     fn end_step(&mut self) {
         self.open = false;
     }
 
-    fn undo(&mut self, document: &mut Document, now_ms: u64) -> Result<Replay, Refusal> {
-        let &step = self.done.last().ok_or(Refusal::Nothing)?;
-        let commands = self.steps[step].reverse.iter().rev().cloned().collect();
-        let replay = self.replay(document, step, commands, Origin::Undo, now_ms)?;
-        self.done.pop();
-        self.undone.push(step);
-        Ok(replay)
+    fn undo(
+        &mut self,
+        project: &mut Project,
+        open: PartId,
+        now_ms: u64,
+    ) -> Result<Replay, Refusal> {
+        self.replay(project, Side::Done, open, now_ms)
     }
 
-    fn redo(&mut self, document: &mut Document, now_ms: u64) -> Result<Replay, Refusal> {
-        let &step = self.undone.last().ok_or(Refusal::Nothing)?;
-        let records = self.records_of(step).iter();
-        let commands = records.flat_map(|record| record.commands.iter().cloned());
-        let replay = self.replay(document, step, commands.collect(), Origin::Redo, now_ms)?;
-        self.undone.pop();
-        self.done.push(step);
-        Ok(replay)
+    fn redo(
+        &mut self,
+        project: &mut Project,
+        open: PartId,
+        now_ms: u64,
+    ) -> Result<Replay, Refusal> {
+        self.replay(project, Side::Undone, open, now_ms)
     }
 
-    fn labels(&self) -> Labels {
+    fn labels(&self, open: PartId) -> Labels {
+        let label = |side| self.steps.peek(side, open).ok().map(Step::label);
         Labels {
-            undo: self.done.last().map(|&step| self.label(step)),
-            redo: self.undone.last().map(|&step| self.label(step)),
+            undo: label(Side::Done),
+            redo: label(Side::Undone),
         }
     }
+}
+
+fn is_same_part(one: &Command, other: &Command) -> bool {
+    one.part() == other.part()
 }
 
 /// An input method is how accents and whole languages are typed, so what it delivers is typing.
@@ -264,6 +329,19 @@ fn is_text(command: &Command) -> bool {
         command,
         Command::InsertText { .. } | Command::DeleteText { .. }
     )
+}
+
+fn is_field(command: &Command) -> bool {
+    matches!(command, Command::SetField { .. })
+}
+
+/// Whether both change the same field.
+fn is_same_field(one: &Command, other: &Command) -> bool {
+    let name = |command| match command {
+        &Command::SetField { part, ref name, .. } => Some((part, name.to_ascii_lowercase())),
+        _ => None,
+    };
+    name(one).is_some() && name(one) == name(other)
 }
 
 /// Whether the letters typed next stand in the line that these commands typed into. That is so even
@@ -282,7 +360,7 @@ fn stays_in_line(commands: &[Command]) -> bool {
 }
 
 /// The name of a step, as in "Undo Typing". It never hides that words were taken out.
-fn label(records: &[Record]) -> &'static str {
+pub(crate) fn label(records: &[Arc<Record>], touched: Touched) -> &'static str {
     let Some(first) = records.first() else {
         return "";
     };
@@ -292,13 +370,22 @@ fn label(records: &[Record]) -> &'static str {
         _ => {}
     }
     let typing = is_typing(first.origin);
-    let commands: Vec<&Command> = records.iter().flat_map(|r| &r.commands).collect();
+    let commands = records.iter().flat_map(|r| &r.commands);
+    if commands.clone().all(is_field) {
+        return plan::label(touched.draft.is_some(), commands);
+    }
+    let commands: Vec<&Command> = commands.filter(|command| !is_field(command)).collect();
     let any = |test: fn(&Command) -> bool| commands.iter().any(|command| test(command));
     if let [Command::Join { .. }] = commands[..] {
         return "Join Paragraphs";
     }
     if any(|c| matches!(c, Command::MoveParas { .. })) {
-        return "Move Paragraphs";
+        let is_scene = first.origin == Origin::StoryMap;
+        return if is_scene {
+            "Move Scene"
+        } else {
+            "Move Paragraphs"
+        };
     }
     if !any(|c| !matches!(c, Command::ChangeKind { .. })) {
         return "Change Type";
