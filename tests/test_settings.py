@@ -154,6 +154,17 @@ def test_what_cannot_be_looked_at_is_not_replaced(file: Path) -> None:
     assert file.is_dir() and settings.text_size == 125
 
 
+def test_there_are_none_where_a_folder_is_a_file(file: Path) -> None:
+    """The systems call this by different names, and it is the same to the writer."""
+    file.parent.parent.mkdir(parents=True, exist_ok=True)
+    file.parent.write_text("This is no folder.", encoding="utf-8")
+    settings = Settings(file)
+    assert (settings.text_size, settings.is_unreadable) == (100, False)
+    settings.text_size = 125
+    with pytest.raises(OSError):
+        settings.save()
+
+
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a locked folder")
 def test_a_folder_that_cannot_be_written(file: Path) -> None:
     file.parent.mkdir(parents=True)

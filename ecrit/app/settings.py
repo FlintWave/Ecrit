@@ -99,8 +99,8 @@ class Settings:
             return {}
         try:
             text = self._file.read_bytes()
-        except FileNotFoundError:
-            return {}
+        except (FileNotFoundError, NotADirectoryError):
+            return {}  # Windows says the first also if a folder on the way is a file.
         try:
             entries = json.loads(text.decode("utf-8-sig"))
             if not isinstance(entries, dict):
