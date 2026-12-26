@@ -19,7 +19,7 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
   the project ID tells whose file it is. Each has a test that failed first, and the weak tests that the review names can fail now.
   CI on Linux is red since 2.2 (run 51862545884): `tests/hostile.rs` took 280 s on two cores and two of its files 202 and 207 MB, where 200 are allowed. Find out how much
   of that is the store and how much the test itself holds, and make both smaller. Neither limit is raised to make it pass.
-- [ ] 2.5 No limit that a writer can reach (D13): files of any size, no change refused for its size, nothing dropped while the disk hangs, and undo after damage as far
+- [x] 2.5 No limit that a writer can reach (D13): files of any size, no change refused for its size, nothing dropped while the disk hangs, and undo after damage as far
   back as it can be had. `TooLarge` and `TooMuch` are gone for everything that Écrit makes itself. The bounds for damaged files grow with the file, and the memory in
   `tests/hostile.rs` is measured without what the test itself holds.
 
