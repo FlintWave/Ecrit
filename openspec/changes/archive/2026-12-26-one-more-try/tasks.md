@@ -5,4 +5,4 @@
 - [x] 1.3 Whoever waits looks at that, in all three places, and asks for one more attempt if none has begun since, or if what it has begun was given up for something older (D2).
 - [x] 1.4 Tests that one new attempt is enough for a flush while the disk refuses, that the limit holds while an old one does not end (D3), and that a repair the disk refuses is told and begun again.
 - [x] 1.5 Every main part of the repair was taken out once, and a test failed.
-- [ ] 1.6 CI is green on three systems, and this change is archived.
+- [x] 1.6 CI is green on three systems, and this change is archived.
