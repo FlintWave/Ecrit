@@ -397,6 +397,12 @@ impl Story {
         all.filter(move |after| *after >= first)
     }
 
+    /// The numbers of the first and the last record of every edit.
+    pub fn edits(&self) -> impl Iterator<Item = (u64, u64)> {
+        let pairs = self.states.windows(2);
+        pairs.map(|pair| (pair[0].after + 1, pair[1].after))
+    }
+
     /// The first edit of several parts from a number on, by the numbers of its first and its last record.
     pub fn several_from(&self, first: u64) -> (u64, u64) {
         let edits = self.records.iter().map(Stored::edit);

@@ -823,14 +823,15 @@ impl Shared {
         Ok(number)
     }
 
-    /// The edits in memory up to one with this number. The lock of the scripts says that none of them goes
+    /// The edits in memory after one with a number, up to another. The lock of the scripts says that none of them goes
     /// away meanwhile.
-    pub fn edits_until(&self, _: &MutexGuard<'_, Scripts>, last: u64) -> Vec<Stored> {
+    pub fn edits_between(&self, _: &MutexGuard<'_, Scripts>, from: u64, last: u64) -> Vec<Stored> {
         let mut edits: Vec<Stored> = vec![];
         loop {
             let state = self.lock();
-            let left = (last - state.before) as usize - edits.len();
-            let next = state.edits.range(edits.len()..).take(left.min(HANDFUL));
+            let left = (last - from) as usize - edits.len();
+            let first = (from - state.before) as usize + edits.len();
+            let next = state.edits.range(first..).take(left.min(HANDFUL));
             let before = edits.len();
             // Room for all of them is made without the lock.
             if edits.capacity() < before + left {

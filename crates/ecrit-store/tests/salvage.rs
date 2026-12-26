@@ -11,7 +11,8 @@ use common::{
     Life, Story, acknowledge, check, drafts_of, put_points, times, undo_known, without_own,
 };
 use ecrit_core::{
-    Command, Document, DocumentKind, Fields, Origin, ParaKind, PartId, Place, Project, Session,
+    Command, Document, DocumentKind, FieldChange, Fields, Origin, ParaId, ParaKind, Paragraph,
+    PartId, Place, Project, Session,
 };
 use ecrit_store::history::format::Stored;
 use ecrit_store::history::open::{History, Recalled};
@@ -155,6 +156,11 @@ struct Left {
     open: Vec<PartId>,
     /// For as long as no point says what the project itself was. It begins with no fields then.
     unknown: Option<Project>,
+    /// Edits that not all of their parts got: the first number, who has given words away that are nowhere else, and
+    /// who did not get it.
+    torn: Vec<(u64, Vec<PartId>, Vec<PartId>)>,
+    /// The number after which each part was right again.
+    right: BTreeMap<PartId, u64>,
 }
 
 impl Left {
@@ -177,39 +183,77 @@ impl Left {
         left
     }
 
-    /// An edit counts if all of its records are good, for every part where it leads on from what is there.
+    /// Every good record of an edit counts, if it leads on from what is there of its part.
     fn edits(&mut self, ruin: &Ruin, from: u64, to: u64) {
-        let records = (from..=to).map(|id| &ruin.story().records[id as usize - 1]);
+        let story = ruin.story();
+        let records = (from..=to).map(|id| &story.records[id as usize - 1]);
         let is_good = |id: u64| ruin.is_good(What::Record(id));
+        // Of an edit of which nothing is left, nobody knows what it changed.
         let Some(good) = records.clone().find(|stored| is_good(stored.id)) else {
             return;
         };
-        let is_whole = (from..=to).all(is_good);
-        if is_whole {
-            self.open.push(good.record.open);
-        }
+        self.open.push(good.record.open);
+        // What it has taken out of each part, and all that it has put in where it counts.
+        let (mut gave, mut put, mut missed) = (vec![], BTreeSet::new(), vec![]);
+        let mut then = story.project(from.saturating_sub(1)).clone();
         for stored in records {
             let part = stored.record.part().unwrap();
-            let is_new = matches!(
-                stored.record.commands[0],
-                ecrit_core::Command::AddPart { .. }
-            );
+            let commands = &stored.record.commands;
+            let (_, back) = then.apply_all(commands).unwrap();
+            let is_new = matches!(commands[0], ecrit_core::Command::AddPart { .. });
             let version = self.versions.get(&part);
-            let mut fits = is_whole && !self.behind.contains(&part);
+            let mut fits = is_good(stored.id) && !self.behind.contains(&part);
             fits &= version == Some(&stored.record.base) || (is_new && version.is_none());
             if let Some(unknown) = self.unknown.as_ref().filter(|own| own.part() == part) {
                 let mut unknown = unknown.clone();
-                fits &= unknown.apply_all(&stored.record.commands).is_ok();
+                fits &= unknown.apply_all(commands).is_ok();
             }
             if fits {
                 if let Some(unknown) = self.unknown.as_mut().filter(|own| own.part() == part) {
-                    unknown.apply_all(&stored.record.commands).unwrap();
+                    unknown.apply_all(commands).unwrap();
                 }
-                let version = stored.record.base + stored.record.commands.len() as u64;
+                let version = stored.record.base + commands.len() as u64;
                 self.versions.insert(part, version);
+                gave.push((part, texts(&back)));
+                put.extend(texts(commands));
             } else {
                 self.behind.insert(part);
+                missed.push(part);
+                let takes = |command: &Command| match command {
+                    Command::DeleteText { .. } | Command::DeleteParas { .. } => true,
+                    Command::SetField { change, .. } => !matches!(change, FieldChange::Add { .. }),
+                    _ => false,
+                };
+                if !is_good(stored.id) || commands.iter().any(takes) {
+                    gave.push((part, BTreeSet::from(["whatever it was".to_owned()])));
+                }
             }
+        }
+        if !missed.is_empty() && from < to {
+            gave.retain(|(_, taken)| !taken.is_subset(&put));
+            let gave = gave.into_iter().map(|(part, _)| part).collect();
+            self.torn.push((from, gave, missed));
+        }
+    }
+
+    /// The parts that have everything, but have given words to one that did not get them.
+    fn have_given(&self) -> BTreeSet<PartId> {
+        let mut named = BTreeSet::new();
+        for (from, gave, missed) in &self.torn {
+            let lacks = |part: &PartId| {
+                let right = self.right.get(part);
+                missed.contains(part) && right.is_none_or(|after| after < from)
+            };
+            if missed.iter().any(lacks) {
+                named.extend(gave.iter().filter(|part| !lacks(part)));
+            }
+        }
+        named
+    }
+
+    fn is_right(&mut self, part: PartId, after: u64) {
+        if self.behind.remove(&part) {
+            self.right.insert(part, after);
         }
     }
 
@@ -220,7 +264,7 @@ impl Left {
             if ruin.is_good(What::Copy(part, after)) {
                 let version = project.version_of(part).unwrap();
                 self.versions.insert(part, version);
-                self.behind.remove(&part);
+                self.is_right(part, after);
             }
         }
         if !ruin.is_good(What::Point(after)) {
@@ -229,14 +273,42 @@ impl Left {
         self.open.push(ruin.story().open(after));
         self.unknown = None;
         self.versions.insert(project.part(), project.version());
-        self.behind.remove(&project.part());
+        self.is_right(project.part(), after);
         for own in project.documents() {
             let version = self.versions.get(&own.part());
-            if version != Some(&own.version()) {
+            if version == Some(&own.version()) {
+                self.is_right(own.part(), after);
+            } else {
                 self.behind.insert(own.part());
             }
         }
     }
+}
+
+/// The texts that commands put in, without the blank ones.
+fn texts(commands: &[Command]) -> BTreeSet<String> {
+    let mut texts = BTreeSet::new();
+    for command in commands {
+        match command {
+            Command::InsertText { text, .. } => drop(texts.insert(text.clone())),
+            Command::InsertParas { paras, .. } => {
+                texts.extend(paras.iter().map(|para| para.text.clone()));
+            }
+            Command::AddPart { paras, fields, .. } => {
+                texts.extend(paras.iter().map(|para| para.text.clone()));
+                texts.extend(fields.as_slice().iter().map(|field| field.text.clone()));
+            }
+            Command::SetField { change, .. } => match change {
+                FieldChange::Set(text) | FieldChange::Add { text, .. } => {
+                    texts.insert(text.clone());
+                }
+                FieldChange::Remove => {}
+            },
+            _ => {}
+        }
+    }
+    texts.retain(|text| !text.trim().is_empty());
+    texts
 }
 
 /// Compares what was read back with the rules, and says whether there was anything to tell.
@@ -250,6 +322,7 @@ fn assert_left(ruin: &Ruin, recalled: &Recalled) -> bool {
     missing.extend(&left.open);
     missing.retain(|part| !there(part));
     let mut older: BTreeSet<PartId> = left.behind.iter().copied().filter(there).collect();
+    older.extend(left.have_given());
     if left.unknown.is_some() {
         older.insert(project.part());
     }
@@ -409,6 +482,236 @@ fn the_little_that_is_left_comes_back() {
         without_draft > enough && unknown > enough && nameless > 0,
         "{without_draft} {unknown} {nameless}"
     );
+}
+
+/// Paragraphs that go back and forth between the plan and a draft, while someone writes in both.
+struct Moves {
+    story: Story,
+    /// A word that is in no other paragraph, for each of them.
+    words: Vec<String>,
+}
+
+impl Moves {
+    fn new(seed: u64) -> Self {
+        let (mut story, mut random) = (Story::new(seed, 2), Random(seed));
+        let plan = plan_of(story.project(0));
+        let words: Vec<String> = (0..5).map(|n| format!("wanders{n}")).collect();
+        for (n, word) in (0..).zip(&words) {
+            story.runs(vec![Command::InsertParas {
+                part: *random.pick(&[plan, story.drafts[0]]),
+                after: None,
+                paras: vec![para(1_000 + n, ParaKind::Action, word)],
+            }]);
+        }
+        for _ in 0..30 {
+            story.goes_on(random.below(4));
+            let now = story.project(story.len()).clone();
+            let n = random.below(words.len());
+            let id = ParaId::from_u128(1_000 + n as u128);
+            let is_home = |own: &&Document| own.row(id).is_ok() && own.part() != story.drafts[1];
+            // The writer may have taken it out.
+            let Some(home) = now.documents().find(is_home) else {
+                continue;
+            };
+            let paragraph = &home.paragraphs()[home.row(id).unwrap()];
+            let to = if home.part() == plan {
+                story.drafts[0]
+            } else {
+                plan
+            };
+            // Both have it when the writer has taken something back.
+            if home.paragraphs().len() == 1 || now.document(to).unwrap().row(id).is_ok() {
+                continue;
+            }
+            let takes = Command::DeleteParas {
+                part: home.part(),
+                ids: vec![id],
+            };
+            let puts = Command::InsertParas {
+                part: to,
+                after: None,
+                paras: vec![Paragraph::clone(paragraph)],
+            };
+            let mut edit = vec![takes, puts];
+            if random.one_in(2) {
+                edit.reverse();
+            }
+            // The writer stands somewhere else.
+            story.opens(1);
+            story.runs(edit);
+            story.opens(0);
+        }
+        Self { story, words }
+    }
+
+    /// Checks that every word that was there in the end is there, or that whoever has lost it is named: the part that
+    /// it belongs to, and the one that has given it away.
+    #[track_caller]
+    fn assert_somewhere(&self, ruin: &Ruin, recalled: &Recalled) -> u32 {
+        let story = &self.story;
+        let last = story.project(story.len());
+        let project = recalled.past.project();
+        let named =
+            |part: &PartId| recalled.older.contains(part) || recalled.missing.contains(part);
+        let (mut gone, what) = (0, format!("{:?}", ruin.harms));
+        for word in &self.words {
+            let holds =
+                |own: &Document| own.paragraphs().iter().any(|para| para.text.contains(word));
+            let Some(home) = last.documents().find(|own| holds(own)) else {
+                continue;
+            };
+            if project.documents().any(holds) {
+                continue;
+            }
+            assert!(
+                named(&home.part()),
+                "{word} belongs to a part that is not named: {what}"
+            );
+            // Of the parts that had it at some time and have it no more, the one that has given it away last.
+            let mut giver = None;
+            for (from, to) in story.edits() {
+                let (before, after) = (story.project(from - 1), story.project(to));
+                let gives = before.documents().find(|own| {
+                    let now = project.version_of(own.part());
+                    let then = after.document(own.part()).unwrap();
+                    holds(own) && !holds(then) && now >= Some(then.version())
+                });
+                if let Some(part) = gives.map(Document::part) {
+                    giver = Some((part, from..=to));
+                }
+            }
+            let Some((giver, records)) = giver else {
+                continue;
+            };
+            // Nobody can know of an edit of which nothing is left.
+            let mut left = records.clone().map(What::Record);
+            if left.any(|what| ruin.is_good(what)) {
+                assert!(
+                    named(&giver),
+                    "{word} has left a part that is not named: {what}"
+                );
+                gone += u32::from(records.clone().count() > 1);
+            }
+        }
+        gone
+    }
+}
+
+fn plan_of(project: &Project) -> PartId {
+    let is_plan = |own: &&Document| own.kind() == DocumentKind::Plan;
+    project.documents().find(is_plan).unwrap().part()
+}
+
+/// Words that were moved are in the one part or in the other, or both are named.
+#[test]
+fn words_that_were_moved_never_vanish_without_a_word() {
+    let mut gone = 0;
+    for seed in 0..80 * times() {
+        let moves = Moves::new(seed);
+        let mut random = Random(700 + seed);
+        // Without a point after each of these edits, as in a file where those are damaged too.
+        let mut ruin = Ruin::of(moves.story.copied(0), 15 + random.below(80));
+        let last = ruin.story().len();
+        for _ in 0..1 + random.below(5) {
+            let after = *random.pick(&ruin.points);
+            let copied = ruin.copied(after);
+            let what = match random.below(4) {
+                0 if after > 0 && !copied.is_empty() => What::Copy(*random.pick(&copied), after),
+                1 if after > 0 => What::Point(after),
+                _ => What::Record(1 + random.below(last as usize - 1) as u64),
+            };
+            if ruin.is_good(what) {
+                ruin.harms.push((what, Harm::Spoils));
+            }
+        }
+        let history = ruin.opens();
+        for _ in 0..2 {
+            let recalled = history.recall(None, 10).unwrap().unwrap();
+            assert_left(&ruin, &recalled);
+            gone += moves.assert_somewhere(&ruin, &recalled);
+        }
+        let (history, _) = history.repair().unwrap();
+        let recalled = history.recall(None, 10).unwrap().unwrap();
+        moves.assert_somewhere(&ruin, &recalled);
+    }
+    assert!(gone > 20, "{gone}");
+}
+
+/// A paragraph goes from the plan into a draft that is behind by then. It is in neither of them, and both are named.
+#[test]
+fn a_paragraph_that_went_to_a_part_that_is_behind_is_missed_in_both() {
+    let mut story = Story::new(3, 2);
+    let (draft, plan) = (story.drafts[0], plan_of(story.project(0)));
+    let types = |part, text: &str| Command::InsertText {
+        part,
+        at: place(1, 0),
+        text: text.to_owned(),
+    };
+    let idea = para(50, ParaKind::Action, "The lamp goes out.");
+    let puts = |part| Command::InsertParas {
+        part,
+        after: None,
+        paras: vec![idea.clone()],
+    };
+    story.runs(vec![puts(plan)]);
+    story.runs(vec![types(draft, "Fog. ")]);
+    let takes = Command::DeleteParas {
+        part: plan,
+        ids: vec![idea.id],
+    };
+    story.runs(vec![takes, puts(draft)]);
+    let mut ruin = Ruin::of(story, 1_000);
+    ruin.harms.push((What::Record(2), Harm::Removes));
+    let recalled = ruin.opens().recall(None, 10).unwrap().unwrap();
+    let texts = recalled.past.project().documents();
+    let mut texts = texts.flat_map(|own| own.paragraphs().iter().map(|para| &para.text));
+    assert!(!texts.any(|text| text.contains("lamp")));
+    assert_eq!(recalled.older, sorted([draft, plan]));
+    assert_left(&ruin, &recalled);
+}
+
+fn sorted(mut parts: [PartId; 2]) -> Vec<PartId> {
+    parts.sort_unstable();
+    parts.to_vec()
+}
+
+/// One damaged line of a plan document costs the draft nothing: neither what the same edit did there, nor what was
+/// written in it afterwards.
+#[test]
+fn what_was_written_in_a_draft_does_not_end_with_a_line_of_the_plan() {
+    for (is_plan_first, harm) in [
+        (true, Harm::Spoils),
+        (true, Harm::Removes),
+        (false, Harm::Spoils),
+        (false, Harm::Removes),
+    ] {
+        let mut story = Story::new(5, 2);
+        let (draft, plan) = (story.drafts[0], plan_of(story.project(0)));
+        let types = |part, text: &str| Command::InsertText {
+            part,
+            at: place(1, 0),
+            text: text.to_owned(),
+        };
+        let mut edit = vec![types(draft, "Both. "), types(plan, "Both. ")];
+        if is_plan_first {
+            edit.reverse();
+        }
+        story.runs(edit);
+        for n in 0..50 {
+            story.runs(vec![types(draft, &format!("{n} "))]);
+        }
+        let mut ruin = Ruin::of(story, 1_000);
+        let id = if is_plan_first { 1 } else { 2 };
+        ruin.harms.push((What::Record(id), harm));
+        let history = ruin.opens();
+        let recalled = history.recall(None, 10).unwrap().unwrap();
+        assert_eq!(recalled.past.document(), ruin.story().script(0, 52));
+        assert_eq!((&recalled.older, &recalled.missing), (&vec![plan], &vec![]));
+        assert_left(&ruin, &recalled);
+        // The edit is told like others that are lost.
+        let (_, findings) = history.repair().unwrap();
+        assert!(findings.lost.holds(id), "{is_plan_first} {harm:?}");
+    }
 }
 
 /// The last record is gone, and nothing says that there was one more. The ones before it do.

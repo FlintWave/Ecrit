@@ -153,7 +153,7 @@ fn a_failed_flush_costs_nothing_even_if_the_old_file_is_unreadable() {
     // The edits that are left can all be undone.
     let newest = desk.standing().handed_over;
     let known = desk.keeper.ask(LONG, move |history| {
-        let recalled = history.recall(None, 1).unwrap().unwrap();
+        let recalled = history.recall(None, 1_000).unwrap().unwrap();
         recalled.start
     });
     assert!(known.unwrap() <= flushed && newest > flushed + 60);

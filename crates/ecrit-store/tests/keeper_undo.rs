@@ -253,9 +253,12 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
         desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
         let draft = desk.writer.session.draft();
         let resumed = desk.keeper.resume(Some(draft), LONG).unwrap().unwrap();
-        assert_eq!(resumed.is_older, !has_second_copy);
+        // In the film some edits change several parts, and each of those has a point. So one behind the damage says what
+        // the project was.
+        let is_whole = has_second_copy || is_film;
+        assert_eq!(resumed.is_older, !is_whole);
         let is_same = resumed.session.project() == desk.writer.session.project();
-        assert_eq!(is_same, has_second_copy);
+        assert_eq!(is_same, is_whole);
         assert_eq!(
             desk.keeper.found().findings.lost.is_empty(),
             has_second_copy
@@ -272,7 +275,7 @@ fn opening_repairs_what_it_needs_and_says_what_is_missing() {
             let start = database.stretch(database.newest(), None)?.unwrap().start();
             Ok::<_, Fault>(database.older(start, &project)?.is_none())
         };
-        assert_eq!(desk.keeper.ask(LONG, begins), Ok(Ok(!has_second_copy)));
+        assert_eq!(desk.keeper.ask(LONG, begins), Ok(Ok(!is_whole)));
         let last = desk
             .writer
             .session

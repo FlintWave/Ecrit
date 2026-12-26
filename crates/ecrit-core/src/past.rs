@@ -313,8 +313,12 @@ mod tests {
             let mut project = Project::of(script.clone());
             project.set_most(2_000, 0);
             let taken = project.take_in(&[Arc::new(back_and_forth(&script, times))]);
-            let expected = if fits { Ok(()) } else { Err(Misfit::TooMuch) };
-            assert_eq!(taken, expected, "{times} times");
+            let expected = if fits {
+                Ok(2 * times)
+            } else {
+                Err(Misfit::TooMuch)
+            };
+            assert_eq!(taken.map(|back| back.len()), expected, "{times} times");
             assert_eq!(project.document(script.part()), Some(&script));
         }
     }

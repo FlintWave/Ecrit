@@ -389,10 +389,10 @@ impl Project {
         Ok(reverse)
     }
 
-    /// Applies the records of one edit that was made before, all of them or none. This is for whoever does not ask what
-    /// was selected and which step it was, as when others are missing that it goes back to. It may be as much work as
-    /// an undo.
-    pub fn take_in(&mut self, edit: &[Arc<Record>]) -> Result<(), Misfit> {
+    /// Applies the records of one edit that was made before, all of them or none, and gives what takes them back. This is
+    /// for whoever does not ask what was selected and which step it was, as when others are missing that it goes back to.
+    /// It may be as much work as an undo.
+    pub fn take_in(&mut self, edit: &[Arc<Record>]) -> Result<Vec<Command>, Misfit> {
         let mut parts = BTreeSet::new();
         for record in edit {
             let part = record.part().ok_or(Misfit::Empty)?;
@@ -406,7 +406,7 @@ impl Project {
         }
         let commands = edit.iter().flat_map(|record| &record.commands);
         let taken = self.edit_within(self.most.twice(), commands, None, None, |_| {});
-        taken.map(|_| ()).map_err(|unfit| unfit.refusal().into())
+        taken.map_err(|unfit| unfit.refusal().into())
     }
 
     /// Applies the commands that take a step back or repeat it. Its selections have to exist where the step has

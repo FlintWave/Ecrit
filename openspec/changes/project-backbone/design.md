@@ -132,7 +132,7 @@ Settled while building:
 ### D4. An edit of several parts
 Each part gets a record of its own with the same step. All of them are applied or none, and they are written to the history in one
 transaction, so that a crash never leaves an idea in both places or in neither. Each record says how many of the same edit are still to come. `Past` does
-nothing with them until the last one is there, and says how many are waiting. If the last one never comes, the history ends before the first of them.
+nothing with them until the last one is there, and says how many are waiting. If the last one never comes, the file is damaged, and D5 says what becomes of the others.
 
 ### D5. The history of a project
 **On the disk** (`FORMAT.md` has the exact SQL and JSON):
@@ -180,7 +180,11 @@ everything can be read, or from nothing, and goes over all that can be read afte
   from which it took text is named too, because those words may have arrived nowhere. (First it was written here that a missing record ends all parts of
   the edit. A review found that this cost a draft up to 10,000 edits, and that a paragraph that was moved could be gone from both parts with only one of them named.)
 - **So that this hardly ever happens,** the project is noted as a point right after each edit that changes several parts, in the same transaction. What was moved is
-  then in the copies of both parts, and two things have to be damaged before it is missing. Such edits are rare: typing never makes one.
+  then in the copies of both parts, and two things have to be damaged before it is missing. Such edits are rare: typing never makes one. The same holds
+  for a file that is begun from memory after trouble: it has a point after each of them too.
+- **Who is named** when an edit reached only some of its parts: every part that does not have it, and every part that has it and from which it took text that no other
+  part got from it. A part has it when its record was applied, or when a later point or copy says what the part was. If the record of a part is gone and the part comes
+  back from a copy, nobody knows what the edit took from it, so it is named too. All of that is over with the next point of which everything can be read.
 - A point that can be read says exactly what the project was. A document that is not at the version it lists comes back from its copy. If there is none that can be
   read, the document stays as it is, and is named.
 - At a point that `starts` only the copies count that were made there. A document from before it can have the same version and other words. So a document whose copy

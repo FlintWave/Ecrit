@@ -18,8 +18,9 @@ are ignored.
    comes of it with the list of the later one: a document that is at another version there is not what it was.
 4. Apply the edits with higher numbers in the order of their numbers, each to the part that it names. They are in `records`, and older
    ones in `packs`. The `base` of each has to be the version that this part has reached so far. If it is not, an edit of this part is
-   missing before it. The other parts are not touched by that. An edit that changes several parts consists of several records. If one
-   of them is missing, leave out the others too.
+   missing before it, and all later ones of the same part are to be left out as well. The other parts are not touched by that. An edit
+   that changes several parts consists of several records. If one of them is missing or cannot be applied, the others count all the same.
+   What such an edit has taken out of one part may then be in none of them. So compare: `parts` in the edit says who else it was about.
 
 ## The folder
 
@@ -205,7 +206,8 @@ says what became of erasing that was interrupted: `finished` or `not_done`.
 ## `records`: edits, one in a row
 
 An edit that changes one part is one record. One that changes several is one record for each of them, with numbers that follow each other.
-They are written together, and count together or not at all: if one is missing, the others are left out.
+They are written together, in one transaction with a point right after them, so none of them is ever missing unless the file was damaged.
+What such an edit has moved is therefore in the copies of the parts as well.
 
 | Column | Meaning |
 |---|---|
@@ -279,7 +281,7 @@ it is 0. `open` comes after `step` and is left out when it is `NULL`.
 
 A point is a place between two edits, never between two records of the same edit. The project as it was there is the row itself together
 with the last copy of each document up to there. Points are made whenever the project is opened and something was written since the last one,
-and after 10,000 edits (see above).
+after 10,000 edits (see above), and after every edit that changes several parts.
 
 | Column | Meaning |
 |---|---|

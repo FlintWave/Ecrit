@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use common::core::Random;
 use common::{
-    Life, Scratch, Story, acknowledge, assert_holds, assert_script, assert_undone, calm, check,
-    flush, known, left_behind, names, number_of_copy, read, times, undo_all, write_later_row,
+    Life, Scratch, Story, acknowledge, assert_holds, assert_is, assert_script, assert_undone, calm,
+    check, flush, known, left_behind, names, number_of_copy, read, times, undo_all,
+    write_later_row,
 };
 use ecrit_core::{Fields, Project, SessionId};
 use ecrit_store::history::Fault;
@@ -444,7 +445,17 @@ fn an_edit_at_the_end_that_should_go_on_is_lost() {
     let mut history = life.begin();
     life.writes_all(&mut history);
     drop(history);
+    let edit = &life.story.records[first as usize - 1..];
     for left in first..life.story.len() {
+        // What is left of it counts for the parts that it is about, and the others are named.
+        let (there, gone) = edit.split_at((left - first) as usize + 1);
+        let mut then = life.story.project(first - 1).clone();
+        for stored in there {
+            then.apply_all(&stored.record.commands).unwrap();
+        }
+        let older = gone.iter().map(|stored| stored.record.part().unwrap());
+        let mut older: Vec<_> = older.collect();
+        older.sort_unstable();
         let copy = left_behind(life.folder.path());
         let folder = Folder::new(copy.path());
         let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
@@ -455,9 +466,9 @@ fn an_edit_at_the_end_that_should_go_on_is_lost() {
         let (history, findings) = History::open(&folder).unwrap().unwrap();
         assert_eq!(findings, Findings::default());
         let recalled = history.recall(None, 10).unwrap().unwrap();
-        assert_eq!(recalled.past.project(), life.story.project(first - 1));
+        assert_is(recalled.past.project(), &then, "before the repair");
         assert_eq!(recalled.bad.map(|bad| bad.id), Some(first));
-        assert_eq!(recalled.older, parts, "whatever it would have changed");
+        assert_eq!(recalled.older, older);
         assert!(recalled.is_damaged && recalled.is_older());
 
         let (mut history, findings) = history.repair().unwrap();
@@ -466,8 +477,8 @@ fn an_edit_at_the_end_that_should_go_on_is_lost() {
         assert_eq!(history.database().newest(), left);
         assert_eq!(check(&mut history), Ok(()));
         let recalled = history.recall(None, 10).unwrap().unwrap();
-        assert_eq!(recalled.past.project(), life.story.project(first - 1));
-        assert_eq!(recalled.older, parts);
+        assert_is(recalled.past.project(), &then, "after the repair");
+        assert_eq!(recalled.older, older);
     }
 }
 
