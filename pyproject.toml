@@ -55,11 +55,14 @@ py-limited-api = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The second reader of Fountain is a helper there, and CI imports the tests without their folder.
+# What the tests share is there, and they are imported without their folder.
 pythonpath = ["tests"]
 qt_api = "pyside6"
-addopts = "-ra --strict-markers"
+# Two folders have a file of the same name, and the usual way to import them does not allow that.
+addopts = "-ra --strict-markers --import-mode=importlib"
 xfail_strict = true
+# A test that takes so many seconds writes down where it is, and goes on. None takes a third of that.
+faulthandler_timeout = 180
 
 [tool.ruff]
 line-length = 100
