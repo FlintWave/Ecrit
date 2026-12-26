@@ -199,7 +199,7 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Windows is slow, so its two parts run side by side.
+  # Windows is slow, so its three parts run side by side.
   other-systems:
     name: ${{ matrix.os }}, ${{ matrix.part }}
     needs: recent
@@ -212,10 +212,13 @@ jobs:
         include:
           - { os: macos-15, part: all }
           - { os: windows-latest, part: core }
+          - { os: windows-latest, part: longest }
           - { os: windows-latest, part: package }
     defaults:
       run:
         shell: bash
+    env:
+      LONGEST: a_session_that_is_closed_again_and_again
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -246,7 +249,7 @@ jobs:
         run: cargo test --workspace --locked --no-run
 
       - name: Build the package
-        if: matrix.part != 'core'
+        if: matrix.part == 'all' || matrix.part == 'package'
         run: |
           python -m pip install "pip>=26.2"
           pip install -e ".[dev]"
@@ -260,23 +263,25 @@ jobs:
             target
           key: ${{ steps.built.outputs.cache-primary-key }}
 
-      # One test waits for 160,000 flushes, one after another. The system disk of the Windows machine takes 19
-      # minutes for them, and the other one 6, but only while nothing else asks for flushes too.
+      # Whatever fails, the rest runs too, so that one failure does not hide the next.
       - name: Test the core
-        if: matrix.part != 'package'
+        if: matrix.part == 'all' || matrix.part == 'core'
+        run: |
+          export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+          cargo test --workspace --locked --no-fail-fast -- --skip "$LONGEST"
+
+      # It waits for 160,000 flushes, one after another. On Windows they take from 6 to 15 minutes on this disk and
+      # longer on the system disk, and only if nothing else asks for flushes too.
+      - name: The longest test of the core
+        if: ${{ !cancelled() && (matrix.part == 'all' || matrix.part == 'longest') }}
         env:
-          LONGEST: a_session_that_is_closed_again_and_again
           THREADS: ${{ matrix.os == 'windows-latest' && 1 || 4 }}
         run: |
           export TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
-          # Whatever fails, the rest runs too, so that one failure does not hide the next.
-          failed=0
-          cargo test --workspace --locked --no-fail-fast -- --skip "$LONGEST" || failed=1
-          cargo test --workspace --locked --test model "$LONGEST" -- --test-threads "$THREADS" || failed=1
-          exit "$failed"
+          cargo test --workspace --locked --test model "$LONGEST" -- --test-threads "$THREADS"
 
       - name: Test the package
-        if: ${{ !cancelled() && matrix.part != 'core' }}
+        if: ${{ !cancelled() && (matrix.part == 'all' || matrix.part == 'package') }}
         run: |
           python -m pytest -q --import-mode=importlib
           python -m ecrit --self-check
