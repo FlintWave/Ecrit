@@ -3,13 +3,21 @@
 //! the writer, but use none of their code. Each test program uses only some of them.
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use ecrit_core::fountain::{Opened, Source, Written, read, write};
-use ecrit_core::{Field, ParaId, ParaKind, Paragraph, PartId, Session, Snapshot};
+use ecrit_core::ParaKind::PageBreak;
+use ecrit_core::combine::{Version, combine, commands};
+use ecrit_core::fountain::{
+    Opened, Source, Written, as_saved, read, read_again, read_changed, write,
+};
+use ecrit_core::{
+    Field, Origin, ParaId, ParaKind, Paragraph, PartId, Selection, Session, Snapshot,
+};
 
-use crate::common::Random;
+use crate::common::{Random, Writer};
 
 pub type Shape = Vec<(ParaKind, String)>;
 
@@ -42,9 +50,92 @@ pub fn open(file: &str) -> Opened {
     opened
 }
 
+/// Saves a script, closes it and opens it again, and checks what has to hold for any script: the same bytes, the same report and
+/// the same IDs. Gives what to write it with from then on.
+pub fn opens_again(script: &Snapshot, source: &Source) -> Source {
+    let written = write(script, source);
+    let again = read_again(&written.file, script).unwrap();
+    let rewritten = write(script, &again.source);
+    assert_same_bytes(&rewritten.file, &written.file);
+    let file = String::from_utf8_lossy(&written.file);
+    // One empty paragraph among others is only a blank line or a mark, and nobody can tell which one it was.
+    let paras = script.paragraphs().iter();
+    let sure = paras.filter(|para| !para.text.trim().is_empty() && para.kind != PageBreak);
+    let sure: HashSet<ParaId> = sure.map(|para| para.id).collect();
+    let report = |written: &Written| {
+        let mut report = written.stored_differently.clone();
+        report.retain(|(id, ..)| sure.contains(id));
+        report
+    };
+    assert_eq!(report(&rewritten), report(&written), "in {file:?}");
+    let saved = as_saved(script, source);
+    let names = |paras: &[Paragraph]| -> Vec<(ParaKind, String, Option<ParaId>)> {
+        let id = |para: &Paragraph| sure.get(&para.id).copied();
+        let paras = paras.iter();
+        paras
+            .map(|para| (para.kind, para.text.clone(), id(para)))
+            .collect()
+    };
+    assert_eq!(names(&again.paras), names(&saved.paras), "in {file:?}");
+    assert_eq!(again.fields, saved.fields);
+    again.source
+}
+
 /// A new session with the draft that was in a file.
 pub fn desk(opened: &Opened) -> Session {
     Session::of(opened.draft(PartId::random()))
+}
+
+/// An open script, and the last file that was written from it.
+pub struct Desk {
+    pub writer: Writer,
+    pub source: Source,
+    written: Version,
+}
+
+impl Desk {
+    pub fn new(file: &str) -> Self {
+        let opened = open(file);
+        let writer = Writer::of(desk(&opened));
+        let script = writer.session.snapshot();
+        let source = opens_again(&script, &opened.source);
+        let written = Version::of_script(&script, &source);
+        Self {
+            writer,
+            source,
+            written,
+        }
+    }
+
+    /// Takes in what another program has made of the file, as the app does.
+    pub fn takes_in(&mut self, file: &str) {
+        let theirs = Version::of_file(&read(file.as_bytes()).unwrap());
+        let live = self.writer.session.snapshot();
+        let ours = Version::of_script(&live, &self.source);
+        let never = AtomicBool::new(false);
+        let made = combine(Some(&self.written), &ours, &theirs, &never).unwrap();
+        let changes = commands(&live, &made).unwrap();
+        if !changes.commands.is_empty() {
+            let before = self.writer.spot();
+            let after = changes.place_after(&live, before.selection.cursor);
+            let after = Selection::cursor(after).within(before.part);
+            let session = &mut self.writer.session;
+            let done = session.run(changes.commands, Origin::OutsideFile, 0, before, after);
+            self.writer.take(done).unwrap();
+        }
+        let script = self.writer.session.snapshot();
+        let again = read_changed(file.as_bytes(), &script).unwrap();
+        self.written = Version {
+            ids_are_known: true,
+            ..Version::of_file(&again)
+        };
+        self.source = again.source;
+    }
+
+    pub fn file(&self) -> String {
+        let written = write(&self.writer.session.snapshot(), &self.source);
+        String::from_utf8(written.file).unwrap()
+    }
 }
 
 pub fn assert_same_bytes(got: &[u8], wanted: &[u8]) {

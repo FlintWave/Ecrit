@@ -109,6 +109,12 @@ jobs:
           cd / && python -m ecrit --self-check
           '
 
+      # The tests above skip it, because it takes a small disk of its own. Ubuntu lets nobody make one without the first line.
+      - name: Test a full disk
+        run: |
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+          crates/ecrit-store/tests/full-disk.sh
+
   documents:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

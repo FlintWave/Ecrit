@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 use common::DRAFT;
-use ecrit_core::fountain::{Source, read, write};
+use ecrit_core::fountain::{Source, read, read_again, read_changed, write};
 use ecrit_core::{Document, Fields, ParaId, ParaKind, Paragraph, Session};
 
 const ACTION: &str = "The lamp turns. Mara counts the seconds between flashes, lips moving, one hand flat \
@@ -131,6 +131,7 @@ fn odd_files(many: usize) -> Vec<(&'static str, String)> {
             "a\u{200b}\u{2060}".repeat(many),
         ),
         ("hidden blocks", "/* BEAT: END_BEAT */\n".repeat(many)),
+        ("marks with nothing behind them", "!\n\n@\n\n".repeat(many)),
     ]
 }
 
@@ -140,9 +141,9 @@ fn many_keys(count: usize) -> String {
     "Title: a\n".to_owned() + &(0..count).map(line).collect::<String>()
 }
 
-/// Reads a file, writes it untouched, as a new script, and changed in every way. Tells how long each
-/// took.
-fn time_everything(file: &str) -> [(&'static str, Duration); 4] {
+/// Reads a file, writes it untouched, as a new script, and changed in every way, and reads the new ones again. Tells how
+/// long each took.
+fn time_everything(file: &str) -> [(&'static str, Duration); 6] {
     fn timed<T>(work: impl FnOnce() -> T) -> (Duration, T) {
         let start = Instant::now();
         let done = black_box(work());
@@ -152,6 +153,7 @@ fn time_everything(file: &str) -> [(&'static str, Duration); 4] {
     let snapshot = opened.draft(DRAFT).snapshot();
     let (untouched, written) = timed(|| write(&snapshot, &opened.source));
     assert!(written.file == file.as_bytes());
+    let (again, _) = timed(|| read_again(file.as_bytes(), &snapshot).unwrap());
     let (new, _) = timed(|| write(&snapshot, &Source::default()));
 
     // Every kind changes, and an end for every mark comes in at the bottom.
@@ -178,13 +180,16 @@ fn time_everything(file: &str) -> [(&'static str, Duration); 4] {
         field.text.push_str("\n and more");
     }
     let fields = Fields::new(fields).unwrap();
-    let snapshot = Document::new(DRAFT, changed).with_fields(fields).snapshot();
-    let (changed, _) = timed(|| write(&snapshot, &opened.source));
+    let now = Document::new(DRAFT, changed).with_fields(fields).snapshot();
+    let (changed, written) = timed(|| write(&now, &opened.source));
+    let (elsewhere, _) = timed(|| read_changed(&written.file, &snapshot).unwrap());
     [
         ("read", reading),
         ("write", untouched),
         ("write new", new),
         ("write changed", changed),
+        ("read again", again),
+        ("read what changed elsewhere", elsewhere),
     ]
 }
 
@@ -210,7 +215,7 @@ fn odd_files_take_less_than_a_second() {
 fn time_does_not_grow_with_the_square_of_the_size() {
     let best = |file: &str| {
         let tries = [time_everything(file), time_everything(file)];
-        [0, 1, 2, 3].map(|n| tries[0][n].1.min(tries[1][n].1))
+        [0, 1, 2, 3, 4, 5].map(|n| tries[0][n].1.min(tries[1][n].1))
     };
     let small = odd_files(1_000).into_iter();
     for ((name, small), (_, large)) in small.zip(odd_files(8_000)) {
@@ -287,6 +292,13 @@ fn odd_scripts() {
         black_box(write(&snapshot, &written.source));
         within(
             &format!("{name}, again"),
+            start.elapsed(),
+            Duration::from_secs(1),
+        );
+        let start = Instant::now();
+        black_box(read_again(&written.file, &snapshot).unwrap());
+        within(
+            &format!("{name}, read"),
             start.elapsed(),
             Duration::from_secs(1),
         );

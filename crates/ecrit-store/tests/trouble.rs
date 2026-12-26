@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use common::core::{Random, add_part, para};
 use common::{
     Life, Scratch, Story, acknowledge, assert_holds, assert_is, assert_script, assert_undone, calm,
-    check, flush, known, left_behind, names, number_of_copy, put_points, read, times, undo_all,
-    write_later_row,
+    check, fill, flush, known, left_behind, names, number_of_copy, put_points, read, times,
+    undo_all, write_later_row,
 };
 use ecrit_core::{Document, Fields, ParaKind, PartId, Project, Session, SessionId};
 use ecrit_store::history::Fault;
@@ -1894,15 +1894,4 @@ fn a_full_disk_costs_nothing_that_was_written() {
         history.close().unwrap();
         std::fs::remove_dir_all(life.folder.path()).unwrap();
     }
-}
-
-/// Fills a disk up to so many bytes.
-fn fill(path: &Path, leave: usize) {
-    use std::io::Write;
-    let mut file = std::fs::File::create(path).unwrap();
-    for size in [4_096, 512, 1] {
-        while file.write_all(&vec![7; size]).is_ok() {}
-    }
-    let size = file.metadata().unwrap().len();
-    file.set_len(size.saturating_sub(leave as u64)).unwrap();
 }

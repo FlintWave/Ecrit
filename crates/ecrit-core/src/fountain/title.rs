@@ -13,7 +13,7 @@ use crate::fields::{Field, Fields};
 use crate::text::without_foreign;
 
 /// The title page of a file, and where it stands there.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Title {
     pub fields: Fields,
     /// The start of the line of every key, and the field that the key belongs to. A key that comes twice
@@ -67,6 +67,17 @@ impl Title {
             end: view.place(start),
         };
         (title, start)
+    }
+
+    /// The same title page when no more than this is left for it. An empty paragraph may stand at the end of its last line.
+    pub fn within(mut self, top: &str) -> Self {
+        self.end = self.end.min(top.len());
+        self
+    }
+
+    /// Where the title page ends in the file.
+    pub fn end(&self) -> usize {
+        self.end
     }
 
     /// The lines of the title page in the file.

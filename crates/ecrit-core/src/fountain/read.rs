@@ -10,7 +10,7 @@ use super::rustwell::parser::parse_lines;
 use super::rustwell::parser::scanner::{LogicalLine, Segment, is_blank, scan_from};
 use super::rustwell::range::Range as Span;
 use super::rustwell::screenplay::{Dialogue, DialogueElement, Element};
-use super::source::{File, Kept, Space, line_ending};
+use super::source::Stand;
 use super::spell::open_marks;
 use super::title::Title;
 use super::{Look, Opened, Source, Unreadable};
@@ -19,11 +19,15 @@ use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::{is_foreign, without_foreign};
 
 pub fn read(file: &[u8]) -> Result<Opened, Unreadable> {
+    as_text(file).map(open)
+}
+
+/// A file as text, or why it is none.
+pub(super) fn as_text(file: &[u8]) -> Result<&str, Unreadable> {
     let mut look = Look::default();
     look.take(file)?;
     look.end()?;
-    let file = std::str::from_utf8(file).map_err(|_| Unreadable::NotText)?;
-    Ok(open(file))
+    std::str::from_utf8(file).map_err(|_| Unreadable::NotText)
 }
 
 /// Whether a character has no place in a text file.
@@ -331,7 +335,7 @@ fn last_letter(src: &str, line: &LogicalLine) -> Option<usize> {
 }
 
 /// The paragraphs that lines make up, and where each stands in the file.
-pub(super) fn paragraphs_of(lines: Vec<Line>) -> (Vec<Paragraph>, Vec<std::ops::Range<usize>>) {
+pub(super) fn paragraphs_of(lines: &[Line]) -> (Vec<Paragraph>, Vec<std::ops::Range<usize>>) {
     let mut paras: Vec<Paragraph> = vec![];
     let mut places: Vec<std::ops::Range<usize>> = vec![];
     for line in lines {
@@ -345,7 +349,7 @@ pub(super) fn paragraphs_of(lines: Vec<Line>) -> (Vec<Paragraph>, Vec<std::ops::
                 paras.push(Paragraph {
                     id: ParaId::random(),
                     kind: line.kind,
-                    text: line.text,
+                    text: line.text.clone(),
                 });
                 places.push(line.start..line.end);
             }
@@ -356,30 +360,13 @@ pub(super) fn paragraphs_of(lines: Vec<Line>) -> (Vec<Paragraph>, Vec<std::ops::
 
 fn open(file: &str) -> Opened {
     let script = read_lines(file);
-    let (paras, places) = paragraphs_of(script.lines);
-
-    let kept = paras
-        .iter()
-        .zip(&places)
-        .enumerate()
-        .map(|(row, (para, place))| {
-            let above = row.checked_sub(1);
-            let space = above.map(|above| {
-                let space = &file[places[above].end..place.start];
-                Space::new(paras[above].id, space)
-            });
-            (para.id, Kept::read(para, &file[place.clone()], space))
-        });
-    let (first, last) = (places.first(), places.last());
-    let source = Source::opened(File {
-        top: file[..first.map_or(script.hidden, |place| place.start)].to_owned(),
-        end: file[last.map_or(script.hidden, |place| place.end)..].to_owned(),
-        title: script.title,
-        is_bare: paras.is_empty(),
-        line_ending: line_ending(file),
-        paras: kept.collect(),
+    let (paras, places) = paragraphs_of(&script.lines);
+    let stands = paras.iter().zip(places).map(|(para, place)| Stand {
+        para: Cow::Borrowed(para),
+        place,
     });
-    let fields = source.opened.title.fields.clone();
+    let source = Source::of(file, &script, &stands.collect::<Vec<_>>(), false);
+    let fields = source.fields();
     Opened {
         paras,
         source,

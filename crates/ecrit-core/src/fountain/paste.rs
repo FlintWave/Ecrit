@@ -46,7 +46,7 @@ pub(crate) fn as_script(text: &str, into: ParaKind) -> Option<Vec<Paragraph>> {
     if text[script.hidden..].contains("BEAT:") {
         return None;
     }
-    let mut paras = paragraphs_of(script.lines).0;
+    let mut paras = paragraphs_of(&script.lines).0;
     let title = script.title.lines(&text);
     if !title.is_empty() {
         let title = title.strip_suffix('\n').unwrap_or(title);
