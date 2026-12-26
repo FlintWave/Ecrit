@@ -61,6 +61,8 @@ pub(super) struct Writer {
     /// The project after the last edit for which it was needed, and the number of that edit. The next point goes on from
     /// here, however many edits are waiting in memory.
     line: Option<(u64, Line)>,
+    /// The number of what it is doing.
+    work: u64,
     /// What is being fetched for undo in the session with this place in the list.
     reading: Option<(usize, Stretch)>,
     /// How often something could not be taken over, whatever the disk does, since that was last done.
@@ -142,6 +144,7 @@ impl Writer {
             rest: Rest::new(now),
             second_copy_rest: Rest::new(now),
             line: None,
+            work: 0,
             reading: None,
             dead_ends: 0,
             packs: true,
@@ -207,10 +210,12 @@ impl Writer {
         let mut state = shared.lock();
         loop {
             let now = Instant::now();
-            if let Some((epoch, fault)) = state.fault.take()
-                && epoch == state.epoch
+            self.work = state.begins();
+            if let Some(found) = state.fault.take()
+                && found.epoch == state.epoch
             {
-                return Next::Trouble(fault);
+                self.work = found.work;
+                return Next::Trouble(found.fault);
             }
             let until = if self.history.is_some() {
                 match self.next_with_file(&mut state, now) {
@@ -222,7 +227,7 @@ impl Writer {
             } else if matches!(state.life, Life::Closing(_)) && !state.is_gone {
                 return Next::End;
             } else if state.is_urgent || self.retry_at <= now {
-                state.is_urgent = false;
+                self.tries(&mut state);
                 return Next::Begin;
             } else if state.life == Life::Dropped && !state.is_gone && state.is_on_disk() {
                 return Next::End;
@@ -246,6 +251,17 @@ impl Writer {
             );
             state.writer_sleeps = false;
         }
+    }
+
+    /// An attempt begins that somebody may be waiting for.
+    fn tries(&self, state: &mut State) {
+        state.is_urgent = false;
+        state.tried = self.work;
+    }
+
+    /// What it is doing was refused, and is not tried again at once.
+    fn is_refused(&self, state: &mut State) {
+        state.refused = state.refused.max(self.work);
     }
 
     /// What comes first while there is a file to write to, or until when nothing does.
@@ -316,7 +332,7 @@ impl Writer {
             return Ok(Next::Answer(request));
         }
         if state.is_urgent || self.retry_at <= now {
-            state.is_urgent = false;
+            self.tries(state);
             return Ok(Next::Save);
         }
         if self.look_at <= now {
@@ -884,7 +900,11 @@ impl Writer {
         if state.trouble.is_none() && !is_soon {
             state.troubles += 1;
         }
-        state.failures += u64::from(is_soon);
+        if is_soon {
+            self.is_refused(&mut state);
+            // That can be from before a question. Then whoever waits has to ask for another file.
+            state.tried = 0;
+        }
         state.has_trouble(&fault);
         state.trouble = Some(fault.clone());
         // The next file is begun with this, so it is told even if the app is killed before it is shown.
@@ -953,7 +973,9 @@ impl Writer {
             }
             let mut state = self.shared.lock();
             state.is_gone = is_gone;
-            state.failures += u64::from(!is_at_once);
+            if !is_at_once {
+                self.is_refused(&mut state);
+            }
             state.has_trouble(&fault);
             state.trouble = Some(fault);
         }
@@ -974,7 +996,9 @@ impl Writer {
         let mut state = self.shared.lock();
         state.writing = None;
         state.is_gone = is_gone;
-        state.failures += u64::from(saved.is_err() && !is_at_once);
+        if saved.is_err() && !is_at_once {
+            self.is_refused(&mut state);
+        }
         state.unsaved = saved.err();
         state.takes_over_later = state.unsaved.is_some();
         if let Some(fault) = state.unsaved.clone() {
@@ -1069,8 +1093,8 @@ impl Writer {
             state.trouble = None;
             state.is_gone = unsaved.is_some();
             state.takes_over_later = unsaved.is_some();
-            state.failures += u64::from(unsaved.is_some());
             if let Some(fault) = &unsaved {
+                self.is_refused(state);
                 state.has_trouble(fault);
             }
             state.unsaved = unsaved;

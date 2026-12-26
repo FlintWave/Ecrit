@@ -230,6 +230,14 @@ impl Chore {
     ];
 }
 
+/// Why the file of an epoch has to be given up, and the number of what was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FileFault {
+    pub epoch: u64,
+    pub work: u64,
+    pub fault: Fault,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Life {
     Going,
@@ -283,11 +291,12 @@ pub(super) struct State {
     /// Somebody waits until this is flushed.
     pub wanted: At,
     /// What another thread has found out about the file of an epoch. See [`State::add_fault`].
-    pub fault: Option<(u64, Fault)>,
+    pub fault: Option<FileFault>,
 
     /// Something is being asked of the disk right now. Every time gets another number.
     pub writing: Option<u64>,
     pub flushing: Option<u64>,
+    /// The last number that was given to something. See [`State::begins`].
     pub asked: u64,
 
     /// The next opening would not find everything that was flushed, because someone has deleted or replaced
@@ -310,8 +319,11 @@ pub(super) struct State {
     pub troubles: u64,
     /// The first mistake of Écrit's own, also when all has gone on since.
     pub mistake: Option<Fault>,
-    /// How often it could not be begun again.
-    pub failures: u64,
+    /// The number of the last attempt that was refused, and of the last one to begin again or to save something, until
+    /// what it has begun is given up. Whoever waits compares them with the one from when they asked: see
+    /// [`Shared::refused_since`].
+    pub refused: u64,
+    pub tried: u64,
     /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app. Or there is no
     /// number left for one.
     pub out_of_step: Option<Fault>,
@@ -373,7 +385,8 @@ impl State {
             last_trouble: None,
             troubles: 0,
             mistake: None,
-            failures: 0,
+            refused: 0,
+            tried: 0,
             out_of_step: None,
             is_urgent: false,
             does_not_answer: false,
@@ -614,18 +627,32 @@ impl State {
     /// Another thread has found out something about the file of an epoch, and the writer has to give it up.
     /// What was found first stays, or damage could hide that a flush has failed. Only that the file is gone
     /// counts for more, because then something has to be saved from it.
-    pub fn add_fault(&mut self, epoch: u64, fault: Fault) {
+    ///
+    /// `work` is the number of what was refused.
+    pub fn add_fault(&mut self, epoch: u64, work: u64, fault: Fault) {
         let known = self.fault.as_ref();
-        let is_known = known.is_some_and(|(known, _)| *known == self.epoch);
+        let is_known = known.is_some_and(|known| known.epoch == self.epoch);
         if epoch == self.epoch && (!is_known || fault == Fault::Gone) {
-            self.fault = Some((epoch, fault));
+            self.fault = Some(FileFault { epoch, work, fault });
         }
+    }
+
+    /// Somebody has come across damage in the file of an epoch. Then the attempt in which that file was begun has come to
+    /// nothing.
+    pub fn add_damage(&mut self, epoch: u64, fault: Fault) {
+        self.add_fault(epoch, self.tried, fault);
+    }
+
+    /// One of the threads begins something, and gets a number for it that is higher than any before. So whoever has
+    /// noted the last one can tell later whether something began after that.
+    pub fn begins(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
     }
 
     /// Notes that the disk is asked for something, for the thread that watches.
     pub fn ask(&mut self) -> Option<u64> {
-        self.asked += 1;
-        Some(self.asked)
+        Some(self.begins())
     }
 }
 
@@ -743,6 +770,21 @@ impl Shared {
         }
     }
 
+    /// The answer for somebody who waits until something is kept again, and who came when [`State::asked`] was `since`: why
+    /// that was refused later. What had begun before says nothing about the disk as it is now, also when the thread that writes
+    /// takes note of it only later. If there is still trouble and nothing was begun again since, that is done at once.
+    pub fn refused_since(&self, state: &mut State, since: u64) -> Option<Fault> {
+        let fault = state.is_tried_again()?;
+        if state.refused > since {
+            return Some(fault);
+        }
+        if state.tried <= since {
+            state.is_urgent = true;
+            self.work.notify_one();
+        }
+        None
+    }
+
     /// The thread that writes is about to ask the disk for something.
     pub fn asks_the_disk(&self) {
         let mut state = self.lock();
@@ -771,7 +813,7 @@ impl Shared {
         if matches!(fault, Fault::Damaged(_)) && !is_repaired {
             *older = Older::Asked { is_repaired: true };
             // Under the same lock, or they would be looked for in the same file again.
-            state.add_fault(epoch, fault);
+            state.add_damage(epoch, fault);
             return self.wake_writer(state);
         }
         *older = Older::Arrived(Box::new(Err(fault)));
@@ -990,9 +1032,9 @@ mod tests {
         let damaged = || Fault::Damaged(String::new());
         for [first, second] in [[damaged(), Fault::Gone], [Fault::Gone, damaged()]] {
             let mut state = State::new(Reach::default(), Found::default());
-            state.add_fault(0, first);
-            state.add_fault(0, second);
-            assert_eq!(state.fault, Some((0, Fault::Gone)));
+            state.add_damage(0, first);
+            state.add_damage(0, second);
+            assert_eq!(state.fault.unwrap().fault, Fault::Gone);
         }
     }
 
