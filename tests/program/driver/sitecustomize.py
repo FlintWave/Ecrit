@@ -94,8 +94,16 @@ class Driver(QObject):
         super().__init__()
         self.asked.connect(self.obey, Qt.ConnectionType.QueuedConnection)
         self._asking = threading.Lock()
+        QGuiApplication.instance().focusWindowChanged.connect(self.keep_the_keyboard)
         QGuiApplication.instance().aboutToQuit.connect(self.end)
         threading.Thread(target=self.listen, daemon=True).start()
+
+    def keep_the_keyboard(self, window: QWindow | None) -> None:
+        """A window keeps the keyboard while a menu is open, as on a real screen. Qt's platform
+        without a screen gives it to the menu, and never back. Other systems hardly notice, but on
+        a Mac Qt relies on it that no menu ever gets it, and then nobody has it any more."""
+        if window is not None and window.type() == Qt.WindowType.Popup:
+            window.transientParent().requestActivate()
 
     def listen(self) -> None:
         # Not through `sys.stdin`, because Python waits for that when it ends.
@@ -259,7 +267,8 @@ def menus(window: QWidget) -> dict:
             if not own.isSeparator()
         ]
         QTest.keyClick(window.windowHandle(), Qt.Key.Key_Escape)
-        QTest.keyClick(window.windowHandle(), Qt.Key.Key_Escape)  # Out of the menu bar too.
+        if isinstance(QApplication.focusWidget(), QMenuBar):  # Not on a Mac.
+            QTest.keyClick(window.windowHandle(), Qt.Key.Key_Escape)
         assert QApplication.activePopupWidget() is None
     return {"menus": found, "commands": [own.name for own in commands.COMMANDS]}
 
