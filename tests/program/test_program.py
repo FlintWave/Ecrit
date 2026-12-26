@@ -197,7 +197,9 @@ def test_a_file_that_another_program_has_changed_is_not_opened(desk) -> None:
     # With the keyboard, as without a page there is nothing else to do.
     writer.presses("Tab", "Return")
     assert writer.sees["copied"] == "Low Water\n\naINT. HUT - DAY\nRain."
-    assert writer.sees["words"][1].startswith("Copied. Paste it into another program")
+    # On some desktops it is gone with the program that it was copied in.
+    assert writer.sees["words"][1].startswith("Copied. Paste it into another program before you")
+    assert "before you close Écrit" in writer.sees["words"][1]
     writer.presses("Tab", "Tab", "Return")
     assert (writer.sees["words"], writer.sees["focus"]) == ([why], why)
     writer.closes()

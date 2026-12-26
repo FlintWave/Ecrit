@@ -58,7 +58,7 @@ ONLY_HERE = (
     "Écrit is staying open because what you typed is only in this window. Copy everything into "
     "another program first. If you close anyway, it is gone."
 )
-COPIED = "Copied. Paste it into another program before you copy anything else."
+COPIED = "Copied. Paste it into another program before you close Écrit or copy anything else."
 CUT_OFF = (
     "Écrit cannot keep anything you type from here on. Copy everything into another program, then "
     "close Écrit and open the script again."

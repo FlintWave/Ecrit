@@ -513,9 +513,12 @@ If the history cannot be opened, the script is still opened from the file, and t
 - **Copy Kept Changes** is a button of every message that speaks of changes which are not on the page, also when the script is gone or another program has changed it. It copies each
   of the scripts as the writer has left it, with its title and plan documents. If there are several, the place of each stands before it. Without this button, there was nothing to be
   done as long as Écrit cannot save: moving the file back helps only if it still has the old words. A message says what cannot be copied, because it is damaged or open in another
-  window, and where some of it may be missing.
-- **Whether a script is gone** is asked of every place that a history knows, and one of them may be on a drive that hangs. So the opening waits for the answers for one second at
-  most. Nobody can say then that the script is gone, so it is not named, unless it had the same words or the same name. It is asked again at the next opening. That also goes for a
+  window, and where some of it may be missing. It also says to paste it before Écrit is closed, because on some desktops what was copied goes away with the program
+  ([ArchWiki](https://wiki.archlinux.org/title/Clipboard)).
+- **Whether a script is gone, or is this one under another name,** is asked of the places that the histories know, and one of them may be on a drive that hangs. So nobody asks
+  while something waits: each place is asked about once in an opening, all at the same time and in the background, before the folder with the histories is locked. The opening waits
+  for the answers for one second at most, and not again for a place that has not answered. A script without an answer counts as another one that is still there. So it is not named,
+  unless it had the same words or the same name. It is asked again at the next opening, and named if it turns out to be the same file. That also goes for a
   history that another window has only just begun, and which does not show yet whether there are changes.
 - **A new history counts as new** until an opening has found nothing that the writer does not know yet. So a message that was not answered, or an answer that did not come in
   time, costs nothing.
