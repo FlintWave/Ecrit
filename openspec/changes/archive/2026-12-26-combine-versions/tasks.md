@@ -15,4 +15,4 @@ Each task starts from failing tests. High risk: built by Opus, attacked by anoth
 - [x] 3.4 The findings: for every hard case, the ones a writer would need to be told, and none for what did not change.
 - [x] 4.1 An Opus agent that did not write it tries to lose or double a word, or to swap two scenes. Findings fixed.
 - [x] 4.1.1 Open from 4.1: a short line that one side joined to the paragraph above, while the other wrote the same words there and kept the line, stood once instead of twice (`comics_with_ids`, seed 10000310). It stays now, with a finding (D1).
-- [ ] 4.2 CI is green on three systems, and this change is archived.
+- [x] 4.2 CI is green on three systems, and this change is archived.
