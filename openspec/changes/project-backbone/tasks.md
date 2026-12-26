@@ -36,7 +36,7 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 ## 4. Proof
 
 - [ ] 4.1 The limits of step 1 hold with everything connected: 16 ms worst from key to screen at 120 pages.
-- [ ] 4.2 The open proofs of `history-store` (its tasks 4.2 to 4.4), run on whole projects and on the real program.
+- [x] 4.2 The open proofs of `history-store` (its tasks 4.2 to 4.4), run on whole projects and on the real program.
 - [ ] 4.3 An Opus agent that did not write it tries to lose a word, to make two views differ, and to make undo surprise the writer. Findings fixed.
 - [x] 4.4 The two Fountain readers agree on random texts. They differed on about one text in eight. Each kind of difference is decided, by `fountain-file` or under D2,
   and the reader that was wrong is corrected. `tests/test_compare_readers.py` compares them in CI, and `tests/compare_readers.py --random` does it with as many texts as wanted.
