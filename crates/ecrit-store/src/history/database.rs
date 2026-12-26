@@ -1833,17 +1833,18 @@ mod tests {
             opened_ms: 0,
             closed_ms,
         };
-        database.open_session(&sitting(1, None)).unwrap();
-        let with = |id, text: &str| {
+        database.open_session(&sitting(1, Some(1))).unwrap();
+        database.open_session(&sitting(2, None)).unwrap();
+        let with = |session, id, text: &str| {
             let at = format!(r#"["{}",0]"#, SessionId::from_u128(10));
             let puts = format!(r#"{{"insert_text":{{"at":{at},"text":"{text}"}}}}"#);
             Row {
-                session: SessionId::from_u128(1).to_string(),
+                session: SessionId::from_u128(session).to_string(),
                 edit: format!(r#"{{"before":{at},"after":{at},"commands":[{puts}]}}"#),
                 ..shortest_row(id)
             }
         };
-        let rows = [with(1, "It"), with(2, &"turns ".repeat(2 << 20))];
+        let rows = [with(1, 1, "It"), with(2, 2, &"turns ".repeat(2 << 20))];
         assert!(database.insert(&rows[1]).is_err());
         for row in &rows {
             database.append_row(row).unwrap();
@@ -1851,7 +1852,7 @@ mod tests {
         assert_eq!(database.all_rows().unwrap(), rows);
         assert_eq!(database.edit(2).unwrap().as_ref(), Some(&rows[1]));
         // The app crashed in the session of that edit, and nothing was written in the next.
-        database.open_session(&sitting(2, Some(1))).unwrap();
+        database.open_session(&sitting(3, Some(1))).unwrap();
         assert_eq!(database.ended_in_crash(), Ok(true));
 
         // What others have packed is taken over in the same way.
@@ -1864,7 +1865,7 @@ mod tests {
         while database.pack_some(&[], 1_000).unwrap() {}
         let packs = database.packs_with(1, 2).unwrap();
         assert_eq!(packs, [(1, 1), (2, 2)]);
-        database.append_row(&with(3, "on.")).unwrap();
+        database.append_row(&with(3, 3, "on.")).unwrap();
         database.close().unwrap();
         let database = Database::open(&path, 1).unwrap();
         assert_eq!(database.newest(), 3);

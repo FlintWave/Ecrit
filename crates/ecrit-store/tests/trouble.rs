@@ -1253,6 +1253,17 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
         }
         assert!(folder.history(2).exists());
     }
+    // Nobody can read any more what was not shown yet. Then all is told that is known to be lost.
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(2)).unwrap();
+    let change = "UPDATE meta SET value = 'x' WHERE key = 'found'";
+    assert_eq!(conn.execute(change, []), Ok(1));
+    drop(conn);
+    let (history, again) = life.opens();
+    assert_eq!(history.database().number(), 3);
+    assert_eq!(again.lost, found.lost);
+    assert_eq!(again.lost_files, found.lost_files);
+    assert_eq!(again.lost_copies, found.lost_copies);
 }
 
 /// The history is gone, and the second copy is all that there is of it. When something in that cannot be read,

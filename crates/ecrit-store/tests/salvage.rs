@@ -1131,6 +1131,9 @@ fn assert_undone_to(ruin: &Ruin, start: u64) {
     let mut session = Session::resume(recalled.past.clone());
     let story = ruin.story();
     assert_eq!(session.document(), story.script(0, story.len()));
+    // Older steps are only put before these if they lead to this.
+    let first = recalled.first.document(story.drafts[0]).unwrap();
+    assert_eq!(first, story.script(0, start));
     undo_known(&mut session);
     assert_eq!(session.document(), story.script(0, start));
     assert_steps(ruin, recalled);
