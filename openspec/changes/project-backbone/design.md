@@ -611,9 +611,18 @@ Every later step makes this test longer.
   ([Nielsen](https://www.nngroup.com/articles/response-times-3-important-limits/)), and a second way for the page to follow the project would be a risk for the words without
   anybody seeing the gain.
 - **The tests hold on every system (4.3).** They take the keys of a command from the table in `commands.py`. They depend on no font: what is said about the height or place
-  of words is worked out from the font in use. On a Mac the driver opens a menu with the mouse. Opened by a call to Qt, a menu took the keyboard with it for good, because
-  Qt's `offscreen` platform gives the keyboard to every window that appears and never back
-  ([Qt](https://github.com/qt/qtbase/blob/dev/src/plugins/platforms/offscreen/qoffscreenwindow.cpp)). With the mouse the menu bar gives it back itself, as it does for a writer.
+  of words is worked out from the font in use. On a Mac the driver opens a menu with the mouse, because there are no underlined letters.
+- **The window keeps the keyboard while a menu is open (4.3).** In the tests the driver sees to that, as a window system does. Qt's `offscreen` platform gives the keyboard to
+  every window that appears, also to a menu, and never back
+  ([offscreen](https://github.com/qt/qtbase/blob/6.11/src/plugins/platforms/offscreen/qoffscreenwindow.cpp)). While a menu is open, Qt ignores that on Linux and Windows, but
+  not on macOS ([QApplication](https://github.com/qt/qtbase/blob/6.11/src/widgets/kernel/qapplication.cpp), `notifyActiveWindowChange`), so on GitHub's Mac nobody had the
+  keyboard after a menu. Leaving out the same step on Linux made the same seven tests fail.
+  - **A writer's Mac is not like that.** There Qt uses `cocoa`, which never says that a menu has the keyboard
+    ([cocoa](https://github.com/qt/qtbase/blob/6.11/src/plugins/platforms/cocoa/qcocoawindow.mm), `windowDidBecomeKey`), and the menus of the menu bar belong to the system. This
+    is read in the code and not yet seen on a Mac with a screen.
+  - **The program does not fetch the keyboard back by itself.** On Wayland a menu does get it, and Qt gives it back
+    ([wayland](https://github.com/qt/qtbase/blob/6.11/src/plugins/platforms/wayland/qwaylanddisplay.cpp)). Somebody who goes to another program while a menu is open would have
+    the keyboard taken away from that program.
 - **A test that fails is quick about it and says why.** Waiting ends as soon as the window has shown the same for 20 seconds. A program that does not answer writes down where
   each of its threads is, and so does pytest with a test that takes too long
   ([pytest](https://docs.pytest.org/en/stable/how-to/failures.html)).
