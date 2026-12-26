@@ -6,8 +6,7 @@ Starts when `history-store`, `project-backbone` and `combine-versions` are merge
 
 - [x] 1.1 Reading a file again with known IDs (D5). Closing, opening and saving gives the same bytes, also for paragraphs that Fountain stores differently.
 - [x] 1.2 The folder that was opened once, and links (D3).
-- [ ] 1.3 The swap and the spare (D1, D2), permissions, attributes, hard links, on three systems.
-  Built, and shown on Linux. Open until the CI is green on macOS and Windows.
+- [x] 1.3 The swap and the spare (D1, D2), permissions, attributes, hard links, on three systems.
 - [ ] 1.4 The rare cases that long random runs still find when a file is read again, and a title field with control characters between its lines, which
   loses a line break. Each has a test of its own.
 
