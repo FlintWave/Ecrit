@@ -877,16 +877,28 @@ fn closing_says_when_there_is_no_time_to_save_files_that_are_gone() {
 /// The list of locks is read in pieces, and can leave out one that is held while others come and go. So this looks
 /// more than once. A lock that is lost does not come back.
 #[cfg(target_os = "linux")]
-fn is_locked(folder: &Folder) -> bool {
+fn is_locked(path: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    let path = folder.history(folder.list().unwrap().histories[0]);
-    let file = format!(":{} ", std::fs::metadata(path).unwrap().ino());
+    let file = format!(":{} ", std::fs::metadata(path)?.ino());
     let own = format!(" {} ", std::process::id());
-    (0..50).any(|_| {
+    Ok((0..50).any(|_| {
         let locks = std::fs::read_to_string("/proc/locks").unwrap();
         let mut locks = locks.lines();
         locks.any(|lock| lock.contains(&file) && lock.contains(&own))
-    })
+    }))
+}
+
+/// The thread that writes looks for it, so it does not begin another file just then. It may be about to: whoever deletes the
+/// files one after the other can still be at it when the first new one is in use.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn assert_locked(desk: &Desk, round: usize) {
+    desk.bell.until("the file in use is there", || {
+        let look = |history: &History| is_locked(history.database().path()).ok();
+        let is_locked = desk.keeper.ask(LONG, look).unwrap();
+        assert_ne!(is_locked, Some(false), "{round}");
+        is_locked.is_some()
+    });
 }
 
 /// The files that are held for saving them are closed before the same history is opened again.
@@ -897,7 +909,7 @@ fn no_other_process_gets_in_after_files_were_held() {
     for round in 0..30 {
         desk.writes(40);
         desk.flush().unwrap();
-        assert!(is_locked(&desk.folder), "{round}");
+        assert_locked(&desk, round);
         if round % 3 > 0 {
             WAYS[round % 4].1(desk.folder.path());
             desk.until("it is noticed", |now| now.last_trouble.is_some());
@@ -905,12 +917,12 @@ fn no_other_process_gets_in_after_files_were_held() {
             desk.bell.until("the rest has come over", || {
                 files(desk.folder.path(), "set-aside", "").is_empty()
             });
-            assert!(is_locked(&desk.folder), "{round}");
+            assert_locked(&desk, round);
         }
         desk.reopens(quick());
         desk.writes(1);
         desk.until_kept();
-        assert!(is_locked(&desk.folder), "{round}");
+        assert_locked(&desk, round);
     }
     desk.close_and_check();
 }
@@ -931,7 +943,7 @@ fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     assert!(undone.contains(&Chore::CloseFile), "{undone:?}");
     desk.disk.is_stuck();
     desk.kept = None;
-    assert!(!is_locked(&desk.folder));
+    assert!(!is_locked(&desk.folder.history(1)).unwrap());
 
     // The same folder has other names too.
     let link = desk.scratch.path().join("link");
@@ -949,7 +961,7 @@ fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     desk.resumes();
     desk.writes(20);
     desk.flush().unwrap();
-    assert!(is_locked(&desk.folder));
+    assert_locked(&desk, 0);
     desk.close_and_check();
 }
 
