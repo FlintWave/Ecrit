@@ -178,9 +178,8 @@ def test_what_cannot_be_is_refused_in_plain_words(tmp_path: Path) -> None:
     assert refused.reason == "disk" and refused.__cause__ is not None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Nobody can delete open files there.")
 def test_a_deleted_history_is_told_and_written_again(tmp_path: Path) -> None:
-    if sys.platform == "win32":
-        return  # There nobody can delete a file that is open.
     rang = threading.Event()
     history = History(tmp_path, rang.set)
     writer = Typist(kept(history))

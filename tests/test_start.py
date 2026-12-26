@@ -245,13 +245,12 @@ def test_what_is_only_known_from_the_opening_is_told_once(program: Program, qtbo
 STEPS = 3_000
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Nobody can delete open files there.")
 def test_nothing_was_lost_is_not_said_while_a_real_file_is_read(
     qapp: QApplication, tmp_path: Path, qtbot
 ) -> None:
     """Somebody deletes the files of the history while the window is open, and a part of them was
     damaged. Écrit begins a new file at once, and only then reads the older one to its end."""
-    if sys.platform == "win32":
-        return  # Nobody can delete files there that are open.
     script, data = tmp_path / "salt.fountain", tmp_path / "data"
     script.write_text("INT. HUT\n\nRain.\n")
     opened = open_script(script, data / "histories", lambda: None)

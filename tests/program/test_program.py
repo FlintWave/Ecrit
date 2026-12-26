@@ -348,9 +348,8 @@ def test_kept_changes_that_are_damaged_are_copied_and_named(desk) -> None:
     writer.closes()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="No test can say there where the data is.")
 def test_where_the_changes_are_kept_without_an_option(desk) -> None:
-    if not sys.platform.startswith("linux"):
-        return  # Other systems do not let a test say where this account has its data.
     writer = desk.starts(options=())
     writer.types("a")
     writer.closes()
@@ -441,10 +440,9 @@ def test_nobody_has_to_wait_for_a_disk_that_never_answers(desk, core_for_tests: 
     writer.ends()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Nobody can delete open files there.")
 @pytest.mark.parametrize("closes_at_once", [True, False])
 def test_a_folder_that_is_deleted_while_someone_writes(desk, closes_at_once: bool) -> None:
-    if sys.platform == "win32":
-        return  # Nobody can delete files there that are open.
     writer = desk.starts()
     writer.types("a")
     writer.until("it is kept", lambda sees: sees["waiting"] == 0)
@@ -467,9 +465,8 @@ def test_a_folder_that_is_deleted_while_someone_writes(desk, closes_at_once: boo
     writer.closes()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Nobody can delete open files there.")
 def test_a_folder_that_cannot_be_made_again_until_later(desk) -> None:
-    if sys.platform == "win32":
-        return  # Nobody can delete files there that are open.
     writer = desk.starts()
     writer.types("a")
     writer.until("it is kept", lambda sees: sees["waiting"] == 0)
