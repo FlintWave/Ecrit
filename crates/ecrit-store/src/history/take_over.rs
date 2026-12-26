@@ -1016,14 +1016,14 @@ fn is_edit(row: &Row) -> bool {
 }
 
 /// Puts in those edits that are not there yet.
-fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
+pub(super) fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
         return Ok(());
     };
     let present = to.present(first.id, last.id)?;
     let missing = rows.iter().filter(|row| !present.holds(row.id));
     let mut missing = missing.filter(|row| is_edit(row));
-    missing.try_for_each(|row| to.insert(row))
+    missing.try_for_each(|row| to.insert_edit(row))
 }
 
 /// Whether a file says that it is of another project than one with this ID. If one of them does not say it, nobody knows.

@@ -442,6 +442,17 @@ slower than all this. With 10 MB, Qt takes 2 s to lay it out and 70 ms for a let
 **What stays are bounds for files that are damaged or made to do harm.** A few bytes can say that they unpack to a gigabyte, and without a bound such a file would
 take all memory of the computer. These bounds grow with the size of the file, and Écrit writes everything so that it is within them, however large. A test makes
 sure of that with sizes far beyond any real script. If a bound ever stands in the way of something that Écrit made itself, that is a mistake in the bound.
+FORMAT.md, "Bounds", says of each why nobody gets there, and these tests show it:
+
+| Bound | Test |
+|---|---|
+| 16 MB, or 16 times its size, out of one packed value | `megabytes_of_the_same_letter_come_back`, `a_large_edit_is_no_problem` |
+| 32 times its size, for all that is read together | `however_much_there_is_all_of_it_is_read_back`, `no_pack_is_smaller_than_what_is_in_it_allows` |
+| 100 points and 100,000 documents to look for a good point | `a_project_with_very_many_documents_is_read_like_any_other`, `where_nothing_is_missing_older_steps_are_read_again` |
+| The work of finding out whether edits lead to a point | `undo_goes_through_every_place_that_the_edits_lead_to` |
+| The steps of SQLite for one query | `looking_at_every_row_takes_far_fewer_steps_than_allowed` |
+| A gigabyte in one value, which is SQLite's own | `an_edit_that_is_too_large_for_sqlite_is_written_all_the_same` |
+| None: one edit, one file, edits that wait | `a_script_beyond_any_real_one`, `a_disk_that_is_away_for_hours`, `crates/ecrit-core/tests/size.rs` |
 
 ## Risks
 

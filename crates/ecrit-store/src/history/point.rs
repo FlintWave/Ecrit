@@ -18,8 +18,8 @@ use super::stretch::Stretch;
 /// The version of every part of a project, with that of the project itself.
 pub type Versions = BTreeMap<PartId, u64>;
 
-/// So many points are tried one after another, and so many documents are looked for in all. Behind that much damage
-/// everything is gone through, which finds as much and takes no longer.
+/// So many points are tried one after another, and so many documents are looked for in all of them but the first. Behind
+/// that much damage everything is gone through, which finds as much and takes no longer.
 pub(super) const POINTS: usize = 100;
 const LOOKS: usize = 100_000;
 
@@ -285,7 +285,13 @@ impl Database {
             let Some((after, row)) = self.point_until(until)? else {
                 break;
             };
-            match row.map(|row| self.whole(row, known, &mut looks)) {
+            // It has to say at least two bytes about each of them.
+            let looks = if passed == 0 {
+                &mut { usize::MAX }
+            } else {
+                &mut looks
+            };
+            match row.map(|row| self.whole(row, known, looks)) {
                 Some(whole) => match whole? {
                     Ok(stretch) => {
                         let stretch = stretch.leading_to(to, is_damaged);

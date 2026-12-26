@@ -1209,3 +1209,67 @@ fn where_nothing_is_missing_older_steps_are_read_again() {
         assert_eq!(session.document(), ruin.story().script(0, 0));
     }
 }
+
+/// Nothing may be taken for damage because it is so much. These edits hold more than anybody may read without a reason,
+/// and they are packed as well as the format allows, so that there is only just reason enough.
+#[test]
+fn however_much_there_is_all_of_it_is_read_back() {
+    let mut project = Session::new(vec![]).project().clone();
+    let plan = Document::new_plan(PartId::from_u128(0xf2), vec![]);
+    project.apply(&add_part(&plan, None)).unwrap();
+    let mut story = Story::of_project(1, project.clone());
+    let draft = story.drafts[0];
+    let text = "a".repeat(60_000);
+    for n in 0..700 {
+        types(&mut story, 1);
+        let para = story.script(0, story.len()).paragraphs()[0].id;
+        let at = Place { para, at: 0 };
+        let puts = Command::InsertText {
+            part: draft,
+            at,
+            text: text.clone(),
+        };
+        let takes = Command::DeleteText {
+            part: draft,
+            para,
+            start: 0,
+            end: text.len(),
+        };
+        story.runs(vec![puts]);
+        story.runs(vec![takes]);
+        assert_eq!(story.len(), 3 * (n + 1));
+    }
+    for harms in [vec![], vec![(What::Copy(plan.part(), 0), Harm::Spoils)]] {
+        let mut ruin = Ruin::of(story.copied(2), 10_000);
+        ruin.harms = harms;
+        let mut history = ruin.opens();
+        while history.database_mut().pack_some(&[], 1_000).unwrap() {}
+        let recalled = history.recall(None, 10).unwrap().unwrap();
+        assert_eq!(assert_left(&ruin, &recalled), !ruin.harms.is_empty());
+        assert_eq!(recalled.bad, None);
+        assert_eq!(
+            (recalled.start, recalled.past.project().version_of(draft)),
+            (0, Some(2_100))
+        );
+    }
+}
+
+/// The last point lists more documents than are looked up behind it.
+#[test]
+fn a_project_with_very_many_documents_is_read_like_any_other() {
+    let project = Session::new(vec![]).project().clone();
+    let itself = (project.part(), project.version(), project.fields().clone());
+    let plans = (1..=100_100).map(|n| {
+        let part = PartId::from_u128(0xf_0000_0000 + n);
+        Document::new_plan(part, vec![para(n, ParaKind::Action, "An idea.")])
+    });
+    let documents = project.into_documents().chain(plans).collect();
+    let project = Project::restore(itself.0, itself.1, itself.2, documents).unwrap();
+    let mut story = Story::of_project(1, project);
+    types(&mut story, 3);
+    let ruin = Ruin::of(story, 2);
+    let history = ruin.opens();
+    let recalled = history.recall(None, 10).unwrap().unwrap();
+    assert!(!recalled.is_damaged && !recalled.is_older());
+    assert_eq!(recalled.past.project(), ruin.story().project(3));
+}

@@ -269,11 +269,15 @@ What such an edit has moved is therefore in the copies of the parts as well.
 - **Text** may hold `\n`, a line break inside the paragraph, and tabs. It holds no other control characters, no U+2028, U+2029,
   U+FEFF, U+200B, U+2060, U+202A to U+202E, U+FDD0 or U+FDD1.
 
-## `packs`: the edits of closed sessions
+## `packs`: the edits of closed sessions, and very large ones
 
 `data` holds the edits from `first_id` to `last_id` in their order, all of one session. `first_ms` and `last_ms` are the earliest and
 the latest time among them. A record is either in `records` or in one pack. A long session is in several packs, and one of them can end
 between two records of the same edit.
+
+A record of more than 8 MB (8 × 2^20 bytes) is a pack of its own from the start, also while its session is open. SQLite takes no value of more than
+a billion bytes, and something that is replaced everywhere in a script of 500 MB is more than that as JSON. Packed, that is reached with
+some 10 GB of text in one edit, or in one full copy. SQLite would refuse such a row, and Écrit would say that nothing is kept.
 
 Inside is one JSON object in each line. Every zstd frame holds up to 100 whole lines, so that damage to one frame costs only those:
 

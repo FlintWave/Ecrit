@@ -95,7 +95,8 @@ const BYTES_AN_ASK: u64 = 500;
 /// To find a note about the file itself. There are never more than some twenty, and none is looked for with an index.
 const ASKS_FOR_A_NOTE: u64 = 50;
 
-/// Packing stops at this many bytes. A few edits can be very large.
+/// Packing stops at this many bytes. A few edits can be very large. One that is larger than that alone is never written
+/// in any other way.
 const PACK_BYTES: usize = 8 << 20;
 
 /// Sees to it that SQLite comes to an end. The pages of a damaged file can lead to each other in a circle.
@@ -626,9 +627,21 @@ impl Database {
         if row.id != self.newest + 1 {
             return Err(Fault::Misuse("Edits have numbers that follow each other."));
         }
-        self.insert(row)?;
+        self.insert_edit(row)?;
         self.newest = row.id;
         Ok(())
+    }
+
+    /// Puts in a record, wherever its number is. SQLite takes no value of more than a gigabyte, and something that is
+    /// replaced everywhere in a very long script can be more than that as JSON. So a large record becomes a pack of its own
+    /// at once, and not only when the session is closed. Packed it is a tenth of that.
+    pub(super) fn insert_edit(&self, row: &Row) -> Result<(), Fault> {
+        if row.size() > PACK_BYTES
+            && let Some(pack) = pack_up(std::slice::from_ref(row))?
+        {
+            return self.insert(&pack);
+        }
+        self.insert(row)
     }
 
     /// Goes through the rows of a table whose keys are in a range. A row that is not what was written
@@ -1197,7 +1210,11 @@ impl Database {
     pub fn ended_in_crash(&self) -> Result<bool, Fault> {
         let sessions = self.sessions()?;
         let is_open = |sitting: &Sitting| sitting.closed_ms.is_none();
-        let last_edit = self.last::<Row>("id")?.map(|row| row.session);
+        let row = self.last::<Row>("id")?.map(|row| (row.id, row.session));
+        // A very large one is packed while the session is open.
+        let pack = self.last::<Pack>("first_id")?;
+        let last_edit = row.max(pack.map(|pack| (pack.last, pack.session)));
+        let last_edit = last_edit.map(|(_, session)| session);
         let is_last = |s: &&Sitting| Some(s.session.to_string()) == last_edit;
         Ok(sessions.last().is_some_and(is_open)
             || sessions.iter().find(is_last).is_some_and(is_open))
@@ -1800,6 +1817,59 @@ mod tests {
             );
         }
         assert_eq!(unreadable, 1);
+    }
+
+    /// SQLite takes no value of more than a gigabyte. Here it takes far less, so that the edit need not be that large.
+    #[test]
+    fn an_edit_that_is_too_large_for_sqlite_is_written_all_the_same() {
+        let folder = Folder::new("ecrit-large-edit");
+        let path = folder.0.join("history-1.db");
+        let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
+        let length = rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH;
+        database.conn().set_limit(length, 10 << 20).unwrap();
+        let sitting = |n, closed_ms| Sitting {
+            session: SessionId::from_u128(n),
+            app: String::new(),
+            opened_ms: 0,
+            closed_ms,
+        };
+        database.open_session(&sitting(1, None)).unwrap();
+        let with = |id, text: &str| {
+            let at = format!(r#"["{}",0]"#, SessionId::from_u128(10));
+            let puts = format!(r#"{{"insert_text":{{"at":{at},"text":"{text}"}}}}"#);
+            Row {
+                session: SessionId::from_u128(1).to_string(),
+                edit: format!(r#"{{"before":{at},"after":{at},"commands":[{puts}]}}"#),
+                ..shortest_row(id)
+            }
+        };
+        let rows = [with(1, "It"), with(2, &"turns ".repeat(2 << 20))];
+        assert!(database.insert(&rows[1]).is_err());
+        for row in &rows {
+            database.append_row(row).unwrap();
+        }
+        assert_eq!(database.all_rows().unwrap(), rows);
+        assert_eq!(database.edit(2).unwrap().as_ref(), Some(&rows[1]));
+        // The app crashed in the session of that edit, and nothing was written in the next.
+        database.open_session(&sitting(2, Some(1))).unwrap();
+        assert_eq!(database.ended_in_crash(), Ok(true));
+
+        // What others have packed is taken over in the same way.
+        let mut later = Database::create(&folder.0.join("history-2.db"), 2, "", Made::New, None);
+        let later = later.as_mut().unwrap();
+        later.conn().set_limit(length, 10 << 20).unwrap();
+        super::super::take_over::take_missing(later, &rows).unwrap();
+        assert_eq!(later.all_rows().unwrap(), rows);
+
+        while database.pack_some(&[], 1_000).unwrap() {}
+        let packs = database.packs_with(1, 2).unwrap();
+        assert_eq!(packs, [(1, 1), (2, 2)]);
+        database.append_row(&with(3, "on.")).unwrap();
+        database.close().unwrap();
+        let database = Database::open(&path, 1).unwrap();
+        assert_eq!(database.newest(), 3);
+        assert_eq!(database.all_rows().unwrap()[..2], rows);
+        database.close().unwrap();
     }
 
     /// The more rows there are in so many bytes, the more steps they take. No history has shorter ones than these.
