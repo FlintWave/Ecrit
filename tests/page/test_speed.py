@@ -12,10 +12,10 @@ from pathlib import Path
 from statistics import median, quantiles
 
 import pytest
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from ecrit._core import (
     FountainSource,
@@ -26,6 +26,7 @@ from ecrit._core import (
     write_fountain,
 )
 from ecrit.app.live import SLOW_MS, LiveProject
+from ecrit.app.settings import Settings
 from ecrit.app.start import Program
 from ecrit.app.typing_test import sample_script
 from ecrit.ui import word_count
@@ -257,7 +258,9 @@ def test_opening_leaves_no_work_for_the_first_key(open_page) -> None:
     judge("the first keys", time_keys(writer, 10, lambda n: send(writer, Key(0), text="a")))
 
 
-# The whole window, with a history and the list of scenes beside the page.
+# The whole window: a script with a title and a plan, a history, both lists, the word count.
+
+PLAN = ("The keeper", "Themes", "What happened before")
 
 
 class Whole:
@@ -265,6 +268,7 @@ class Whole:
     how long of that it was at work."""
 
     def __init__(self, program: Program) -> None:
+        self.program = program
         self.page, self.part, self.live = program.page, program.part, program.live
         self.scenes = program.scenes
         self.listened: list[tuple[float, float]] = []
@@ -299,14 +303,30 @@ class Whole:
 def whole(qapp: QApplication, tmp_path: Path) -> Iterator[Whole]:
     project = Project(sample_script(PAGES))
     script = tmp_path / "long.fountain"
-    script.write_bytes(write_fountain(project.snapshot(project.draft), FountainSource()).file)
-    program = Program(script, tmp_path / "data")
+    text = write_fountain(project.snapshot(project.draft), FountainSource()).file
+    script.write_bytes(b"Title: Low Water\n\n" + text)
+    program = Program(script, tmp_path / "data", settings=Settings(tmp_path / "settings.json"))
     program.window.resize(1_000, 900)
     program.show()
+    for title in PLAN:
+        program.new_document()
+        field = program.window.title.field
+        for letter in title:
+            QApplication.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, 0, Mod(0), letter))
+        for n in range(20):
+            send(program, Key(0), text=f"What there is to know, part {n}.")
+            send(program, Key.Key_Return, text="\r")
+    program.show_script()
     for _ in range(5):
         qapp.processEvents()
-    assert program.scenes.isVisible() and len(program.page.ids) == 4_200
+    assert len(program.page.ids) == 4_200
+    assert [title for _, title in program.live.plan()] == list(PLAN)
+    window = program.window
+    parts = (window.scenes, window.documents, window.count, window.title, window.page)
+    assert all(part.isVisible() for part in parts)
+    assert window.title.field.text == "Low Water"
     yield Whole(program)
+    assert program.history.standing().last_trouble is None
     program.close_anyway()
     program.jobs.wait()
     program.history.close()
@@ -346,6 +366,72 @@ def test_the_list_holds_up_no_key(whole: Whole, name: str) -> None:
         judge_listener(name, whole.listened)
     assert whole.listened or name in ("arrows", "page down", "far ends")
     whole.check()
+
+
+class Paints(QObject):
+    """Hears whenever something is painted."""
+
+    def __init__(self, what: QWidget) -> None:
+        super().__init__(what)
+        self.count = 0
+        what.installEventFilter(self)
+
+    def eventFilter(self, _: QObject, event: QEvent) -> bool:
+        self.count += event.type() == QEvent.Type.Paint
+        return False
+
+
+@pytest.mark.parametrize("name", ["the script", "a plan document"])
+def test_typing_in_a_title(whole: Whole, name: str) -> None:
+    """From the press until the title is painted, and all else that is done in the same turn."""
+    program, field = whole.program, whole.program.window.title.field
+    if name != "the script":
+        program.show_part(whole.live.plan()[1][0])
+    program.window.go_to_title()
+    QApplication.processEvents()
+    paints, before, taken = Paints(field.viewport()), field.text, []
+    for n in range(280):
+        press = (
+            (Key(0), Mod(0), "The keeper of the light "[n % 24])
+            if n % 80 < 40
+            else (Key.Key_Backspace, Mod(0))
+        )
+        paints.count, started = 0, time.perf_counter()
+        QApplication.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, *press))
+        while not paints.count:
+            assert time.perf_counter() - started < 5, "nothing was painted"
+            QApplication.processEvents()
+        taken.append((time.perf_counter() - started) * 1_000)
+        QApplication.processEvents()
+    judge(f"the title of {name}", taken, USUAL_MS)
+    assert field.text.startswith(before) and len(field.text) == len(before) + 40
+    assert whole.live.title(program.part.id) == field.text
+
+
+@pytest.mark.parametrize("name", ["letters", "Enter", "undo and redo"])
+def test_typing_in_a_plan_document(whole: Whole, name: str) -> None:
+    whole.program.show_part(whole.live.plan()[1][0])
+    whole.place(10, 5)
+    times = 300 if name == "letters" else 60
+    judge(f"{name}, in a plan document", time_keys(whole, times, WHOLE_KEYS[name](whole)), USUAL_MS)
+    assert whole.program.part.id == whole.live.plan()[1][0]
+
+
+def test_going_to_another_document(whole: Whole) -> None:
+    """The page draws all of what it goes to, which takes longer than a key may. It happens at a
+    click, and at an undo that reaches a document which is not on the page. The figures are here to
+    be read."""
+    program, document = whole.program, whole.live.plan()[1][0]
+    there, back = [], []
+    for part, taken in ((document, there), (program.script.id, back)) * 10:
+        started = time.perf_counter()
+        program.show_part(part)
+        whole.page.viewport().repaint()
+        taken.append((time.perf_counter() - started) * 1_000)
+        QApplication.processEvents()
+    for name, taken in (("to a plan document", there), ("back to the script", back)):
+        print(f"\n{name}: median {median(taken):.0f} ms, worst {max(taken):.0f} ms")
+    assert median(there) < WORST_MS and median(back) < 250
 
 
 def test_a_job_that_takes_half_a_second_holds_up_no_key(

@@ -578,6 +578,11 @@ Every later step makes this test longer.
 - **Slow work holds up nothing:** `test_slow_counting_delays_no_key_and_shows_nothing_old` has the driver make every count take half a second, types quickly, and looks at
   the slowest key and at every number that was to be seen. Then it closes the program while a count runs, and starts it again. The exact limit of 16 ms is held by
   `test_a_job_that_takes_half_a_second_holds_up_no_key` in `tests/page/test_speed.py`, on a release build with 120 pages.
+- **No key takes too long with everything connected:** `test_no_key_takes_too_long_with_everything_connected` types in the script, a heading, its title, three plan
+  documents and their titles, in the running program with 120 pages. The time goes from before the press until the letter is painted, with all else that is done in
+  that turn. `tests/page/test_speed.py` has the same window for every kind of key. Going from a plan document to a script of 120 pages is no key in this sense: the page
+  is drawn anew, in about 50 ms, at a click or at an undo that reaches a document which is not on the page.
+- **A kill at any moment costs nothing that was called safe:** `tests/program/test_kills.py`, 32 times in CI, by hand with `ECRIT_KILLS=500`.
 
 ### D13. No limit that a writer can reach
 Decided by the owner on 2026-12-25: Écrit does not limit how large anything is that a writer makes. Three such limits were built in and go away:
