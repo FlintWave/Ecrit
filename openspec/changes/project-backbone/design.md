@@ -285,10 +285,23 @@ history in one place ([split view](https://codemirror.net/examples/split/)). It 
 
 - A job has a name, a snapshot, a function and a receiver. The result arrives on the thread of the window with the version it belongs to.
 - **For the screen:** a result for an older version is dropped. While one runs, only the newest request of the same name waits.
-- **To be finished,** such as saves and exports later: never dropped, and closing waits for it.
+- **To be finished,** such as saves and exports later: never dropped, and closing waits for it. Nothing in the program needs this yet, so it is not built.
+  `safe-saving` uses it first and builds it with its task 3.1.
 - The function comes from the core and lets go of Python's lock. A test holds every job to that, because work in Python would slow down typing.
 - A job that fails is reported (D9). Its receiver hears of it and shows no old number as if it were new.
 - The first real job is the word count.
+
+Settled while building 3.3:
+
+- **A result is shown only if the part has the version that was counted.** The version is looked up when the result arrives, because an edit can come before anybody has
+  asked for a new job. A result is dropped too if a newer request of the same name waits.
+- **A mistake in a job for an older version** goes to the log and to nobody else, because a job for the newer version follows.
+- **The word count is a listener.** For each batch it takes a snapshot and asks for a job. Below the page it says "4,210 words". The number from before may stand for half
+  a second after a change. If there is no new one by then, it says "Counting words…". A change during that time does not make the old number younger. In a script of 120
+  pages counting takes well under a millisecond, so nobody sees these words there. They are for a slow computer and a very long text.
+- **If counting fails,** the place of the number says "The words could not be counted." and the message row says that the script is not affected. The next change has them
+  counted again. The message comes once for as long as the window is open.
+- **The end:** once the window may go, nothing starts any more and no result reaches anybody. The program ends when the last job has ended, because its thread uses Python.
 
 ### D8. The command table
 `ecrit/app/commands.py`: one row for each command, with a permanent name, its label, its menu, its keys, when it is available, and what it does.
@@ -322,6 +335,9 @@ history in one place ([split view](https://codemirror.net/examples/split/)). It 
 - **A mistake of Écrit's own** while keeping gets a message of its own, once. The driver of `tests/program/` looks for one in every answer, so each test there fails
   on it.
 - **All sentences for writers** about files and keeping are in `ecrit/app/sentences.py`.
+
+**With jobs (3.3)** closing goes on like this: once the history is closed and the window may go, the jobs are closed (D7), the window goes, and the program waits for the
+job that still runs. If the window stays open because something is not safe, counting goes on.
 
 ### D10. Which history belongs to a file
 Until `project-folder`, a project is one script file. Its history is in the app's data folder, in a folder with a random name and a small file that
@@ -361,8 +377,8 @@ in the bar of the window is the name of the file. The typing test has its own wi
 **The list of scenes (3.2):**
 
 - **Where the keyboard goes.** Escape goes from the page to the first message. If there is none it goes to the list, and without a list to the line below the page. Escape
-  goes back to the page from everywhere. Tab goes round through the messages, the list, its two buttons and the line, and passes the page by, because Tab is for
-  writing there.
+  goes back to the page from everywhere. Tab goes round through the messages, the list, its two buttons, the line and the word count, and passes the page by, because
+  Tab is for writing there.
 - **In the list** the arrows choose a scene and Enter goes to it on the page. A click does that too, and the page keeps the keyboard. Undo and Redo do the same as on the
   page.
 - **Moving.** Alt+Up and Alt+Down move the chosen scene past the next one, and the keyboard stays with it. A screen reader hears the new place, as "INT. HUT - DAY, now 3
@@ -386,6 +402,9 @@ Every later step makes this test longer.
 - **Every part hears every change:** `test_the_list_follows_the_page_and_the_page_follows_the_list` types in a heading and reads it in the list, moves a scene in the
   list and reads it on the page, undoes and redoes that, closes the program, starts it again and undoes once more. It waits until the list has heard of an edit,
   because it hears of it after the page was painted.
+- **Slow work holds up nothing:** `test_slow_counting_delays_no_key_and_shows_nothing_old` has the driver make every count take half a second, types quickly, and looks at
+  the slowest key and at every number that was to be seen. Then it closes the program while a count runs, and starts it again. The exact limit of 16 ms is held by
+  `test_a_job_that_takes_half_a_second_holds_up_no_key` in `tests/page/test_speed.py`, on a release build with 120 pages.
 
 ## Risks
 

@@ -50,6 +50,7 @@ def program(qapp: QApplication, tmp_path: Path) -> Iterator[Program]:
         program.history = program.history.real
     qapp.clipboard().clear()
     program._close_anyway()
+    program.jobs.wait()
     program.history.close()
     program.window.deleteLater()
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)

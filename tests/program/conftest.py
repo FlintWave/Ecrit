@@ -102,6 +102,13 @@ class Program:
         """At the next edit."""
         return self._ask("break")
 
+    def counting_takes(self, seconds: float) -> dict:
+        return self._ask("slow_count", seconds=seconds)
+
+    def times_keys(self, text: str) -> dict:
+        """Types quickly. The answer also says how long the slowest key took."""
+        return self._ask("time_keys", text=text)
+
     def until(self, what: str, is_so: Callable[[dict], bool]) -> dict:
         start = time.monotonic()
         while not is_so(self.looks()):

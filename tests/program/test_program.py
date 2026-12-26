@@ -134,6 +134,45 @@ def test_the_list_follows_the_page_and_the_page_follows_the_list(desk) -> None:
     assert writer.said == ""
 
 
+# Slow work runs beside the window.
+
+
+def counts(writer, words: str) -> None:
+    writer.until(f"it says {words}", lambda sees: sees["count"] == words)
+
+
+def test_slow_counting_delays_no_key_and_shows_nothing_old(desk) -> None:
+    writer = desk.starts()
+    counts(writer, "4 words")
+    writer.presses("MoveToEndOfDocument")
+    writer.types(" It falls")
+    counts(writer, "6 words")
+    writer.presses("Undo")
+    counts(writer, "4 words")
+
+    writer.counting_takes(0.5)
+    runs = writer.sees["runs"]
+    typed = "and so it goes on for ever "  # At least 540 ms.
+    sees = writer.times_keys(typed)
+    # A key that had to wait for the job would take most of half a second.
+    assert sees["slowest"] < 250
+    # The number from before may stand for a moment. None of a script that is gone ever comes.
+    assert set(sees["counts"]) <= {"4 words", "Counting words…"}
+    counts(writer, "Counting words…")
+    counts(writer, "11 words")
+    # One that ran, and the newest one that waited. All others were never begun.
+    assert 2 <= writer.sees["runs"] - runs <= 4 < len(typed)
+
+    # Closing does not wait for a number that nobody will see, and nothing comes of it.
+    writer.types("and on")
+    writer.closes()
+    assert writer.said == ""
+    writer = desk.starts()
+    counts(writer, "13 words")
+    writer.closes()
+    assert writer.said == ""
+
+
 # The file and its history.
 
 
@@ -451,10 +490,11 @@ def test_everything_can_be_reached_from_the_keyboard(desk) -> None:
     writer = desk.starts()
     page = writer.sees["focus"]
     assert writer.presses("Escape")["focus"] == "Scenes"
-    assert [writer.presses("Tab")["focus"] for _ in range(4)] == [
+    assert [writer.presses("Tab")["focus"] for _ in range(5)] == [
         "Move Up",
         "Move Down",
         KEPT,
+        "4 words",
         "Scenes",
     ]
     assert writer.presses("Escape")["focus"] == page

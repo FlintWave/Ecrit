@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plain window: the page, the scenes beside it, the message row above, and a line below."""
+"""The plain window: the page, the scenes beside it, the message row above, and below it a line on
+the history and the word count."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
 from ecrit.ui.messages import MessageRow, Words
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.scenes import SceneList
+from ecrit.ui.word_count import WordCount
 
 TEXT_SIZE = 16
 SPACE = 12
@@ -32,6 +34,7 @@ class Window(QWidget):
         self.page.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.page.installEventFilter(self)
         self.line = Words()
+        self.count = WordCount()
         self.messages.focus_left.connect(self.page.setFocus)
         self.scenes.focus_left.connect(self.page.setFocus)
         for widget in (self, self.page):
@@ -48,13 +51,18 @@ class Window(QWidget):
         layout.setSpacing(SPACE)
         layout.addWidget(self.messages)
         layout.addLayout(middle, 1)
-        layout.addWidget(self.line)
+        below = QHBoxLayout()
+        below.setSpacing(SPACE)
+        below.addWidget(self.line, 1)
+        below.addWidget(self.count)
+        layout.addLayout(below)
 
     def show_no_page(self) -> None:
         """There is no script to show, only what the messages say."""
         self.take_away_scenes()
         self.page.hide()
         self.line.hide()
+        self.count.hide()
         self.layout().addStretch(1)
 
     def take_away_scenes(self) -> None:

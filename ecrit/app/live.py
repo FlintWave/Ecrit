@@ -211,8 +211,11 @@ class LivePart:
     def version(self) -> int:
         return self.live._core.version(self.id)
 
+    def snapshot(self) -> Snapshot:
+        return self.live.snapshot(self.id)
+
     def paragraphs(self) -> list[Para]:
-        return self.live._core.snapshot(self.id).paragraphs()
+        return self.snapshot().paragraphs()
 
     def text(self, para: str) -> str:
         return self.live._core.text(self.id, para)

@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 
 def _use(file: str) -> None:
@@ -32,6 +33,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTextEdit, QWidget  # noqa: E402
 
 from ecrit import _core as core  # noqa: E402
+from ecrit.ui import word_count  # noqa: E402
 from ecrit.ui.scenes import SceneList  # noqa: E402
 
 histories = []
@@ -44,6 +46,18 @@ def _remember(*args):
 
 
 core.History = _remember
+slow = {"seconds": 0, "runs": 0}
+_count_words = word_count.count_words
+
+
+def _count_slowly(snapshot):
+    """Python's lock is free while this sleeps, as it is while the core counts."""
+    slow["runs"] += 1
+    time.sleep(slow["seconds"])
+    return _count_words(snapshot)
+
+
+word_count.count_words = _count_slowly
 
 
 class Driver(QObject):
@@ -100,9 +114,36 @@ class Driver(QObject):
                 sys.modules["ecrit.app.start"].ATTEMPTS = command["count"]
             case "break":
                 core.panic_after_for_test(1)
+            case "slow_count":
+                slow["seconds"] = command["seconds"]
+            case "time_keys":
+                tell(time_keys(window, command["text"]) | seen(window))
+                return
         if window.isVisible():
             QApplication.processEvents()  # What was added to the window is shown only then.
         tell(seen(window))
+
+
+def time_keys(window: QWidget, text: str) -> dict:
+    """Types with a pause of 20 ms after every key, as somebody very fast would. Gives how long the
+    slowest key took until it was painted, and every word count that was to be seen meanwhile."""
+    page = window.findChild(QTextEdit)
+    painted, counts = [], []
+    page.key_painted.connect(painted.append)
+    for n, letter in enumerate(text, 1):
+        QTest.keyClick(window.windowHandle(), letter)
+        end = time.perf_counter() + 0.02
+        while len(painted) < n or time.perf_counter() < end:
+            QApplication.processEvents()
+            time.sleep(0.001)
+            counts.append(count_in(window))
+    page.key_painted.disconnect(painted.append)
+    return {"slowest": max(painted), "counts": list(dict.fromkeys(counts))}
+
+
+def count_in(window: QWidget) -> str | None:
+    count = window.findChild(word_count.WordCount)
+    return count.text() if count is not None and count.isVisible() else None
 
 
 def shown_window() -> QWidget:
@@ -128,12 +169,17 @@ def list_of_scenes(scenes: SceneList | None) -> dict | None:
 
 
 def seen(window: QWidget) -> dict:
-    """The words and buttons are those around the page. The list of scenes comes by itself."""
+    """The words and buttons are those around the page, without the list of scenes and the word
+    count, which come by themselves."""
     scenes = window.findChild(SceneList)
     pages = [own for own in window.findChildren(QTextEdit) if own.isVisible()]
     labels = [own for own in window.findChildren(QLabel) if own.isVisible()]
     labels.sort(key=lambda own: own.mapTo(window, QPoint()).y())
-    around = [own for own in (*labels, *buttons(window)) if own.parent() is not scenes]
+    others = [
+        own
+        for own in (*labels, *buttons(window))
+        if own.parent() is not scenes and not isinstance(own, word_count.WordCount)
+    ]
     focus = QApplication.focusWidget()
     standing = histories[-1].standing() if histories else None
     return {
@@ -142,9 +188,11 @@ def seen(window: QWidget) -> dict:
         "page": pages[0].toPlainText().split("\n") if pages else None,
         "cursor": pages[0].textCursor().position() if pages else None,
         "can_write": bool(pages) and not pages[0].isReadOnly(),
-        "words": [own.text() for own in around if isinstance(own, QLabel)],
-        "buttons": [own.text() for own in around if isinstance(own, QPushButton)],
+        "words": [own.text() for own in others if isinstance(own, QLabel)],
+        "buttons": [own.text() for own in others if isinstance(own, QPushButton)],
         "scenes": list_of_scenes(scenes),
+        "count": count_in(window),
+        "runs": slow["runs"],
         "focus": focus.accessibleName() or focus.text() if focus else None,
         "copied": QGuiApplication.clipboard().text(),
         "keeping": standing and standing.keeping,

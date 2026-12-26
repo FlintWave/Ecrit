@@ -16,10 +16,18 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import FountainSource, Project, is_debug_build, write_fountain
+from ecrit._core import (
+    FountainSource,
+    Project,
+    Snapshot,
+    count_words,
+    is_debug_build,
+    write_fountain,
+)
 from ecrit.app.live import LiveProject
 from ecrit.app.start import Program
 from ecrit.app.typing_test import sample_script
+from ecrit.ui import word_count
 from ecrit.ui.page import script_page
 
 Key = Qt.Key
@@ -296,6 +304,7 @@ def whole(qapp: QApplication, tmp_path: Path) -> Iterator[Whole]:
     assert program.scenes.isVisible() and len(program.page.ids) == 4_200
     yield Whole(program)
     program._close_anyway()
+    program.jobs.wait()
     program.history.close()
     program.window.deleteLater()
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -327,6 +336,28 @@ def test_the_list_holds_up_no_key(whole: Whole, name: str) -> None:
         judge_listener(name, whole.listened)
     assert whole.listened or name in ("arrows", "page down", "far ends")
     whole.check()
+
+
+def test_a_job_that_takes_half_a_second_holds_up_no_key(
+    whole: Whole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = []
+
+    def slowly(snapshot: Snapshot) -> int:
+        time.sleep(0.5)
+        done.append(snapshot.version)
+        return count_words(snapshot)
+
+    monkeypatch.setattr(word_count, "count_words", slowly)
+    whole.place(2_100, 5)
+
+    def press(n: int) -> None:
+        send(whole, Key(0), text="and on "[n % 7])
+
+    taken = []
+    while len(done) < 3:
+        taken += time_keys(whole, 20, press)
+    judge("letters while a job takes half a second", taken, USUAL_MS)
 
 
 def test_moving_a_scene_in_a_long_script(whole: Whole) -> None:

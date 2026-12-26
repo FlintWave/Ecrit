@@ -3,8 +3,8 @@
 
 It starts in this order: the arguments and the check that the core is there (`ecrit/__main__.py`),
 the project with its history, the window. It ends in this order: the page finishes what is being
-written and takes no more edits, the history is closed, the window goes away. If the words are not
-safe, the window stays and says why.
+written and takes no more edits, the history is closed, no job reaches the window any more, the
+window goes away, the last job ends. If the words are not safe, the window stays and says why.
 """
 
 from __future__ import annotations
@@ -19,10 +19,12 @@ from PySide6.QtWidgets import QApplication
 
 from ecrit._core import CoreRefusal, HistoryFault
 from ecrit.app import histories, sentences
+from ecrit.app.jobs import Jobs
 from ecrit.app.live import LivePart, LiveProject
 from ecrit.app.opening import open_script
 from ecrit.ui.scenes import NAME as SCENES
 from ecrit.ui.window import Window
+from ecrit.ui.word_count import NAME as COUNT
 
 if TYPE_CHECKING:
     from ecrit._core import Found, SceneGoal
@@ -49,7 +51,10 @@ def run(script: Path, data: Path | None = None) -> int:
     app.setApplicationDisplayName("Écrit")
     program = Program(script, data or data_folder())
     program.show()
-    return app.exec()
+    code = app.exec()
+    if program.jobs is not None:
+        program.jobs.wait()
+    return code
 
 
 class Program(QObject):
@@ -64,6 +69,7 @@ class Program(QObject):
         opened = open_script(script, data / "histories", self.look_again.emit)
         self.history, self._place = opened.history, opened.place
         self.part: LivePart | None = None
+        self.jobs: Jobs | None = None
         self.window = Window(sentences.name_of(Path(script.name)), self.may_close)
         self.page, self.messages = self.window.page, self.window.messages
         self.scenes = self.window.scenes
@@ -76,6 +82,7 @@ class Program(QObject):
         self._found: dict[str, Found] = {}
         """What the messages with these keys tell, until somebody can have read it."""
         self._has_told_mistake = self._has_told_unfinished = False
+        self._has_told_no_count = False
         self._troubles = 0
         self._is_in_trouble = False
         self._is_all_there = True
@@ -104,6 +111,9 @@ class Program(QObject):
         self.page.other_draft.connect(lambda: self._tell_once("draft", sentences.OTHER_DRAFT))
         self.page.set_part(self.part)
         self._connect_scenes()
+        self.jobs = Jobs(self.live)
+        self.jobs.failed.connect(self._job_failed)
+        self.window.count.set_part(self.part, self.jobs)
         self._opened_at = self.part.version
         if self.history is None:
             self.window.line.setText(sentences.NEVER_KEPT)
@@ -155,6 +165,16 @@ class Program(QObject):
         if name == SCENES:
             self.window.take_away_scenes()
             self._tell_once("scenes", sentences.NO_SCENES)
+        elif name == COUNT:
+            self.window.count.failed()
+            self._job_failed(name)
+
+    def _job_failed(self, name: str) -> None:
+        """The next change has the words counted again, so the same mistake can come with every key.
+        It is told once."""
+        if name == COUNT and not self._has_told_no_count:
+            self._has_told_no_count = True
+            self._tell_once("count", sentences.NO_COUNT)
 
     # What the history has to say
 
@@ -225,6 +245,13 @@ class Program(QObject):
     def may_close(self) -> bool:
         """Whether the window may go. The first attempt to close the history is made right here, so
         that a computer that is being shut down gets its answer at once."""
+        if not self._is_everything_safe():
+            return False
+        if self.jobs is not None:
+            self.jobs.close()
+        return True
+
+    def _is_everything_safe(self) -> bool:
         if self._may_go or self.part is None:
             return True
         if self._attempts:

@@ -130,6 +130,7 @@ def opens(qapp: QApplication, tmp_path: Path, monkeypatch) -> Iterator[Callable[
     qapp.clipboard().clear()
     for program in programs:
         program._close_anyway()
+        program.jobs.wait()
         program.history.close()
         program.window.deleteLater()
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -269,7 +270,8 @@ def test_enter_goes_to_the_scene(desk: Desk) -> None:
 def test_where_escape_and_tab_go(desk: Desk) -> None:
     """The first message, or else the list, or else the line. Tab goes around all of them, and never
     onto the page, where it would be stuck."""
-    order = [desk.view, desk.scenes.up, desk.scenes.down, desk.window.line]
+    window = desk.window
+    order = [desk.view, desk.scenes.up, desk.scenes.down, window.line, window.count]
     desk.press(Key.Key_Escape)
     for widget in (*order, *order):
         assert widget.hasFocus()

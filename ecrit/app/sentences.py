@@ -221,6 +221,10 @@ NO_SCENES = (
     "Écrit made a mistake in the list of scenes and has closed it. Your script is not affected, "
     "and you can go on writing. The list is back when you open the script again."
 )
+NO_COUNT = (
+    "Écrit made a mistake while counting the words. Your script is not affected, and you can go on "
+    "writing."
+)
 
 
 def line(standing: Standing) -> str:
