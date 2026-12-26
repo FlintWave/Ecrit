@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from pytestqt.qtbot import QtBot
 
 from ecrit._core import Project
-from ecrit.app.live import LivePart
+from ecrit.app.live import LiveProject
 from ecrit.ui import messages as messages_module
 from ecrit.ui.window import Window
 
@@ -22,7 +22,7 @@ ESCAPE = Qt.Key.Key_Escape
 def window(qapp: QApplication) -> Iterator[Window]:
     project = Project([(None, "action", "Rain.")])
     window = Window("salt.fountain", lambda: True)
-    window.page.set_part(LivePart(project, project.draft))
+    window.page.set_part(LiveProject(project).part())
     window.resize(800, 600)
     window.show()
     window.page.setFocus()

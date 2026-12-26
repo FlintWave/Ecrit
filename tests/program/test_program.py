@@ -63,6 +63,77 @@ def test_a_program_that_is_killed_has_lost_nothing(desk) -> None:
     assert writer.said == ""
 
 
+# Every part hears every change.
+
+THREE_SCENES = b"""INT. HUT - DAY
+
+Rain.
+
+EXT. PIER - NIGHT
+
+Wind.
+
+INT. ARCHIVE - DAY
+
+Dust.
+"""
+
+
+def test_the_list_follows_the_page_and_the_page_follows_the_list(desk) -> None:
+    desk.script.write_bytes(THREE_SCENES)
+    hut, pier, archive = "INT. HUT - DAY", "EXT. PIER - NIGHT", "INT. ARCHIVE - DAY"
+    writer = desk.starts()
+
+    def lists(rows: list[str], here: str) -> None:
+        """The window shows this list, with that scene marked."""
+        writer.until(
+            f"the list shows {rows}",
+            lambda sees: (
+                (sees["scenes"]["rows"], sees["scenes"]["here"]) == (rows, rows.index(here))
+            ),
+        )
+
+    lists([hut, pier, archive], hut)
+    # What is typed on the page is in the list.
+    writer.presses("MoveToEndOfLine")
+    writer.types(", LATER")
+    later = f"{hut}, LATER"
+    lists([later, pier, archive], later)
+    writer.presses("MoveToNextLine", "MoveToNextLine")
+    lists([later, pier, archive], pier)
+
+    # What is moved in the list is moved on the page, as a whole.
+    writer.presses("Escape", "Alt+Down")
+    lists([later, archive, pier], pier)
+    moved = [later, "Rain.", archive, "Dust.", pier, "Wind."]
+    assert writer.sees["page"] == moved
+    assert writer.sees["focus"] == "Scenes"
+    assert writer.presses("Undo")["page"] == [later, "Rain.", pier, "Wind.", archive, "Dust."]
+    lists([later, pier, archive], pier)
+    assert writer.presses("Redo")["page"] == moved
+    lists([later, archive, pier], pier)
+    assert writer.presses("Escape")["focus"] == "Script page, Escape to leave"
+    writer.types(", LATE")
+    late = f"{pier}, LATE"
+    lists([later, archive, late], late)
+    writer.closes()
+    assert writer.said == ""
+
+    # All of it is there again, and a scene can still be put back.
+    writer = desk.starts()
+    lists([later, archive, late], later)
+    writer.clicks_scene(1)
+    lists([later, archive, late], archive)
+    assert writer.sees["focus"] == "Script page, Escape to leave"
+    writer.presses("Undo", "Undo")
+    lists([later, pier, archive], pier)
+    writer.clicks("Move Up")
+    lists([pier, later, archive], pier)
+    assert writer.sees["page"] == [pier, "Wind.", later, "Rain.", archive, "Dust."]
+    writer.closes()
+    assert writer.said == ""
+
+
 # The file and its history.
 
 
@@ -379,7 +450,13 @@ def test_a_core_that_stops_leaves_every_word(desk, core_for_tests: ModuleType) -
 def test_everything_can_be_reached_from_the_keyboard(desk) -> None:
     writer = desk.starts()
     page = writer.sees["focus"]
-    assert writer.presses("Escape")["focus"] == KEPT
+    assert writer.presses("Escape")["focus"] == "Scenes"
+    assert [writer.presses("Tab")["focus"] for _ in range(4)] == [
+        "Move Up",
+        "Move Down",
+        KEPT,
+        "Scenes",
+    ]
     assert writer.presses("Escape")["focus"] == page
     [tab, _] = writer.presses("Tab")["words"]
     assert tab.startswith("The Tab key does nothing on the page yet.")

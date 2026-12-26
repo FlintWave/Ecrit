@@ -17,7 +17,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication
 
 from ecrit._core import Project
-from ecrit.app.live import LivePart
+from ecrit.app.live import LivePart, LiveProject
 from ecrit.ui.page import ScriptPage, script_page
 from ecrit.ui.page.look import KIND
 
@@ -105,6 +105,7 @@ class Writer:
         fresh.set_part(self.part)
         for row, (old, new) in enumerate(zip(blocks(self.page), blocks(fresh), strict=True)):
             assert formats(old) == formats(new), f"row {row} looks different"
+        self.part.live.leave(fresh)
         fresh.deleteLater()
 
     # What a writer does
@@ -283,8 +284,7 @@ def live_part() -> Callable[..., LivePart]:
     """The draft of a new project with these paragraphs."""
 
     def start(paras: Sequence[tuple[str | None, str, str]]) -> LivePart:
-        project = Project(paras)
-        return LivePart(project, project.draft)
+        return LiveProject(Project(paras)).part()
 
     return start
 

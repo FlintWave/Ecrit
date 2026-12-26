@@ -9,7 +9,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication
 
 from ecrit._core import CoreRefusal, History, Project
-from ecrit.app.live import LivePart
+from ecrit.app.live import LivePart, LiveProject
 from ecrit.ui.page import ScriptPage
 
 UNDO = Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier
@@ -118,7 +118,7 @@ def test_a_page_with_a_history(open_page, tmp_path: Path) -> None:
     history = History(tmp_path, page.look_again.emit)
     project = Project([(None, "action", "one")])
     project.keep(history)
-    part = LivePart(project, project.draft)
+    part = LiveProject(project).part()
     page.set_part(part)
     page.show()
     calls: list[bool] = []
@@ -126,7 +126,7 @@ def test_a_page_with_a_history(open_page, tmp_path: Path) -> None:
         lambda: calls.append(QApplication.instance().thread().isCurrentThread())
     )
     place = part.paragraphs()[0][0], 3
-    page.apply(part.replace(place, place, "!", "typing", 0, place, place))
+    part.replace(place, place, "!", "typing", 0, place, place)
     page.undo()
     assert history.flush() == 2
     for file in tmp_path.iterdir():

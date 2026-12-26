@@ -17,14 +17,15 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import HistoryFault
+from ecrit._core import CoreRefusal, HistoryFault
 from ecrit.app import histories, sentences
-from ecrit.app.live import LivePart
+from ecrit.app.live import LivePart, LiveProject
 from ecrit.app.opening import open_script
+from ecrit.ui.scenes import NAME as SCENES
 from ecrit.ui.window import Window
 
 if TYPE_CHECKING:
-    from ecrit._core import Found
+    from ecrit._core import Found, SceneGoal
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,7 @@ class Program(QObject):
         self.part: LivePart | None = None
         self.window = Window(sentences.name_of(Path(script.name)), self.may_close)
         self.page, self.messages = self.window.page, self.window.messages
+        self.scenes = self.window.scenes
         self._opened_at = 0
         """The version of the draft when the window came."""
 
@@ -94,17 +96,21 @@ class Program(QObject):
         if opened.project is None:
             self.window.show_no_page()
             return
-        self.part = LivePart(opened.project, opened.project.draft)
+        self.live = LiveProject(opened.project)
+        self.live.removed.connect(self._listener_failed)
+        self.part = self.live.part()
         self.page.stopped.connect(self._stopped)
         self.page.tab_pressed.connect(lambda: self._tell_once("tab", sentences.TAB))
+        self.page.other_draft.connect(lambda: self._tell_once("draft", sentences.OTHER_DRAFT))
         self.page.set_part(self.part)
+        self._connect_scenes()
         self._opened_at = self.part.version
         if self.history is None:
             self.window.line.setText(sentences.NEVER_KEPT)
             return
         self.look_again.connect(self._look)
         self.look_again.connect(self.page.look_again)
-        self.page.changed.connect(self._is_it_taken)
+        self.live.edited.connect(self._is_it_taken)
         # Trouble while it was opened is over, and what came of it is in what was found.
         self._troubles = self.history.standing().troubles
         self._look(is_older=opened.project.is_older, is_from_file=opened.is_from_file)
@@ -114,6 +120,41 @@ class Program(QObject):
         self.window.show()
         if self.part is not None:
             self.page.setFocus()
+
+    # The scenes
+
+    def _connect_scenes(self) -> None:
+        self.scenes.chosen.connect(self._go_to_scene)
+        self.scenes.move_asked.connect(self._move_scene)
+        self.scenes.undo_asked.connect(self.page.undo)
+        self.scenes.redo_asked.connect(self.page.redo)
+        self.scenes.followed.connect(self._mark_scene)
+        self.page.moved_to.connect(self._mark_scene)
+        self.scenes.set_part(self.part)
+
+    def _mark_scene(self) -> None:
+        """The cursor is in another paragraph, or that paragraph is in another scene."""
+        (para, _) = self.page.selected[1]
+        self.scenes.mark(self.part.scene_of(para))
+
+    def _go_to_scene(self, scene: str) -> None:
+        self.page.go_to(scene)
+        self.page.setFocus()
+
+    def _move_scene(self, scene: str, to: SceneGoal) -> None:
+        self.live.settle()
+        try:
+            self.part.move_scene(scene, to, self.page.clock(), *self.page.selected)
+        except CoreRefusal as refusal:
+            if refusal.reason in ("no_scene", "unknown_paragraph"):
+                log.info("The list of scenes had not heard yet of the last change: %s", refusal)
+            else:
+                self.page.refused(refusal)
+
+    def _listener_failed(self, name: str) -> None:
+        if name == SCENES:
+            self.window.take_away_scenes()
+            self._tell_once("scenes", sentences.NO_SCENES)
 
     # What the history has to say
 
@@ -170,6 +211,7 @@ class Program(QObject):
             self._look()  # More may have come to light since, and may read the same.
 
     def _stopped(self) -> None:
+        self.scenes.let_move(False)
         self.messages.tell(
             "stopped", sentences.STOPPED, [(sentences.COPY_ALL, self._copy_everything)]
         )
@@ -187,7 +229,7 @@ class Program(QObject):
             return True
         if self._attempts:
             return False
-        self.page.hold()
+        self._hold()
         if self._is_cut_off:
             return self._stay(sentences.CUT_OFF)
         if self.history is None:
@@ -225,7 +267,7 @@ class Program(QObject):
         """The window stays open and says why. Always `False`."""
         self._attempts = 0
         if not self._is_cut_off:
-            self.page.let_go()
+            self._let_go()
         self.messages.take_back("closing")  # So that it is read out again.
         self.messages.tell(
             "closing",
@@ -248,8 +290,17 @@ class Program(QObject):
             self._is_cut_off = True
             QTimer.singleShot(0, self, self._cut_off)  # The page is still at work.
 
-    def _cut_off(self) -> None:
+    def _hold(self) -> None:
+        """Nothing in the script changes from now on. What is being composed is finished first."""
         self.page.hold()
+        self.scenes.let_move(False)
+
+    def _let_go(self) -> None:
+        self.page.let_go()
+        self.scenes.let_move(not self.page.isReadOnly())
+
+    def _cut_off(self) -> None:
+        self._hold()
         self._stay(sentences.CUT_OFF)
 
     def _copy_everything(self) -> None:

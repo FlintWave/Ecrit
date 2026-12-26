@@ -13,7 +13,7 @@ from ecrit.ui.page.look import Look, kind_of
 from ecrit.ui.page.places import Places
 
 if TYPE_CHECKING:
-    from ecrit._core import Notice, Para
+    from ecrit._core import Notice, Para, Place
 
 _KEEP = QTextCursor.MoveMode.KeepAnchor
 _BREAK = "\u2029"
@@ -33,6 +33,9 @@ class Drawing:
         self._pen = QTextCursor(places.document)
         self.row: int | None = None
         """Where the last change was. `None` while nothing on the page has changed."""
+        self.carried: list[tuple[Place, bool]] = []
+        """Places that go along with the words they stand at, and which of them go behind words
+        that are put in right there."""
 
     def __enter__(self) -> Drawing:
         self._pen.beginEditBlock()
@@ -45,6 +48,11 @@ class Drawing:
         """Positions in a notice are those at that moment, so the order matters."""
         ids = self._places.ids
         for notice in notices:
+            if self.carried:
+                self.carried = [
+                    (self._places.carried(place, notice, after=after), after)
+                    for place, after in self.carried
+                ]
             match notice:
                 case "text_inserted", para, at, text:
                     block = self._go(self._places.row(para))

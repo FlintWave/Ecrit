@@ -12,7 +12,7 @@ key, button, menu, scene list …
    Live project  ──►  core: applied whole, or refused with a reason
         │                 └──►  history: handed over in microseconds, written by its own thread
         ├──►  every page that shows this part: drawn in the same call
-        └──►  after the page is painted: the notices, to everyone else, in order
+        └──►  after a page is painted: the notices, to everyone else, in order
                           ├──►  light listeners: scene list, labels of Undo and Redo
                           └──►  jobs: a snapshot in, a result out, dropped if it is too old
 ```
@@ -240,9 +240,7 @@ always stays.
 ### D6. The live project in Python
 `ecrit/app/live.py` has the only object that holds the core's project. Everyone asks it for changes, and nobody else can.
 
-**Built so far (3.1):** `LivePart`, one part of a project with what the page needs of it. The page knows no more of the core than that: notices, places in the part,
-a label, and refusals. Listeners, a second page on the same part and changes of other parts come with 3.2. Until then a change of another part goes past the page, and
-nothing in the program can make one.
+A page or a list knows `LivePart`, which is one part of the live project with the edits, places, notices and refusals of that part.
 
 - It is used on the thread of the window only. A call from any other thread is refused.
 - The page keeps its methods and gets a live part in place of the session. Two pages on the same part show the same, whoever typed.
@@ -251,6 +249,36 @@ nothing in the program can make one.
 - **A listener on the window's thread holds up the next key while it works.** So it may take 2 ms for a batch in a script of 120 pages. The live project
   measures each and logs the name of one that takes over 8 ms, and a test fails on it. Whatever needs longer is a job. A listener that
   fails is logged, reported (D9) and removed. The others go on.
+
+Settled while building 3.2:
+
+- **Who hears what, and when.** Whoever asks for an edit gets the answer for its own part. All other pages on a changed part draw it in the same call, so two pages
+  never differ, not even for one picture. Listeners hear of it at the next turn of the event loop after a page was painted, or after 50 ms if nothing is painted, as
+  when the change is out of view. Everything that has gathered by then comes in one call, one batch for each edit.
+- **Undo and redo reach every part they change.** The page that asked may show none of it. Its cursor stays, and the notices go to those who show or hear that part.
+- **Before an edit every page gives the core what only it has,** such as a change that something else made in Qt's document. Otherwise the next edit would count from
+  places that are not true for the core any more.
+- **What a page does when others change its script:**
+  - The cursor and both ends of a selection stay at their words. Words that are put in right at the cursor go behind it, and words at the edge of a selection stay out
+    of it. So nothing that somebody else wrote is typed over.
+  - If the paragraph with the cursor goes, the cursor goes to the start of the next one, or to the end of the last one.
+  - If a scene moves, the cursor goes with its words. A selection that other words came to lie in is given up.
+  - The line with the cursor stays where it is on the screen. If it is not in view, the line at the top stays.
+  - A composition goes on. It ends only if its paragraph is gone, or if the selection it takes the place of was changed.
+  - An undo that waits for older steps to be read is forgotten, because it would now take back something else.
+- **`other_draft` is no mistake of the page.** Nothing is drawn again, and the message row says that the step can be undone while that draft is open.
+- **Which paragraphs make a scene is decided in the core** (`scenes.rs`), and so is where a scene can go. A scene reaches to the next heading of its own rank or a
+  higher one. The ranks are the section, then the scene heading and the page of a comic, then the panel. A section ends a scene, is no row in the list, and never
+  moves along. A page takes its panels with it and is never put between those of another page. A move that leaves the order of the scenes as it is, is refused.
+- **A scene is moved by one command for its paragraphs,** which keep their IDs. The step is called "Move Scene". The stored origin `story_map` says that it did not
+  come from the page, so the format stays as it is. The place that undo goes back to is that of the cursor on the page.
+- **The list follows the notices.** It has the ID of every paragraph and the text of the headings, and asks for a text only when a heading was changed. It
+  uses Qt's calls for rows that come, go and move, so the chosen row stays the same scene.
+
+How others do it: Qt's models tell their views of rows that are put in, taken out or moved before and after it happens, and the places that a view remembers stay right
+([QAbstractItemModel](https://doc.qt.io/qt-6/qabstractitemmodel.html)). CodeMirror shows one document in two views by passing changes from one to the other, with the
+history in one place ([split view](https://codemirror.net/examples/split/)). It takes places through a change and asks to which side of new words a place belongs
+([reference](https://codemirror.net/docs/ref/#state.ChangeDesc.mapPos)).
 
 ### D7. Jobs
 `ecrit/app/jobs.py`, on a Qt thread pool of its own with two threads.
@@ -330,6 +358,22 @@ the history stands. A menu from the table. The parts that are shown twice, such 
 line if there is none, and back. Tab goes on from there. Whatever has the keyboard has a frame. A message never takes the keyboard from somebody who writes. The title
 in the bar of the window is the name of the file. The typing test has its own window with buttons until the command table (3.4) gives this one the same.
 
+**The list of scenes (3.2):**
+
+- **Where the keyboard goes.** Escape goes from the page to the first message. If there is none it goes to the list, and without a list to the line below the page. Escape
+  goes back to the page from everywhere. Tab goes round through the messages, the list, its two buttons and the line, and passes the page by, because Tab is for
+  writing there.
+- **In the list** the arrows choose a scene and Enter goes to it on the page. A click does that too, and the page keeps the keyboard. Undo and Redo do the same as on the
+  page.
+- **Moving.** Alt+Up and Alt+Down move the chosen scene past the next one, and the keyboard stays with it. A screen reader hears the new place, as "INT. HUT - DAY, now 3
+  of 12". The scene can be dragged too, and the buttons Move Up and Move Down do it without dragging (WCAG 2.5.7). The example of the W3C for
+  [lists that can be rearranged](https://www.w3.org/WAI/ARIA/apg/patterns/listbox/examples/listbox-rearrangeable/) uses the same keys.
+- **The scene with the cursor** is tinted as a whole row, bold, has a line all around it and the mark ">". A screen reader hears "the cursor is here". The row that
+  has the keyboard has a frame of two pixels.
+- **The page comes first.** The list is shown only if the page has its whole width beside it.
+- **Without scenes** the list says "When the script has scene headings, they are listed here." An empty heading is in it as "Heading without a name".
+- Scenes have no numbers in the list, because a script can bring numbers of its own.
+
 ### D12. One test through everything
 `tests/program/` starts `python -m ecrit FILE` in a process of its own, offscreen, with folders of its own for data and settings. The test puts a driver
 beside it that presses real keys. The app has no code for tests. It types in the script and in a plan document, changes the title, moves a scene in the list,
@@ -339,6 +383,9 @@ Every later step makes this test longer.
 - **The driver** is a `sitecustomize.py` in a folder that only the tests put on Python's path, so Python loads it before the program. It hears commands on standard
   input, presses keys and clicks through Qt's test tools, and answers with what the window shows. It waits for events and never for a time.
 - **A disk that is full or hangs** comes from the build of the core with test features, which the driver puts in place of the normal one.
+- **Every part hears every change:** `test_the_list_follows_the_page_and_the_page_follows_the_list` types in a heading and reads it in the list, moves a scene in the
+  list and reads it on the page, undoes and redoes that, closes the program, starts it again and undoes once more. It waits until the list has heard of an edit,
+  because it hears of it after the page was painted.
 
 ## Risks
 

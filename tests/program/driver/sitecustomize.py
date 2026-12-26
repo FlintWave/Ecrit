@@ -32,6 +32,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTextEdit, QWidget  # noqa: E402
 
 from ecrit import _core as core  # noqa: E402
+from ecrit.ui.scenes import SceneList  # noqa: E402
 
 histories = []
 _History = core.History
@@ -86,6 +87,11 @@ class Driver(QObject):
                 [button] = [own for own in buttons(window) if own.text() == command["name"]]
                 at = button.mapTo(window, button.rect().center())
                 QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=QPoint(at))
+            case "click_scene":
+                view = window.findChild(SceneList).view
+                row = view.visualRect(view.model().index(command["row"]))
+                at = view.viewport().mapTo(window, row.center())
+                QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=QPoint(at))
             case "close":
                 handle.close()  # As the button in the title bar does.
             case "disk":
@@ -108,10 +114,26 @@ def buttons(window: QWidget) -> list[QPushButton]:
     return [own for own in window.findChildren(QPushButton) if own.isVisible()]
 
 
+def list_of_scenes(scenes: SceneList | None) -> dict | None:
+    if scenes is None or not scenes.isVisible():
+        return None
+    model = scenes.model
+    return {
+        "rows": [model.index(row).data() for row in range(model.rowCount())],
+        "here": model.row_of(model.here),
+        "chosen": scenes.view.currentIndex().row(),
+        "says": scenes.nothing.text() if scenes.nothing.isVisible() else None,
+        "can_move": scenes.down.isVisible() and scenes.down.isEnabled(),
+    }
+
+
 def seen(window: QWidget) -> dict:
+    """The words and buttons are those around the page. The list of scenes comes by itself."""
+    scenes = window.findChild(SceneList)
     pages = [own for own in window.findChildren(QTextEdit) if own.isVisible()]
     labels = [own for own in window.findChildren(QLabel) if own.isVisible()]
     labels.sort(key=lambda own: own.mapTo(window, QPoint()).y())
+    around = [own for own in (*labels, *buttons(window)) if own.parent() is not scenes]
     focus = QApplication.focusWidget()
     standing = histories[-1].standing() if histories else None
     return {
@@ -120,8 +142,9 @@ def seen(window: QWidget) -> dict:
         "page": pages[0].toPlainText().split("\n") if pages else None,
         "cursor": pages[0].textCursor().position() if pages else None,
         "can_write": bool(pages) and not pages[0].isReadOnly(),
-        "words": [own.text() for own in labels],
-        "buttons": [own.text() for own in buttons(window)],
+        "words": [own.text() for own in around if isinstance(own, QLabel)],
+        "buttons": [own.text() for own in around if isinstance(own, QPushButton)],
+        "scenes": list_of_scenes(scenes),
         "focus": focus.accessibleName() or focus.text() if focus else None,
         "copied": QGuiApplication.clipboard().text(),
         "keeping": standing and standing.keeping,

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtGui import QTextBlock, QTextDocument
 
 if TYPE_CHECKING:
-    from ecrit._core import Place
+    from ecrit._core import Notice, Place
 
 # A flag is two of these in a row.
 _FLAG_HALVES = re.compile("[\U0001f1e6-\U0001f1ff]*$")
@@ -67,6 +67,30 @@ class Places:
         position = self.beside(position, after=after)
         block = self.document.findBlock(position)
         return self.ids[block.blockNumber()], position - block.position()
+
+    def carried(self, place: Place, notice: Notice, *, after: bool) -> Place:
+        """Where a place is once this has happened. It has to be asked before that is drawn. A place
+        stays with the words around it, wherever they go. `after` says that it goes behind words
+        that are put in right there, and otherwise it stays in front of them."""
+        para, at = place
+        match notice:
+            case "text_inserted", changed, start, text if changed == para:
+                if start < at or (after and start == at):
+                    return para, at + units(text)
+            case "text_deleted", changed, start, end if changed == para and start < at:
+                return para, max(start, at - (end - start))
+            case "split", changed, start, (new, *_) if changed == para:
+                if start < at or (after and start == at):
+                    return new, at - start
+            case "joined", first, length, second if second == para:
+                return first, length + at
+            case "paras_deleted", gone if para in gone:
+                below = self.row(gone[-1]) + 1
+                if below < len(self.ids):
+                    return self.ids[below], 0
+                above = self.row(gone[0]) - 1
+                return self.ids[above], self.block(above).length() - 1
+        return place
 
     def beside(self, position: int, *, after: bool) -> int:
         """The position itself, unless it is inside an emoji or a flag. Then it is the one in front

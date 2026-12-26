@@ -213,6 +213,16 @@ def found(found: Found, *, is_older: bool = False, is_from_file: bool = False) -
     return " ".join(said) or None
 
 
+OTHER_DRAFT = (
+    "The step that comes next also changed another draft. It can only be undone or redone while "
+    "that draft is open."
+)
+NO_SCENES = (
+    "Écrit made a mistake in the list of scenes and has closed it. Your script is not affected, "
+    "and you can go on writing. The list is back when you open the script again."
+)
+
+
 def line(standing: Standing) -> str:
     """How the history stands, for the line below the page."""
     return {"kept": KEPT, "behind": BEHIND, "not_kept": NOT_KEPT}[standing.keeping]

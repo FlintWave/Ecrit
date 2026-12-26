@@ -7,16 +7,18 @@ Shared machines stall now and then, so on CI only the usual time is checked.
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from statistics import median, quantiles
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence, QTextCursor
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import is_debug_build
-from ecrit.app.live import LivePart
+from ecrit._core import FountainSource, Project, is_debug_build, write_fountain
+from ecrit.app.live import LiveProject
+from ecrit.app.start import Program
 from ecrit.app.typing_test import sample_script
 from ecrit.ui.page import script_page
 
@@ -28,6 +30,7 @@ ON_CI = bool(os.environ.get("CI"))
 PAGES = 120
 WORST_MS = 16
 USUAL_MS = 4
+LISTENER_MS = 2
 # On 2026-12-24 an emoji took 12.6 ms on the Windows machine of the CI, with a debug core. All other
 # keys took less than 12. The roadmap says to measure it on a real PC.
 USUAL_ON_CI_MS = 25 if sys.platform == "win32" else 12
@@ -105,7 +108,7 @@ def kept_script(open_page, core_for_tests, tmp_path, monkeypatch, request):
     history = core.History(tmp_path)
     project = core.Project(sample_script(PAGES))
     project.keep(history)
-    writer = open_page(part=LivePart(project, project.draft))
+    writer = open_page(part=LiveProject(project).part())
     assert len(writer.page.ids) == 4_200
     writer.place(2_100, 5)
     writer.history = history
@@ -243,3 +246,109 @@ def test_opening_leaves_no_work_for_the_first_key(open_page) -> None:
     writer.page.setTextCursor(cursor)
 
     judge("the first keys", time_keys(writer, 10, lambda n: send(writer, Key(0), text="a")))
+
+
+# The whole window, with a history and the list of scenes beside the page.
+
+
+class Whole:
+    """The real program with a long script. It measures how long the list needs for each batch."""
+
+    def __init__(self, program: Program) -> None:
+        self.page, self.part, self.live = program.page, program.part, program.live
+        self.scenes = program.scenes
+        self.listened: list[float] = []
+        follow = self.scenes.follow
+
+        def timed(batches: object) -> None:
+            started = time.perf_counter()
+            follow(batches)
+            self.listened.append((time.perf_counter() - started) * 1_000)
+
+        self.scenes.follow = timed
+
+    def place(self, row: int, at: int) -> None:
+        cursor = self.page.textCursor()
+        cursor.setPosition(self.page.document().findBlockByNumber(row).position() + at)
+        self.page.setTextCursor(cursor)
+        QApplication.processEvents()
+
+    def check(self) -> None:
+        """The list has heard of everything, and is what a new one would be."""
+        while self.live._waiting:
+            QApplication.processEvents()
+        rows = [(scene.id, scene.text) for scene in self.scenes.model.scenes]
+        self.scenes.model.begin(self.live.snapshot(self.part.id))
+        assert rows == [(scene.id, scene.text) for scene in self.scenes.model.scenes]
+        assert len(rows) > 300
+
+
+@pytest.fixture
+def whole(qapp: QApplication, tmp_path: Path) -> Iterator[Whole]:
+    project = Project(sample_script(PAGES))
+    script = tmp_path / "long.fountain"
+    script.write_bytes(write_fountain(project.snapshot(project.draft), FountainSource()).file)
+    program = Program(script, tmp_path / "data")
+    program.window.resize(1_000, 900)
+    program.show()
+    for _ in range(5):
+        qapp.processEvents()
+    assert program.scenes.isVisible() and len(program.page.ids) == 4_200
+    yield Whole(program)
+    program._close_anyway()
+    program.history.close()
+    program.window.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def judge_listener(name: str, taken: list[float]) -> None:
+    usual, worst = median(taken), max(taken)
+    print(f"  the list, {name}: median {usual:.2f} ms, worst {worst:.2f} ms")
+    assert usual < LISTENER_MS * (3 if ON_CI else 1)
+    assert ON_CI or worst < 2 * LISTENER_MS
+
+
+WHOLE_KEYS = KEYS | {
+    "letters": lambda w: lambda n: send(w, Key(0), text="The rain has not stopped. "[n % 26]),
+    "letters in a heading": lambda w: (
+        w.page.go_to(w.scenes.model.scenes[150].id),
+        lambda n: send(w, Key(0), text="LATER "[n % 6]),
+    )[1],
+}
+
+
+@pytest.mark.parametrize("name", WHOLE_KEYS)
+def test_the_list_holds_up_no_key(whole: Whole, name: str) -> None:
+    whole.place(2_100, 5)
+    times = 300 if name.startswith("letters") else 60
+    taken = time_keys(whole, times, WHOLE_KEYS[name](whole))
+    judge(f"{name}, in the whole window", taken, USUAL_MS)
+    if whole.listened:
+        judge_listener(name, whole.listened)
+    assert whole.listened or name in ("arrows", "page down", "far ends")
+    whole.check()
+
+
+def test_moving_a_scene_in_a_long_script(whole: Whole) -> None:
+    """From Alt+Down in the list until the page and the list show it."""
+    view = whole.scenes.view
+    whole.page.go_to(whole.scenes.model.scenes[150].id)
+    QApplication.processEvents()
+    whole.scenes.take_focus(Qt.FocusReason.OtherFocusReason)
+    followed: list[float] = []
+    whole.scenes.followed.connect(lambda: followed.append(time.perf_counter()))
+    taken = []
+    for n in range(60):
+        followed.clear()
+        started = time.perf_counter()
+        key = Key.Key_Up if n % 5 == 0 else Key.Key_Down
+        QApplication.sendEvent(view, QKeyEvent(QKeyEvent.Type.KeyPress, key, Mod.AltModifier))
+        while not followed:
+            QApplication.processEvents()
+        view.viewport().repaint()
+        taken.append((time.perf_counter() - started) * 1_000)
+        QApplication.processEvents()
+    judge("a scene moved in the list", taken)
+    judge_listener("a scene moved", whole.listened)
+    assert whole.scenes.model.row_of(view.model().at(view.currentIndex())) == 150 + 48 - 12
+    whole.check()

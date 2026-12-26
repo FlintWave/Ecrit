@@ -8,10 +8,11 @@ either taken over here or caught by `_watch`.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
@@ -58,7 +59,7 @@ from ecrit.ui.page.look import Look, kind_of, name_of
 from ecrit.ui.page.places import Places, text_of, units
 
 if TYPE_CHECKING:
-    from ecrit._core import Origin, Para, Place
+    from ecrit._core import Notice, Origin, Para, Place
     from ecrit.app.live import Change, LivePart
 
 log = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ _PRESSES = (_Event.MouseButtonPress, _Event.MouseButtonDblClick, _Event.Wheel, _
 _DRAGS = (_Event.DragEnter, _Event.DragMove, _Event.Drop)
 _POINTED = (*_PRESSES, *_DRAGS, _Event.MouseButtonRelease, _Event.MouseMove, _Event.DragLeave)
 # Both redo on every system. Qt lists only one of them on some, such as GNOME.
-_REDO_KEYS = (QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z"))
+REDO_KEYS = (QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z"))
 
 _COMMANDS = (
     (_Key.InsertParagraphSeparator, "_start_paragraph"),
@@ -134,6 +135,10 @@ class ScriptPage(QTextEdit):
     """The core has failed. The words can still be read and copied, but not changed."""
     tab_pressed = Signal()
     """Tab does nothing yet. The window says so, and how to leave the page."""
+    other_draft = Signal()
+    """The step to undo or redo also changed a draft that is not open, so nothing was done."""
+    moved_to = Signal(str)
+    """The cursor is in the paragraph with this ID now, and was in another one before."""
     look_again = Signal()
     """The history has something new. A `History` gets `look_again.emit`, which any thread may call,
     and the page goes on with what had to wait for older steps."""
@@ -161,6 +166,8 @@ class ScriptPage(QTextEdit):
 
         self._places = Places(self.document())
         self._drawing = False
+        self._asking = False
+        """The core is making an edit for this page, which gets it as the answer."""
         self._stood = (0, 0)
         """Where the selection was when the core last heard of it, as Qt counts."""
         self._selected: tuple[Place, Place] = ("", 0), ("", 0)
@@ -220,9 +227,8 @@ class ScriptPage(QTextEdit):
 
     def set_part(self, part: LivePart) -> None:
         """Shows this script and lets the writer work on it. What is still pending is finished in
-        the script that was shown before.
-
-        A part belongs on one page. A second page would not hear of what is written on the first.
+        the script that was shown before. Another page can show the same part, and each of them
+        follows the other.
         """
         if self._part is not None:
             if self._failure(self._part) is None:
@@ -230,6 +236,8 @@ class ScriptPage(QTextEdit):
             else:
                 self._drop_composing()
         self._part = part
+        part.show_on(self)
+        self._selected = ("", 0), ("", 0)
         self._is_held = False
         self._outside = self._grabbed_at = self._pressed_at = None
         self._undos_waiting = 0
@@ -243,7 +251,7 @@ class ScriptPage(QTextEdit):
         self._remember()
         self._describe()
         if refusal := self._failure(part):
-            self._refused(refusal)
+            self.refused(refusal)
 
     def hold(self) -> None:
         """Finishes what is being written, and takes no more edits until `let_go`. The words can
@@ -294,7 +302,91 @@ class ScriptPage(QTextEdit):
             self._show_row(drawing.row)
         self.changed.emit()
 
+    def follow(self, change: Change) -> None:
+        """Draws what somebody else did to the script. The cursor and the selection stay at their
+        words, also when these go to another place. What is in view stays where it is on the screen,
+        and what is being composed goes on, unless the words that it stands for were changed."""
+        if self._asking:
+            return
+        self._undos_waiting = 0  # It would take back what somebody else has just done.
+        if self._outside is not None:
+            log.error("The page was changed without the core, and cannot follow. It is drawn anew.")
+            self._outside = None
+            self._drop_composing()
+            self._start_over(*self._selected)
+            self._remember()
+            self.changed.emit()
+            return
+        composing = self._lift_composing(change)
+        held = self.textCursor()
+        is_in_view = self.viewport().rect().intersects(self.cursorRect(held))
+        if not is_in_view:
+            held = self.cursorForPosition(QPoint(0, 0))
+        top = self.cursorRect(held).top()
+        self._draw_what_others_did(change)
+        if composing is not None:
+            self._go_on_composing(*composing)
+        if is_in_view:
+            held = self.textCursor()
+        self._lay_out()
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.value() + self.cursorRect(held).top() - top)
+        self.changed.emit()
+
+    def _draw_what_others_did(self, change: Change) -> None:
+        anchor, cursor = self._selected
+        run = self._run(anchor, cursor)
+        is_moved = run and any(name == "paras_moved" for name, *_ in change.notices)
+        backwards = self._stood[1] < self._stood[0]
+        try:
+            with self._quietly():
+                with Drawing(self._places, self._look) as drawing:
+                    # Words that are put in at either edge of a selection stay out of it.
+                    drawing.carried = [
+                        (anchor, anchor != cursor and not backwards),
+                        (cursor, backwards),
+                    ]
+                    drawing.follow(change.notices)
+                (anchor, _), (cursor, _) = drawing.carried
+                if is_moved and self._run(anchor, cursor) != run:
+                    # Other words lie between the two ends now, and the next letter would take them.
+                    anchor = cursor
+                self._select(anchor, cursor)
+            if self.document().blockCount() != len(self.ids):
+                raise PageDrift("The page has more or fewer paragraphs than the core.")
+        except Exception:
+            if self.strict:
+                raise
+            log.exception("What others did could not be drawn. The page is drawn anew.")
+            self._start_over(anchor, cursor)
+        self._remember()
+
+    def _run(self, anchor: Place, cursor: Place) -> list[str]:
+        """The paragraphs from one place to the other, or none if both are in the same one."""
+        if anchor[0] == cursor[0]:
+            return []
+        first, last = sorted((self._places.row(anchor[0]), self._places.row(cursor[0])))
+        return self.ids[first : last + 1]
+
     # What a writer can do
+
+    def go_to(self, para: str) -> None:
+        """Puts the cursor in front of a paragraph and shows it at the top."""
+        if self._part is None or para not in self.ids:
+            return
+        self._begin()
+        cursor = self.textCursor()
+        cursor.setPosition(self._places.position((para, 0)))
+        self.setTextCursor(cursor)
+        block = self._places.block(self._places.row(para))
+        top = self.document().documentLayout().blockBoundingRect(block).top()
+        self.verticalScrollBar().setValue(int(top) - self.fontMetrics().height() // 2)
+
+    @property
+    def selected(self) -> tuple[Place, Place]:
+        """The anchor and the cursor. An edit that is asked for beside the page needs them, because
+        undo gives them back."""
+        return self._selected
 
     def undo(self) -> None:
         self._undo(1 + self._undos_waiting)
@@ -316,7 +408,7 @@ class ScriptPage(QTextEdit):
             self._ask("redo", self.clock())
 
     def copy(self) -> None:
-        self._settle()
+        self.settle()
         if self.textCursor().hasSelection():
             QGuiApplication.clipboard().setMimeData(self._packed_selection())
 
@@ -385,7 +477,7 @@ class ScriptPage(QTextEdit):
         self._undos_waiting = 0
         if self._part is None or self.isReadOnly():
             return False
-        self._settle()
+        self._part.settle()
         self._catch_up()
         self._finish_composing()
         return not self.isReadOnly()
@@ -421,19 +513,26 @@ class ScriptPage(QTextEdit):
 
     def _ask(self, edit: str, *details: object) -> bool:
         """Has the core make an edit, and draws the answer. False if it did nothing."""
+        self._asking = True
         try:
             change = getattr(self._part, edit)(*details)
         except CoreRefusal as refusal:
-            self._refused(refusal)
+            self.refused(refusal)
             return False
+        finally:
+            self._asking = False
         self.apply(change)
         return True
 
-    def _refused(self, refusal: CoreRefusal) -> None:
+    def refused(self, refusal: CoreRefusal) -> None:
+        """The core has not made an edit that was asked for here or beside the page."""
         if refusal.reason == "not_yet":
             return  # The history says when it can go on.
         self._undos_waiting = 0
         if refusal.reason == "nothing":
+            return
+        if refusal.reason == "other_draft":
+            self.other_draft.emit()
             return
         if refusal.reason == "stopped":
             log.error("The script core stopped: %s", refusal.__cause__)
@@ -497,9 +596,12 @@ class ScriptPage(QTextEdit):
                 self.setTextCursor(cursor)
         self._stood = start, end
         place = self._places.at(end)
+        was_in = self._selected[1][0]
         self._selected = place if start == end else self._places.at(start), place
         if self.kind != self._kind:
             self._describe()
+        if place[0] != was_in:
+            self.moved_to.emit(place[0])
 
     def _describe(self) -> None:
         self._kind = self.kind
@@ -569,7 +671,7 @@ class ScriptPage(QTextEdit):
                     self.insertFromMimeData(mime)
             else:
                 getattr(self, command)()
-        elif QKeySequence(event.keyCombination()) in _REDO_KEYS:
+        elif QKeySequence(event.keyCombination()) in REDO_KEYS:
             self.redo()
         elif (reach := _reach(event)) is not None:
             if self._begin():
@@ -588,6 +690,8 @@ class ScriptPage(QTextEdit):
             taken = time.perf_counter_ns() - self._pressed_at
             self._pressed_at = None
             self.key_painted.emit(taken / 1_000_000)
+        if self._part is not None:
+            self._part.painted()
 
     # Input methods
 
@@ -598,7 +702,7 @@ class ScriptPage(QTextEdit):
         if self._part is None or self.isReadOnly():
             event.ignore()  # Qt would put finished text even into a page that is only for reading.
             return
-        self._settle()
+        self._part.settle()
         if not self._is_composing():
             self._look_where()  # Qt may have moved the cursor without saying so.
         shows = bool(event.preeditString()) or self._is_composing()
@@ -624,11 +728,7 @@ class ScriptPage(QTextEdit):
             self._composing_over = self._selected
             with self._quietly():
                 cursor = self.textCursor()
-                marked = QTextEdit.ExtraSelection()
-                marked.cursor = QTextCursor(cursor)
-                marked.format.setBackground(self.palette().highlight())
-                marked.format.setForeground(self.palette().highlightedText())
-                self.setExtraSelections([marked])
+                self._mark_composing_over(self._selected)
                 # What is composed is shown behind the selection, or the marking would slip.
                 cursor.setPosition(cursor.selectionEnd())
                 self.setTextCursor(cursor)
@@ -678,6 +778,17 @@ class ScriptPage(QTextEdit):
         row = self.textCursor().blockNumber()
         self._composing_in = self.ids[row] if event.preeditString() else None
 
+    def _mark_composing_over(self, over: tuple[Place, Place]) -> None:
+        """The selection that is to be replaced looks selected while something is composed."""
+        cursor = self.textCursor()
+        cursor.setPosition(self._places.position(over[0]))
+        cursor.setPosition(self._places.position(over[1]), _KEEP)
+        marked = QTextEdit.ExtraSelection()
+        marked.cursor = cursor
+        marked.format.setBackground(self.palette().highlight())
+        marked.format.setForeground(self.palette().highlightedText())
+        self.setExtraSelections([marked])
+
     def _hide_composing(self) -> None:
         """Takes unfinished text off the page, wherever the cursor is by now."""
         for block in self._composing_blocks():
@@ -688,6 +799,37 @@ class ScriptPage(QTextEdit):
                 block.layout().clearFormats()
                 pen.endEditBlock()
         self._composing_in = None
+
+    def _lift_composing(self, change: Change) -> tuple[str, list, str] | None:
+        """Takes unfinished text off the page while somebody else's edit is drawn. Gives what is
+        needed to go on with it, or nothing if it has to end here: it was to replace a selection,
+        and that is no longer what the writer selected."""
+        if self._composing_in is None:
+            return None
+        over = self._composing_over
+        if over is not None:
+            selected = {over[0][0], over[1][0], *self._run(*over)}
+            if not selected.isdisjoint(_paras_in(change.notices)):
+                self._drop_composing()
+                return None
+        para = self._composing_in
+        [layout] = [block.layout() for block in self._composing_blocks()]
+        composing = layout.preeditAreaText(), layout.formats(), para
+        self._hide_composing()
+        return composing
+
+    def _go_on_composing(self, text: str, formats: list, para: str) -> None:
+        (here, at), over = self._selected[1], self._composing_over
+        if here != para:
+            QGuiApplication.inputMethod().reset()  # Its paragraph is gone.
+            self._forget_composing_over()
+            return
+        layout = self._places.block(self._places.row(para)).layout()
+        layout.setPreeditArea(at, text)
+        layout.setFormats(formats)
+        self._composing_in = para
+        if over is not None:
+            self._mark_composing_over(over)
 
     def _drop_composing(self) -> None:
         """Ends a composition that can no longer be finished."""
@@ -840,7 +982,7 @@ class ScriptPage(QTextEdit):
         timer, where = self._second_click
         near = (at - where).manhattanLength() < QApplication.startDragDistance()
         is_third_click = near and not timer.hasExpired()
-        self._settle()
+        self.settle()
         if (
             event.button() == _LEFT
             and event.modifiers() != _Mod.ShiftModifier
@@ -1003,7 +1145,7 @@ class ScriptPage(QTextEdit):
         if self.strict:
             raise PageDrift("Something changed the page without the core.")
         # Whoever is changing the page may not be done, so this waits until they are.
-        QTimer.singleShot(0, self, self._settle)
+        QTimer.singleShot(0, self, self.settle)
 
     def _is_in_step(self, start: int, end: int) -> bool:
         """Whether the page still holds the core's script between two positions. Qt also reports a
@@ -1032,7 +1174,7 @@ class ScriptPage(QTextEdit):
                 break
         return True
 
-    def _settle(self) -> None:
+    def settle(self) -> None:
         """Gives the core what something else wrote on the page, and draws its answer."""
         if self._outside is None:
             return
@@ -1055,13 +1197,16 @@ class ScriptPage(QTextEdit):
             end = self._place_after(core[: len(core) - rest])
             self._part.end_step()
             text = clean(page[same : len(page) - rest])
+            self._asking = True
             try:
                 self._part.replace(start, end, text, "typing", *self._now())
             except CoreRefusal as refusal:
-                self._refused(refusal)
+                self.refused(refusal)
                 if self.isReadOnly():
                     self._outside = changed
                     return
+            finally:
+                self._asking = False
             self._part.end_step()
         with self._quietly():
             self._draw_again(changed)
@@ -1153,6 +1298,12 @@ class ScriptPage(QTextEdit):
         wide look takes two letters more, so that a hand that wavers does not flip between them."""
         spare = 3 if was_narrow else 1
         return self._room() < look.column(self.document().documentMargin()) + spare * look.letter
+
+    def whole_width(self) -> int:
+        """How wide the page has to be to show the column of a script page as it should be."""
+        look = Look(self.font())
+        beside = 2 * self.frameWidth() + self.verticalScrollBar().sizeHint().width()
+        return math.ceil(look.column(self.document().documentMargin()) + 3 * look.letter) + beside
 
     def _fit_column(self) -> None:
         """Gives the column the width of the window it is in now."""
@@ -1298,6 +1449,19 @@ def _same[T: (str, list)](one: T, other: T) -> int:
         else:
             high = middle - 1
     return low
+
+
+def _paras_in(notices: Iterable[Notice]) -> set[str]:
+    """Every paragraph that somebody else has changed, moved, or put something beside."""
+    paras: set[str] = set()
+    for name, first, *rest in notices:
+        if name in ("paras_deleted", "paras_moved"):
+            paras.update(first)
+        elif first is not None:
+            paras.add(first)
+        if name == "joined":
+            paras.add(rest[1])
+    return paras
 
 
 def _is_typed(text: str, modifiers: _Mod) -> bool:

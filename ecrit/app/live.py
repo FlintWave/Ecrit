@@ -1,13 +1,48 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The project that is open, for whoever shows a part of it."""
+"""The project that is open. Everyone who shows a part of it asks here for changes, and hears here
+of the changes that others made.
+
+A page shows a change at once, whoever made it. All others are listeners. They get what has happened
+in batches, after the page has been painted, so that nobody who types waits for them.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, NamedTuple
+import logging
+import threading
+import time
+import weakref
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, NamedTuple, Protocol
+
+from PySide6.QtCore import QObject, QTimer, Signal
+from shiboken6 import isValid
 
 if TYPE_CHECKING:
-    from ecrit._core import Kind, Notice, Origin, Outcome, Para, Place, Project
+    from ecrit._core import (
+        Kind,
+        Notice,
+        Origin,
+        Outcome,
+        Para,
+        Place,
+        Project,
+        SceneGoal,
+        Snapshot,
+    )
+
+log = logging.getLogger(__name__)
+
+UNPAINTED_MS = 50
+"""So long the listeners wait for the page to be painted. It is not when it is hidden, or when
+nothing in view has changed."""
+SLOW_MS = 8
+"""Half of the time from one picture on the screen to the next. A listener that takes longer is
+named in the log. Whatever needs so long is a job."""
+
+
+class WrongThread(RuntimeError):
+    """Another thread than the window's called the live project. This is always a bug."""
 
 
 class Change(NamedTuple):
@@ -21,29 +56,187 @@ class Change(NamedTuple):
     """The name of the step that was undone or redone."""
 
 
-class LivePart:
-    """One draft or plan document of the project. The page asks it for every edit, and hears nothing
-    of the other parts."""
+class Batch(NamedTuple):
+    """One edit, as far as it changed the part that somebody listens to."""
 
-    def __init__(self, project: Project, part: str) -> None:
-        self.project = project
+    before: int
+    after: int
+    notices: tuple[Notice, ...]
+
+
+class Page(Protocol):
+    """Whoever shows a part and lets the writer work on it."""
+
+    settle: Callable[[], None]
+    """Gives the core what is on the page and nowhere else, because an edit is about to come."""
+    follow: Callable[[Change], None]
+    """Shows an edit that the core has just made, unless it is the answer to this page's own."""
+
+
+class Listener(Protocol):
+    """Whoever shows something that is made from a part, such as a list."""
+
+    begin: Callable[[Snapshot], None]
+    """This is the part now. Everything from before counts no more."""
+    follow: Callable[[Sequence[Batch]], None]
+    """What has happened since, in order. The part is now as the last of them left it. This has
+    2 ms in a script of 120 pages."""
+
+
+class _Listening:
+    def __init__(self, name: str, part: str, listener: Listener) -> None:
+        self.name, self.part, self.listener = name, part, listener
+        self.version = 0
+
+
+class LiveProject(QObject):
+    """The only one that holds the core's project. It belongs to the thread of the window."""
+
+    edited = Signal()
+    """The core has made an edit. Listeners hear of it later."""
+    removed = Signal(str)
+    """The listener with this name has failed, and hears nothing any more."""
+
+    def __init__(self, project: Project) -> None:
+        super().__init__()
+        self._project = project
+        self._thread = threading.get_ident()
+        self._pages: list[tuple[str, weakref.ref[Page]]] = []
+        self._listeners: list[_Listening] = []
+        self._waiting: dict[str, list[Batch]] = {}
+        self._later = QTimer(self)
+        self._later.setSingleShot(True)
+        self._later.timeout.connect(self._deliver)
+
+    @property
+    def _core(self) -> Project:
+        """Only for this module, because nobody would hear of an edit that goes past `edit`."""
+        if threading.get_ident() != self._thread:
+            raise WrongThread("The live project was called from another thread than the window's.")
+        return self._project
+
+    def part(self, part: str | None = None) -> LivePart:
+        """A draft or plan document, or else the draft that is open."""
+        return LivePart(self, part or self._core.draft)
+
+    def snapshot(self, part: str) -> Snapshot:
+        return self._core.snapshot(part)
+
+    def edit(self, edit: str, *details: object) -> Outcome:
+        """Has the core make an edit. The pages show it before this returns."""
+        outcome = getattr(self._core, edit)(*details)
+        heard = {listening.part for listening in self._listeners}
+        for part, before, after, notices in outcome.changes:
+            for page in self._shown(part):
+                page.follow(Change(notices, None, None))
+            if part in heard:
+                self._waiting.setdefault(part, []).append(Batch(before, after, notices))
+        if self._waiting and not self._later.isActive():
+            self._later.start(UNPAINTED_MS)
+        self.edited.emit()
+        return outcome
+
+    # The pages
+
+    def show_on(self, page: Page, part: str) -> None:
+        """This page shows this part from now on, and no other."""
+        self.leave(page)
+        self._pages.append((part, weakref.ref(page)))
+
+    def leave(self, page: Page) -> None:
+        self._pages = [(part, own) for part, own in self._pages if own() not in (None, page)]
+
+    def _shown(self, part: str) -> list[Page]:
+        pages = [own() for shown, own in self._pages if shown == part]
+        # Qt may have thrown a page away that Python still knows.
+        return [page for page in pages if page is not None and isValid(page)]
+
+    def settle(self) -> None:
+        """Whoever is about to change something calls this first, before looking where to do it."""
+        for part, _ in self._pages:
+            for page in self._shown(part):
+                page.settle()
+
+    def painted(self) -> None:
+        """A page has been painted. Now there is time for everybody else."""
+        if self._waiting and self._later.interval() > 0:
+            self._later.start(0)
+
+    # The listeners
+
+    def listen(self, name: str, part: str, listener: Listener) -> None:
+        """Tells a listener what a part is, and from now on what happens to it."""
+        self.stop_listening(listener)
+        listening = _Listening(name, part, listener)
+        self._listeners.append(listening)
+        snapshot = self.snapshot(part)
+        listening.version = snapshot.version
+        self._tell(listening, listener.begin, snapshot)
+
+    def stop_listening(self, listener: Listener) -> None:
+        self._listeners = [own for own in self._listeners if own.listener is not listener]
+
+    def _deliver(self) -> None:
+        waiting, self._waiting = self._waiting, {}
+        for listening in tuple(self._listeners):
+            batches = waiting.get(listening.part, ())
+            # Who has only just begun to listen knows some of them from the snapshot.
+            new = [batch for batch in batches if batch.after > listening.version]
+            if new:
+                listening.version = new[-1].after
+                self._tell(listening, listening.listener.follow, new)
+
+    def _tell(self, listening: _Listening, hear: Callable[[object], None], what: object) -> None:
+        started = time.perf_counter()
+        try:
+            hear(what)
+        except Exception:
+            log.exception("%s has failed and hears of no more changes.", listening.name)
+            self.stop_listening(listening.listener)
+            self.removed.emit(listening.name)
+            return
+        taken = (time.perf_counter() - started) * 1_000
+        if taken > SLOW_MS:
+            log.warning("%s took %.0f ms for a change.", listening.name, taken)
+
+
+class LivePart:
+    """One draft or plan document of the live project."""
+
+    def __init__(self, live: LiveProject, part: str) -> None:
+        self.live = live
         self.id = part
 
     @property
     def version(self) -> int:
-        return self.project.version(self.id)
+        return self.live._core.version(self.id)
 
     def paragraphs(self) -> list[Para]:
-        return self.project.snapshot(self.id).paragraphs()
+        return self.live._core.snapshot(self.id).paragraphs()
 
     def text(self, para: str) -> str:
-        return self.project.text(self.id, para)
+        return self.live._core.text(self.id, para)
+
+    def scene_of(self, para: str) -> str | None:
+        return self.live._core.scene_of(self.id, para)
 
     def labels(self) -> tuple[str | None, str | None]:
-        return self.project.labels()
+        return self.live._core.labels()
 
     def end_step(self) -> None:
-        self.project.end_step()
+        self.live._core.end_step()
+
+    def show_on(self, page: Page) -> None:
+        self.live.show_on(page, self.id)
+
+    def settle(self) -> None:
+        self.live.settle()
+
+    def painted(self) -> None:
+        self.live.painted()
+
+    def listen(self, name: str, listener: Listener) -> None:
+        self.live.listen(name, self.id, listener)
 
     def replace(
         self,
@@ -55,8 +248,7 @@ class LivePart:
         anchor: Place,
         cursor: Place,
     ) -> Change:
-        project = self.project
-        return self._own(project.replace(self.id, start, end, text, origin, now_ms, anchor, cursor))
+        return self._edit("replace", self.id, start, end, text, origin, now_ms, anchor, cursor)
 
     def paste(
         self,
@@ -68,14 +260,12 @@ class LivePart:
         anchor: Place,
         cursor: Place,
     ) -> Change:
-        project = self.project
-        return self._own(project.paste(self.id, start, end, text, origin, now_ms, anchor, cursor))
+        return self._edit("paste", self.id, start, end, text, origin, now_ms, anchor, cursor)
 
     def move_range(
         self, start: Place, end: Place, to: Place, now_ms: int, anchor: Place, cursor: Place
     ) -> Change:
-        project = self.project
-        return self._own(project.move_range(self.id, start, end, to, now_ms, anchor, cursor))
+        return self._edit("move_range", self.id, start, end, to, now_ms, anchor, cursor)
 
     def insert_paras(
         self,
@@ -87,32 +277,37 @@ class LivePart:
         anchor: Place,
         cursor: Place,
     ) -> Change:
-        project = self.project
-        return self._own(
-            project.insert_paras(self.id, start, end, paras, origin, now_ms, anchor, cursor)
+        return self._edit(
+            "insert_paras", self.id, start, end, paras, origin, now_ms, anchor, cursor
         )
 
     def split(self, place: Place, kind: Kind, now_ms: int, anchor: Place, cursor: Place) -> Change:
-        return self._own(self.project.split(self.id, place, kind, now_ms, anchor, cursor))
+        return self._edit("split", self.id, place, kind, now_ms, anchor, cursor)
 
     def change_kind(
         self, ids: Sequence[str], kind: Kind, now_ms: int, anchor: Place, cursor: Place
     ) -> Change:
-        return self._own(self.project.change_kind(self.id, ids, kind, now_ms, anchor, cursor))
+        return self._edit("change_kind", self.id, ids, kind, now_ms, anchor, cursor)
 
     def move(
         self, ids: Sequence[str], after: str | None, now_ms: int, anchor: Place, cursor: Place
     ) -> Change:
-        return self._own(self.project.move(self.id, ids, after, now_ms, anchor, cursor))
+        return self._edit("move", self.id, ids, after, now_ms, anchor, cursor)
+
+    def move_scene(
+        self, scene: str, to: SceneGoal, now_ms: int, anchor: Place, cursor: Place
+    ) -> Change:
+        return self._edit("move_scene", self.id, scene, to, now_ms, anchor, cursor)
 
     def undo(self, now_ms: int) -> Change:
-        return self._own(self.project.undo(now_ms))
+        return self._edit("undo", now_ms)
 
     def redo(self, now_ms: int) -> Change:
-        return self._own(self.project.redo(now_ms))
+        return self._edit("redo", now_ms)
 
-    def _own(self, outcome: Outcome) -> Change:
-        """What of it happened in this part."""
+    def _edit(self, edit: str, *details: object) -> Change:
+        """Has the core make an edit, and gives what of it happened in this part."""
+        outcome = self.live.edit(edit, *details)
         notices, selection = (), None
         for part, _, _, told in outcome.changes:
             if part == self.id:

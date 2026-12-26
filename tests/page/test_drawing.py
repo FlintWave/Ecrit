@@ -10,7 +10,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
-from ecrit.app.live import Change
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.page.look import KINDS, name_of
 
@@ -169,13 +168,11 @@ def test_undoing_a_change_of_the_title_page_leaves_the_page_where_it_is(open_pag
     before = bar.value()
     assert before > 0
     here = (writer.ids[200], 3)
-    project, draft = writer.part.project, writer.part.id
-    outcome = project.add_field(draft, "Title", "Salt", None, 0, (draft, here, here))
-    [(_, _, _, notices)] = outcome.changes
-    writer.page.apply(Change(notices, (here, here), None))
+    live, draft = writer.part.live, writer.part.id
+    live.edit("add_field", draft, "Title", "Salt", None, 0, (draft, here, here))
     for do, fields in [(writer.page.undo, ()), (writer.page.redo, (("Title", "Salt"),))]:
         do()
-        assert project.snapshot(draft).fields() == fields
+        assert live.snapshot(draft).fields() == fields
         assert bar.value() == before
         writer.check()
 

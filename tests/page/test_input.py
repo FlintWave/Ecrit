@@ -956,7 +956,7 @@ def test_an_edit_from_elsewhere_ends_the_composition(open_page, input_method) ->
     writer.place(0, 1, 1, 2)
     input_method.compose(writer, "ni")
     start, end = (writer.ids[0], 0), (writer.ids[2], 0)
-    writer.page.apply(writer.part.replace(start, end, "", "co_writer", 0, start, start))
+    writer.part.replace(start, end, "", "co_writer", 0, start, start)
     writer.check()
 
     assert (writer.texts, writer.composing, input_method.unfinished) == (["three"], "", "")

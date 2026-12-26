@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from ecrit._core import CoreRefusal, Project, read_fountain
-from ecrit.app.live import LivePart
+from ecrit.app.live import LivePart, LiveProject
 from ecrit.check_script import read_file
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.page.look import KINDS, name_of
@@ -236,7 +236,7 @@ def run(script: int | Path) -> int:
         project, name = Project(sample_script(script)), None
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationDisplayName("Écrit")
-    window = TypingTest(LivePart(project, project.draft), name)
+    window = TypingTest(LiveProject(project).part(), name)
     window.resize(1000, 900)
     window.show()
     window.page.setFocus()

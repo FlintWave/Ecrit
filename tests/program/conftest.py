@@ -88,6 +88,9 @@ class Program:
     def clicks(self, name: str) -> dict:
         return self._ask("click", name=name)
 
+    def clicks_scene(self, row: int) -> dict:
+        return self._ask("click_scene", row=row)
+
     def disk(self, does: str) -> dict:
         return self._ask("disk", does=does)
 
