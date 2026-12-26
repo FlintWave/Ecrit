@@ -20,6 +20,8 @@ LONG = 60  # Seconds. Only a test that fails waits for so long, and only if nobo
 STILL = 20
 """If the window shows the same for so many seconds, nothing more will come. The window itself tries
 ten times for a second to close, and that is the longest that it stands still."""
+MISTAKES = re.compile(r"^ +((?:Type|Name|Attribute|UnboundLocal)Error)\b", re.MULTILINE)
+"""Nobody who writes makes these. In the log each stands on a line of its own."""
 # Qt says this on the platform without a screen: the first for every window, the second on a Mac,
 # where the font that this platform takes for the usual one does not exist. Any other font that is
 # missing counts.
@@ -251,3 +253,7 @@ def desk(tmp_path: Path, cache: Path) -> Iterator[Desk]:
         if program.process.poll() is None:
             program.process.kill()
             program.process.wait(LONG)
+    log = desk.data / "ecrit.log"
+    if log.exists():
+        # The program goes on after a mistake, and may do the right thing by chance.
+        assert not MISTAKES.findall(log.read_text("utf-8"))

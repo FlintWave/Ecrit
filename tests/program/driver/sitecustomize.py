@@ -62,9 +62,9 @@ histories = []
 _History = core.History
 
 
-def _remember(folder, *look_again):
+def _remember(folder, *look_again, **limit):
     """Of these the program wants to hear what is new. Others are only opened to look into them."""
-    own = _History(folder, *look_again)
+    own = _History(folder, *look_again, **limit)
     if look_again:
         histories.append(own)
     return own
