@@ -63,7 +63,9 @@ def types(program: Program, text: str) -> None:
 
 
 def names(program: Program) -> list[str]:
-    return [own.text() for own in program.window.findChildren(QPushButton) if own.isVisible()]
+    """The buttons of the messages."""
+    found = program.messages.findChildren(QPushButton)
+    return [own.text() for own in found if own.isVisible()]
 
 
 def test_a_history_that_takes_nothing_more_stops_the_page(program: Program) -> None:

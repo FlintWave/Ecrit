@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plain window: the menus, the message row, the page with the scenes beside it, and below them
-a line on the history and the word count."""
+"""The plain window: the menus, the message row, the page with its title above it and the lists of
+scenes and documents beside it, and below them a line on the history and the word count."""
 
 from __future__ import annotations
 
@@ -12,10 +12,12 @@ from PySide6.QtGui import QCloseEvent, QContextMenuEvent, QKeyEvent, QResizeEven
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMenu, QMenuBar, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
+from ecrit.ui.documents import DocumentList
 from ecrit.ui.guard import guarded
 from ecrit.ui.messages import MessageRow, Words
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.scenes import SceneList
+from ecrit.ui.title import TitleField, TitleRow
 from ecrit.ui.word_count import WordCount
 
 if TYPE_CHECKING:
@@ -28,6 +30,12 @@ SIZE = 1000, 900
 SPACE = 12
 MESSAGES = 0.4
 """They get at most so much of the height of the window."""
+DOCUMENTS = 0.25
+"""The same for the rows of the list of documents. The scenes get the rest."""
+LETTERS_ACROSS = 16
+"""The width of the lists beside the page, in heights of their letters."""
+_NO_LIMIT = 16_777_215
+"""What Qt takes for a width without a limit."""
 
 
 @guarded
@@ -41,26 +49,41 @@ class Window(QWidget):
         self.setWindowTitle(title)
         self.menu_bar = controls.menu_bar(self)
         self.messages = MessageRow()
-        self.scenes = SceneList(controls)
+        self.scenes, self.documents = SceneList(controls), DocumentList(controls)
         self.has_scenes = self._has_page = True
         self.is_list_alone = False
-        """The list stands in place of the page, because there is no room for both."""
+        """The lists stand in place of the page, because there is no room for both."""
+        self._lists = QWidget()
+        lists = QVBoxLayout(self._lists)
+        lists.setContentsMargins(0, 0, 0, 0)
+        lists.setSpacing(SPACE)
+        lists.addWidget(self.scenes, 1)
+        lists.addWidget(self.documents)
+        lists.addStretch(0)
+        self.title = TitleRow()
         self.page = ScriptPage()
         # Tab is for writing there. If it led to the page, it would not lead away from it.
         self.page.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.page.installEventFilter(self)
         self.line = Words()
         self.count = WordCount()
-        self._place: ScriptPage | Words = self.page
+        self._place: ScriptPage | TitleField | Words = self.page
         QApplication.instance().focusChanged.connect(self._focus_changed)
         self.messages.focus_left.connect(self._focus_left)
         self.messages.changed.connect(self._make_room)
         self.scenes.focus_left.connect(self.show_page)
+        self.title.field.finished.connect(self.show_page)
         self.page.menu_asked.connect(self._show_menu)
         middle = QHBoxLayout()
         middle.setSpacing(SPACE)
-        middle.addWidget(self.scenes)
-        middle.addWidget(self.page, 1)
+        middle.addWidget(self._lists)
+        self._sheet = QWidget()
+        sheet = QVBoxLayout(self._sheet)
+        sheet.setContentsMargins(0, 0, 0, 0)
+        sheet.setSpacing(SPACE // 2)
+        sheet.addWidget(self.title)
+        sheet.addWidget(self.page, 1)
+        middle.addWidget(self._sheet, 1)
         layout = QVBoxLayout(self)
         layout.setSpacing(SPACE)
         layout.setMenuBar(self.menu_bar)
@@ -77,7 +100,8 @@ class Window(QWidget):
         """There is no script to show, only what the messages say."""
         self._has_page = False
         self.take_away_scenes()
-        self.page.hide()
+        self._sheet.hide()
+        self.page.hide()  # Qt gives the keyboard to a page that is only hidden with the sheet.
         self.line.hide()
         self.count.hide()
         self.layout().addStretch(1)
@@ -110,21 +134,41 @@ class Window(QWidget):
             font = widget.font()
             font.setPixelSize(pixels)
             widget.setFont(font)
-        self.scenes.set_font(self.font())
+        for own in (self.scenes, self.documents, self.title):
+            own.set_font(self.font())
         self._make_room()
 
-    # The page and the list beside it
+    # The page and the lists beside it
 
     def take_away_scenes(self) -> None:
+        had_focus = self.scenes.isAncestorOf(QApplication.focusWidget())
         self.has_scenes = False
+        self.scenes.hide()
         self._make_room()
+        if had_focus:
+            self.show_page()
 
     def go_to_scenes(self) -> None:
-        """Gives the keyboard to the list. Without room for it beside the page it stands in place of
-        the page, until the writer has chosen a scene or pressed Escape."""
-        self.is_list_alone = self.is_list_alone or self.scenes.isHidden()
+        self._go_to(self.scenes)
+
+    def go_to_documents(self) -> None:
+        self._go_to(self.documents)
+
+    def _go_to(self, own: SceneList | DocumentList) -> None:
+        """Gives the keyboard to a list. Without room for the lists beside the page they stand in
+        place of the page, until the writer has chosen something or pressed Escape."""
+        self.is_list_alone = self.is_list_alone or self._lists.isHidden()
         self._make_room()
-        self.scenes.take_focus(Qt.FocusReason.ShortcutFocusReason)
+        own.take_focus(Qt.FocusReason.ShortcutFocusReason)
+
+    def go_to_title(self) -> None:
+        self.is_list_alone = False
+        self._make_room()
+        self.title.field.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    @property
+    def _first_list(self) -> SceneList | DocumentList:
+        return self.scenes if self.has_scenes else self.documents
 
     def show_page(self) -> None:
         """Gives the keyboard to the page, which may have to come back for that."""
@@ -138,14 +182,17 @@ class Window(QWidget):
         sides = self.layout().contentsMargins()
         width = self.width() - sides.left() - sides.right()
         self.messages.fit(width, int(self.height() * (MESSAGES if self._has_page else 1)))
-        room = width - SPACE - self.scenes.width_beside
-        is_room = self.has_scenes and room >= self.page.whole_width()
-        self.is_list_alone = self.is_list_alone and self.has_scenes and not is_room
-        self.scenes.fill(self.is_list_alone)
-        had_focus = self.scenes.isAncestorOf(QApplication.focusWidget())
-        self.scenes.setVisible(is_room or self.is_list_alone)
-        self.page.setVisible(self._has_page and not self.is_list_alone)
-        if had_focus and self.scenes.isHidden():
+        beside = LETTERS_ACROSS * self.font().pixelSize()
+        is_room = self._has_page and width - SPACE - beside >= self.page.whole_width()
+        self.is_list_alone = self.is_list_alone and self._has_page and not is_room
+        self._lists.setMinimumWidth(0 if self.is_list_alone else beside)
+        self._lists.setMaximumWidth(_NO_LIMIT if self.is_list_alone else beside)
+        self.documents.fit(int(self.height() * (DOCUMENTS if self.has_scenes else 1)))
+        had_focus = self._lists.isAncestorOf(QApplication.focusWidget())
+        self._lists.setVisible(is_room or self.is_list_alone)
+        for own in (self._sheet, self.page):
+            own.setVisible(self._has_page and not self.is_list_alone)
+        if had_focus and self._lists.isHidden():
             self.page.setFocus()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -155,24 +202,25 @@ class Window(QWidget):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self.page and event.type() == QEvent.Type.FocusIn:
             self.scenes.come_back()
+            self.documents.come_back()
         return super().eventFilter(watched, event)
 
     # The words that the commands of the menu Edit are about
 
     @property
-    def place(self) -> ScriptPage | Words:
+    def place(self) -> ScriptPage | TitleField | Words:
         """What had the keyboard last and has words in it, or else the page. A menu that is open
         does not count."""
         return self._place if isValid(self._place) else self.page
 
     def _focus_changed(self, _: QWidget | None, now: QWidget | None) -> None:
         if self.isAncestorOf(now) and not isinstance(now, QMenuBar):
-            self._place = now if isinstance(now, Words) else self.page
+            self._place = now if isinstance(now, Words | TitleField) else self.page
 
     def _focus_left(self) -> None:
         """Something that had the keyboard is gone."""
         if self.is_list_alone:
-            self.scenes.take_focus(Qt.FocusReason.OtherFocusReason)
+            self._first_list.take_focus(Qt.FocusReason.OtherFocusReason)
         else:
             self.page.setFocus()
 
@@ -181,7 +229,9 @@ class Window(QWidget):
         words = self.childAt(event.pos())
         if event.reason() == QContextMenuEvent.Reason.Keyboard:
             words = QApplication.focusWidget()
-        if isinstance(words, Words):
+        if self.title.field.isAncestorOf(words):
+            words = self.title.field
+        if isinstance(words, Words | TitleField):
             words.setFocus(Qt.FocusReason.OtherFocusReason)
             self._show_menu(event.globalPos())
 
@@ -206,14 +256,14 @@ class Window(QWidget):
 
     def _switch(self) -> None:
         """From the page to what stands around it and back: to the first message, or else to the
-        scenes, or else to the line. Tab goes around all of these from there. On the page it is kept
+        lists, or else to the line. Tab goes around all of these from there. On the page it is kept
         for writing, so it cannot do this."""
         reason = Qt.FocusReason.ShortcutFocusReason
         if self._has_page and not self.page.hasFocus():
             self.show_page()
         elif self.messages.isVisible():
             self.messages.focus_first(reason)
-        elif self.scenes.isVisible():
-            self.scenes.take_focus(reason)
+        elif self._lists.isVisible():
+            self._first_list.take_focus(reason)
         else:
             self.line.setFocus(reason)

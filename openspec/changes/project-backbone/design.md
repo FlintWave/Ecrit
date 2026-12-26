@@ -25,7 +25,7 @@ A **part** has a permanent ID, a type, paragraphs and fields. `DraftId` becomes 
 | Type | Paragraphs | Fields |
 |---|---|---|
 | `draft` | The script | Its title page, in the order of the page, and its name |
-| `plan` | A plan document | Its name |
+| `plan` | A plan document | `Title`, `Place`, and `Deleted` once it is deleted |
 | `project`, exactly one | None | What belongs to the whole project: its name, the main draft, later the color key |
 
 Every command, notice, snapshot and rule about text that exists today works for the paragraphs of any part. Scene colors, summaries and
@@ -55,6 +55,17 @@ Settled while building:
   They stand below all other fields, and neither sort can name one of the other as its neighbor.
 - A part that is added has version 1. It may only be a copy of a document that is in the project, and it keeps the IDs of the paragraphs it was copied with.
   Adding has no way back.
+
+Settled with task 3.6, in `plan.rs` of the core, so that a phone version finds the same:
+
+- **The title of a part is its field `Title`,** also if the file writes that key in other letters. For a draft it is the one of the title page. Setting it to nothing
+  removes the field.
+- **A new plan document** is made with two edits. The first adds the part with `Deleted` on it, which is no step. The second takes `Deleted` away, and that is the step
+  "New Document". So undo of it brings back the state before without taking away the part, and whoever is killed in between has a deleted document and not a stray one.
+- **Deleting is a field.** `Deleted` says that a plan document is not shown. Its words stay in the history, one undo brings it back with all of them, and nothing else has
+  to know of it. These names have no colon, because fields with a colon are never undone.
+- **`Place`** is a number that gives the order of the documents. A new one comes last.
+- Letters typed in the same title within two seconds are one step, as on the page. Letters on the page and in a title are never in the same step.
 
 ### D2. The title page is live
 `fountain::read` gives the title page as fields, and `fountain::write` writes it from them. While no field has changed, the bytes of the file
@@ -102,6 +113,7 @@ Undo is asked with the draft that is open. In reach are that draft, all plan par
   a line typed in the scene. When the plan is changed then, both are set aside. Set aside means kept and findable, as today.
 - Typing joins the step before only in the same part.
 - Adding a part is not a step. It is recorded without one.
+- The label of a step that changes only fields says what it did: Change Title, Rename Document, New Document, Delete Document, Change Title Page.
 
 Every record names the draft that was open, so that the same steps come back after a restart.
 
@@ -492,8 +504,7 @@ the history stands. A menu from the table. The parts that are shown twice, such 
 `--typing-test` opens the same window with a sample and keeps nothing.
 
 **Built so far (3.1):** the page, the message row above it, and one line below it on how the history stands. Escape goes from the page to the first message, or to the
-line if there is none, and back. Tab goes on from there. Whatever has the keyboard has a frame. A message never takes the keyboard from somebody who writes. The title
-in the bar of the window is the name of the file.
+line if there is none, and back. Tab goes on from there. Whatever has the keyboard has a frame. A message never takes the keyboard from somebody who writes.
 
 **The list of scenes (3.2):**
 
@@ -517,6 +528,32 @@ in the bar of the window is the name of the file.
 - **Without scenes** the list says "When the script has scene headings, they are listed here." An empty heading is in it as "Heading without a name".
 - Scenes have no numbers in the list, because a script can bring numbers of its own.
 
+**The title (3.6):**
+
+- It stands above the page with "Script title" in front of it, or "Document title" for a plan document. Without a title the field says "No title yet. Write it here."
+- Every letter goes to the core at once, as on the page, so nothing waits in the field to be confirmed and nothing is lost when the program is killed. It is one of the
+  pages of D4, and shows only the title.
+- Enter and Escape go to the page, Shift+Enter begins another line, Tab goes on. With more than three lines it can be scrolled.
+- Undo there is that of the whole project, and the menu Edit works there too.
+- **The bar of the window** says the title and the file: "Low Water (Low Water.fountain)". Without a title it says only the file. The marks for bold and italics at the ends
+  of a title are left out.
+
+**The plan documents (3.6):**
+
+- **One page shows either the script or a plan document.** The list "Documents" stands below the scenes. Its first row is always "Script". The one on the page is marked as
+  the scene with the cursor is. Enter or a click opens one, with the cursor and the lines where the writer had left them.
+- **New** makes one at once, opens it and puts the keyboard into its title. Nobody is asked anything. Without a title it is called "Document without a title".
+- **Delete** deletes the one on the page and shows the script. It does not ask, because undo brings the document back as it was, also after a restart, and the menu Edit
+  says "Undo Delete Document".
+- The scenes stay beside a plan document. Choosing one goes to the script. They can be moved meanwhile, and then the page stays as it is.
+- The rows get a quarter of the height of the window at most. Without room beside the page, "Documents" in the menu View shows both lists in place of the page.
+- **Undo and Redo show what they changed.** If that is in a part that is not on the page, that part comes to the page, at the place of the change. If the step took away the
+  document on the page, the writer is back where they were when they made it, with the keyboard on the page, so that the next letter is not in another title. A step that
+  only brought or took away a document which is not on the page changes the list alone.
+- **Copy Everything** copies the script and all plan documents, each with its title.
+- **If the core has failed** while words stand on the page or in the title that it did not take, no other part takes their place.
+- **"Something may be missing"** names the script or the document by its title.
+
 ### D12. One test through everything
 `tests/program/` starts `python -m ecrit FILE` in a process of its own, offscreen, with folders of its own for data and settings. The test puts a driver
 beside it that presses real keys. The app has no code for tests. It types in the script and in a plan document, changes the title, moves a scene in the list,
@@ -529,6 +566,9 @@ Every later step makes this test longer.
 - **Every part hears every change:** `test_the_list_follows_the_page_and_the_page_follows_the_list` types in a heading and reads it in the list, moves a scene in the
   list and reads it on the page, undoes and redoes that, closes the program, starts it again and undoes once more. It waits until the list has heard of an edit,
   because it hears of it after the page was painted.
+- **Undo goes across all parts:** `test_undo_goes_across_script_plan_and_title_also_after_a_restart` types in the script, its title and a plan document, makes, names and
+  deletes that document, and closes or kills the program. Then it undoes everything, one step at a time, and compares the page, the title and the list with what was
+  to be seen before each step. It ends the program again and redoes everything.
 - **Slow work holds up nothing:** `test_slow_counting_delays_no_key_and_shows_nothing_old` has the driver make every count take half a second, types quickly, and looks at
   the slowest key and at every number that was to be seen. Then it closes the program while a count runs, and starts it again. The exact limit of 16 ms is held by
   `test_a_job_that_takes_half_a_second_holds_up_no_key` in `tests/page/test_speed.py`, on a release build with 120 pages.

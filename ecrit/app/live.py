@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         Origin,
         Outcome,
         Para,
+        PartKind,
         Place,
         Project,
         SceneGoal,
@@ -98,6 +99,8 @@ class LiveProject(QObject):
     """The core has made an edit. Listeners hear of it later."""
     stepped = Signal(object)
     """A step was undone or redone. This is the `Outcome`, with all that it changed."""
+    named = Signal()
+    """A title has changed, or there are more or fewer plan documents. This is told at once."""
     removed = Signal(str)
     """The listener with this name has failed, and hears nothing any more."""
 
@@ -123,6 +126,17 @@ class LiveProject(QObject):
         """A draft or plan document, or else the draft that is open."""
         return LivePart(self, part or self._core.draft)
 
+    def parts(self) -> tuple[tuple[str, PartKind, int], ...]:
+        """Every part with its version, so this is another one after any edit."""
+        return self._core.parts()
+
+    def plan(self) -> tuple[tuple[str, str], ...]:
+        """The ID and the title of every plan document, in their order."""
+        return self._core.plan()
+
+    def title(self, part: str) -> str:
+        return self._core.title(part)
+
     def snapshot(self, part: str) -> Snapshot:
         return self._core.snapshot(part)
 
@@ -137,6 +151,8 @@ class LiveProject(QObject):
                 self._waiting.setdefault(part, []).append(Batch(before, after, notices))
         if self._waiting and not self._later.isActive():
             self._later.start(UNPAINTED_MS)
+        if any(_is_about_fields(notice) for *_, notices in outcome.changes for notice in notices):
+            self.named.emit()
         self.edited.emit()
         if outcome.label is not None:
             self.stepped.emit(outcome)
@@ -207,6 +223,10 @@ class LiveProject(QObject):
             log.warning("%s took %.0f ms for a change.", Ours(listening.name), taken)
 
 
+def _is_about_fields(notice: Notice) -> bool:
+    return notice[0] in ("part_added", "field_set", "field_added", "field_removed")
+
+
 class LivePart:
     """One draft or plan document of the live project."""
 
@@ -226,6 +246,13 @@ class LivePart:
 
     def text(self, para: str) -> str:
         return self.live._core.text(self.id, para)
+
+    def title(self) -> str:
+        return self.live.title(self.id)
+
+    def words(self) -> str:
+        """As they are on the page, for another program."""
+        return "\n".join(text for _, _, text in self.paragraphs()).replace("\u2028", "\n")
 
     def scene_of(self, para: str) -> str | None:
         return self.live._core.scene_of(self.id, para)
@@ -311,6 +338,24 @@ class LivePart:
         self, scene: str, to: SceneGoal, now_ms: int, anchor: Place, cursor: Place
     ) -> Change:
         return self._edit("move_scene", self.id, scene, to, now_ms, anchor, cursor)
+
+    def set_title(
+        self, text: str, origin: Origin, now_ms: int, anchor: Place, cursor: Place
+    ) -> Change:
+        """The places are those on the page, for undo."""
+        spot = self.id, anchor, cursor
+        return self._edit("set_title", self.id, text, origin, now_ms, spot)
+
+    def add_plan_document(self, now_ms: int, anchor: Place, cursor: Place) -> str:
+        """Makes one and gives its ID. The places are those in this part, for undo."""
+        outcome = self.live.edit("add_plan_document", now_ms, (self.id, anchor, cursor))
+        [(new, *_)] = outcome.changes
+        return new
+
+    def delete(self, now_ms: int, anchor: Place, cursor: Place) -> Change:
+        """Deletes this plan document."""
+        spot = self.id, anchor, cursor
+        return self._edit("delete_plan_document", self.id, now_ms, spot)
 
     def undo(self, now_ms: int) -> Change:
         return self._edit("undo", now_ms)

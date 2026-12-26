@@ -1,0 +1,541 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The title above the page and the plan documents beside it, in the window of the real program."""
+
+import os
+import random
+
+import pytest
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QAccessible, QColor, QContextMenuEvent, QInputMethodEvent, QPalette
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QWidget
+from test_scenes import HUT, PIER, Desk, contrast, desk, opens
+
+from ecrit._core import CoreRefusal
+from ecrit.app import sentences
+from ecrit.app.sentences import MOST_SHOWN
+from ecrit.ui import title as title_module
+from ecrit.ui.documents import NAMELESS, SCRIPT
+from ecrit.ui.title import MOST_LINES, NOTHING, TitleField
+
+__all__ = ["desk", "opens"]
+Key, Mod = Qt.Key, Qt.KeyboardModifier
+
+
+def field(desk: Desk) -> TitleField:
+    return desk.window.title.field
+
+
+def documents(desk: Desk) -> list[str]:
+    model = desk.program.documents.model
+    return [model.index(row).data() for row in range(model.rowCount())]
+
+
+def makes(desk: Desk, title: str, *lines: str) -> str:
+    """Makes a plan document with the keyboard."""
+    desk.program.new_document()
+    desk.type(title)
+    desk.press(Key.Key_Return)
+    for n, line in enumerate(lines):
+        if n:
+            desk.press(Key.Key_Return)
+        desk.type(line)
+    return desk.program.part.id
+
+
+def compose(field: QWidget, letters: str, done: str = "") -> None:
+    event = QInputMethodEvent(letters, [])
+    event.setCommitString(done)
+    QApplication.sendEvent(field, event)
+
+
+@pytest.fixture
+def titled(opens) -> Desk:
+    desk = opens(f"Title: Low Water\n\n{HUT}\n\nRain.\n\n{PIER}\n\nWind.\n")
+    desk.window.go_to_title()
+    return desk
+
+
+# The title
+
+
+def test_what_is_typed_goes_to_the_core_at_once(titled: Desk) -> None:
+    own, script = field(titled), titled.program.script
+    titled.type("!")
+    assert (own.text, script.title()) == ("Low Water!", "Low Water!")
+    titled.press(Key.Key_Home)
+    titled.type("A ")
+    assert script.title() == "A Low Water!"
+    # The cursor was moved in between, so these are two steps. The cursor stays at the change.
+    titled.press(Key.Key_Z, Mod.ControlModifier)
+    assert (own.text, own.textCursor().position()) == ("Low Water!", 0)
+    titled.press(Key.Key_Z, Mod.ControlModifier)
+    assert (own.text, own.textCursor().position()) == ("Low Water", 9)
+    titled.press(Key.Key_Z, Mod.ControlModifier)
+    assert own.text == "Low Water" and own.hasFocus()
+    titled.press(Key.Key_Backspace)
+    assert script.title() == "Low Wate"
+    titled.press(Key.Key_A, Mod.ControlModifier)
+    titled.press(Key.Key_Delete)
+    assert (script.title(), own.text) == ("", "")
+    assert script.labels()[0] == "Change Title"
+
+
+def test_the_keys_of_the_title(titled: Desk) -> None:
+    own, page = field(titled), titled.page
+    before = page.toPlainText()
+    titled.press(Key.Key_Return, Mod.ShiftModifier)
+    titled.type("Two")
+    assert titled.program.script.title() == "Low Water\nTwo"
+    assert titled.window.windowTitle() == "Low Water Two (salt 0.fountain)"
+    for key in (Key.Key_Return, Key.Key_Enter, Key.Key_Escape):
+        own.setFocus()
+        titled.press(key)
+        assert page.hasFocus() and own.text == "Low Water\nTwo"
+    own.setFocus()
+    titled.press(Key.Key_Tab)
+    assert titled.window.line.hasFocus()
+    assert page.toPlainText() == before
+
+
+def test_the_menu_edit_works_in_the_title(titled: Desk) -> None:
+    own, clipboard = field(titled), QApplication.clipboard()
+    run = titled.window._controls.run
+    run("edit.select_all")
+    assert own.has_selection and not titled.page.has_selection
+    run("edit.copy")
+    assert clipboard.text() == "Low Water"
+    run("edit.cut")
+    assert (titled.program.script.title(), clipboard.text()) == ("", "Low Water")
+    # Only the words come in, and hard spaces stay what they are.
+    clipboard.setText("One\nand\u00a0two")
+    run("edit.paste")
+    assert titled.program.script.title() == "One\nand\u00a0two" == own.text
+    assert titled.program.script.labels()[0] == "Paste"
+    run("edit.select_all")
+    run("edit.delete")
+    assert titled.program.script.title() == ""
+    run("edit.undo")
+    run("edit.undo")
+    run("edit.undo")
+    assert own.text == "Low Water"
+    assert titled.page.toPlainText().startswith(HUT)
+
+
+def test_undo_that_still_waits_is_called_off_by_a_letter_in_the_title(
+    titled: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Or else it would take that letter back as soon as the history had been read."""
+
+    def waits(_: int) -> None:
+        refusal = CoreRefusal("The history is still being read.")
+        refusal.reason = "not_yet"
+        raise refusal
+
+    with monkeypatch.context() as patched:
+        patched.setattr(titled.program.part, "undo", waits)
+        titled.press(Key.Key_Z, Mod.ControlModifier)
+    titled.type("!")
+    titled.page.look_again.emit()
+    assert field(titled).text == "Low Water!"
+
+
+def test_composing_in_the_title(titled: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    own, script = field(titled), titled.program.script
+    compose(own, "にほ")
+    assert script.title() == own.text == "Low Water"
+    compose(own, "", "日本")
+    assert script.title() == own.text == "Low Water日本"
+    # Whoever changes something elsewhere has it finished first.
+    compose(own, "ご")
+
+    class Method:
+        commit = staticmethod(lambda: compose(own, "", "語"))
+
+    class Application:
+        inputMethod = staticmethod(Method)
+
+    monkeypatch.setattr(title_module, "QGuiApplication", Application)
+    titled.program.new_document()
+    assert script.title() == "Low Water日本語"
+    assert (own.text, titled.program.part.title()) == ("", "")
+
+
+def test_a_title_that_the_core_did_not_take_stays_there(
+    titled: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program, own = titled.program, field(titled)
+    plan = makes(titled, "Outline", "One.")
+    program.show_script()
+    own.setFocus()
+
+    def fails(*_: object) -> None:
+        refusal = CoreRefusal("The script core stopped.")
+        refusal.reason = "stopped"
+        raise refusal
+
+    monkeypatch.setattr(program.part, "set_title", fails)
+    titled.type("!")
+    assert program.messages.text("stopped") == sentences.STOPPED
+    assert (own.text, own.can_write, program.script.title()) == ("Low Water!", False, "Low Water")
+    # Nothing takes it away from there, and it is in what is copied.
+    program.show_part(plan)
+    assert own.text == "Low Water!" and program.part.id == program.script.id
+    program.copy_everything()
+    copied = QApplication.clipboard().text()
+    assert copied == f"Low Water!\n\n{HUT}\nRain.\n{PIER}\nWind.\n\nOutline\n\nOne."
+
+
+def test_a_title_can_have_any_length(titled: Desk) -> None:
+    own = field(titled)
+    one = own.height()
+    bar = Qt.ScrollBarPolicy
+    assert own.verticalScrollBarPolicy() == bar.ScrollBarAlwaysOff
+    QApplication.clipboard().setText(" and Iron" * 20_000)
+    titled.press(Key.Key_V, Mod.ControlModifier)
+    assert titled.program.script.title() == "Low Water" + " and Iron" * 20_000
+    line = own.fontMetrics().lineSpacing()
+    assert own.height() == one + (MOST_LINES - 1) * line
+    assert own.verticalScrollBarPolicy() == bar.ScrollBarAlwaysOn
+    assert own.cursorRect().bottom() <= own.viewport().height()
+    assert len(titled.window.windowTitle()) < MOST_SHOWN + 30
+
+
+@pytest.mark.parametrize(("percent", "width"), [(100, 1000), (200, 480)])
+def test_an_empty_title_says_so(opens, percent: int, width: int) -> None:
+    desk = opens("INT. HUT - DAY\n\nRain.\n")
+    desk.window.set_text_size(percent)
+    desk.window.resize(width, 900)
+    QApplication.processEvents()
+    own = field(desk)
+    assert own.placeholderText() == NOTHING and own.text == ""
+    assert desk.window.width() == width
+    picture = own.grab().toImage()
+    base = own.palette().base().color()
+    # All of it is there, also where it needs more lines: none is cut off below.
+    dark = {
+        y
+        for y in range(picture.height())
+        for x in range(picture.width())
+        if contrast(picture.pixelColor(x, y), base) > 3
+    }
+    assert dark and min(dark) >= 2 and max(dark) <= picture.height() - 3
+    lines = own.height() // own.fontMetrics().lineSpacing()
+    assert (lines > 1) == (width == 480)
+    grey = own.palette().color(QPalette.ColorRole.PlaceholderText)
+    assert contrast(grey, base) >= 4.5
+
+
+def test_the_line_around_the_title_can_be_seen(titled: Desk) -> None:
+    row, own = titled.window.title, field(titled)
+    ground = row.palette().window().color()
+
+    def around() -> list[QColor]:
+        """What stands next to the field, from outside to inside."""
+        picture = row.grab().toImage()
+        left, middle = own.x(), own.geometry().center().y()
+        return [picture.pixelColor(x, middle) for x in (left - 2, left - 1)]
+
+    with_keyboard = around()
+    titled.page.setFocus()
+    without = around()
+    assert all(contrast(color, ground) > 10 for color in with_keyboard)
+    assert contrast(without[0], ground) == 1 and contrast(without[1], ground) >= 3
+
+
+def test_what_a_screen_reader_finds_there(titled: Desk) -> None:
+    def name() -> str:
+        return QAccessible.queryAccessibleInterface(field(titled)).text(QAccessible.Text.Name)
+
+    assert name() == "Script title" == titled.window.title.name.text()
+    makes(titled, "Outline")
+    assert name() == "Document title" == titled.window.title.name.text()
+    view = QAccessible.queryAccessibleInterface(titled.program.documents.view)
+    assert view.text(QAccessible.Text.Name) == "Documents"
+    rows = [view.child(row).text(QAccessible.Text.Name) for row in range(view.childCount())]
+    assert rows == ["Script", "Outline, on the page now"]
+
+
+def test_the_bar_of_the_window() -> None:
+    says = sentences.window_title
+    assert says("", "salt.fountain") == "salt.fountain" == says(" \n ", "salt.fountain")
+    assert says("Low Water", "salt.fountain") == "Low Water (salt.fountain)"
+    assert says("_**LOW**_\n _**WATER**_", "a.fountain") == "LOW WATER (a.fountain)"
+    assert says("A [*]", "b[*].fountain") == "A [*][*] (b[*][*].fountain)"
+
+
+# The list of documents
+
+
+def test_documents_are_made_named_and_deleted(desk: Desk) -> None:
+    program, page = desk.program, desk.page
+    assert documents(desk) == [SCRIPT] and not program.documents.delete.isEnabled()
+    outline = makes(desk, "Outline", "One.", "Two.")
+    assert documents(desk) == [SCRIPT, "Outline"] and program.documents.delete.isEnabled()
+    makes(desk, "", "Three.")
+    assert documents(desk) == [SCRIPT, "Outline", NAMELESS]
+    program.show_part(outline)
+    assert page.toPlainText() == "One.\nTwo."
+    program.delete_document()
+    assert documents(desk) == [SCRIPT, NAMELESS]
+    assert (program.part.id, page.toPlainText()) == (program.script.id, HUT_AND_ALL)
+    desk.press(Key.Key_Z, Mod.ControlModifier)
+    assert documents(desk) == [SCRIPT, "Outline", NAMELESS]
+    assert (program.part.id, page.toPlainText()) == (outline, "One.\nTwo.")
+
+
+HUT_AND_ALL = f"{HUT}\nRain.\n{PIER}\nWind.\nAct Two\nINT. ARCHIVE - DAY\nDust."
+
+
+def test_a_document_that_undo_takes_away(desk: Desk) -> None:
+    """The writer is back at the place where they were when they made it."""
+    program, page = desk.program, desk.page
+    page.go_to(page.ids[3])
+    first = program.part.id
+    program.new_document()
+    assert field(desk).hasFocus()
+    desk.press(Key.Key_Z, Mod.ControlModifier)
+    assert (program.part.id, documents(desk)) == (first, [SCRIPT])
+    # Whoever goes on typing does not change the title of the script.
+    assert page.hasFocus() and page.selected[1] == (page.ids[3], 0)
+    desk.press(Key.Key_Z, Mod.ControlModifier | Mod.ShiftModifier)
+    assert documents(desk) == [SCRIPT, NAMELESS] and program.part.id != first
+    # From another document, undo that takes one away leaves the writer where they are.
+    second = program.part.id
+    makes(desk, "Outline")
+    program.show_part(second)
+    for _ in range(2):
+        desk.press(Key.Key_Z, Mod.ControlModifier)
+    assert (program.part.id, documents(desk)) == (second, [SCRIPT, NAMELESS])
+
+
+def test_undo_shows_the_place_that_it_changed(opens) -> None:
+    desk = opens("\n\n".join(f"Line {n}." for n in range(200)))
+    program, page = desk.program, desk.page
+    page.go_to(page.ids[150])
+    desk.type("x")
+    page.go_to(page.ids[0])
+    page.verticalScrollBar().setValue(0)
+    makes(desk, "Outline", "One.")
+    for _ in range(3):
+        desk.press(Key.Key_Z, Mod.ControlModifier)
+    assert program.part.id == program.script.id and documents(desk) == [SCRIPT]
+    makes(desk, "Outline", "One.")
+    for _ in range(4):
+        desk.press(Key.Key_Z, Mod.ControlModifier)
+    assert page.toPlainText().split("\n")[150] == "Line 150."
+    # And with the change in a part that is not on the page.
+    desk.press(Key.Key_Z, Mod.ControlModifier | Mod.ShiftModifier)
+    program.new_document()
+    program.window.show_page()
+    program.show_script()
+    page.go_to(page.ids[0])
+    page.verticalScrollBar().setValue(0)
+    program.show_part(program.live.plan()[0][0])
+    desk.press(Key.Key_Z, Mod.ControlModifier)
+    desk.press(Key.Key_Z, Mod.ControlModifier)
+    assert page.toPlainText().split("\n")[150] == "Line 150."
+    assert 0 <= page.cursorRect().top() < page.viewport().height()
+    assert page.selected[1][0] == page.ids[150]
+
+
+def test_each_part_is_found_as_it_was_left(opens) -> None:
+    desk = opens("\n\n".join(f"Line {n}." for n in range(200)))
+    program, page = desk.program, desk.page
+    page.go_to(page.ids[120])
+    desk.press(Key.Key_End, Mod.ShiftModifier)
+    page.verticalScrollBar().setValue(page.verticalScrollBar().value() + 37)
+    stood = page.selected, page.verticalScrollBar().value()
+    outline = makes(desk, "Outline", "One.")
+    program.show_script()
+    assert (page.selected, page.verticalScrollBar().value()) == stood
+    # Something above it goes, and the same lines are in view still.
+    top = page.cursorRect().top()
+    program.show_part(outline)
+    here = outline, (page.ids[0], 0), (page.ids[0], 0)
+    lines = [para for para, *_ in program.script.paragraphs()]
+    delete = ("delete_paras", program.script.id, lines[:50])
+    program.live.edit("run", [delete], "menu", 0, here, here)
+    program.show_script()
+    assert page.selected == stood[0] and page.cursorRect().top() == top
+    # The line itself goes.
+    program.show_part(outline)
+    delete = ("delete_paras", program.script.id, lines[100:150])
+    program.live.edit("run", [delete], "menu", 0, here, here)
+    program.show_script()
+    assert page.selected[1] == (page.ids[0], 0)
+
+
+def test_the_list_is_as_high_as_its_rows(desk: Desk) -> None:
+    view, window = desk.program.documents.view, desk.window
+    bar = Qt.ScrollBarPolicy
+
+    def heights() -> tuple[int, int]:
+        QApplication.processEvents()
+        rows = sum(view.visualRect(view.model().index(n)).height() for n in range(len(titles) + 1))
+        return view.viewport().height(), rows
+
+    titles: list[str] = []
+    for n in range(20):
+        titles.append(f"Notes {n}")
+        makes(desk, titles[-1])
+        high, rows = heights()
+        if view.verticalScrollBarPolicy() == bar.ScrollBarAlwaysOff:
+            assert high == rows <= window.height() / 4
+            shown = n
+        else:
+            assert high < rows
+    assert 3 < shown < 10
+    assert view.visualRect(view.currentIndex()).bottom() <= view.viewport().height()
+    assert desk.view.height() > window.height() / 4  # There is still room for the scenes.
+
+
+def test_a_row_has_its_height_as_soon_as_the_list_is_wider(opens) -> None:
+    desk = opens("INT. THE OLD HARBORMASTER'S OFFICE ABOVE THE PIER - NIGHT\n\nRain.\n" * 5)
+    view = desk.view
+    before = view.visualRect(desk.scenes.model.index(0)).height()
+    desk.window.set_text_size(100)
+    desk.window.resize(700, 900)
+    desk.window.go_to_scenes()
+    QApplication.sendPostedEvents()
+    view.grab()
+    assert view.viewport().width() > 600
+    assert view.visualRect(desk.scenes.model.index(0)).height() < before
+
+
+def test_a_click_opens_a_document(desk: Desk) -> None:
+    makes(desk, "Outline", "One.")
+    view = desk.program.documents.view
+    for row, words in ((0, HUT), (1, "One.")):
+        at: QPoint = view.visualRect(view.model().index(row)).center()
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=at)
+        assert desk.page.toPlainText().startswith(words) and desk.page.hasFocus()
+
+
+def test_nothing_changes_while_the_history_is_closing(titled: Desk) -> None:
+    program = titled.program
+    makes(titled, "Outline", "One.")
+    program._hold()
+    assert not field(titled).can_write
+    assert not program.documents.new.isEnabled() and not program.documents.delete.isEnabled()
+    titled.window.go_to_title()
+    titled.type("x")
+    assert program.part.title() == "Outline"
+    # Also for whoever looks at another document meanwhile.
+    outline = program.part.id
+    program.show_script()
+    assert not titled.page.can_write and not field(titled).can_write
+    titled.type("x")
+    assert titled.page.toPlainText() == f"{HUT}\nRain.\n{PIER}\nWind."
+    program.show_part(outline)
+    titled.window.go_to_title()
+    program._let_go()
+    titled.type("x")
+    assert program.part.title() == "Outlinex"
+    assert program.documents.new.isEnabled() and program.documents.delete.isEnabled()
+
+
+def test_a_right_click_on_the_title_opens_the_menu_of_the_window(titled: Desk) -> None:
+    own = field(titled)
+    own.selectAll()
+    at = own.viewport().rect().center()
+    reason = QContextMenuEvent.Reason.Mouse
+    event = QContextMenuEvent(reason, at, own.viewport().mapToGlobal(at))
+    QApplication.sendEvent(own.viewport(), event)
+    menu = QApplication.activePopupWidget()
+    assert menu is not None
+    entries = {entry.text().replace("&", ""): entry for entry in menu.actions()}
+    entries["Copy"].trigger()
+    menu.close()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert QApplication.clipboard().text() == "Low Water"
+
+
+# Everything together
+
+SEEDS = range(*(int(end) for end in os.environ.get("ECRIT_SEEDS", "1-13").split("-")))
+"""As in `tests/page/test_random.py`."""
+
+
+def whole(desk: Desk) -> dict[str, tuple[str, list]]:
+    """The title and paragraphs of the script and of every plan document, from the core."""
+    live = desk.program.live
+    parts = [desk.program.script.id, *(own for own, _ in live.plan())]
+    return {own: (live.title(own), live.part(own).paragraphs()) for own in parts}
+
+
+def check(desk: Desk) -> None:
+    """What is on the screen is what the core has."""
+    program, page = desk.program, desk.page
+    title, paras = whole(desk)[program.part.id]
+    assert (field(desk).text, page.words) == (title, program.part.words())
+    assert page.ids == [para for para, *_ in paras]
+    assert documents(desk) == [
+        SCRIPT,
+        *(" ".join(name.split()) or NAMELESS for _, name in program.live.plan()),
+    ]
+    assert program.documents.model.here == program.part.id
+    assert field(desk).can_write and page.can_write
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_whatever_a_writer_does_undo_and_redo_bring_it_all_back(opens, seed: int) -> None:
+    desk, dice = opens(f"Title: Salt\n\n{HUT}\n\nRain.\n"), random.Random(seed)
+    program, page = desk.program, desk.page
+    letters = "ab é\u00a0😀"
+
+    def go_somewhere() -> None:
+        program.show_part(dice.choice(list(whole(desk))))
+
+    def write() -> None:
+        dice.choice([program.window.show_page, program.window.go_to_title])()
+        desk.press(dice.choice([Key.Key_Home, Key.Key_End, Key.Key_Left, Key.Key_Up]))
+        for letter in dice.choices(letters, k=3):
+            if letter.isascii():
+                QTest.keyClick(desk.window.windowHandle(), letter)
+            else:  # QTest has no keys for these.
+                compose(QApplication.focusWidget(), "", letter)
+
+    def press() -> None:
+        dice.choice([program.window.show_page, program.window.go_to_title])()
+        desk.press(dice.choice([Key.Key_Backspace, Key.Key_Delete, Key.Key_Return]))
+
+    def paste() -> None:
+        dice.choice([program.window.show_page, program.window.go_to_title])()
+        QApplication.clipboard().setText(
+            dice.choice(["One\nTwo", "\n", " x ", "a\r\nb\tc\x00\x85d"])
+        )
+        program.window._controls.run("edit.paste")
+
+    def delete() -> None:
+        if program.part.id != program.script.id:
+            program.delete_document()
+
+    def undo(held: Mod = Mod.NoModifier) -> None:
+        before = whole(desk)
+        desk.press(Key.Key_Z, Mod.ControlModifier | held)
+        now = whole(desk)
+        changed = {own for own in now if before.get(own) != now[own]}
+        assert not changed or program.part.id in changed  # The writer sees what it did.
+
+    def redo() -> None:
+        undo(Mod.ShiftModifier)
+
+    first = whole(desk)
+    kinds = [go_somewhere, write, press, paste, program.new_document, delete, undo, redo]
+    for _ in range(80):
+        dice.choices(kinds, [4, 6, 3, 2, 2, 1, 4, 2])[0]()
+        desk.catch_up()
+        check(desk)
+    last = whole(desk)
+    states = [last]
+    while program.live._core.labels()[0] is not None:
+        undo()
+        check(desk)
+        states.append(whole(desk))
+    assert states[-1] == first and len(states) > 10
+    for before in reversed(states[:-1]):
+        redo()
+        check(desk)
+        assert whole(desk) == before
+    assert page.words == program.part.words()

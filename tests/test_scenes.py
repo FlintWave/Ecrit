@@ -12,9 +12,10 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from ecrit._core import CoreRefusal
 from ecrit.app import sentences
+from ecrit.app.sentences import MOST_SHOWN
 from ecrit.app.start import Program
 from ecrit.ui import scenes as scenes_module
-from ecrit.ui.scenes import FORMAT, MOST_SHOWN, NOTHING
+from ecrit.ui.scenes import FORMAT, NOTHING
 
 Key = Qt.Key
 Mod = Qt.KeyboardModifier
@@ -271,7 +272,9 @@ def test_where_escape_and_tab_go(desk: Desk) -> None:
     """The first message, or else the list, or else the line. Tab goes around all of them, and never
     onto the page, where it would be stuck."""
     window = desk.window
-    order = [desk.view, desk.scenes.up, desk.scenes.down, window.line, window.count]
+    lists = [desk.view, desk.scenes.up, desk.scenes.down, window.documents.view]
+    # Nothing can be deleted while the script is on the page.
+    order = [*lists, window.documents.new, window.title.field, window.line, window.count]
     desk.press(Key.Key_Escape)
     for widget in (*order, *order):
         assert widget.hasFocus()
@@ -616,10 +619,14 @@ def test_the_list_without_room_for_it(opens, pixels: int, width: int) -> None:
     assert desk.page.hasFocus() and not desk.scenes.isVisible() and desk.here == ARCHIVE
     top = desk.page.cursorRect().top()
     assert 0 <= top < 3 * pixels  # The scene stands at the top.
-    # A list that fails takes the keyboard back to the page.
+    # A list that fails takes the keyboard back to the page. The documents are still there.
     desk.press(Key.Key_L, Mod.ControlModifier)
     desk.window.take_away_scenes()
     assert desk.page.isVisible() and desk.page.hasFocus()
+    desk.press(Key.Key_L, Mod.ControlModifier | Mod.ShiftModifier)
+    assert desk.window.documents.view.hasFocus() and not desk.page.isVisible()
+    assert not desk.scenes.isVisible()
+    desk.press(Key.Key_Escape)
     desk.press(Key.Key_L, Mod.ControlModifier)
     assert desk.page.hasFocus()
 

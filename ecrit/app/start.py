@@ -23,7 +23,7 @@ from ecrit import __version__, fonts
 from ecrit._core import CoreRefusal, HistoryFault
 from ecrit.app import histories, sentences
 from ecrit.app.jobs import Jobs
-from ecrit.app.live import LivePart, LiveProject
+from ecrit.app.live import Change, LivePart, LiveProject
 from ecrit.app.opening import Opened, open_script
 from ecrit.app.settings import FILE, SIZES, Settings
 from ecrit.app.trouble import TOLD, Ours, Trouble
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from ecrit._core import Found, Outcome, SceneGoal
     from ecrit.ui.messages import Words
     from ecrit.ui.page import ScriptPage
+    from ecrit.ui.title import TitleField
 
 log = logging.getLogger(__name__)
 
@@ -134,15 +135,21 @@ class Program(QObject):
         else:
             opened = trial.opened
         self.history, self._place = opened.history, opened.place
+        self.script: LivePart | None = None
+        """The draft that is open."""
         self.part: LivePart | None = None
+        """What is on the page: the script or a plan document."""
+        self._name = sentences.name_of(Path(script.name))
         self.jobs: Jobs | None = None
         self._controls = Controls(self)
-        self.window = Window(sentences.name_of(Path(script.name)), self.may_close, self._controls)
+        self.window = Window(self._name, self.may_close, self._controls)
         self.page, self.messages = self.window.page, self.window.messages
-        self.scenes = self.window.scenes
+        self.scenes, self.documents = self.window.scenes, self.window.documents
         self.window.set_text_size(self.text_size)
-        self._opened_at = 0
-        """The version of the draft when the window came."""
+        self._opened: tuple = ()
+        """All parts with their versions, as they were when the window came."""
+        self._step: Outcome | None = None
+        """The last step that was undone or redone."""
 
         self._told: str | None = None
         """What was told last about the history, as long as it is not acknowledged."""
@@ -181,16 +188,19 @@ class Program(QObject):
         self.live = LiveProject(opened.project)
         self.live.removed.connect(self._listener_failed)
         self.live.stepped.connect(self._show_step)
-        self.part = self.live.part()
+        self.script = self.part = self.live.part()
         self.page.stopped.connect(self._stopped)
         self.page.tab_pressed.connect(lambda: self._tell_once("tab", sentences.TAB))
         self.page.other_draft.connect(lambda: self._tell_once("draft", sentences.OTHER_DRAFT))
-        self.page.set_part(self.part)
-        self._connect_scenes()
+        self.page.stepped.connect(self._show_what_changed)
         self.jobs = Jobs(self.live)
         self.jobs.failed.connect(self._job_failed)
-        self.window.count.set_part(self.part, self.jobs)
-        self._opened_at = self.part.version
+        self.live.named.connect(self._show_names)
+        self.documents.chosen.connect(self._go_to_document)
+        self._show_names()
+        self._put_on_page()
+        self._connect_scenes()
+        self._opened = self.live.parts()
         if self.history is None:
             self.window.line.setText(sentences.NEVER_KEPT if trial is None else trial.said)
             return
@@ -208,7 +218,7 @@ class Program(QObject):
             self.page.setFocus()
 
     @property
-    def place(self) -> ScriptPage | Words:
+    def place(self) -> ScriptPage | TitleField | Words:
         """Where Cut, Copy and Paste do something."""
         return self.window.place
 
@@ -233,9 +243,95 @@ class Program(QObject):
 
     def _show_step(self, outcome: Outcome) -> None:
         """Whoever undoes something sees what that did. The list shows only where scenes stand."""
+        self._step = outcome
         notices = [notice for _, _, _, told in outcome.changes for notice in told]
         if self.window.is_list_alone and any(name != "paras_moved" for name, *_ in notices):
             self.window.show_page()
+
+    # The documents
+
+    def _put_on_page(self) -> None:
+        """Shows a part, with everything around the page that is about it."""
+        is_script = self.part.id == self.script.id
+        self.page.set_part(self.part)
+        name = "Script title" if is_script else "Document title"
+        self.window.title.set_part(self.part, self.page, name)
+        self.window.count.set_part(self.part, self.jobs)
+        self.documents.mark(self.part.id)
+        self._let_change()
+
+    def show_part(self, part: str) -> None:
+        """Puts the script or a plan document on the page, as it was left."""
+        if part == self.part.id:
+            return
+        if not self.page.can_write and (self.page.is_behind or self.window.title.field.is_behind):
+            self._stopped()  # These words are nowhere else, so they stay.
+            return
+        self.part = self.live.part(part)
+        self._put_on_page()
+        self._mark_scene()
+
+    def show_script(self) -> None:
+        self.show_part(self.script.id)
+        self.window.show_page()
+
+    def _go_to_document(self, part: str) -> None:
+        self.show_part(part)
+        self.window.show_page()
+
+    def _show_names(self) -> None:
+        """In the list and in the bar of the window."""
+        title = self.live.title(self.script.id)
+        self.window.setWindowTitle(sentences.window_title(title, self._name))
+        self.documents.show_documents(self.script.id, self.live.plan())
+
+    def _is_shown_in_list(self, part: str) -> bool:
+        """The script always is, and a plan document until it is deleted."""
+        return part == self.script.id or any(own == part for own, _ in self.live.plan())
+
+    def new_document(self) -> None:
+        """Makes one and shows it. The writer can type its title at once."""
+        self.page.finish()
+        try:
+            new = self.part.add_plan_document(self.page.clock(), *self.page.selected)
+        except CoreRefusal as refusal:
+            self.page.refused(refusal)
+            return
+        self.show_part(new)
+        self.window.go_to_title()
+
+    def delete_document(self) -> None:
+        """The one on the page. The script is there then, and undo brings the document back."""
+        self.page.finish()
+        try:
+            self.part.delete(self.page.clock(), *self.page.selected)
+        except CoreRefusal as refusal:
+            self.page.refused(refusal)
+            return
+        self.show_script()
+
+    def _show_what_changed(self) -> None:
+        """Undo and redo reach the script and all plan documents. If the step was in one that is not
+        on the page, that one is shown. If it took away the one on the page, the writer is back
+        where they were when it was made."""
+        step, spot = self._step, self._step.selection
+        changed = {part: notices for part, _, _, notices in step.changes}
+        is_gone = not self._is_shown_in_list(self.part.id)
+        if self.part.id in changed and not is_gone:
+            return
+        where = [spot[0]] if spot is not None else []
+        if not is_gone:
+            where = [part for part in where if part in changed]
+        where = [part for part in (*where, *changed) if self._is_shown_in_list(part)]
+        if not where and not is_gone:
+            return  # It took away a document that was not on the page.
+        show = where[0] if where else self.script.id
+        self.show_part(show)
+        is_about_title = any(name.startswith("field_") for name, *_ in changed.get(show, ()))
+        if self.window.title.field.hasFocus() and not is_about_title:
+            self.window.show_page()
+        selection = spot[1:] if spot is not None and spot[0] == show else None
+        self.page.show_change(Change(changed.get(show, ()), selection, step.label))
 
     # The scenes
 
@@ -244,21 +340,24 @@ class Program(QObject):
         self.scenes.move_asked.connect(self._move_scene)
         self.scenes.followed.connect(self._mark_scene)
         self.page.moved_to.connect(self._mark_scene)
-        self.scenes.set_part(self.part)
+        self.scenes.set_part(self.script)
 
     def _mark_scene(self) -> None:
         """The cursor is in another paragraph, or that paragraph is in another scene."""
         (para, _) = self.page.selected[1]
-        self.scenes.mark(self.part.scene_of(para))
+        is_script = self.part.id == self.script.id
+        self.scenes.mark(self.script.scene_of(para) if is_script else None)
 
     def _go_to_scene(self, scene: str) -> None:
-        self.window.show_page()
+        self.show_script()
         self.page.go_to(scene)
 
     def _move_scene(self, scene: str, to: SceneGoal) -> None:
-        self.live.settle()
+        self.page.finish()
+        is_script = self.part.id == self.script.id
+        selected = self.page.selected if is_script else ((scene, 0), (scene, 0))
         try:
-            self.part.move_scene(scene, to, self.page.clock(), *self.page.selected)
+            self.script.move_scene(scene, to, self.page.clock(), *selected)
         except CoreRefusal as refusal:
             if refusal.reason in ("no_scene", "unknown_paragraph"):
                 log.info("The list of scenes had not heard yet of the last change: %s", refusal)
@@ -285,9 +384,9 @@ class Program(QObject):
     def _look(self, *, is_older: bool = False, is_from_file: bool = False) -> None:
         """Tells the writer what is new. The two are known right after opening."""
         standing, found = self.history.standing(), self.history.found()
-        self._tell_found(
-            found, sentences.found(found, is_older=is_older, is_from_file=is_from_file)
-        )
+        titles = dict(self.live.plan()) | {self.script.id: None}
+        said = sentences.found(found, is_older=is_older, is_from_file=is_from_file, titles=titles)
+        self._tell_found(found, said)
         trouble = sentences.trouble(standing)
         is_over = trouble is None and (self._is_in_trouble or standing.troubles > self._troubles)
         self._is_in_trouble, self._troubles = trouble is not None, standing.troubles
@@ -336,7 +435,7 @@ class Program(QObject):
             self._look()  # More may have come to light since, and may read the same.
 
     def _stopped(self) -> None:
-        self.scenes.let_move(False)
+        self._let_change()
         buttons = [self._controls.button("message.copy_everything")]
         self.messages.tell("stopped", sentences.STOPPED, buttons)
 
@@ -378,7 +477,7 @@ class Program(QObject):
         if self._is_cut_off:
             return self._stay(sentences.CUT_OFF)
         if self.history is None:
-            return self.part.version == self._opened_at or self._stay(sentences.ONLY_HERE)
+            return self.live.parts() == self._opened or self._stay(sentences.ONLY_HERE)
         return self._close_history()
 
     def _close_history(self) -> bool:
@@ -437,20 +536,42 @@ class Program(QObject):
 
     def _hold(self) -> None:
         """Nothing in the script changes from now on. What is being composed is finished first."""
+        self.window.title.field.settle()
         self.page.hold()
-        self.scenes.let_move(False)
+        self._let_change()
 
     def _let_go(self) -> None:
         self.page.let_go()
-        self.scenes.let_move(not self.page.isReadOnly())
+        self._let_change()
+
+    def _let_change(self) -> None:
+        """What stands around the page can change something as long as the page can."""
+        may = self.page.can_write
+        self.window.title.field.let_write(may)
+        self.scenes.let_move(may)
+        is_document = self.part.id != self.script.id
+        self.documents.let_change(may_add=may, may_delete=may and is_document)
 
     def _cut_off(self) -> None:
         self._hold()
         self._stay(sentences.CUT_OFF)
 
     def copy_everything(self) -> None:
-        self.page.selectAll()
-        self.page.copy()
+        """The script and every plan document, each with its title. What is on the page comes from
+        there, because if the core has failed, only the page has the last words."""
+        parts = [self.script.id, *(part for part, _ in self.live.plan())]
+        if len(parts) == 1 and not self.window.title.field.text:
+            self.page.selectAll()
+            self.page.copy()  # Another window of Écrit gets the line types too.
+            return
+        pieces = []
+        for part in parts:
+            is_shown = part == self.part.id
+            title = self.window.title.field.text if is_shown else self.live.title(part)
+            words = self.page.words if is_shown else self.live.part(part).words()
+            pieces += [title, words]
+        everything = "\n\n".join(piece for piece in pieces if piece)
+        QApplication.clipboard().setText(everything)
 
     def close_anyway(self) -> None:
         log.warning("The window was closed although not everything was kept.")

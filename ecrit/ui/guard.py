@@ -24,6 +24,7 @@ ANSWERS: dict[str, Callable[[], object]] = {
     "eventFilter": bool,
     "flags": lambda: Qt.ItemFlag.NoItemFlags,
     "mimeTypes": list,
+    "minimumSizeHint": QSize,
     "rowCount": int,
     "sizeHint": QSize,
     "supportedDropActions": lambda: Qt.DropAction.IgnoreAction,

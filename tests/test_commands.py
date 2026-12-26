@@ -163,8 +163,8 @@ def test_nothing_else_makes_menus_buttons_or_keys() -> None:
         for line in source.read_text("utf-8").splitlines()
         if re.search(r"(?<!def )(?<!\.)\bbutton\(", line)
     ]
-    assert {name for name, _ in calls} == {"messages.py", "scenes.py"}
-    assert all("controls" in line for name, line in calls if name == "scenes.py")
+    assert {name for name, _ in calls} == {"messages.py", "scenes.py", "documents.py"}
+    assert all("controls" in line for name, line in calls if name != "messages.py")
 
 
 # What is made from it

@@ -31,7 +31,7 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 - [x] 3.4 The command table (D8), and the menu, buttons and keys of the window made from it. With it: the list of scenes within reach in a
   narrow window and with large text, and headings in the list in capitals as on the page (D11).
 - [x] 3.5 Settings and trouble (D9): a mistake in a slot, a listener and a job each reach the message row and the log.
-- [ ] 3.6 Plan documents and the title in the window (D11). The test undoes across script, plan and title, and again after a restart.
+- [x] 3.6 Plan documents and the title in the window (D11). The test undoes across script, plan and title, and again after a restart.
 
 ## 4. Proof
 

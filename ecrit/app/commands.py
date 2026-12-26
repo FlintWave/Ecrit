@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 _Key = QKeySequence.StandardKey
 IS_MAC = sys.platform == "darwin"
 
-MENUS = ("&File", "&Edit", "&Line", "&Scene", "&View")
+MENUS = ("&File", "&Edit", "&Line", "&Scene", "&Plan", "&View")
 """From left to right. An `&` stands before the letter that opens it together with Alt."""
 
 
@@ -101,6 +101,22 @@ def _no_scene_up(program: Program) -> str | None:
 
 def _no_scene_down(program: Program) -> str | None:
     return _no_writing(program) or program.scenes.why_not_move("down")
+
+
+def _no_document(program: Program) -> str | None:
+    if why := _no_writing(program):
+        return why
+    return "the script is on the page" if program.part.id == program.script.id else None
+
+
+def _no_way_back(program: Program) -> str | None:
+    if program.part is None:
+        return "no script is open"
+    return "it is on the page" if program.part.id == program.script.id else None
+
+
+def _no_script(program: Program) -> str | None:
+    return None if program.part is not None else "no script is open"
 
 
 def _no_larger(program: Program) -> str | None:
@@ -254,12 +270,51 @@ COMMANDS = (
         button="Move Down",
     ),
     Command(
+        "plan.new",
+        "&New Document",
+        lambda program: program.new_document(),
+        menu="&Plan",
+        why_not=_no_writing,
+        button="New",
+    ),
+    Command(
+        "plan.delete",
+        "&Delete Document",
+        lambda program: program.delete_document(),
+        menu="&Plan",
+        why_not=_no_document,
+        button="Delete",
+    ),
+    Command(
         "view.scenes",
         "&Scenes",
         lambda program: program.window.go_to_scenes(),
         menu="&View",
         keys=("Ctrl+L",),
         why_not=_no_list,
+    ),
+    Command(
+        "view.documents",
+        "&Documents",
+        lambda program: program.window.go_to_documents(),
+        menu="&View",
+        keys=("Ctrl+Shift+L",),
+        why_not=_no_script,
+    ),
+    Command(
+        "view.script",
+        "S&cript",
+        lambda program: program.show_script(),
+        menu="&View",
+        why_not=_no_way_back,
+    ),
+    Command(
+        "view.title",
+        "&Title",
+        lambda program: program.window.go_to_title(),
+        menu="&View",
+        keys=("Ctrl+Shift+T",),
+        why_not=_no_script,
     ),
     Command(
         "view.larger",

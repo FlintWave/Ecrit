@@ -102,7 +102,11 @@ class Program:
         return self._ask("move", x=x, y=y)
 
     def clicks_scene(self, row: int) -> dict:
-        return self._ask("click_scene", row=row)
+        return self._ask("click_row", of="scenes", row=row)
+
+    def clicks_document(self, row: int) -> dict:
+        """The script is the first."""
+        return self._ask("click_row", of="documents", row=row)
 
     def disk(self, does: str) -> dict:
         return self._ask("disk", does=does)

@@ -7,8 +7,9 @@ to the log.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from ecrit._core import HistoryFault
@@ -93,6 +94,16 @@ _WHY_STILL_OPEN = {
     "disk": "The disk refuses to store them. Wait a little, then close the window again.",
     "gone": "The folder where Écrit keeps them was deleted or moved, and cannot be made again.",
 }
+
+
+MOST_SHOWN = 300
+"""A heading can be as long as a novel. A list or a message shows so many letters of it."""
+
+
+def shortened(text: str) -> str:
+    """In one line, and not too long."""
+    words = " ".join(text[: MOST_SHOWN + 1].split())
+    return words if len(text) <= MOST_SHOWN else f"{words[:MOST_SHOWN]}…"
 
 
 def name_of(path: Path) -> str:
@@ -194,9 +205,16 @@ def trouble_is_over(*, is_all_there: bool) -> str:
     return f"{over}, and nothing was lost." if is_all_there else f"{over}."
 
 
-def found(found: Found, *, is_older: bool = False, is_from_file: bool = False) -> str | None:
+def found(
+    found: Found,
+    *,
+    is_older: bool = False,
+    is_from_file: bool = False,
+    titles: Mapping[str, str | None] = MappingProxyType({}),
+) -> str | None:
     """What came to light about the history. `is_older` is that of the project, and with
-    `is_from_file` nothing was left of it."""
+    `is_from_file` nothing was left of it. `titles` has the title of every plan document by its ID,
+    and for the script `None`."""
     said = []
     was_damaged = found.damaged is not None or bool(found.lost_files or found.lost_copies)
     is_less = found.lost or found.older or found.missing or found.is_end_unknown
@@ -212,9 +230,7 @@ def found(found: Found, *, is_older: bool = False, is_from_file: bool = False) -
         what = "One document" if len(found.missing) == 1 else f"{len(found.missing)} documents"
         said.append(f"{what} could not be brought back. The script file itself was not touched.")
     if is_older or found.older:
-        said.append(
-            "Something that you wrote last may be missing. Please look through your script."
-        )
+        said.append(_may_be_missing([titles[own] for own in found.older if own in titles], titles))
     elif found.lost and not found.missing:
         said.append("Your words are all there, but Undo does not reach back all the way.")
     if found.is_end_unknown:
@@ -229,6 +245,29 @@ def found(found: Found, *, is_older: bool = False, is_from_file: bool = False) -
         files = ", ".join(found.left)
         said.append(f"These files with erased words could not be removed yet: {files}.")
     return " ".join(said) or None
+
+
+def _may_be_missing(older: Sequence[str | None], titles: Mapping[str, str | None]) -> str:
+    """Says where, as far as anybody knows."""
+    if not older:
+        where = "your script and your plan documents" if len(titles) > 1 else "your script"
+        return f"Something that you wrote last may be missing. Please look through {where}."
+    places = ["your script" if title is None else _document(title) for title in older]
+    where = " and ".join(filter(None, (", ".join(places[:-1]), places[-1])))
+    them = "it" if len(places) == 1 else "them"
+    return f"Something that you wrote last may be missing in {where}. Please look through {them}."
+
+
+def _document(title: str) -> str:
+    return f"the document “{shortened(title)}”" if title.strip() else "a document without a title"
+
+
+def window_title(title: str, script: str) -> str:
+    """What the bar of the window says: the title of the script, and which file that is."""
+    lines = (line.strip().strip("*_").strip() for line in title.split("\n"))
+    shown = shortened(" ".join(lines))
+    # Qt would take `[*]` for a place of its own, unless it comes twice.
+    return (f"{shown} ({script})" if shown else script).replace("[*]", "[*][*]")
 
 
 OTHER_DRAFT = (

@@ -100,6 +100,24 @@ def test_what_was_found_is_told_as_it_is(what: dict, has: str, has_not: str) -> 
     assert has_not not in said
 
 
+@pytest.mark.parametrize(
+    ("older", "where"),
+    [
+        ((), "missing. Please look through your script and your plan documents."),
+        (("gone",), "missing. Please look through your script and your plan documents."),
+        (("s",), "missing in your script. Please look through it."),
+        (("a",), "missing in the document “Outline”. Please look through it."),
+        (("s", "a"), "missing in your script and the document “Outline”. Please look through them"),
+        (("a", "s", "b"), "missing in the document “Outline”, your script and a document without"),
+    ],
+)
+def test_a_message_names_the_document_that_is_meant(older: tuple, where: str) -> None:
+    what = SimpleNamespace(**vars(NOTHING) | {"lost": 2, "older": older})
+    titles = {"s": None, "a": "Outline", "b": " "}
+    said = sentences.found(what, is_older=True, titles=titles)
+    assert f"Something that you wrote last may be {where}" in said
+
+
 def test_whether_something_was_lost_is_not_glossed_over() -> None:
     assert "nothing was lost" in sentences.trouble_is_over(is_all_there=True)
     assert "nothing was lost" not in sentences.trouble_is_over(is_all_there=False)

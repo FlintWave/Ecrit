@@ -117,6 +117,13 @@ class PageDrift(RuntimeError):
     """The page and the core no longer hold the same script. This is always a bug."""
 
 
+class _Left(NamedTuple):
+    selected: tuple[Place, Place]
+    first: Place
+    """The first place that was in view, and how far below the upper edge its line was."""
+    top: int
+
+
 class _Dragged(NamedTuple):
     """What the mouse picked up on the page, and the script as it was then."""
 
@@ -134,6 +141,8 @@ class ScriptPage(QTextEdit):
     """The core has failed. The words can still be read and copied, but not changed."""
     tab_pressed = Signal()
     """Tab does nothing yet. The window says so, and how to leave the page."""
+    stepped = Signal()
+    """Something was undone or redone, and what of it is in this part has been drawn."""
     other_draft = Signal()
     """The step to undo or redo also changed a draft that is not open, so nothing was done."""
     moved_to = Signal(str)
@@ -150,6 +159,8 @@ class ScriptPage(QTextEdit):
         # Qt sends events while it is being set up, so these have to be there first.
         self._look: Look | None = None
         self._part: LivePart | None = None
+        self._left: dict[str, _Left] = {}
+        """How each part stood when another one took its place."""
         super().__init__(parent)
         # The column has a width of its own, and the margins around the viewport put it in the
         # middle. So a wider or narrower window moves it, and no line has to be broken anew.
@@ -228,18 +239,20 @@ class ScriptPage(QTextEdit):
 
     def set_part(self, part: LivePart) -> None:
         """Shows this script and lets the writer work on it. What is still pending is finished in
-        the script that was shown before. Another page can show the same part, and each of them
-        follows the other.
+        the script that was shown before. That one is found again as it was left. Another page can
+        show the same part, and each of them follows the other. `hold` goes on for a part of the
+        same project.
         """
         if self._part is not None:
             if self._failure(self._part) is None:
                 self._begin()
             else:
                 self._drop_composing()
+            self._leave()
+            self._is_held = self._is_held and part.live is self._part.live
         self._part = part
         part.show_on(self)
         self._selected = ("", 0), ("", 0)
-        self._is_held = False
         self._outside = self._grabbed_at = self._pressed_at = None
         self._undos_waiting = 0
         self._fit_column()  # A page that was never shown has not heard of its size yet.
@@ -248,11 +261,42 @@ class ScriptPage(QTextEdit):
             self._draw_again((0, 0))
             self.moveCursor(_Move.Start)
         self._lay_out()
-        self.setTextInteractionFlags(_Flag.TextEditorInteraction)
+        if (left := self._left.get(part.id)) is not None:
+            self._stand_as_before(left)
+        self.setTextInteractionFlags(_READING if self._is_held else _Flag.TextEditorInteraction)
         self._remember()
         self._describe()
         if refusal := self._failure(part):
             self.refused(refusal)
+
+    def _leave(self) -> None:
+        if self._outside is None:
+            first = self.cursorForPosition(QPoint(0, 0))
+            place = self._places.at(first.position())
+            top = self.cursorRect(first).top()
+            self._left[self._part.id] = _Left(self._selected, place, top)
+
+    def _stand_as_before(self, left: _Left) -> None:
+        """A part can have changed while it was not on the page."""
+        anchor, cursor = left.selected
+        with self._quietly():
+            if anchor[0] in self.ids and cursor[0] in self.ids:
+                self._select(anchor, cursor)
+        if left.first[0] in self.ids:
+            first = self.textCursor()
+            first.setPosition(self._places.position(left.first))
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() + self.cursorRect(first).top() - left.top)
+
+    def finish(self) -> None:
+        """Gives the core all that is being written here, before an edit beside the page. Undo that
+        still waits for the history is called off, as for an edit on the page."""
+        self._begin()
+
+    @property
+    def is_behind(self) -> bool:
+        """There are words here that a core which has failed did not take."""
+        return self._outside is not None
 
     def hold(self) -> None:
         """Finishes what is being written, and takes no more edits until `let_go`. The words can
@@ -334,6 +378,17 @@ class ScriptPage(QTextEdit):
         bar.setValue(bar.value() + self.cursorRect(held).top() - top)
         self.changed.emit()
 
+    def show_change(self, change: Change) -> None:
+        """Shows where an edit was that this part has already. The page was not there for it."""
+        if change.selection is not None:
+            with self._quietly():
+                self._select(*change.selection)
+            self._remember()
+        changed = _paras_in(change.notices)
+        rows = [row for row, para in enumerate(self.ids) if para in changed]
+        if rows:
+            self._show_row(rows[0])
+
     def _draw_what_others_did(self, change: Change) -> None:
         anchor, cursor = self._selected
         run = self._run(anchor, cursor)
@@ -390,6 +445,11 @@ class ScriptPage(QTextEdit):
         return self._selected
 
     @property
+    def words(self) -> str:
+        """All of them, as another program gets them."""
+        return self.document().toRawText().replace(_BREAK, "\n").replace(_LINE, "\n")
+
+    @property
     def rows(self) -> tuple[int, int]:
         """The first and the last paragraph with something selected in it."""
         return self._selected_rows()
@@ -412,9 +472,16 @@ class ScriptPage(QTextEdit):
 
     def _undo(self, times: int) -> None:
         if self._begin():
-            self._undos_waiting = times
+            self._undos_waiting, has_done = times, False
             while self._undos_waiting and self._ask("undo", self.clock()):
-                self._undos_waiting -= 1
+                self._undos_waiting, has_done = self._undos_waiting - 1, True
+            if has_done:
+                self._tell_stepped()
+
+    def _tell_stepped(self) -> None:
+        waiting = self._undos_waiting
+        self.stepped.emit()  # Another part may be on the page after this.
+        self._undos_waiting = waiting
 
     def _go_on(self) -> None:
         """Undoes what the writer has asked for and what had to be read first, unless they have gone
@@ -423,8 +490,8 @@ class ScriptPage(QTextEdit):
             self._undo(self._undos_waiting)
 
     def redo(self) -> None:
-        if self._begin():
-            self._ask("redo", self.clock())
+        if self._begin() and self._ask("redo", self.clock()):
+            self._tell_stepped()
 
     def copy(self) -> None:
         self.settle()

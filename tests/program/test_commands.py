@@ -87,6 +87,18 @@ def test_every_command_does_something(film, core_for_tests: ModuleType) -> None:
     does("view.scenes", "Scenes", lambda now: now["focus"] == "Scenes", "Ctrl+L")
     writer.presses("Escape")
 
+    # The title, and the plan documents.
+    does("view.title", "Title", lambda now: now["focus"] == "Script title", "Ctrl+Shift+T")
+    writer.presses("Escape")
+    does("plan.new", "New Document", lambda now: now["documents"]["rows"][1:] != [])
+    writer.types("Outline")
+    keys = "Ctrl+Shift+L"
+    does("view.documents", "Documents", lambda now: now["focus"] == "Documents", keys)
+    does("view.script", "Script", lambda now: now["page"] == back)
+    writer.clicks_document(1)
+    does("plan.delete", "Delete Document", lambda now: now["documents"]["rows"] == ["Script"])
+    assert writer.sees["page"] == back
+
     # The size of the text. The second one shows that both keys do it.
     assert writer.sees["text_size"] == 16
     does("view.larger", "Larger Text", lambda now: now["text_size"] == 20, "Ctrl+=")
@@ -104,7 +116,7 @@ def test_every_command_does_something(film, core_for_tests: ModuleType) -> None:
     writer.types("b")
     writer.until("the disk is full", lambda now: now["keeping"] == "not_kept")
     assert writer.stays_open()["buttons"] == ["Copy Everything", "Close Anyway"]
-    assert writer.clicks("Copy Everything")["copied"].startswith(HUT)
+    assert writer.clicks("Copy Everything")["copied"].startswith("Low Water\n\n")
     seen["message.copy_everything"] = "Copy Everything"
     writer.clicks("Close Anyway")
     writer.ends()

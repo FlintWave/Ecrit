@@ -20,7 +20,7 @@ def test_closing_and_starting_again_brings_everything_back(desk) -> None:
     before = desk.script.read_bytes()
     writer = desk.starts()
     assert writer.sees["page"] == ["INT. HUT - DAY", "Rain."]
-    assert writer.sees["title"] == "Low Water.fountain"
+    assert writer.sees["bar"] == "Low Water (Low Water.fountain)"
     assert writer.sees["words"] == [KEPT]
     assert writer.sees["focus"] == "Script page, Escape to leave"
     writer.presses("MoveToEndOfDocument")
@@ -284,7 +284,7 @@ def test_a_history_that_cannot_be_opened(desk) -> None:
     assert writer.sees["buttons"] == ["OK", "Copy Everything", "Close Anyway"]
     assert writer.types("b")["page"] == ["abINT. HUT - DAY", "Rain."]
     copied = writer.clicks("Copy Everything")["copied"]
-    assert copied.split() == ["abINT.", "HUT", "-", "DAY", "Rain."]
+    assert copied.split() == ["Low", "Water", "abINT.", "HUT", "-", "DAY", "Rain."]
     writer.clicks("Close Anyway")
     writer.ends()
     assert desk.data.read_text() == "This is no folder."
@@ -491,9 +491,12 @@ def test_everything_can_be_reached_from_the_keyboard(desk) -> None:
     writer = desk.starts()
     page = writer.sees["focus"]
     assert writer.presses("Escape")["focus"] == "Scenes"
-    assert [writer.presses("Tab")["focus"] for _ in range(5)] == [
+    assert [writer.presses("Tab")["focus"] for _ in range(8)] == [
         "Move Up",
         "Move Down",
+        "Documents",
+        "New Document",
+        "Script title",
         KEPT,
         "4 words",
         "Scenes",

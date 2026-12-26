@@ -7,10 +7,11 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject
-from PySide6.QtGui import QAction, QActionGroup, QColor, QPalette
+from PySide6.QtGui import QAction, QActionGroup, QPalette
 from PySide6.QtWidgets import QMenu, QMenuBar, QWidget
 
 from ecrit.app.commands import BY_NAME, COMMANDS, MENUS, Command, keys_of
+from ecrit.ui.rows import mixed
 
 if TYPE_CHECKING:
     from ecrit.app.start import Program
@@ -86,11 +87,9 @@ class Controls(QObject):
 
 def _readable(palette: QPalette) -> QPalette:
     """What does nothing right now is grey, but not so pale that nobody can read why."""
-    ground = palette.color(QPalette.ColorRole.Window).getRgb()
+    ground = palette.color(QPalette.ColorRole.Window)
     for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText):
-        letters = palette.color(QPalette.ColorGroup.Active, role).getRgb()
-        pairs = zip(letters, ground, strict=True)
-        grey = QColor(*(round(0.6 * one + 0.4 * other) for one, other in pairs))
+        grey = mixed(palette.color(QPalette.ColorGroup.Active, role), ground, 0.6)
         palette.setColor(QPalette.ColorGroup.Disabled, role, grey)
     return palette
 

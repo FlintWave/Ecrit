@@ -43,8 +43,10 @@ from PySide6.QtWidgets import (  # noqa: E402
 from ecrit import _core as core  # noqa: E402
 from ecrit.app import commands  # noqa: E402
 from ecrit.ui import word_count  # noqa: E402
+from ecrit.ui.documents import DocumentList  # noqa: E402
 from ecrit.ui.page.look import kind_of  # noqa: E402
 from ecrit.ui.scenes import SceneList, SceneModel  # noqa: E402
+from ecrit.ui.title import TitleRow  # noqa: E402
 from ecrit.ui.window import Window  # noqa: E402
 
 histories = []
@@ -121,8 +123,9 @@ class Driver(QObject):
                 window.resize(command["width"], command["height"])
             case "move":
                 window.move(command["x"], command["y"])
-            case "click_scene":
-                view = window.findChild(SceneList).view
+            case "click_row":
+                own = {"scenes": SceneList, "documents": DocumentList}[command["of"]]
+                view = window.findChild(own).view
                 row = view.visualRect(view.model().index(command["row"]))
                 at = view.viewport().mapTo(window, row.center())
                 QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=QPoint(at))
@@ -267,23 +270,44 @@ def list_of_scenes(scenes: SceneList | None) -> dict | None:
     }
 
 
+def list_of_documents(documents: DocumentList | None) -> dict | None:
+    if documents is None or not documents.isVisible():
+        return None
+    model = documents.model
+    return {
+        "rows": [model.index(row).data() for row in range(model.rowCount())],
+        "here": model.index_of(model.here).row(),
+        "chosen": documents.view.currentIndex().row(),
+        "can_add": documents.new.isEnabled(),
+        "can_delete": documents.delete.isEnabled(),
+    }
+
+
+def title_above(row: TitleRow | None) -> dict | None:
+    if row is None or not row.isVisible():
+        return None
+    return {"of": row.name.text(), "text": row.field.text, "can_write": row.field.can_write}
+
+
 def seen(window: QWidget) -> dict:
-    """The words and buttons are those around the page, without the list of scenes and the word
+    """The words and buttons are those around the page, without the lists, the title and the word
     count, which come by themselves."""
-    scenes = window.findChild(SceneList)
+    scenes, title = window.findChild(SceneList), window.findChild(TitleRow)
+    apart = [own for own in (scenes, window.findChild(DocumentList), title) if own is not None]
     pages = [own for own in window.findChildren(QTextEdit) if own.isVisible()]
     labels = [own for own in window.findChildren(QLabel) if own.isVisible()]
     labels.sort(key=lambda own: own.mapTo(window, QPoint()).y())
     others = [
         own
         for own in (*labels, *buttons(window))
-        if own.parent() is not scenes and not isinstance(own, word_count.WordCount)
+        if own.parent() not in apart and not isinstance(own, word_count.WordCount)
     ]
     focus = QApplication.focusWidget()
     standing = histories[-1].standing() if histories else None
     return {
         "is_open": window.isVisible(),
-        "title": window.windowTitle(),
+        "bar": window.windowTitle(),
+        "title": title_above(title),
         "page": pages[0].toPlainText().split("\n") if pages else None,
         "kinds": [kind_of(block) for block in blocks(pages[0])] if pages else None,
         "selected": pages[0].textCursor().selectedText() if pages else None,
@@ -296,6 +320,7 @@ def seen(window: QWidget) -> dict:
         "words": [own.text() for own in others if isinstance(own, QLabel)],
         "buttons": [own.text() for own in others if isinstance(own, QPushButton)],
         "scenes": list_of_scenes(scenes),
+        "documents": list_of_documents(window.findChild(DocumentList)),
         "count": count_in(window),
         "runs": slow["runs"],
         "focus": focus.accessibleName() or focus.text() if focus else None,
