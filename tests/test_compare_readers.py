@@ -8,7 +8,8 @@ from compare_readers import SAMPLES, difference, outcome, random_text, read_rust
 L = "\u2028"  # between the lines of one paragraph
 
 # A small text of each kind that the readers once differed on, and what it is. The rules are under
-# "Settled between the two readers" in `openspec/changes/archive/2026-12-26-project-backbone/design.md`.
+# "Settled between the two readers" in
+# `openspec/changes/archive/2026-12-26-project-backbone/design.md`.
 SETTLED = [
     # Characters that nobody sees, and other line breaks.
     ("Rain.\n\x85\nMore rain.", [("action", "Rain."), ("action", "More rain.")]),
