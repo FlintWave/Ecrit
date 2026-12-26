@@ -20,5 +20,10 @@ zstd.workspace = true
 # A test makes the largest value that SQLite takes smaller.
 rusqlite = { workspace = true, features = ["limits"] }
 
+# Programs that are started by hand. Being built with the tests keeps them up to date.
+[[example]]
+name = "power-cuts"
+path = "../../tests/power/cuts.rs"
+
 [lints]
 workspace = true
