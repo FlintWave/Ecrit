@@ -24,7 +24,7 @@ from ecrit._core import (
     is_debug_build,
     write_fountain,
 )
-from ecrit.app.live import LiveProject
+from ecrit.app.live import SLOW_MS, LiveProject
 from ecrit.app.start import Program
 from ecrit.app.typing_test import sample_script
 from ecrit.ui import word_count
@@ -260,18 +260,21 @@ def test_opening_leaves_no_work_for_the_first_key(open_page) -> None:
 
 
 class Whole:
-    """The real program with a long script. It measures how long the list needs for each batch."""
+    """The real program with a long script. It measures how long the list needs for each batch, and
+    how long of that it was at work."""
 
     def __init__(self, program: Program) -> None:
         self.page, self.part, self.live = program.page, program.part, program.live
         self.scenes = program.scenes
-        self.listened: list[float] = []
+        self.listened: list[tuple[float, float]] = []
         follow = self.scenes.follow
 
         def timed(batches: object) -> None:
-            started = time.perf_counter()
+            started, at_work = time.perf_counter(), time.thread_time()
             follow(batches)
-            self.listened.append((time.perf_counter() - started) * 1_000)
+            at_work = time.thread_time() - at_work
+            taken = time.perf_counter() - started
+            self.listened.append((taken * 1_000, at_work * 1_000))
 
         self.scenes.follow = timed
 
@@ -310,11 +313,17 @@ def whole(qapp: QApplication, tmp_path: Path) -> Iterator[Whole]:
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def judge_listener(name: str, taken: list[float]) -> None:
-    usual, worst = median(taken), max(taken)
-    print(f"  the list, {name}: median {usual:.2f} ms, worst {worst:.2f} ms")
+def judge_listener(name: str, listened: list[tuple[float, float]]) -> None:
+    """Now and then the list does nothing for some milliseconds, because the system has given the
+    processor to somebody else. Its own work has the tight limit, and all of it the one in D6."""
+    usual, worst = median(taken for taken, _ in listened), max(taken for taken, _ in listened)
+    work = max(at_work for _, at_work in listened)
+    print(f"  the list, {name}: median {usual:.2f} ms, worst {worst:.2f} ms, at work {work:.2f} ms")
     assert usual < LISTENER_MS * (3 if ON_CI else 1)
-    assert ON_CI or worst < 2 * LISTENER_MS
+    if not ON_CI:
+        assert worst < SLOW_MS
+        # The clock for this is too coarse on Windows.
+        assert work < 2 * LISTENER_MS or time.get_clock_info("thread_time").resolution > 0.001
 
 
 WHOLE_KEYS = KEYS | {
