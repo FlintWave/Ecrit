@@ -177,17 +177,18 @@ def plant(where: str) -> None:
 def time_keys(window: QWidget, text: str) -> dict:
     """Types with a pause of 20 ms after every key, as somebody very fast would. Gives how long each
     key took from the press until it was painted, with all else that was done in that turn, how
-    long of that this thread was at work, and every word count that was to be seen meanwhile."""
+    long of that this thread waited for a processor, and every word count that was to be seen
+    meanwhile."""
     shown = QApplication.focusWidget().viewport()
     paints = Paints(shown)
-    taken, works, counts = [], [], []
+    taken, waits, counts = [], [], []
     for letter in text:
-        paints.count, started, at_work = 0, time.perf_counter(), time.thread_time()
+        paints.count, before, started = 0, waited(), time.perf_counter()
         QTest.keyClick(window.windowHandle(), letter)
         while not paints.count:
             QApplication.processEvents()
         taken.append((time.perf_counter() - started) * 1_000)
-        works.append((time.thread_time() - at_work) * 1_000)
+        waits.append(waited() - before)
         end = time.perf_counter() + 0.02
         while time.perf_counter() < end:
             counts.append(count_in(window))
@@ -195,7 +196,17 @@ def time_keys(window: QWidget, text: str) -> dict:
             time.sleep(0.001)
     shown.removeEventFilter(paints)
     different = list(dict.fromkeys(counts))
-    return {"times": taken, "works": works, "slowest": max(taken), "counts": different}
+    return {"times": taken, "waits": waits, "slowest": max(taken), "counts": different}
+
+
+def waited() -> float:
+    """For how many milliseconds this thread could have gone on, but other programs had all the
+    processors. Only Linux says it."""
+    try:
+        with open("/proc/thread-self/schedstat") as file:
+            return int(file.read().split()[1]) / 1_000_000
+    except FileNotFoundError:
+        return 0.0
 
 
 class Paints(QObject):

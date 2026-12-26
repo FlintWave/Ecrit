@@ -19,7 +19,6 @@ ON_CI = bool(os.environ.get("CI"))
 WORST_MS = 16
 USUAL_MS = 8
 USUAL_ON_CI_MS = 25 if sys.platform == "win32" else 12
-TRIES = 3
 WORDS = "The rain has not stopped since morning, and nobody says why. "
 PLAN = ("The keeper", "Themes", "What happened before")
 
@@ -59,29 +58,23 @@ def types_everywhere(writer) -> dict[str, dict[str, list[float]]]:
 
 
 def test_no_key_takes_too_long_with_everything_connected(desk) -> None:
-    """While much else runs on the computer, a key may have to wait until there is a processor for
-    it. So if one was too slow, all of it is done again, up to three times, and each time some key
-    has to be too slow for a failure. What the keys have to work has a limit every time."""
+    """While much else runs on the computer, a key waits now and then until there is a processor for
+    it. That says nothing about the program, so it does not count. Waiting for a lock or for the
+    disk does."""
     if is_debug_build() and not ON_CI:
         pytest.fail("The core is a debug build, many times slower than the real one.", False)
     project = Project(sample_script(120))
     text = write_fountain(project.snapshot(project.draft), FountainSource()).file
-    slow = []
-    for n in range(TRIES):
-        script = desk.script.with_name(f"Low Water {n}.fountain")
-        script.write_bytes(b"Title: Low Water\n\n" + text)
-        writer = desk.starts(script)
-        keys = types_everywhere(writer)
-        writer.closes()
-        slow.append([])
-        for where, key in keys.items():
-            usual, worst, work = median(key["times"]), max(key["times"]), max(key["works"])
-            told = f"{where}: median {usual:.1f} ms, worst {worst:.1f} ms, at work {work:.1f} ms"
-            print(f"\n{told}")
-            assert usual < (USUAL_ON_CI_MS if ON_CI else USUAL_MS), told
-            assert ON_CI or work < WORST_MS, told
-            if worst >= WORST_MS:
-                slow[-1].append(told)
-        if ON_CI or not slow[-1]:
-            return
-    pytest.fail(f"Some key was too slow each time: {slow}")
+    desk.script.write_bytes(b"Title: Low Water\n\n" + text)
+    writer = desk.starts()
+    keys = types_everywhere(writer)
+    writer.closes()
+    for where, key in keys.items():
+        own = [taken - waited for taken, waited in zip(key["times"], key["waits"], strict=True)]
+        usual, worst, slowest = median(own), max(own), max(key["times"])
+        told = (
+            f"{where}: median {usual:.1f} ms, worst {worst:.1f} ms, {slowest:.1f} ms with waiting"
+        )
+        print(f"\n{told}")
+        assert usual < (USUAL_ON_CI_MS if ON_CI else USUAL_MS), told
+        assert ON_CI or worst < WORST_MS, told
