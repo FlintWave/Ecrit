@@ -56,6 +56,17 @@ impl Drop for Scratch {
     }
 }
 
+/// Fills a disk up to so many bytes.
+pub fn fill(path: &Path, leave: usize) {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).unwrap();
+    for size in [4_096, 512, 1] {
+        while file.write_all(&vec![7; size]).is_ok() {}
+    }
+    let size = file.metadata().unwrap().len();
+    file.set_len(size.saturating_sub(leave as u64)).unwrap();
+}
+
 /// How many times more than usual, for long series by hand.
 pub fn times() -> u64 {
     let times = std::env::var("ECRIT_TIMES").ok();
