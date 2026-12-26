@@ -683,6 +683,12 @@ def test_what_cannot_be_read_may_have_had_changes(
 
     mark.write_bytes(b"This is no mark.")
     other = History(opened.place.history)
+    # It puts that right as soon as it is open, and only once.
+    until = time.monotonic() + 20
+    while edits_on_disk(opened.place.history) is None and time.monotonic() < until:
+        time.sleep(0.001)
+    assert edits_on_disk(opened.place.history) == 0
+    assert histories.has_changes(opened.place) is None
     mark.write_bytes(b"This is no mark.")
     is_told = histories.has_changes(opened.place) is True
     other.close()
