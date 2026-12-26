@@ -60,11 +60,7 @@ impl Lines {
                 vec![]
             }
         };
-        let is_unchanged = |side: &[Paragraph]| {
-            let is_same =
-                |(old, new): (&Paragraph, &Paragraph)| old.kind == new.kind && old.text == new.text;
-            side.len() == old.len() && old.iter().zip(side).all(is_same)
-        };
+        let is_unchanged = |side: &[Paragraph]| is_unchanged(old, side);
         let find = |side: &[Paragraph]| {
             if !ids_are_known && is_unchanged(side) {
                 Ok(Matches::of_the_same(side.len()))
@@ -591,6 +587,13 @@ fn forget_what_both_may_have_removed(
             }
         }
     }
+}
+
+/// Whether a side says the same as the shared version, line by line.
+pub(super) fn is_unchanged(old: &[Paragraph], side: &[Paragraph]) -> bool {
+    let is_same =
+        |(old, new): (&Paragraph, &Paragraph)| old.kind == new.kind && old.text == new.text;
+    side.len() == old.len() && old.iter().zip(side).all(is_same)
 }
 
 /// Where the shared version is not the newest one that both contain, both may have a paragraph that it does not

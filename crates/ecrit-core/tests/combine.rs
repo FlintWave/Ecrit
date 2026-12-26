@@ -2167,7 +2167,7 @@ fn a_copied_line_is_there_twice_if_the_other_side_cut_it() {
 /// Equal lines are counted, and the count must not find any that are not there. Two persons became one, and the
 /// new name was forgotten in one line.
 #[test]
-fn if_only_one_side_changed_something_it_is_the_result() {
+fn counting_equal_lines_finds_none_that_is_not_there() {
     let version = |lines: &[(u128, ParaKind, &str)]| Version {
         paras: lines
             .iter()
@@ -2213,10 +2213,14 @@ fn if_only_one_side_changed_something_it_is_the_result() {
             "Odette waits for the last train, and Odette waits as well.",
         ),
     ]);
-    for [first, second] in [[&one, &old], [&old, &one]] {
-        let result = go(Some(&old), first, second);
-        assert_eq!(short(&result.paras), short(&one.paras));
-    }
+    assert_eq!(short(&go(Some(&old), &one, &old).paras), short(&one.paras));
+    let (mut other, mut wanted) = (old.clone(), one);
+    let bells = version(&[(6, action, "Far away, the bells ring for midnight.")]).paras;
+    other.paras.extend(bells.clone());
+    assert_eq!(times(&old, &wanted, &other, "(to Odette)"), 1);
+    let result = go(Some(&old), &wanted, &other);
+    wanted.paras.extend(bells);
+    assert_eq!(short(&result.paras), short(&wanted.paras));
 }
 
 /// "PANEL 1" is the heading of every page, so with known IDs a new one is never taken for one that is gone.

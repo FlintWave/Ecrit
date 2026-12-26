@@ -82,7 +82,6 @@ The long runs of task 4.1 showed that this takes more than deciding line by line
 - **A line that somebody took out and put back in the same words is still that line,** also with known IDs, because another program gives
   it a new one. But one of fewer than four words under another name is not: somebody else says "Yes." there.
 - **If one side changed nothing, the result is the other side as it is.** No rule is asked.
-
 - **Of equal headings, what stands under them tells which is which.** A new scene is not the old one because it has the same heading. With known
   IDs that is so even if it stands at the same place.
 
