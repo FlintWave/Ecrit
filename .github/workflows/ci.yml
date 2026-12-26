@@ -22,7 +22,7 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30 # about 24 when a library has changed and everything is built anew
     if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +37,10 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install # the one in rust-toolchain.toml
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Kept by a step of its own, as soon as everything is built. The usual way keeps nothing when a test fails or
+      # the time runs out, and then the next run builds everything again and has even less time.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
         with:
           path: |
             ~/.cargo/registry
@@ -64,6 +67,32 @@ jobs:
           ruff check .
           ruff format --check .
 
+      # Built from a clean export of the commit, so that the core left in ecrit/
+      # by the editable install cannot end up in the wheel.
+      - name: The package contains the core
+        run: |
+          mkdir "$RUNNER_TEMP/src"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/src"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/dist" "$RUNNER_TEMP/src"
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "$RUNNER_TEMP"/dist/*.whl
+          cd /
+          "$RUNNER_TEMP/venv/bin/python" -m ecrit --self-check
+          # The self-check has found the fonts. Their license has to travel with them.
+          "$RUNNER_TEMP/venv/bin/python" -c 'from ecrit.fonts import FOLDER; (FOLDER / "OFL.txt").read_bytes()'
+
+      - name: Build the tests
+        run: cargo test --workspace --offline --locked --no-run
+
+      - name: Keep what is built
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.built.outputs.cache-primary-key }}
+
       # sudo clears the environment and the outer one sets root's HOME, so every
       # value the tests need is handed over through env. The inner script is
       # single-quoted and must not contain a single quote.
@@ -79,20 +108,6 @@ jobs:
           if grep -qE "[0-9]+ skipped" /tmp/pytest.txt; then echo "Skipped tests count as failures here."; exit 1; fi
           cd / && python -m ecrit --self-check
           '
-
-      # Built from a clean export of the commit, so that the core left in ecrit/
-      # by the editable install cannot end up in the wheel.
-      - name: The package contains the core
-        run: |
-          mkdir "$RUNNER_TEMP/src"
-          git archive HEAD | tar -x -C "$RUNNER_TEMP/src"
-          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/dist" "$RUNNER_TEMP/src"
-          python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install "$RUNNER_TEMP"/dist/*.whl
-          cd /
-          "$RUNNER_TEMP/venv/bin/python" -m ecrit --self-check
-          # The self-check has found the fonts. Their license has to travel with them.
-          "$RUNNER_TEMP/venv/bin/python" -c 'from ecrit.fonts import FOLDER; (FOLDER / "OFL.txt").read_bytes()'
 
   documents:
     runs-on: ubuntu-24.04
@@ -184,7 +199,9 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # Windows is slow, so its two parts run side by side.
   other-systems:
+    name: ${{ matrix.os }}, ${{ matrix.part }}
     needs: recent
     if: needs.recent.outputs.changed == 'true'
     runs-on: ${{ matrix.os }}
@@ -192,7 +209,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        include:
+          - { os: macos-15, part: all }
+          - { os: windows-latest, part: core }
+          - { os: windows-latest, part: package }
     defaults:
       run:
         shell: bash
@@ -208,21 +228,42 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install # the one in rust-toolchain.toml
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
         with:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ matrix.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
       # cargo test downloads only what this system needs, but the boundary test
       # reads the full dependency list offline.
       - name: Fetch every crate
         run: cargo fetch --locked
 
+      - name: Build the core and its tests
+        if: matrix.part != 'package'
+        run: cargo test --workspace --locked --no-run
+
+      - name: Build the package
+        if: matrix.part != 'core'
+        run: |
+          python -m pip install "pip>=26.2"
+          pip install -e ".[dev]"
+
+      - name: Keep what is built
+        if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.built.outputs.cache-primary-key }}
+
       # One test waits for 160,000 flushes, one after another. The system disk of the Windows machine takes 19
       # minutes for them, and the other one 6, but only while nothing else asks for flushes too.
       - name: Test the core
+        if: matrix.part != 'package'
         env:
           LONGEST: a_session_that_is_closed_again_and_again
           THREADS: ${{ matrix.os == 'windows-latest' && 1 || 4 }}
@@ -234,9 +275,8 @@ jobs:
           cargo test --workspace --locked --test model "$LONGEST" -- --test-threads "$THREADS" || failed=1
           exit "$failed"
 
-      - name: Build and test the package
+      - name: Test the package
+        if: ${{ !cancelled() && matrix.part != 'core' }}
         run: |
-          python -m pip install "pip>=26.2"
-          pip install -e ".[dev]"
           python -m pytest -q --import-mode=importlib
           python -m ecrit --self-check
