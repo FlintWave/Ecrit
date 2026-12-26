@@ -12,7 +12,7 @@ The one living list. Update it whenever work finishes, plans change or problems 
 | 0 | `rebuild-foundation` | Core builds in CI, old app tagged, roadmap in place | Done 2026-12-24 |
 | 1 | `typing-core` | A plain window that types, splits, moves and undoes, with Rust owning the text | Done 2026-12-24 |
 | 2 | `fountain-file` | Any sample script opens and saves back unchanged | Done 2026-12-24 |
-| 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | In progress. This is the backbone, in five parts: `history-store` and `project-backbone` (done 2026-12-26), `combine-versions`, `safe-saving`, `project-folder`. Steps 4 to 13 wait until every part in `BACKBONE.md` is connected |
+| 3 | `project-and-history` | Projects save safely; force-quit and reopen loses nothing | In progress. This is the backbone, in five parts: `history-store`, `project-backbone` and `combine-versions` (done 2026-12-26), `safe-saving`, `project-folder`. Steps 4 to 13 wait until every part in `BACKBONE.md` is connected |
 | 4 | `linux-packages` | That window runs as a Flatpak and an AppImage | Not started |
 | 5 | `screenplay-pages` | A script becomes a correct PDF from the command line | Not started |
 | 6 | `app-frame` | Projects, new project, menus, settings and both themes | Not started |

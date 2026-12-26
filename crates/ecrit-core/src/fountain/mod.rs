@@ -139,6 +139,36 @@ pub fn write(script: &Snapshot, source: &Source) -> Written {
     write::write(script, source)
 }
 
+/// A script as it would come back from its file.
+#[derive(Clone, Debug, Default)]
+pub struct Saved {
+    /// With the IDs that the paragraphs have in the script.
+    pub paras: Vec<Paragraph>,
+    /// The title page.
+    pub fields: Fields,
+    /// Paragraphs that begin and end elsewhere in the file.
+    pub reshaped: Vec<Reshaped>,
+}
+
+/// Some neighbors in the script, and the paragraphs that they are in the file. Several of a speech become
+/// one, and a transition with two lines becomes two. Those that are new in the file have IDs that follow from
+/// the one they were cut from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reshaped {
+    pub in_script: Vec<ParaId>,
+    pub in_file: Vec<ParaId>,
+}
+
+/// Gives a script as it would come back from its file.
+///
+/// A file cannot say everything that a script can: a speech without a name comes back as action, and one
+/// below another joins it. When a file is compared with the script it was written from, only what is still
+/// different then was changed by somebody. A paragraph that comes back in several pieces keeps its ID on the
+/// first one.
+pub fn as_saved(script: &Snapshot, source: &Source) -> Saved {
+    write::as_saved(script, source)
+}
+
 /// The text of a paragraph without the notes and the cut text inside it.
 pub(crate) fn without_notes(text: &str) -> Cow<'_, str> {
     if !text.contains("[[") && !text.contains("/*") {
