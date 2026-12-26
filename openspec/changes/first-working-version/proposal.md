@@ -47,5 +47,5 @@ says where each one attaches, so adding them does not mean rebuilding.
 
 - `src-tauri/` becomes `crates/`. The Python app is rebuilt around the new core, reusing the theme,
   icons, dashboard and self-contained tools.
-- The September code stays readable under the tag `prototype-2026-09`.
+- The September code is in a copy that the owner keeps outside of this repository (since 2026-12-26).
 - Research behind every decision: `openspec/research/2026-12-23-*.md`.

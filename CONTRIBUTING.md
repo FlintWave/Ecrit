@@ -1,5 +1,19 @@
 # Contributing to Écrit
 
+## Before you write any code
+
+Bug reports and ideas are welcome as [issues](https://github.com/FlintWave/Ecrit/issues). Code has to wait a little, since
+the terms for contributors still need a legal review and FlintWave may not be able to accept changes from other people
+until that's done. Please open an issue before you start on something, so that your work doesn't end up waiting too.
+
+The terms aren't final, but this is the plan. Écrit stays open source under the [GPL](LICENSE) and free to download here.
+FlintWave also intends to sell finished builds in app stores for a small price, which will help pay for costs like
+hosting. Some of those stores have rules that conflict with the GPL, so FlintWave can only publish there with permission
+from everyone whose work is in the program. Contributors would keep the copyright to their work and give FlintWave the
+right to use, license and sell it as part of Écrit, without payment.
+
+The final terms will be published here before anyone is asked to agree to them.
+
 ## How changes are made
 
 Every change starts as an [OpenSpec](https://github.com/Fission-AI/OpenSpec) change in `openspec/changes/`: why it is
@@ -59,4 +73,5 @@ desktop session.
 
 ## License
 
-By contributing, you agree that your work is licensed under the [GNU GPL v3.0](LICENSE) or later.
+Écrit is licensed under the [GNU GPL v3.0](LICENSE) or later. What that will mean for contributions is described
+[at the top of this page](#before-you-write-any-code).
