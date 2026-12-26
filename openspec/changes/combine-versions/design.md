@@ -88,6 +88,8 @@ The long runs of task 4.1 showed that this takes more than deciding line by line
   before, and `Removed` or `Changed` tells of it.
 - **A line that somebody took out and put back in the same words is still that line,** also with known IDs, because another program gives
   it a new one. But one of fewer than four words under another name is not: somebody else says "Yes." there.
+- **A new scene number alone is no change.** Programs number all scenes by themselves, and "(CONT'D)" behind a name as well, and that must not bring
+  back what the other side took out. So if one side makes `#4#` of `#2#` and the other removes the heading, it goes, and `Removed` tells of it.
 - **If one side changed nothing, the result is the other side as it is.** No rule is asked.
 - **Of equal headings, what stands under them tells which is which.** A new scene is not the old one because it has the same heading. With known
   IDs that is so even if it stands at the same place.
@@ -95,6 +97,11 @@ The long runs of task 4.1 showed that this takes more than deciding line by line
 Words can stand twice where both sides put them somewhere else: each joined the same line to a different paragraph, or one took out "I don't
 know." and wrote it again elsewhere. This happens to about 3 of 10,000 heavily edited scripts with known IDs. A finding names at least one of the
 paragraphs each time, but none says that the words stand twice.
+
+By words alone, the rule about numbers can take a new heading for the old one. One person copies `INT. HUT #4#` above a new scene and makes a plain
+line of `INT. HUT #2#` below it, and the other removes that heading. The copy counts as the old heading with another number, and goes. The text of the
+scene stays, and `Removed` stands at the place. The long runs show this once in 20,000 heavily edited scripts (real scripts, seed 10000517), never with
+known IDs.
 
 By words alone there is something that no program can know. One person takes out "CUT TO:", and the other takes it out too, writes a new passage and ends
 it with "CUT TO:". The three files are the same as if the second person had left the line alone and written around it, so it goes. This
