@@ -264,6 +264,10 @@ What such an edit has moved is therefore in the copies of the parts as well.
   is one line that is not empty and has no space or tab at its start or end. A colon can only be its first character, and then
   the field is one of Écrit's own and not on the title page. Those stand below all others. A change to one of them has no `step`, and `after`
   only ever names a field of the same sort, with `null` for the first of its sort.
+- **Fields with a meaning:** `Title` is the title of a draft or a plan document. A plan document with the field `Deleted` was deleted by the
+  writer and is not shown. Its text means nothing, and undo removes the field again. `Place` is a whole number: plan documents stand in the
+  order of these, those without one last, and otherwise by ID. A new plan document is added with `Deleted`, and the edit after it, which is a
+  step, removes that.
 - **Kinds** are `scene_heading`, `action`, `character`, `dialogue`, `parenthetical`, `transition`, `lyric`, `centered`, `synopsis`,
   `note`, `page_break`, `cut_text`, `comic_page`, `comic_panel`, and `section_0` to `section_255`.
 - **Text** may hold `\n`, a line break inside the paragraph, and tabs. It holds no other control characters, no U+2028, U+2029,

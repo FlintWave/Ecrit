@@ -753,6 +753,7 @@ fn a_refusal_explains_itself_in_plain_words() {
         Refusal::NoParagraphs,
         Refusal::WrongNeighbor,
         Refusal::NoDraft,
+        Refusal::NoPlan,
         Refusal::NoScene,
         Refusal::OtherDraft(DRAFT),
         Refusal::TwoDrafts,

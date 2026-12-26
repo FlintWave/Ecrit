@@ -16,6 +16,7 @@ mod names;
 mod notice;
 mod paragraph;
 mod past;
+mod plan;
 mod project;
 pub mod scenes;
 mod session;

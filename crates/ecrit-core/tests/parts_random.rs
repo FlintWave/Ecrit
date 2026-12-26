@@ -638,7 +638,25 @@ impl Desk {
         Selection { anchor, cursor }.within(document.part())
     }
 
+    /// Above the page, in the title of any document.
+    fn types_a_title(&mut self, random: &mut Random) {
+        let documents = self.session.project().documents();
+        let parts: Vec<PartId> = documents.map(Document::part).collect();
+        let part = *random.pick(&parts);
+        let mut title = String::new();
+        for _ in 0..=random.below(4) {
+            self.now += 100;
+            title += random.pick(&PIECES);
+            let written =
+                (self.session).set_title(self.spot, part, title.clone(), Origin::Typing, self.now);
+            self.edited(&written, None);
+        }
+    }
+
     fn types(&mut self, random: &mut Random) {
+        if random.one_in(8) {
+            return self.types_a_title(random);
+        }
         for _ in 0..=random.below(4) {
             self.now += 100;
             let Selection { anchor, cursor } = self.spot.selection;

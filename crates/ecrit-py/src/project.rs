@@ -701,6 +701,77 @@ impl Project {
         self.change_field(py, part.0, name, FieldChange::Remove, now_ms, before)
     }
 
+    fn title(&self, py: Python<'_>, part: Part) -> PyResult<String> {
+        let title = self.read(py, |project, _| {
+            Ok(document_of(project, part.0)?.title().to_owned())
+        });
+        title.map_err(|refused: Refused| refused.raise(py))
+    }
+
+    fn plan<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let plan = self.read(py, |project, _| {
+            let plan = project.plan().into_iter();
+            plan.map(|own| (own.part(), own.title().to_owned()))
+                .collect::<Vec<_>>()
+        });
+        tuple(py, plan.into_iter(), |(part, title)| {
+            (part.to_string(), title).into_pyobject(py)
+        })
+    }
+
+    fn set_title(
+        &self,
+        py: Python<'_>,
+        part: Part,
+        text: &Bound<'_, PyString>,
+        origin: Source,
+        now_ms: u64,
+        before: WideSpot,
+    ) -> PyResult<Outcome> {
+        let text = text_in(text)?;
+        self.edit(
+            py,
+            |core| text.len() <= SMALL && has_small_fields(core, part.0),
+            |core| {
+                let before = before.find(core.project())?;
+                Ok(core.set_title(before, part.0, text.to_owned(), origin.0, now_ms)?)
+            },
+        )
+    }
+
+    fn add_plan_document(
+        &self,
+        py: Python<'_>,
+        now_ms: u64,
+        before: WideSpot,
+    ) -> PyResult<Outcome> {
+        self.edit(
+            py,
+            |_| true,
+            |core| {
+                let before = before.find(core.project())?;
+                Ok(core.add_plan_document(before, now_ms)?)
+            },
+        )
+    }
+
+    fn delete_plan_document(
+        &self,
+        py: Python<'_>,
+        part: Part,
+        now_ms: u64,
+        before: WideSpot,
+    ) -> PyResult<Outcome> {
+        self.edit(
+            py,
+            |_| true,
+            |core| {
+                let before = before.find(core.project())?;
+                Ok(core.delete_plan_document(before, part.0, now_ms)?)
+            },
+        )
+    }
+
     fn add_part(
         &self,
         py: Python<'_>,

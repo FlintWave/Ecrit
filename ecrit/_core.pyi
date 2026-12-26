@@ -115,6 +115,7 @@ type Reason = Literal[
     "unknown_command",
     "unknown_part",
     "no_draft",
+    "no_plan",
     "no_scene",
     "no_paragraphs",
     "other_draft",
@@ -257,6 +258,13 @@ class Project:
         """The ID, the kind and the version of every part. The project itself comes last."""
 
     def version(self, part: str) -> int: ...
+    def title(self, part: str) -> str:
+        """The title of a draft, which is a field of its title page, or of a plan document. Empty
+        when there is none, and it can have several lines."""
+
+    def plan(self) -> tuple[tuple[str, str], ...]:
+        """The ID and the title of every plan document that was not deleted, in their order."""
+
     def text(self, part: str, id: str) -> str:
         """The text of one paragraph."""
 
@@ -437,10 +445,24 @@ class Project:
         now_ms: int,
         before: Spot,
     ) -> Outcome:
-        """Adds a draft or a plan document. `copied_from` is the one that it was made from, if any.
+        """Adds a draft or a plan document. For a new plan document there is `add_plan_document`.
+        `copied_from` is the one that it was made from, if any.
         The paragraphs of both have the same IDs then, by which they can be compared. The ID of the
         new part is in the `changes`. This is no step of undo, and nothing takes a part away again.
         It does not open the draft."""
+
+    def set_title(self, part: str, text: str, origin: Origin, now_ms: int, before: Spot) -> Outcome:
+        """Gives a draft or a plan document another title. Letters that are typed soon after each
+        other are one step of undo, so this can be called for every letter. An empty text takes the
+        title away."""
+
+    def add_plan_document(self, now_ms: int, before: Spot) -> Outcome:
+        """Makes an empty plan document below the others. Its ID is the only one in the `changes`.
+        This is a step of undo."""
+
+    def delete_plan_document(self, part: str, now_ms: int, before: Spot) -> Outcome:
+        """Deletes a plan document, which is a step of undo. It keeps its words and its title. Any
+        other part is refused with `no_plan`."""
 
     def run(
         self, commands: Sequence[Command], origin: Origin, now_ms: int, before: Spot, after: Spot

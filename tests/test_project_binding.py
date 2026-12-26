@@ -459,3 +459,57 @@ def test_a_project_that_stopped_still_has_every_part(
         with pytest.raises(core.CoreRefusal) as caught:
             refused()
         assert caught.value.reason == "stopped"
+
+
+def test_titles_and_plan_documents(film: Film) -> None:
+    project, first, here = film.project, film.first, film.here
+    assert (project.title(first), project.title(film.plan)) == ("Salt", "")
+    assert project.plan() == ((film.plan, ""),)
+
+    added = project.add_plan_document(0, here)
+    [(new, before, version, (made, shown))] = added.changes
+    assert (before, version, project.version(new)) == (0, 2, 2)
+    assert made[0] == "part_added" and made[1].part == new and made[2] is None
+    assert shown == ("field_removed", "Deleted")
+    [(para, kind, text)] = project.snapshot(new).paragraphs()
+    assert (kind, text) == ("action", "")
+    assert added.selection == (new, (para, 0), (para, 0))
+    assert project.labels() == ("New Document", None)
+
+    # Several letters are one step, also those that Python counts otherwise than the core.
+    for now, title in enumerate(["Où", "Où 😀", "Où 😀\r\nest"]):
+        written = project.set_title(new, title, "typing", now, here)
+    assert written.selection == here and written.label is None
+    assert project.title(new) == "Où 😀\nest"
+    # The one that says nothing of its place stands below.
+    assert project.plan() == ((new, "Où 😀\nest"), (film.plan, ""))
+
+    project.delete_plan_document(film.plan, 0, here)
+    assert project.plan() == ((new, "Où 😀\nest"),)
+    assert film.words(film.plan) == ["A card."]
+    labels = []
+    while project.labels()[0] is not None:
+        labels.append(project.undo(0).label)
+    assert labels == ["Delete Document", "Rename Document", "New Document"]
+    assert project.plan() == ((film.plan, ""),)
+
+
+def test_what_is_refused_about_titles_and_plan_documents(film: Film) -> None:
+    project, here = film.project, film.here
+    nowhere = f"{77:032x}"
+    refused = [
+        (partial(project.delete_plan_document, film.first, 0, here), "no_plan"),
+        (partial(project.delete_plan_document, project.id, 0, here), "no_paragraphs"),
+        (partial(project.delete_plan_document, nowhere, 0, here), "unknown_part"),
+        (partial(project.title, nowhere), "unknown_part"),
+        (partial(project.title, project.id), "no_paragraphs"),
+        (partial(project.set_title, nowhere, "x", "typing", 0, here), "unknown_part"),
+        (partial(project.set_title, project.id, "x", "typing", 0, here), "no_paragraphs"),
+        (partial(project.set_title, film.plan, "", "typing", 0, here), "nothing"),
+        (partial(project.set_title, film.first, "Salt", "typing", 0, here), "nothing"),
+    ]
+    for ask, reason in refused:
+        with pytest.raises(CoreRefusal) as refusal:
+            ask()
+        assert refusal.value.reason == reason
+    assert project.labels() == (None, None)

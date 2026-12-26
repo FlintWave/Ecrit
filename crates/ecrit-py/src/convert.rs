@@ -90,6 +90,7 @@ impl Refused {
             Self::Core(Refusal::NoParagraphs) => "no_paragraphs",
             Self::Core(Refusal::WrongNeighbor) => "wrong_neighbor",
             Self::Core(Refusal::NoDraft) => "no_draft",
+            Self::Core(Refusal::NoPlan) => "no_plan",
             Self::Core(Refusal::NoScene) => "no_scene",
             Self::Core(Refusal::OtherDraft(_)) => "other_draft",
             Self::Core(Refusal::TwoDrafts) => "two_drafts",

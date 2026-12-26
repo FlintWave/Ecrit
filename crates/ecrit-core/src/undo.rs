@@ -8,6 +8,7 @@ use crate::command::{Command, Origin, RECORD_FORMAT, Record, Refusal, StepId};
 use crate::ids::{PartId, SessionId};
 use crate::notice::PartNotice;
 use crate::paragraph::Spot;
+use crate::plan;
 use crate::project::{Project, Touched, Unfit};
 use crate::steps::{Edit, Side, Step, Steps, end_of_edit, is_before};
 
@@ -131,13 +132,26 @@ impl UndoLog {
         let (Some(step), Some(last)) = (self.steps.just_written(), self.steps.last()) else {
             return false;
         };
-        let stopped_at = last.after.selection.cursor;
-        let selected = change.before.selection;
         let part = last.part();
+        let goes_on = if change.commands.iter().any(is_field) {
+            // Letters in a field do not move the cursor in the document.
+            let same = |own| {
+                change
+                    .commands
+                    .iter()
+                    .all(|command| is_same_field(own, command))
+            };
+            last.commands.iter().all(same)
+        } else {
+            let stopped_at = last.after.selection.cursor;
+            let selected = change.before.selection;
+            !last.commands.iter().any(is_field)
+                && change.before.part == last.after.part
+                && (selected.anchor == stopped_at || selected.cursor == stopped_at)
+        };
         change.now_ms.saturating_sub(last.now_ms) < PAUSE_MS
             && step.way_back().len() + change.commands.len() <= MOST_CHANGES
-            && change.before.part == last.after.part
-            && (selected.anchor == stopped_at || selected.cursor == stopped_at)
+            && goes_on
             && change.commands.iter().all(|own| Some(own.part()) == part)
     }
 
@@ -249,7 +263,8 @@ impl UndoProvider for UndoLog {
             return self.steps.wrote(Edit { records, touched }, reverse, false);
         }
         let typing = is_typing(change.origin);
-        let continues = typing && change.commands.iter().all(is_text);
+        let is_field = change.commands.iter().all(is_field);
+        let continues = typing && (is_field || change.commands.iter().all(is_text));
         let joined = self.steps.just_written().map(Step::id);
         let joined = joined.filter(|_| self.open && continues && self.is_continued_by(&change));
         let id = joined.unwrap_or(StepId {
@@ -260,7 +275,8 @@ impl UndoProvider for UndoLog {
             self.made += 1;
         }
         // Typing over several paragraphs cannot continue a step, but the letters after it belong to it.
-        self.open = typing && !change.ends_sentence && stays_in_line(&change.commands);
+        let stays = is_field || stays_in_line(&change.commands);
+        self.open = typing && !change.ends_sentence && stays;
         let count = self.keep(project, Some(id), change);
         let records = &self.records[self.records.len() - count..];
         self.open &= count == 1;
@@ -315,6 +331,19 @@ fn is_text(command: &Command) -> bool {
     )
 }
 
+fn is_field(command: &Command) -> bool {
+    matches!(command, Command::SetField { .. })
+}
+
+/// Whether both change the same field.
+fn is_same_field(one: &Command, other: &Command) -> bool {
+    let name = |command| match command {
+        &Command::SetField { part, ref name, .. } => Some((part, name.to_ascii_lowercase())),
+        _ => None,
+    };
+    name(one).is_some() && name(one) == name(other)
+}
+
 /// Whether the letters typed next stand in the line that these commands typed into. That is so even
 /// when the line is a new paragraph which took the place of others.
 fn stays_in_line(commands: &[Command]) -> bool {
@@ -342,16 +371,10 @@ pub(crate) fn label(records: &[Arc<Record>], touched: Touched) -> &'static str {
     }
     let typing = is_typing(first.origin);
     let commands = records.iter().flat_map(|r| &r.commands);
-    let commands = commands.filter(|command| !matches!(command, Command::SetField { .. }));
-    let commands: Vec<&Command> = commands.collect();
-    if commands.is_empty() {
-        // Only a draft has a title page.
-        return if touched.draft.is_none() {
-            "Change Details"
-        } else {
-            "Change Title Page"
-        };
+    if commands.clone().all(is_field) {
+        return plan::label(touched.draft.is_some(), commands);
     }
+    let commands: Vec<&Command> = commands.filter(|command| !is_field(command)).collect();
     let any = |test: fn(&Command) -> bool| commands.iter().any(|command| test(command));
     if let [Command::Join { .. }] = commands[..] {
         return "Join Paragraphs";

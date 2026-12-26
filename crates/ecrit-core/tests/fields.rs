@@ -278,7 +278,7 @@ fn a_session_changes_fields_and_takes_that_back() {
     assert_eq!(labels.undo, Some("Change Title Page"));
 
     let done = session.snapshot();
-    for undone in ["Change Title Page", "Change Title Page", "Typing"] {
+    for undone in ["Change Title Page", "Change Title", "Typing"] {
         let outcome = session.undo(60_000).unwrap();
         assert_eq!(outcome.label.as_deref(), Some(undone));
     }

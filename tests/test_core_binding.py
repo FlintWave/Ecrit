@@ -579,9 +579,9 @@ def test_fields_are_changed_and_undone() -> None:
     assert page.do("set_field", "author", "Mara").notices == (("field_set", "Author", "Mara"),)
     assert page.do("remove_field", "title").notices == (("field_removed", "Title"),)
     assert page.known_fields() == (("Date", "3 May"), ("Author", "Mara"))
-    assert page.project.labels() == ("Change Title Page", None)
+    assert page.project.labels() == ("Change Title", None)
 
-    assert page.do("undo").label == "Change Title Page"
+    assert page.do("undo").label == "Change Title"
     assert page.fields[1] == ("Title", "Salt 😀\nand\nWater")
     for _ in range(4):
         page.do("undo")

@@ -437,6 +437,18 @@ impl Session {
         change: FieldChange,
         now_ms: u64,
     ) -> Result<Outcome, Refusal> {
+        self.change_field(before, part, name, change, Origin::Menu, now_ms)
+    }
+
+    pub(crate) fn change_field(
+        &mut self,
+        before: Spot,
+        part: PartId,
+        name: &str,
+        change: FieldChange,
+        origin: Origin,
+        now_ms: u64,
+    ) -> Result<Outcome, Refusal> {
         let clean = |text: String| clean_lines(&text).join("\n");
         let change = match change {
             FieldChange::Set(text) => FieldChange::Set(clean(text)),
@@ -451,7 +463,7 @@ impl Session {
             name: name.to_owned(),
             change,
         };
-        self.run(vec![command], Origin::Menu, now_ms, before, before)
+        self.run(vec![command], origin, now_ms, before, before)
     }
 
     /// Takes back the last step in reach of the open draft and gives the selection from before it. When there is
