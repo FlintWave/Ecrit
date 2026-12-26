@@ -23,7 +23,7 @@ from PySide6.QtGui import (
     QResizeEvent,
     QTextCursor,
 )
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QTextEdit, QWidget
 
 from ecrit._core import CoreRefusal
 from ecrit.app.commands import BY_NAME, is_pressed
@@ -60,6 +60,8 @@ class TitleField(QPlainTextEdit):
         self._known = ""
         """The title that the core has."""
         self._asking = self._is_composing = False
+        self._composing_over: QTextCursor | None = None
+        """What was selected when the writer began to compose, and is replaced by what comes."""
         self._origin: Origin = "typing"
         self._stood = 0
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -111,6 +113,8 @@ class TitleField(QPlainTextEdit):
         QGuiApplication.inputMethod().commit()
         if self._is_composing:
             QGuiApplication.inputMethod().reset()
+        if self._is_composing:  # It has not answered, so what it was composing is dropped.
+            self.inputMethodEvent(QInputMethodEvent())
 
     def follow(self, change: Change) -> None:
         if not self._asking and any(name.startswith("field_") for name, *_ in change.notices):
@@ -162,8 +166,30 @@ class TitleField(QPlainTextEdit):
             self._part.end_step()
 
     def inputMethodEvent(self, event: QInputMethodEvent) -> None:
+        """What is selected stays until something is finished, so that giving up changes nothing. Qt
+        would erase it with the first letter, while that is still being composed."""
         self._is_composing = bool(event.preeditString())
+        is_finished = bool(event.commitString() or event.replacementLength())
+        if self._composing_over is not None and (is_finished or not self._is_composing):
+            super().inputMethodEvent(QInputMethodEvent())  # Takes away what was not finished.
+            over, self._composing_over = self._composing_over, None
+            self.setExtraSelections([])
+            self.setTextCursor(over)
+        elif self._is_composing and self.textCursor().hasSelection() and not is_finished:
+            self._composing_over = self.textCursor()
+            self._mark(self._composing_over)
+            behind = self.textCursor()
+            behind.setPosition(behind.selectionEnd())
+            self.setTextCursor(behind)
         super().inputMethodEvent(event)
+
+    def _mark(self, over: QTextCursor) -> None:
+        """It looks selected, although the cursor is behind it."""
+        marked = QTextEdit.ExtraSelection()
+        marked.cursor = over
+        marked.format.setBackground(self.palette().highlight())
+        marked.format.setForeground(self.palette().highlightedText())
+        self.setExtraSelections([marked])
 
     def focusOutEvent(self, event: QFocusEvent) -> None:
         self.settle()
