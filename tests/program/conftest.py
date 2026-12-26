@@ -4,6 +4,7 @@
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -16,8 +17,14 @@ import pytest
 
 DRIVER = Path(__file__).resolve().parent / "driver"
 LONG = 60  # Seconds. Only a test that fails waits for so long.
-# Qt says this for every window on the platform without a screen.
-CHATTER = "This plugin does not support propagateSizeHints()"
+# Qt says this on the platform without a screen: the first for every window, the second on a Mac,
+# where the font that this platform takes for the usual one does not exist. Any other font that is
+# missing counts.
+CHATTER = re.compile(
+    r"This plugin does not support propagateSizeHints\(\)"
+    r"|qt\.qpa\.fonts: Populating font family aliases took \d+ ms\. "
+    r'Replace uses of missing font family "Sans Serif" with one that exists to avoid this cost\. ?'
+)
 # What leads to the data, the settings or the desktop of whoever runs the tests.
 PRIVATE = ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
 
@@ -53,7 +60,7 @@ class Program:
     def said(self) -> str:
         """What it has written for whoever started it from a terminal."""
         lines = self._errors.read_text(encoding="utf-8").splitlines()
-        return "\n".join(line for line in lines if line != CHATTER)
+        return "\n".join(line for line in lines if not CHATTER.fullmatch(line))
 
     def _ask(self, do: str, **more: object) -> dict:
         self.process.stdin.write(json.dumps({"do": do, **more}).encode() + b"\n")
