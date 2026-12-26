@@ -31,6 +31,19 @@ def text_of(block: QTextBlock) -> str | None:
     return text if block.length() - 1 == units(text) else None
 
 
+def row_of(ids: list[str], para: str, near: int) -> int:
+    """The row of a paragraph. Edits come in clusters, so it looks around the last row found first,
+    and then further and further away. Otherwise an edit in every third paragraph of a long script
+    would go over the whole script for each of them."""
+    reach = 2
+    while reach < len(ids):
+        try:
+            return ids.index(para, max(0, near - reach), near + reach)
+        except ValueError:
+            reach *= 16
+    return ids.index(para)
+
+
 class Places:
     """The ID of every block, in order. The list is kept in step by whoever draws on the page.
 
@@ -44,15 +57,8 @@ class Places:
         self._near = 0
 
     def row(self, para: str) -> int:
-        """The row of a paragraph. Edits come in clusters, so the last one found is tried first."""
-        ids = self.ids
-        for row in (self._near, self._near + 1, self._near - 1):
-            if 0 <= row < len(ids) and ids[row] == para:
-                break
-        else:
-            row = ids.index(para)
-        self._near = row
-        return row
+        self._near = row_of(self.ids, para, self._near)
+        return self._near
 
     def block(self, row: int) -> QTextBlock:
         return self.document.findBlockByNumber(row)

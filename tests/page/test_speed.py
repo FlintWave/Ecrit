@@ -14,6 +14,7 @@ from statistics import median, quantiles
 import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence, QTextCursor
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from ecrit._core import (
@@ -306,7 +307,7 @@ def whole(qapp: QApplication, tmp_path: Path) -> Iterator[Whole]:
         qapp.processEvents()
     assert program.scenes.isVisible() and len(program.page.ids) == 4_200
     yield Whole(program)
-    program._close_anyway()
+    program.close_anyway()
     program.jobs.wait()
     program.history.close()
     program.window.deleteLater()
@@ -382,7 +383,7 @@ def test_moving_a_scene_in_a_long_script(whole: Whole) -> None:
         followed.clear()
         started = time.perf_counter()
         key = Key.Key_Up if n % 5 == 0 else Key.Key_Down
-        QApplication.sendEvent(view, QKeyEvent(QKeyEvent.Type.KeyPress, key, Mod.AltModifier))
+        QTest.keyClick(view, key, Mod.AltModifier)
         while not followed:
             QApplication.processEvents()
         view.viewport().repaint()
@@ -392,3 +393,29 @@ def test_moving_a_scene_in_a_long_script(whole: Whole) -> None:
     judge_listener("a scene moved", whole.listened)
     assert whole.scenes.model.row_of(view.model().at(view.currentIndex())) == 150 + 48 - 12
     whole.check()
+
+
+@pytest.mark.parametrize("every", [1, 3])
+def test_a_word_replaced_everywhere(whole: Whole, every: int) -> None:
+    """More than 4,000 paragraphs changed in one step, and one of three, so that the page and the
+    list have to look for each of them. It is done, undone and redone in one tenth of a second."""
+    paras = [para for para, _, text in whole.part.paragraphs() if text][::every]
+    assert len(paras) > 4_100 / every
+    commands = []
+    for para in paras:
+        commands += [("insert_text", whole.part.id, para, 1, "zz")]
+        commands += [("delete_text", whole.part.id, para, 0, 1)]
+    before = whole.part.id, *whole.page.selected
+    taken = []
+    for change in (
+        lambda: whole.live.edit("run", commands, "menu", whole.page.clock(), before, before),
+        *(whole.page.undo, whole.page.redo) * 3,
+    ):
+        started = time.perf_counter()
+        change()
+        whole.page.viewport().repaint()
+        taken.append((time.perf_counter() - started) * 1_000)
+        whole.check()
+    print(f"  {len(paras)} paragraphs changed at once: worst {max(taken):.0f} ms")
+    assert max(taken) < (500 if ON_CI else 100)
+    assert whole.page.toPlainText().count("zz") >= len(paras)

@@ -33,8 +33,8 @@ def main(argv: list[str] | None = None) -> int:
         const=120,
         type=_pages_or_file,
         metavar="PAGES or FILE",
-        help="open a plain window to type in, with a long sample script or a Fountain file of "
-        "yours. Nothing is saved",
+        help="try the window with a long sample script or a Fountain file of yours. Nothing is "
+        "kept, and the file is not changed",
     )
     parser.add_argument(
         "--check-script",
@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.typing_test:
         from ecrit.app import typing_test
 
-        return typing_test.run(args.typing_test)
+        return typing_test.run(args.typing_test, args.data_folder)
     elif args.file is None:
         parser.error("say which script to open, for example: ecrit script.fountain")
     else:

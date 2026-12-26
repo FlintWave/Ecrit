@@ -648,6 +648,17 @@ impl Project {
         scene.map_err(|refused: Refused| refused.raise(py))
     }
 
+    fn can_move_scene(&self, py: Python<'_>, part: Part, scene: Id, to: Goal) -> PyResult<bool> {
+        let can = self.read(py, |project, _| {
+            let document = document_of(project, part.0)?;
+            match scenes::move_scene(document, scene.0, to.0) {
+                Err(ecrit_core::Refusal::Nothing) => Ok(false),
+                command => Ok(command.map(|_| true)?),
+            }
+        });
+        can.map_err(|refused: Refused| refused.raise(py))
+    }
+
     fn set_field(
         &self,
         py: Python<'_>,

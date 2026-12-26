@@ -5,8 +5,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
-from PySide6.QtGui import QAccessible, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QAccessible, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
@@ -129,7 +129,7 @@ def opens(qapp: QApplication, tmp_path: Path, monkeypatch) -> Iterator[Callable[
     yield start
     qapp.clipboard().clear()
     for program in programs:
-        program._close_anyway()
+        program.close_anyway()
         program.jobs.wait()
         program.history.close()
         program.window.deleteLater()
@@ -531,6 +531,109 @@ def test_rows_can_be_read_and_told_apart(desk: Desk) -> None:
     assert picture.pixelColor(other.left(), other.center().y()) == base
     for own in (desk.view, desk.scenes.title, desk.scenes.up, desk.scenes.nothing):
         assert own.fontInfo().pixelSize() >= 16
+
+
+def ink_in(picture: QImage, row: QRect, ground: QColor) -> list[int]:
+    """The lines of a row that have letters in them, counted from its upper edge. The frame and the
+    mark at the left do not count."""
+    return [
+        y - row.top()
+        for y in range(row.top() + 2, row.bottom() - 1)
+        if any(
+            contrast(picture.pixelColor(x, y), ground) > 2
+            for x in range(row.left() + 30, row.right() - 3)
+        )
+    ]
+
+
+@pytest.mark.parametrize("pixels", [16, 20, 24, 32])
+def test_a_row_is_as_high_as_what_stands_in_it(opens, pixels: int) -> None:
+    """For headings of every length, so that some just fit and others just do not. The bold letters
+    of the scene with the cursor are wider, and its row stays as it is all the same."""
+    words = "I/E GAUGE HUT - NIGHT #6# THE LAMP TURNS OVER THE WATER AGAIN AND AGAIN"
+    headings = [f"INT. {words[: n * 2]}Y" for n in range(1, len(words) // 2)]
+    desk = opens("\n\n".join(headings))
+    desk.window.resize(2_400, 1_200)
+    desk.window._set_text_size(pixels)
+    QApplication.processEvents()
+    assert desk.scenes.isVisible() and len(desk.rows) == len(headings)
+    line = desk.view.fontMetrics().height()
+    index, viewport = desk.scenes.model.index, desk.view.viewport()
+    heights = [desk.view.visualRect(index(row)).height() for row in range(len(headings))]
+    assert max(heights) >= 3 * line and min(heights) < 2 * line
+    for row, scene in enumerate(desk.scenes.model.scenes):
+        desk.view.scrollTo(index(row))
+        seen = []
+        for here in (None, scene.id):
+            desk.scenes.model.mark(here)
+            QApplication.processEvents()
+            rect = desk.view.visualRect(index(row))
+            assert rect.height() == heights[row] and rect.width() == viewport.width()
+            picture = viewport.grab(rect).toImage()
+            own = QRect(0, 0, rect.width(), rect.height())
+            ground = picture.pixelColor(rect.width() - 3, 3)
+            ink = ink_in(picture, own, ground)
+            # As much room above the letters as below, and none of them is cut off.
+            assert line // 8 < ink[0] < line and line // 8 < rect.height() - ink[-1] < line, (
+                scene.text,
+                here,
+                ink,
+                rect.height(),
+            )
+            seen.append(len(scene.lines))
+        assert seen[0] == seen[1] == round((rect.height() - 12) / line)
+
+
+def test_headings_are_in_capitals_as_on_the_page(opens) -> None:
+    """What is stored stays as it was typed."""
+    lower, upper = opens("Int. hut - day\n\nRain."), opens("INT. HUT - DAY\n\nRain.")
+    pictures = [own.view.viewport().grab().toImage() for own in (lower, upper)]
+    assert pictures[0] == pictures[1]
+    assert lower.rows == ["Int. hut - day"] and lower.page.toPlainText() == "Int. hut - day\nRain."
+    # Nobody has typed this, so it does not look like a heading.
+    empty = opens("")
+    empty.press(Key.Key_1, Mod.ControlModifier)
+    [scene] = empty.scenes.model.scenes
+    assert scene.shown == "Heading without a name" and not scene.is_in_capitals
+    # A panel is no heading in capitals on the page, so it is none in the list.
+    comic = opens("### PAGE ONE\n")
+    assert not any(own.is_in_capitals for own in comic.scenes.model.scenes)
+
+
+@pytest.mark.parametrize(("pixels", "width"), [(16, 500), (32, 1_600)])
+def test_the_list_without_room_for_it(opens, pixels: int, width: int) -> None:
+    desk = opens(f"{FILM}\n{'Dust falls.\n\n' * 60}")
+    desk.window._set_text_size(pixels)
+    desk.window.resize(width, 900)
+    QApplication.processEvents()
+    assert not desk.scenes.isVisible() and desk.page.isVisible()
+    desk.press(Key.Key_L, Mod.ControlModifier)
+    assert desk.view.hasFocus() and not desk.page.isVisible()
+    assert desk.view.width() > width - 40  # It has the room of the page.
+    desk.press(Key.Key_L, Mod.ControlModifier)
+    assert desk.view.hasFocus() and not desk.page.isVisible()
+    desk.click(2)
+    assert desk.page.hasFocus() and not desk.scenes.isVisible() and desk.here == ARCHIVE
+    top = desk.page.cursorRect().top()
+    assert 0 <= top < 3 * pixels  # The scene stands at the top.
+    # A list that fails takes the keyboard back to the page.
+    desk.press(Key.Key_L, Mod.ControlModifier)
+    desk.window.take_away_scenes()
+    assert desk.page.isVisible() and desk.page.hasFocus()
+    desk.press(Key.Key_L, Mod.ControlModifier)
+    assert desk.page.hasFocus()
+
+
+def test_the_last_scene_goes_while_the_list_stands_alone(opens) -> None:
+    desk = opens("INT. HUT - DAY\n\nRain.")
+    desk.window.resize(500, 900)
+    desk.press(Key.Key_L, Mod.ControlModifier)
+    assert not desk.page.isVisible()
+    desk.program.live.edit(
+        "change_kind", desk.program.part.id, [desk.page.ids[0]], "action", 0, *desk.page.selected
+    )
+    desk.catch_up()
+    assert desk.page.isVisible() and desk.page.hasFocus()
 
 
 def test_what_a_screen_reader_finds(desk: Desk) -> None:

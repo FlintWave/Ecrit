@@ -21,11 +21,10 @@ KEPT = "Your changes are kept by Écrit. They are not in the file yet."
 BEHIND = "Your latest changes are not kept yet."
 NOT_KEPT = "Your changes are not being kept right now."
 NEVER_KEPT = "Nothing you type here is being kept."
-
-# Buttons
-FINE = "OK"
-COPY_ALL = "Copy Everything"
-CLOSE_ANYWAY = "Close Anyway"
+TRIAL = "This is only for trying out. Nothing you type is kept."
+TRIAL_WITH_FILE = (
+    "This is only for trying out. Nothing you type is kept, and the file is not changed."
+)
 
 STOPPED = (
     "Typing has stopped because a part of Écrit failed. Your words are still on the page. To be "

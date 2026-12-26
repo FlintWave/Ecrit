@@ -8,6 +8,7 @@ same texts, kinds and IDs as the core.
 import os
 import random
 from collections import deque
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, Qt
@@ -16,8 +17,9 @@ from PySide6.QtWidgets import QApplication
 
 from ecrit._core import CoreRefusal, Project, starts_scene
 from ecrit.app.live import LiveProject
+from ecrit.ui.controls import Controls
+from ecrit.ui.kinds import KINDS
 from ecrit.ui.page.clipboard import FORMAT
-from ecrit.ui.page.look import KINDS
 from ecrit.ui.scenes import SceneList
 
 Key = Qt.Key
@@ -536,7 +538,7 @@ def test_two_pages_and_the_list_never_disagree(open_page, input_method, seed: in
     paras = [(kind, f"{kind} 😀 é line") for kind in KINDS] * 8
     one = open_page(*paras)
     other = open_page(part=one.part.live.part())
-    scenes = SceneList()
+    scenes = SceneList(Controls(SimpleNamespace()))
     scenes.set_part(one.part)
     failed: list[str] = []
     one.part.live.removed.connect(failed.append)

@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from ecrit._core import CoreRefusal, History, Project
@@ -108,8 +108,8 @@ def test_undo_does_not_come_back_after_something_else(script, reading, does: str
 
 
 def test_the_menu_offers_undo_while_older_steps_are_read(script, reading) -> None:
-    undo = script.page.createStandardContextMenu(QPoint()).actions()[0]
-    assert undo.isEnabled() and undo.text().startswith("Undo")
+    undo = script.menu()[0]
+    assert undo.isEnabled() and undo.text().startswith("&Undo")
 
 
 def test_a_page_with_a_history(open_page, tmp_path: Path) -> None:

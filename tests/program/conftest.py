@@ -88,6 +88,16 @@ class Program:
     def clicks(self, name: str) -> dict:
         return self._ask("click", name=name)
 
+    def menus(self) -> dict:
+        """What stands in every menu, by its name."""
+        return self._ask("menus")
+
+    def chooses(self, menu: str, entry: str) -> dict:
+        return self._ask("choose", menu=menu, entry=entry)
+
+    def resizes(self, width: int, height: int) -> dict:
+        return self._ask("resize", width=width, height=height)
+
     def clicks_scene(self, row: int) -> dict:
         return self._ask("click_scene", row=row)
 

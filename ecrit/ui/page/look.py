@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""How each kind of paragraph looks, and what it is called. Plain on purpose for now."""
+"""How each kind of paragraph looks. Plain on purpose for now."""
 
 import math
-import re
 from functools import cache
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QFontMetricsF, QTextBlock, QTextBlockFormat, QTextCharFormat
 
-KINDS = (
-    *("scene_heading", "action", "character", "dialogue", "parenthetical", "transition"),
-    *("lyric", "centered", "section_1", "section_2", "section_3", "synopsis", "note"),
-    *("page_break", "cut_text", "comic_page", "comic_panel"),
-)
-"""The kinds to choose from. Sections can be deeper, but nobody needs that in a list."""
+from ecrit.ui.kinds import CAPITALS
 
 KIND = 0x100001
 """The property of a block's format that holds its kind. Numbers from 0x100000 are free to use."""
@@ -44,22 +38,9 @@ _ALIGNMENTS = {
     "centered": Qt.AlignmentFlag.AlignHCenter,
     "page_break": Qt.AlignmentFlag.AlignHCenter,
 }
-_SECTION = re.compile("section_(0|[1-9][0-9]{0,2})")
-_CAPITALS = {"scene_heading", "character", "transition", "comic_page"}
 _BOLD = {"scene_heading", "section", "comic_page", "comic_panel"}
 _ITALIC = {"lyric", "synopsis", "note"}
 _NO_SPACE_ABOVE = {"dialogue", "parenthetical", "lyric"}
-
-
-def is_kind(kind: str) -> bool:
-    """Whether there is such a kind. A section can be up to 255 deep."""
-    section = _SECTION.fullmatch(kind)
-    return int(section[1]) <= 255 if section else kind in KINDS
-
-
-def name_of(kind: str) -> str:
-    """What a kind is called, on screen and by a screen reader."""
-    return kind.replace("_", " ").title()
 
 
 class Look:
@@ -99,7 +80,7 @@ class Look:
     def _letters(self, kind: str) -> QTextCharFormat:
         family = "section" if kind.startswith("section_") else kind
         look = QTextCharFormat()
-        if family in _CAPITALS:
+        if family in CAPITALS:
             look.setFontCapitalization(QFont.Capitalization.AllUppercase)
         if family in _BOLD:
             look.setFontWeight(QFont.Weight.Bold)

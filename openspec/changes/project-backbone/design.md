@@ -337,6 +337,9 @@ Settled while building 3.2:
   come from the page, so the format stays as it is. The place that undo goes back to is that of the cursor on the page.
 - **The list follows the notices.** It has the ID of every paragraph and the text of the headings, and asks for a text only when a heading was changed. It
   uses Qt's calls for rows that come, go and move, so the chosen row stays the same scene.
+- **A change of thousands of paragraphs** (measured for 3.4). Replacing a word in 4,169 paragraphs of a film of 120 pages, and undoing it, takes 53 ms until the page shows
+  it. In ten times as much, with every third paragraph changed, it took 1.6 s, because the page went over the whole script for each. It looks around the last
+  place first now, and takes 0.4 s. `test_a_word_replaced_everywhere` holds the film to 100 ms.
 
 How others do it: Qt's models tell their views of rows that are put in, taken out or moved before and after it happens, and the places that a view remembers stay right
 ([QAbstractItemModel](https://doc.qt.io/qt-6/qabstractitemmodel.html)). CodeMirror shows one document in two views by passing changes from one to the other, with the
@@ -374,6 +377,27 @@ Settled while building 3.3:
   from the table and keeps only the keys that write or move the cursor.
 - Tests: no two commands share a key, no command uses an F key, every button and menu entry of the window is in the table, and each command changes
   something in the running program. A command that is not available says why.
+
+**Built (3.4),** the table in `ecrit/app/commands.py`, and the menus, buttons and keys that are made from it in `ecrit/ui/controls.py`.
+
+- **Five menus:** File, Edit, Line, Scene, View. Line has every kind of line, with a mark at the one the cursor is in, and the first six on Ctrl+1 to Ctrl+6 in the
+  order of Final Draft: scene heading, action, character, parenthetical, dialogue, transition. The menu of a right click is the menu Edit.
+- **What does nothing right now is grey and says why** in the entry itself, as "Cut (nothing is selected)". A hint that comes with the mouse would not be there for
+  somebody without one. The grey has a contrast of more than 4.5 to 1, because there is something to read.
+- **An entry is off only while its menu is open.** Qt passes on no keys for one that is off, and what did nothing a moment ago may do something now. The command looks
+  again itself when its keys are pressed. So nothing has to be kept up to date while somebody types.
+- **Whose key it is.** Qt asks whoever has the keyboard before it looks for a command. The page keeps the keys that write, erase or move the cursor there, on every
+  system, and undo, redo, cut, copy and paste, with the keys from the table.
+- **Cut, Copy, Paste, Delete and Select All** act on whatever has words and had the keyboard last: the page, or a message, or the line below the page.
+- **Keys.** Each is Qt's usual key of the system where there is one. Qt lists F keys among them for Undo, Copy and Close on some systems, and these are left out. No key
+  with a letter on it stands with Alt, because Ctrl and Alt together are AltGr on Windows and Alt alone writes letters on a Mac
+  ([Raymond Chen](https://devblogs.microsoft.com/oldnewthing/20040329-00/?p=40003), [Qt Creator list](https://lists.qt-project.org/pipermail/qt-creator/2018-March/007160.html)).
+  Alt+Up and Alt+Down move a scene, with Shift the lines, as in Word. On a Mac, Alt with an arrow moves the cursor, so there it is Command and Option for scenes, and
+  Control and Command for lines, as in Notes. The list of scenes has Ctrl+L. Ctrl+G stays free, because it finds the next match on two systems.
+- **On a Mac** Qt moves entries to other menus by what they are called ([Qt for macOS](https://doc.qt.io/qt-6/macos-issues.html)), so every entry says that it stays. Quit comes from Qt
+  there.
+- **A button in a message** has its row in the table too, without a menu: OK, Copy Everything, Close Anyway.
+- **Not done:** in the style that Qt uses on Linux, the arrows skip an entry that is off, so a screen reader does not come by the reason there.
 
 ### D9. Starting, settings, trouble, closing
 - **Start:** arguments, the check that the core is there, the log, settings, fonts, the project, the window. One function in `ecrit/app/start.py`, in this order.
@@ -435,7 +459,7 @@ the history stands. A menu from the table. The parts that are shown twice, such 
 
 **Built so far (3.1):** the page, the message row above it, and one line below it on how the history stands. Escape goes from the page to the first message, or to the
 line if there is none, and back. Tab goes on from there. Whatever has the keyboard has a frame. A message never takes the keyboard from somebody who writes. The title
-in the bar of the window is the name of the file. The typing test has its own window with buttons until the command table (3.4) gives this one the same.
+in the bar of the window is the name of the file.
 
 **The list of scenes (3.2):**
 
@@ -450,10 +474,12 @@ in the bar of the window is the name of the file. The typing test has its own wi
 - **The scene with the cursor** is tinted as a whole row, bold, has a line all around it and the mark ">". A screen reader hears "the cursor is here". The row that
   has the keyboard has a frame of two pixels.
 - **The page comes first.** The list is shown only if the page has its whole width beside it.
-- **Without room beside the page** the list must still be within reach. Decided on 2026-12-25 for 3.4: a command "Scenes" in the menu shows the list in place of the
-  page, and choosing a scene, or Escape, brings the page back. With room, the same command goes to the list. That matters most for writers with large text,
-  because at 200% there is no room even in a window of 1600 pixels.
-- **A heading reads the same in the list as on the page,** so in capitals (3.4). What is stored stays as it was typed.
+- **Without room beside the page** the list must still be within reach. The command "Scenes" in the menu View shows the list in place of the page, and choosing a scene,
+  or Escape, brings the page back. With room, the same command goes to the list. That matters most for writers with large text, because at 200% there is no room even
+  in a window of 1600 pixels. Undo brings the page back too, unless all it did was to move scenes, which the list shows.
+- **A heading reads the same in the list as on the page,** so in capitals. What is stored, and what a screen reader hears, stays as it was typed.
+- **A row is as high as what stands in it.** Bold letters are wider, and the scene with the cursor is bold. Until 3.4 the height was that of the bold letters and the
+  others were broken into lines of their own, which could be fewer. Now the lines end at the same words for both, so nothing moves when the cursor comes and goes.
 - **Without scenes** the list says "When the script has scene headings, they are listed here." An empty heading is in it as "Heading without a name".
 - Scenes have no numbers in the list, because a script can bring numbers of its own.
 

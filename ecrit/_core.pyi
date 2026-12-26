@@ -411,6 +411,9 @@ class Project:
         for what stands before the first one, or between the heading of an act and its first
         scene."""
 
+    def can_move_scene(self, part: str, scene: str, to: SceneGoal) -> bool:
+        """Whether `move_scene` would do this, or refuse it with `nothing`."""
+
     def set_field(self, part: str, name: str, text: str, now_ms: int, before: Spot) -> Outcome:
         """Gives a field another text. Every kind of line ending starts a new line of it, and
         characters that nobody can see are dropped, as in `replace`. Each time is a step of its

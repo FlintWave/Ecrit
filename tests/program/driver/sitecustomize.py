@@ -28,12 +28,22 @@ if file := os.environ.get("ECRIT_CORE_FOR_TESTS"):
     _use(file)
 
 from PySide6.QtCore import QObject, QPoint, Qt, Signal  # noqa: E402
-from PySide6.QtGui import QGuiApplication, QKeySequence  # noqa: E402
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QTextEdit, QWidget  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QLabel,
+    QMenu,
+    QMenuBar,
+    QPushButton,
+    QTextEdit,
+    QWidget,
+)
 
 from ecrit import _core as core  # noqa: E402
+from ecrit.app import commands  # noqa: E402
 from ecrit.ui import word_count  # noqa: E402
+from ecrit.ui.page.look import kind_of  # noqa: E402
 from ecrit.ui.scenes import SceneList  # noqa: E402
 
 histories = []
@@ -101,6 +111,13 @@ class Driver(QObject):
                 [button] = [own for own in buttons(window) if own.text() == command["name"]]
                 at = button.mapTo(window, button.rect().center())
                 QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=QPoint(at))
+            case "menus":
+                tell(menus(window) | seen(window))
+                return
+            case "choose":
+                choose(window, command["menu"], command["entry"])
+            case "resize":
+                window.resize(command["width"], command["height"])
             case "click_scene":
                 view = window.findChild(SceneList).view
                 row = view.visualRect(view.model().index(command["row"]))
@@ -141,6 +158,57 @@ def time_keys(window: QWidget, text: str) -> dict:
     return {"slowest": max(painted), "counts": list(dict.fromkeys(counts))}
 
 
+def menus(window: QWidget) -> dict:
+    """Opens every menu, as a writer would to look at it, and gives what stands in each."""
+    found = {}
+    for action in window.findChild(QMenuBar).actions():
+        menu = open_menu(window, action)
+        found[bare(action.text())] = [
+            {
+                "text": bare(own.text()),
+                "is_on": own.isEnabled(),
+                "is_marked": own.isChecked(),
+                "keys": [keys.toString() for keys in own.shortcuts()],
+            }
+            for own in menu.actions()
+            if not own.isSeparator()
+        ]
+        QTest.keyClick(window.windowHandle(), Qt.Key.Key_Escape)
+        QTest.keyClick(window.windowHandle(), Qt.Key.Key_Escape)  # Out of the menu bar too.
+        assert QApplication.activePopupWidget() is None
+    return {"menus": found, "commands": [own.name for own in commands.COMMANDS]}
+
+
+def open_menu(window: QWidget, action: QAction) -> QMenu:
+    """With Alt and the letter that is underlined."""
+    letter = action.text().partition("&")[2][0]
+    if sys.platform == "darwin":  # A Mac has no such letters.
+        window.findChild(QMenuBar).setActiveAction(action)
+    else:
+        QTest.keyClick(window.windowHandle(), letter, Qt.KeyboardModifier.AltModifier)
+    menu = QApplication.activePopupWidget()
+    assert menu is action.menu(), f"{letter} opens {menu}"
+    return menu
+
+
+def choose(window: QWidget, name: str, entry: str) -> None:
+    """Opens a menu with the keyboard, goes down to an entry and presses Enter."""
+    [action] = [own for own in window.findChild(QMenuBar).actions() if bare(own.text()) == name]
+    menu = open_menu(window, action)
+    [wanted] = [own for own in menu.actions() if bare(own.text()) == entry]
+    assert wanted.isEnabled(), entry
+    for _ in menu.actions():
+        if menu.activeAction() is wanted:
+            break
+        QTest.keyClick(window.windowHandle(), Qt.Key.Key_Down)
+    assert menu.activeAction() is wanted
+    QTest.keyClick(window.windowHandle(), Qt.Key.Key_Return)
+
+
+def bare(text: str) -> str:
+    return text.replace("&", "")
+
+
 def count_in(window: QWidget) -> str | None:
     count = window.findChild(word_count.WordCount)
     return count.text() if count is not None and count.isVisible() else None
@@ -149,6 +217,10 @@ def count_in(window: QWidget) -> str | None:
 def shown_window() -> QWidget:
     [window] = [own for own in QApplication.topLevelWidgets() if own.isVisible()]
     return window
+
+
+def blocks(page: QTextEdit) -> list:
+    return [page.document().findBlockByNumber(n) for n in range(page.document().blockCount())]
 
 
 def buttons(window: QWidget) -> list[QPushButton]:
@@ -186,6 +258,8 @@ def seen(window: QWidget) -> dict:
         "is_open": window.isVisible(),
         "title": window.windowTitle(),
         "page": pages[0].toPlainText().split("\n") if pages else None,
+        "kinds": [kind_of(block) for block in blocks(pages[0])] if pages else None,
+        "selected": pages[0].textCursor().selectedText() if pages else None,
         "cursor": pages[0].textCursor().position() if pages else None,
         "can_write": bool(pages) and not pages[0].isReadOnly(),
         "words": [own.text() for own in others if isinstance(own, QLabel)],
@@ -202,8 +276,12 @@ def seen(window: QWidget) -> dict:
 
 
 def mistake() -> str | None:
-    """A mistake that the history has put right by itself. No test may pass with one."""
+    """A mistake that the history has put right by itself, or a button that is not in the table of
+    commands. No test may pass with one."""
     mistakes = [own.standing().mistake for own in histories]
+    known = {own.button or bare(own.label) for own in commands.COMMANDS if type(own.label) is str}
+    shown = [own.text() for window in QApplication.topLevelWidgets() for own in buttons(window)]
+    mistakes += [f"There is no command for {name!r}." for name in shown if name not in known]
     return next((own for own in mistakes if own is not None), None)
 
 

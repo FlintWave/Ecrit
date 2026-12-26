@@ -94,6 +94,8 @@ class LiveProject(QObject):
 
     edited = Signal()
     """The core has made an edit. Listeners hear of it later."""
+    stepped = Signal(object)
+    """A step was undone or redone. This is the `Outcome`, with all that it changed."""
     removed = Signal(str)
     """The listener with this name has failed, and hears nothing any more."""
 
@@ -134,6 +136,8 @@ class LiveProject(QObject):
         if self._waiting and not self._later.isActive():
             self._later.start(UNPAINTED_MS)
         self.edited.emit()
+        if outcome.label is not None:
+            self.stepped.emit(outcome)
         return outcome
 
     # The pages
@@ -222,6 +226,9 @@ class LivePart:
 
     def scene_of(self, para: str) -> str | None:
         return self.live._core.scene_of(self.id, para)
+
+    def can_move_scene(self, scene: str, to: SceneGoal) -> bool:
+        return self.live._core.can_move_scene(self.id, scene, to)
 
     def labels(self) -> tuple[str | None, str | None]:
         return self.live._core.labels()

@@ -49,13 +49,15 @@ from PySide6.QtGui import (
     QTextDocument,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QApplication, QMenu, QTextEdit, QWidget
+from PySide6.QtWidgets import QApplication, QTextEdit, QWidget
 
 from ecrit._core import CoreRefusal
+from ecrit.app.commands import is_pressed
 from ecrit.fonts import script_font
+from ecrit.ui.kinds import name_of
 from ecrit.ui.page.clipboard import FORMAT, Copied, clean, pack, plain_text, unpack
 from ecrit.ui.page.drawing import Drawing
-from ecrit.ui.page.look import Look, kind_of, name_of
+from ecrit.ui.page.look import Look, kind_of
 from ecrit.ui.page.places import Places, text_of, units
 
 if TYPE_CHECKING:
@@ -82,17 +84,11 @@ _BREAK = "\u2029"
 _PRESSES = (_Event.MouseButtonPress, _Event.MouseButtonDblClick, _Event.Wheel, _Event.ContextMenu)
 _DRAGS = (_Event.DragEnter, _Event.DragMove, _Event.Drop)
 _POINTED = (*_PRESSES, *_DRAGS, _Event.MouseButtonRelease, _Event.MouseMove, _Event.DragLeave)
-# Both redo on every system. Qt lists only one of them on some, such as GNOME.
-REDO_KEYS = (QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z"))
-
-_COMMANDS = (
+# These are commands of the window too, and the table says what their keys are.
+_COMMANDS = ("undo", "redo", "cut", "copy", "paste")
+_BREAKS = (
     (_Key.InsertParagraphSeparator, "_start_paragraph"),
     (_Key.InsertLineSeparator, "_start_line"),
-    (_Key.Undo, "undo"),
-    (_Key.Redo, "redo"),
-    (_Key.Cut, "cut"),
-    (_Key.Copy, "copy"),
-    (_Key.Paste, "paste"),
 )
 _ERASERS = (
     (_Key.Delete, _Move.NextCharacter),
@@ -142,6 +138,8 @@ class ScriptPage(QTextEdit):
     look_again = Signal()
     """The history has something new. A `History` gets `look_again.emit`, which any thread may call,
     and the page goes on with what had to wait for older steps."""
+    menu_asked = Signal(QPoint)
+    """The writer wants a menu at this place on the screen. Qt's own would act on the text."""
     key_painted = Signal(float)
     """A key press that changed something is on the screen, this many milliseconds later."""
 
@@ -388,6 +386,24 @@ class ScriptPage(QTextEdit):
         undo gives them back."""
         return self._selected
 
+    @property
+    def rows(self) -> tuple[int, int]:
+        """The first and the last paragraph with something selected in it."""
+        return self._selected_rows()
+
+    @property
+    def can_write(self) -> bool:
+        return self._part is not None and not self.isReadOnly()
+
+    @property
+    def has_selection(self) -> bool:
+        return self.textCursor().hasSelection()
+
+    @property
+    def can_paste(self) -> bool:
+        there = QGuiApplication.clipboard().mimeData()
+        return there is not None and self.canInsertFromMimeData(there)
+
     def undo(self) -> None:
         self._undo(1 + self._undos_waiting)
 
@@ -415,6 +431,11 @@ class ScriptPage(QTextEdit):
     def cut(self) -> None:
         if self._begin() and self.textCursor().hasSelection():
             self.copy()
+            self._erase_selection()
+
+    def erase(self) -> None:
+        """Takes out what is selected, as the entry Delete of a menu does."""
+        if self._begin() and self.textCursor().hasSelection():
             self._erase_selection()
 
     def change_kind(self, kind: str) -> None:
@@ -661,7 +682,9 @@ class ScriptPage(QTextEdit):
                 self._insert(*self._selected, text, "typing")
         elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             self.tab_pressed.emit()
-        elif command := next((name for keys, name in _COMMANDS if event.matches(keys)), None):
+        elif command := next((name for keys, name in _BREAKS if event.matches(keys)), None):
+            getattr(self, command)()
+        elif command := next((own for own in _COMMANDS if is_pressed(f"edit.{own}", event)), None):
             both = _Mod.ControlModifier | _Mod.ShiftModifier
             clipboard = QGuiApplication.clipboard()
             if key == Qt.Key.Key_Insert and event.modifiers() == both:
@@ -671,8 +694,6 @@ class ScriptPage(QTextEdit):
                     self.insertFromMimeData(mime)
             else:
                 getattr(self, command)()
-        elif QKeySequence(event.keyCombination()) in REDO_KEYS:
-            self.redo()
         elif (reach := _reach(event)) is not None:
             if self._begin():
                 self._erase(reach)
@@ -1088,44 +1109,7 @@ class ScriptPage(QTextEdit):
     # The menu
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
-        menu = self.createStandardContextMenu()
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        menu.popup(event.globalPos())
-
-    def createStandardContextMenu(self, _: QPoint | None = None) -> QMenu:
-        """Qt's own menu acts on the text directly, so this one stands in for it."""
-        menu = QMenu(self)
-        editable = self._part is not None and not self.isReadOnly()
-        selected = self.textCursor().hasSelection()
-        undo, redo = self._part.labels() if editable else (None, None)
-        clipboard = QGuiApplication.clipboard().mimeData()
-        paste = editable and clipboard is not None and self.canInsertFromMimeData(clipboard)
-        entries = (
-            (f"Undo {undo or ''}".strip(), _Key.Undo, self.undo, undo is not None),
-            (f"Redo {redo or ''}".strip(), _Key.Redo, self.redo, bool(redo)),
-            None,
-            ("Cut", _Key.Cut, self.cut, editable and selected),
-            ("Copy", _Key.Copy, self.copy, selected),
-            ("Paste", _Key.Paste, self.paste, paste),
-            ("Delete", None, self._delete_from_menu, editable and selected),
-            None,
-            ("Select All", _Key.SelectAll, self.selectAll, True),
-        )
-        for entry in entries:
-            if entry is None:
-                menu.addSeparator()
-                continue
-            name, keys, act, enabled = entry
-            action = menu.addAction(name)
-            action.triggered.connect(lambda _=False, act=act: act())
-            action.setEnabled(enabled)
-            if keys is not None:
-                action.setShortcut(QKeySequence(keys))
-        return menu
-
-    def _delete_from_menu(self) -> None:
-        if self._begin():
-            self._erase_selection()
+        self.menu_asked.emit(event.globalPos())
 
     # The guard
 
@@ -1277,6 +1261,11 @@ class ScriptPage(QTextEdit):
 
     def event(self, event: QEvent) -> bool:
         kind = event.type()
+        if kind == _Event.ShortcutOverride and self.can_write and _is_for_page(event):
+            # Qt asks this before it looks for a command with these keys. Whatever writes, erases or
+            # moves the cursor belongs to the page.
+            event.accept()
+            return True
         if kind in _POINTED and self._is_beside_the_text(event):
             return self._pass_to_the_text(event)
         done = super().event(event)
@@ -1482,3 +1471,15 @@ def _reach(event: QKeyEvent) -> _Move | None:
     if event.key() == Qt.Key.Key_Backspace and not event.modifiers() & others:
         return _Move.PreviousCharacter  # Qt lists no key for this on most systems.
     return next((reach for keys, reach in _ERASERS if event.matches(keys)), None)
+
+
+def _is_for_page(event: QKeyEvent) -> bool:
+    """Whether these keys are the page's own, and not those of a command."""
+    held = event.modifiers() & (_Mod.ControlModifier | _Mod.AltModifier | _Mod.MetaModifier)
+    if not held and event.key() < Qt.Key.Key_Escape:
+        return False  # Letters. No command has one alone, and Qt sees to them.
+    return (
+        any(is_pressed(f"edit.{own}", event) for own in _COMMANDS)
+        or any(event.matches(keys) for keys in (*(keys for keys, _ in _BREAKS), *_MOVES))
+        or _reach(event) is not None
+    )

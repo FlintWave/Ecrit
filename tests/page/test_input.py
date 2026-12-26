@@ -562,11 +562,7 @@ def test_files_are_not_text(open_page) -> None:
 
 
 def entry(writer, name: str) -> QAction:
-    [action] = [
-        action
-        for action in writer.page.createStandardContextMenu().actions()
-        if action.text() == name
-    ]
+    [action] = [own for own in writer.menu() if own.text().replace("&", "") == name]
     return action
 
 
@@ -592,14 +588,20 @@ def test_the_menu_goes_through_the_core(open_page) -> None:
     assert writer.part.labels()[0] == "Delete"
 
 
-def test_the_menu_has_nothing_that_acts_on_the_text_by_itself(open_page) -> None:
-    menu = open_page("one").page.createStandardContextMenu()
-    names = [action.text() for action in menu.actions() if not action.isSeparator()]
+def test_what_does_nothing_in_the_menu_says_why(open_page) -> None:
+    QApplication.clipboard().clear()
+    menu = open_page("one").menu()
 
-    assert names == ["Undo", "Redo", "Cut", "Copy", "Paste", "Delete", "Select All"]
-    assert not any(action.menu() for action in menu.actions())
-    enabled = [action.text() for action in menu.actions() if action.isEnabled()]
-    assert not {"Undo", "Redo", "Cut", "Copy", "Delete"} & set(enabled)
+    assert [action.text().replace("&", "") for action in menu] == [
+        "Undo (nothing to undo)",
+        "Redo (nothing to redo)",
+        "Cut (nothing is selected)",
+        "Copy (nothing is selected)",
+        "Paste (nothing to paste)",
+        "Delete (nothing is selected)",
+        "Select All",
+    ]
+    assert [action.isEnabled() for action in menu] == [False] * 6 + [True]
 
 
 # Dragging

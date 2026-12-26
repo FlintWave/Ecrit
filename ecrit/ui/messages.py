@@ -6,7 +6,14 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleAnnouncementEvent,
+    QGuiApplication,
+    QPainter,
+    QPaintEvent,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -111,6 +118,22 @@ class Words(QLabel):
             | Qt.TextInteractionFlag.TextSelectableByKeyboard
         )
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        # Qt's own menu is not one of the window's. The window hears of the click instead.
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+
+    # What the commands of the menu Edit find here
+
+    can_write = can_paste = False
+
+    @property
+    def has_selection(self) -> bool:
+        return self.hasSelectedText()
+
+    def copy(self) -> None:
+        QGuiApplication.clipboard().setText(self.selectedText())
+
+    def selectAll(self) -> None:
+        self.setSelection(0, len(self.text()))
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)

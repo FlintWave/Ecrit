@@ -21,7 +21,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication
 
 from ecrit.ui.page import ScriptPage
 
@@ -562,13 +562,13 @@ def test_the_middle_button_beside_the_column_is_at_the_nearest_place(wide) -> No
 def test_the_menu_opens_beside_the_column(wide) -> None:
     page = wide().page
     at = spot(page, 0, 0, "left")
+    asked = []
+    page.menu_asked.connect(asked.append)
     reason = QContextMenuEvent.Reason.Mouse
     QApplication.sendEvent(page, QContextMenuEvent(reason, at, page.mapToGlobal(at)))
-    menu = QApplication.activePopupWidget()
 
-    assert isinstance(menu, QMenu)
-    assert "Select All" in [action.text() for action in menu.actions()]
-    menu.close()
+    assert asked == [page.mapToGlobal(at)]
+    assert QApplication.activePopupWidget() is None  # Qt's own menu does not come.
 
 
 def test_the_scroll_bar_is_not_part_of_the_text(wide) -> None:

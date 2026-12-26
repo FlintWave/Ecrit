@@ -2,6 +2,7 @@
 """The message row and the window around the page."""
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QEvent, Qt
@@ -13,15 +14,21 @@ from pytestqt.qtbot import QtBot
 from ecrit._core import Project
 from ecrit.app.live import LiveProject
 from ecrit.ui import messages as messages_module
+from ecrit.ui.controls import Controls
 from ecrit.ui.window import Window
 
 ESCAPE = Qt.Key.Key_Escape
 
 
+def controls() -> Controls:
+    """The menus are there, and nothing stands behind them."""
+    return Controls(SimpleNamespace())
+
+
 @pytest.fixture
 def window(qapp: QApplication) -> Iterator[Window]:
     project = Project([(None, "action", "Rain.")])
-    window = Window("salt.fountain", lambda: True)
+    window = Window("salt.fountain", lambda: True, controls())
     window.page.set_part(LiveProject(project).part())
     window.resize(800, 600)
     window.show()
@@ -172,7 +179,7 @@ def test_a_long_message_does_not_make_the_window_wider(window: Window) -> None:
 
 def test_whoever_may_not_close_stays(qapp: QApplication) -> None:
     answers = [False, True]
-    window = Window("salt.fountain", lambda: answers.pop(0))
+    window = Window("salt.fountain", lambda: answers.pop(0), controls())
     window.show()
     assert not window.close() and window.isVisible()
     assert window.close() and not window.isVisible()

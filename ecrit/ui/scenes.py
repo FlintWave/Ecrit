@@ -7,9 +7,9 @@ It changes nothing by itself: it says where the writer wants to go and what is t
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Sequence
 from functools import cache
+from math import ceil
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import (
@@ -17,6 +17,7 @@ from PySide6.QtCore import (
     QMimeData,
     QModelIndex,
     QPersistentModelIndex,
+    QPointF,
     QSize,
     Qt,
     Signal,
@@ -32,10 +33,9 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QKeyEvent,
-    QKeySequence,
     QPainter,
     QPen,
-    QStaticText,
+    QTextLayout,
     QTextOption,
 )
 from PySide6.QtWidgets import (
@@ -49,14 +49,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ecrit._core import starts_scene
+from ecrit._core import CoreRefusal, starts_scene
+from ecrit.app.commands import keys_as_text
+from ecrit.ui.kinds import CAPITALS, name_of
 from ecrit.ui.messages import Words, button
-from ecrit.ui.page.look import name_of
-from ecrit.ui.page.script_page import REDO_KEYS
+from ecrit.ui.page.places import row_of
 
 if TYPE_CHECKING:
     from ecrit._core import Notice, SceneGoal, Snapshot
     from ecrit.app.live import Batch, LivePart
+    from ecrit.ui.controls import Controls
 
 NOTHING = "When the script has scene headings, they are listed here."
 NAME = "The list of scenes"
@@ -70,6 +72,8 @@ LETTERS_ACROSS = 16
 """The width of the list, in heights of its letters."""
 MOST_SHOWN = 300
 """A heading can be as long as a novel. The list shows so many letters of it."""
+_NO_LIMIT = 16_777_215
+"""What Qt takes for a width without a limit."""
 _PAD = 6
 _MARK = ">"
 _LINES = QTextOption()
@@ -81,11 +85,13 @@ _starts_scene = cache(starts_scene)
 class Scene:
     """One row: a heading, by the ID of its paragraph."""
 
-    __slots__ = ("height", "id", "kind", "measured", "text")
+    __slots__ = ("height", "id", "kind", "lines", "measured", "text")
 
     def __init__(self, para: str, kind: str) -> None:
         self.id, self.kind, self.text = para, kind, ""
         self.height, self.measured = 0, None
+        self.lines: list[tuple[float, str]] = []
+        """How it is drawn: each line, and how far below the upper edge its letters stand."""
 
     @property
     def shown(self) -> str:
@@ -93,6 +99,11 @@ class Scene:
         if not words:
             return f"{name_of(self.kind).split()[-1]} without a name"
         return words if len(self.text) <= MOST_SHOWN else f"{words[:MOST_SHOWN]}…"
+
+    @property
+    def is_in_capitals(self) -> bool:
+        """As on the page. What stands in for a name that is missing is nobody's heading."""
+        return self.kind in CAPITALS and bool(self.text.strip())
 
 
 class SceneModel(QAbstractListModel):
@@ -221,15 +232,9 @@ class SceneModel(QAbstractListModel):
             self.endMoveRows()
 
     def _row(self, para: str) -> int:
-        """Where a paragraph is in the script. Edits come in clusters, so it looks there first."""
-        paras = self._paras
-        for row in (self._near, self._near + 1, self._near - 1):
-            if 0 <= row < len(paras) and paras[row] == para:
-                break
-        else:
-            row = paras.index(para)
-        self._near = row
-        return row
+        """Where a paragraph is in the script."""
+        self._near = row_of(self._paras, para, self._near)
+        return self._near
 
     def _scenes_above(self, row: int) -> int:
         while row > 0:
@@ -302,11 +307,16 @@ class _Rows(QStyledItemDelegate):
         self.set_font(view.font())
 
     def set_font(self, font: QFont) -> None:
-        self._plain, self._bold = QFont(font), QFont(font)
-        self._bold.setBold(True)
-        # Bold letters are wider. A row has room for them always, so that it never changes its size.
-        self._metrics = QFontMetrics(self._bold)
-        self._mark = self._metrics.horizontalAdvance(f"{_MARK} ")
+        self._fonts: dict[tuple[bool, bool], QFont] = {}
+        for is_bold in (False, True):
+            for is_in_capitals in (False, True):
+                own = QFont(font)
+                own.setBold(is_bold)
+                if is_in_capitals:
+                    own.setCapitalization(QFont.Capitalization.AllUppercase)
+                self._fonts[is_bold, is_in_capitals] = own
+        self._mark = QFontMetrics(self._fonts[True, False]).horizontalAdvance(f"{_MARK} ")
+        self._font_name = font.toString()
 
     def _left(self, scene: Scene) -> int:
         """Where the words begin. Panels stand in, because they belong to the page above them."""
@@ -316,10 +326,13 @@ class _Rows(QStyledItemDelegate):
     def sizeHint(self, _: QStyleOptionViewItem, index: _Index) -> QSize:
         scene = self._view.model().scenes[index.row()]
         width = self._view.viewport().width()
-        measured = width, self._mark, scene.kind, scene.text
+        measured = width, self._font_name, scene.kind, scene.text
         if scene.measured != measured:
-            words = _broken(scene.shown, self._bold, width - self._left(scene) - _PAD)
-            scene.height = math.ceil(words.size().height()) + 2 * _PAD
+            # Bold letters are wider. The lines end where they have to for these, also while the
+            # letters are not bold, so a row looks the same when the cursor comes and goes.
+            font = self._fonts[True, scene.is_in_capitals]
+            scene.lines, height = _broken(scene.shown, font, width - self._left(scene) - _PAD)
+            scene.height = height + 2 * _PAD
             scene.measured = measured
         return QSize(width, scene.height)
 
@@ -335,12 +348,16 @@ class _Rows(QStyledItemDelegate):
             painter.drawRect(row.adjusted(0, 0, -1, -1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(palette.text(), 1))
-        font, left = self._bold if is_here else self._plain, self._left(scene)
-        painter.setFont(font)
-        words = _broken(scene.shown, font, row.width() - left - _PAD)
-        painter.drawStaticText(row.left() + left, row.top() + _PAD, words)
+        painter.setFont(self._fonts[is_here, scene.is_in_capitals])
+        self.sizeHint(option, index)
+        for down, words in scene.lines:
+            painter.drawText(
+                QPointF(row.left() + self._left(scene), row.top() + _PAD + down), words
+            )
         if is_here:
-            painter.drawText(row.adjusted(_PAD, _PAD, 0, 0), 0, _MARK)
+            painter.drawText(
+                QPointF(row.left() + _PAD, row.top() + _PAD + scene.lines[0][0]), _MARK
+            )
         if index == self._view.currentIndex():
             if self._view.hasFocus():
                 painter.setPen(QPen(palette.text(), 2))
@@ -350,14 +367,26 @@ class _Rows(QStyledItemDelegate):
         painter.restore()
 
 
-def _broken(words: str, font: QFont, width: int) -> QStaticText:
-    """The words in lines of this width. Only a word that is wider than that is broken itself."""
-    text = QStaticText(words)
-    text.setTextFormat(Qt.TextFormat.PlainText)
-    text.setTextOption(_LINES)
-    text.setTextWidth(max(1, width))
-    text.prepare(font=font)
-    return text
+def _broken(words: str, font: QFont, width: int) -> tuple[list[tuple[float, str]], int]:
+    """The words in lines of this width, each with the place its letters stand on, and the height of
+    all of them. Only a word that is wider than that is broken itself."""
+    layout = QTextLayout(words, font)
+    layout.setTextOption(_LINES)
+    lines, height = [], 0.0
+    layout.beginLayout()
+    while (line := layout.createLine()).isValid():
+        line.setLineWidth(max(1, width))
+        start = line.textStart()
+        end = start + line.textLength()
+        lines.append((height + line.ascent(), _units(words, start, end)))
+        height += line.height()
+    layout.endLayout()
+    return lines, ceil(height)
+
+
+def _units(words: str, start: int, end: int) -> str:
+    """Qt counts an emoji as two."""
+    return words.encode("utf-16-le")[2 * start : 2 * end].decode("utf-16-le")
 
 
 def _mixed(color: QColor, ground: QColor) -> QColor:
@@ -370,8 +399,6 @@ class View(QListView):
     asked = Signal(str, object)
     """This scene is to be moved there."""
     chosen = Signal(str)
-    undo_asked = Signal()
-    redo_asked = Signal()
 
     def __init__(self, model: SceneModel) -> None:
         super().__init__()
@@ -404,22 +431,13 @@ class View(QListView):
             self.asked.emit(scene, to)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        keys = event.keyCombination()
         held = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
-        ways = {Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down"}
-        if held == Qt.KeyboardModifier.AltModifier and event.key() in ways:
-            self.move(ways[event.key()])
-        elif not held and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if not held and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if scene := self.model().at(self.currentIndex()):
                 self.chosen.emit(scene)
-        elif event.matches(QKeySequence.StandardKey.Undo):
-            self.undo_asked.emit()
-        elif event.matches(QKeySequence.StandardKey.Redo) or QKeySequence(keys) in REDO_KEYS:
-            self.redo_asked.emit()
+            event.accept()
         else:
             super().keyPressEvent(event)
-            return
-        event.accept()
 
     # Dragging. Qt would change the model by itself, and only the core may do that.
 
@@ -461,14 +479,12 @@ class SceneList(QWidget):
     """The writer wants to go to this scene."""
     move_asked = Signal(str, object)
     """The writer wants this scene moved, and where to, as `LivePart.move_scene` takes it."""
-    undo_asked = Signal()
-    redo_asked = Signal()
     followed = Signal()
     """The list has heard of changes, so the cursor may be in another scene now."""
     focus_left = Signal()
     """The list had the keyboard, and there is nothing left in it."""
 
-    def __init__(self) -> None:
+    def __init__(self, controls: Controls) -> None:
         super().__init__()
         self._part: LivePart | None = None
         self._moved: str | None = None
@@ -479,15 +495,14 @@ class SceneList(QWidget):
         self.view = View(self.model)
         self.view.setAccessibleName("Scenes")
         self.view.setAccessibleDescription(
-            "Enter goes to a scene, Alt+Up and Alt+Down move it, Escape goes back to the page."
+            f"Enter goes to a scene, {keys_as_text('scene.move_up')} and "
+            f"{keys_as_text('scene.move_down')} move it, Escape goes back to the page."
         )
         self.nothing = Words(NOTHING)
-        self.up = button("Move Up", lambda: self._ask_to_move("up"))
-        self.down = button("Move Down", lambda: self._ask_to_move("down"))
+        self.up = button(*controls.button("scene.move_up"))
+        self.down = button(*controls.button("scene.move_down"))
         self.view.chosen.connect(self.chosen)
         self.view.asked.connect(self._ask)
-        self.view.undo_asked.connect(self.undo_asked)
-        self.view.redo_asked.connect(self.redo_asked)
 
         moves = QHBoxLayout()
         moves.addWidget(self.up)
@@ -564,7 +579,13 @@ class SceneList(QWidget):
         bold.setBold(True)
         self.title.setFont(bold)
         self.view.set_font(font)
-        self.setFixedWidth(LETTERS_ACROSS * font.pixelSize())
+        self.width_beside = LETTERS_ACROSS * font.pixelSize()
+        """How wide it is beside the page."""
+
+    def fill(self, is_alone: bool) -> None:
+        """Beside the page it has a width of its own. Alone it takes all there is."""
+        self.setMinimumWidth(0 if is_alone else self.width_beside)
+        self.setMaximumWidth(_NO_LIMIT if is_alone else self.width_beside)
 
     def let_move(self, may: bool) -> None:
         """While nothing in the script can be changed, scenes can still be looked at and gone to."""
@@ -572,8 +593,20 @@ class SceneList(QWidget):
         self.up.setEnabled(may)
         self.down.setEnabled(may)
 
-    def _ask_to_move(self, way: str) -> None:
+    def move(self, way: str) -> None:
+        """Moves the chosen scene past the next one."""
         self.view.move(way)
+
+    def why_not_move(self, way: str) -> str | None:
+        """In a few words, or `None` if it can be moved that way."""
+        scene = self.model.at(self.view.currentIndex())
+        if scene is None:
+            return "no scene is chosen" if self.model.scenes else "there are no scenes"
+        try:
+            can = self._part.can_move_scene(scene, way)
+        except CoreRefusal:  # The list has not heard yet that it is gone.
+            can = False
+        return None if can else f"nothing is {'above' if way == 'up' else 'below'} it"
 
     def _ask(self, scene: str, to: SceneGoal) -> None:
         self._moved = scene

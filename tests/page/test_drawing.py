@@ -10,8 +10,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
+from ecrit.ui.kinds import KINDS, name_of
 from ecrit.ui.page import ScriptPage
-from ecrit.ui.page.look import KINDS, name_of
+from ecrit.ui.page.places import row_of
 
 ALL = [(kind, f"Words of {kind}") for kind in KINDS]
 
@@ -185,3 +186,12 @@ def test_a_page_without_a_script_ignores_the_keyboard(qtbot) -> None:
     page.move_up()
 
     assert page.toPlainText() == ""
+
+
+def test_a_row_is_found_from_anywhere() -> None:
+    ids = [f"p{n}" for n in range(700)]
+    for near in (0, 1, 350, 698, 699, 5_000):
+        assert [row_of(ids, f"p{n}", near) for n in range(700)] == list(range(700))
+        with pytest.raises(ValueError):
+            row_of(ids, "gone", near)
+    assert row_of(["p0"], "p0", 0) == 0

@@ -28,7 +28,7 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 - [x] 3.1 `python -m ecrit FILE` opens the plain window with the page, keeps the history (D10), closes in order (D9), and brings everything back. `tests/program/` does this with real keys, once closing it and once killing it (D12).
 - [x] 3.2 The live project (D6): the page on a live part, two pages on one part, batches after painting, the scene list as the first listener. After 10,000 random edits the list and both pages equal the core.
 - [x] 3.3 Jobs (D7) with the word count as the first. A job that sleeps for half a second delays no key.
-- [ ] 3.4 The command table (D8), and the menu, buttons and keys of the window made from it. With it: the list of scenes within reach in a
+- [x] 3.4 The command table (D8), and the menu, buttons and keys of the window made from it. With it: the list of scenes within reach in a
   narrow window and with large text, and headings in the list in capitals as on the page (D11).
 - [ ] 3.5 Settings and trouble (D9): a mistake in a slot, a listener and a job each reach the message row and the log.
 - [ ] 3.6 Plan documents and the title in the window (D11). The test undoes across script, plan and title, and again after a restart.

@@ -49,7 +49,7 @@ def program(qapp: QApplication, tmp_path: Path) -> Iterator[Program]:
     if isinstance(program.history, Ledger):
         program.history = program.history.real
     qapp.clipboard().clear()
-    program._close_anyway()
+    program.close_anyway()
     program.jobs.wait()
     program.history.close()
     program.window.deleteLater()
@@ -83,9 +83,9 @@ def test_a_history_that_takes_nothing_more_stops_the_page(program: Program) -> N
     types(program, "c")
     assert program.page.toPlainText() == "abRain."
     assert not program.window.close() and program.page.isReadOnly()
-    program._copy_everything()
+    program.copy_everything()
     assert "abRain." in QApplication.clipboard().text()
-    assert names(program) == [sentences.COPY_ALL, sentences.CLOSE_ANYWAY]
+    assert names(program) == ["Copy Everything", "Close Anyway"]
 
 
 def test_a_history_that_goes_on_after_closing_failed(program: Program) -> None:
@@ -138,7 +138,7 @@ def test_what_comes_to_light_later_is_told_too(program: Program, qtbot) -> None:
     program._look()
     assert acknowledged == []
     qtbot.waitUntil(lambda: len(acknowledged) == 2)
-    assert names(program) == [sentences.FINE] * 2
+    assert names(program) == ["OK", "OK"]
     program._look()
     QApplication.processEvents()
-    assert names(program) == [sentences.FINE] * 2
+    assert names(program) == ["OK", "OK"]

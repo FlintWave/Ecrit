@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from collections.abc import Callable, Iterator, Sequence
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QPointF, Qt
 from PySide6.QtGui import (
+    QAction,
     QDrag,
     QDragEnterEvent,
     QDragMoveEvent,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 
 from ecrit._core import Project
 from ecrit.app.live import LivePart, LiveProject
+from ecrit.ui.controls import Controls
 from ecrit.ui.page import ScriptPage, script_page
 from ecrit.ui.page.look import KIND
 
@@ -54,6 +57,14 @@ class Writer:
         self.part = part
         self.now = 0
         page.clock = lambda: self.now
+
+    def menu(self) -> list[QAction]:
+        """What a right click offers. It is the menu Edit of the window."""
+        window = SimpleNamespace(page=self.page, place=self.page, part=self.part)
+        self.controls = Controls(window)
+        self.open_menu = self.controls.menu("&Edit", self.page)
+        self.open_menu.aboutToShow.emit()
+        return [own for own in self.open_menu.actions() if not own.isSeparator()]
 
     # What is there
 

@@ -212,7 +212,7 @@ def program(qapp: QApplication, tmp_path: Path) -> Iterator[Program]:
     program.show()
     assert QTest.qWaitForWindowActive(program.window)
     yield program
-    program._close_anyway()
+    program.close_anyway()
     program.jobs.wait()
     program.history.close()
     program.window.deleteLater()

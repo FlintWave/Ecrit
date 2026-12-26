@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
 from PySide6.QtWidgets import QApplication
@@ -21,13 +21,16 @@ from ecrit._core import CoreRefusal, HistoryFault
 from ecrit.app import histories, sentences
 from ecrit.app.jobs import Jobs
 from ecrit.app.live import LivePart, LiveProject
-from ecrit.app.opening import open_script
+from ecrit.app.opening import Opened, open_script
+from ecrit.ui.controls import Controls
 from ecrit.ui.scenes import NAME as SCENES
 from ecrit.ui.window import Window
 from ecrit.ui.word_count import NAME as COUNT
 
 if TYPE_CHECKING:
-    from ecrit._core import Found, SceneGoal
+    from ecrit._core import Found, Outcome, SceneGoal
+    from ecrit.ui.messages import Words
+    from ecrit.ui.page import ScriptPage
 
 log = logging.getLogger(__name__)
 
@@ -45,16 +48,24 @@ def data_folder() -> Path:
     return Path(place) / APP_ID
 
 
-def run(script: Path, data: Path | None = None) -> int:
+def run(script: Path, data: Path | None = None, trial: Trial | None = None) -> int:
     """Opens the window on a script and waits until it is closed."""
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationDisplayName("Écrit")
-    program = Program(script, data or data_folder())
+    program = Program(script, data or data_folder(), trial)
     program.show()
     code = app.exec()
     if program.jobs is not None:
         program.jobs.wait()
     return code
+
+
+class Trial(NamedTuple):
+    """A script to try the window with. Nothing of it is ever kept."""
+
+    opened: Opened
+    said: str
+    """What the line below the page says about that."""
 
 
 class Program(QObject):
@@ -64,13 +75,17 @@ class Program(QObject):
     """The history has something new to say. It calls from a thread of its own, and this brings it
     to the thread of the window."""
 
-    def __init__(self, script: Path, data: Path) -> None:
+    def __init__(self, script: Path, data: Path, trial: Trial | None = None) -> None:
         super().__init__()
-        opened = open_script(script, data / "histories", self.look_again.emit)
+        if trial is None:
+            opened = open_script(script, data / "histories", self.look_again.emit)
+        else:
+            opened = trial.opened
         self.history, self._place = opened.history, opened.place
         self.part: LivePart | None = None
         self.jobs: Jobs | None = None
-        self.window = Window(sentences.name_of(Path(script.name)), self.may_close)
+        self._controls = Controls(self)
+        self.window = Window(sentences.name_of(Path(script.name)), self.may_close, self._controls)
         self.page, self.messages = self.window.page, self.window.messages
         self.scenes = self.window.scenes
         self._opened_at = 0
@@ -93,7 +108,7 @@ class Program(QObject):
         """How many edits the history had when it could not be closed."""
         self._is_cut_off = False
         """The history takes nothing more, although the window is still open."""
-        self._may_go = False
+        self._may_go = trial is not None
 
         self.messages.shown.connect(self._acknowledge)
         if opened.why_not is not None:
@@ -105,6 +120,7 @@ class Program(QObject):
             return
         self.live = LiveProject(opened.project)
         self.live.removed.connect(self._listener_failed)
+        self.live.stepped.connect(self._show_step)
         self.part = self.live.part()
         self.page.stopped.connect(self._stopped)
         self.page.tab_pressed.connect(lambda: self._tell_once("tab", sentences.TAB))
@@ -116,7 +132,7 @@ class Program(QObject):
         self.window.count.set_part(self.part, self.jobs)
         self._opened_at = self.part.version
         if self.history is None:
-            self.window.line.setText(sentences.NEVER_KEPT)
+            self.window.line.setText(sentences.NEVER_KEPT if trial is None else trial.said)
             return
         self.look_again.connect(self._look)
         self.look_again.connect(self.page.look_again)
@@ -131,13 +147,22 @@ class Program(QObject):
         if self.part is not None:
             self.page.setFocus()
 
+    @property
+    def place(self) -> ScriptPage | Words:
+        """Where Cut, Copy and Paste do something."""
+        return self.window.place
+
+    def _show_step(self, outcome: Outcome) -> None:
+        """Whoever undoes something sees what that did. The list shows only where scenes stand."""
+        notices = [notice for _, _, _, told in outcome.changes for notice in told]
+        if self.window.is_list_alone and any(name != "paras_moved" for name, *_ in notices):
+            self.window.show_page()
+
     # The scenes
 
     def _connect_scenes(self) -> None:
         self.scenes.chosen.connect(self._go_to_scene)
         self.scenes.move_asked.connect(self._move_scene)
-        self.scenes.undo_asked.connect(self.page.undo)
-        self.scenes.redo_asked.connect(self.page.redo)
         self.scenes.followed.connect(self._mark_scene)
         self.page.moved_to.connect(self._mark_scene)
         self.scenes.set_part(self.part)
@@ -148,8 +173,8 @@ class Program(QObject):
         self.scenes.mark(self.part.scene_of(para))
 
     def _go_to_scene(self, scene: str) -> None:
+        self.window.show_page()
         self.page.go_to(scene)
-        self.page.setFocus()
 
     def _move_scene(self, scene: str, to: SceneGoal) -> None:
         self.live.settle()
@@ -232,13 +257,12 @@ class Program(QObject):
 
     def _stopped(self) -> None:
         self.scenes.let_move(False)
-        self.messages.tell(
-            "stopped", sentences.STOPPED, [(sentences.COPY_ALL, self._copy_everything)]
-        )
+        buttons = [self._controls.button("message.copy_everything")]
+        self.messages.tell("stopped", sentences.STOPPED, buttons)
 
     def _tell_once(self, key: str, text: str) -> None:
         """A message that has done its work once it was read."""
-        self.messages.tell(key, text, [(sentences.FINE, lambda: self.messages.take_back(key))])
+        self.messages.tell(key, text, [self._controls.button("message.done", key)])
 
     # The end
 
@@ -300,8 +324,8 @@ class Program(QObject):
             "closing",
             why,
             [
-                (sentences.COPY_ALL, self._copy_everything),
-                (sentences.CLOSE_ANYWAY, self._close_anyway),
+                self._controls.button("message.copy_everything"),
+                self._controls.button("message.close_anyway"),
             ],
         )
         return False
@@ -330,11 +354,11 @@ class Program(QObject):
         self._hold()
         self._stay(sentences.CUT_OFF)
 
-    def _copy_everything(self) -> None:
+    def copy_everything(self) -> None:
         self.page.selectAll()
         self.page.copy()
 
-    def _close_anyway(self) -> None:
+    def close_anyway(self) -> None:
         log.warning("The window was closed although not everything was kept.")
         self._may_go = True
         self.window.close()

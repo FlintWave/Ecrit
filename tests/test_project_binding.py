@@ -22,7 +22,7 @@ from ecrit._core import (
     starts_scene,
     write_fountain,
 )
-from ecrit.ui.page.look import KINDS
+from ecrit.ui.kinds import KINDS
 
 ONE, TWO, THREE, CARD = (f"{n:032x}" for n in (1, 2, 3, 9))
 
@@ -341,6 +341,9 @@ def test_a_scene_moves_as_a_whole() -> None:
     for reason, scene, goal in refused:
         move = partial(project.move_scene, draft, scene, goal, 0, here, here)
         assert refusal(move).reason == reason
+        can = partial(project.can_move_scene, draft, scene, goal)
+        assert not can() if reason == "nothing" else refusal(can).reason == reason
+    assert project.can_move_scene(draft, b, "down") and project.can_move_scene(draft, a, "up")
     assert refusal(lambda: project.scene_of(draft, "0" * 32)).reason == "unknown_paragraph"
     assert project.version(draft) == version
 

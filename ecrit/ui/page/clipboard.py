@@ -17,7 +17,7 @@ from PySide6.QtCore import QMimeData
 from PySide6.QtGui import QTextDocumentFragment
 
 from ecrit._core import Project
-from ecrit.ui.page.look import is_kind
+from ecrit.ui.kinds import is_kind
 
 FORMAT = "application/x-ecrit-paragraphs"
 VERSION = 1
