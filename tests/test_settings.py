@@ -38,16 +38,16 @@ def test_entries_of_others_are_kept(file: Path) -> None:
         "": "x",
         "window_stood_at": 7,
     }
-    file.write_text(json.dumps(others | {"text_size": "very large"}))
+    file.write_text(json.dumps(others | {"text_size": "very large"}), encoding="utf-8")
     settings, other_window = Settings(file), Settings(file)
     assert (settings.text_size, settings.window_stood_at) == (100, None)
     settings.text_size = 125
     settings.save()
-    assert json.loads(file.read_text()) == others | {"text_size": 125}
+    assert json.loads(file.read_text("utf-8")) == others | {"text_size": 125}
     # Another window of the app writes only what was changed in it.
     other_window.window_stood_at = "elsewhere"
     other_window.save()
-    assert json.loads(file.read_text()) == others | {
+    assert json.loads(file.read_text("utf-8")) == others | {
         "text_size": 125,
         "window_stood_at": "elsewhere",
     }
@@ -72,7 +72,7 @@ def test_entries_of_others_are_kept(file: Path) -> None:
 )
 def test_a_size_that_makes_no_sense(file: Path, entry: str, size: int) -> None:
     file.parent.mkdir(parents=True)
-    file.write_text(f'{{"text_size": {entry}}}')
+    file.write_text(f'{{"text_size": {entry}}}', encoding="utf-8")
     settings = Settings(file)
     assert settings.text_size == size and SIZES[0] <= size <= SIZES[-1]
     before = file.read_bytes()
@@ -123,7 +123,7 @@ def test_a_file_that_makes_no_sense_is_set_aside(file: Path, content: bytes) -> 
 )
 def test_a_window_that_makes_no_sense(file: Path, size: str) -> None:
     file.parent.mkdir(parents=True)
-    file.write_text(f'{{"window_size": {size}}}')
+    file.write_text(f'{{"window_size": {size}}}', encoding="utf-8")
     assert Settings(file).window_size is None and not Settings(file).is_unreadable
 
 
@@ -137,11 +137,11 @@ def test_a_file_that_somebody_has_edited(file: Path) -> None:
 def test_a_file_that_goes_bad_while_the_window_is_open(file: Path) -> None:
     settings = Settings(file)
     file.parent.mkdir(parents=True)
-    file.write_text("{oh")
+    file.write_text("{oh", encoding="utf-8")
     settings.text_size = 125
     settings.save()
     assert Settings(file).text_size == 125
-    assert file.with_name(SET_ASIDE).read_text() == "{oh"
+    assert file.with_name(SET_ASIDE).read_text("utf-8") == "{oh"
 
 
 def test_what_cannot_be_looked_at_is_not_replaced(file: Path) -> None:
@@ -157,7 +157,7 @@ def test_what_cannot_be_looked_at_is_not_replaced(file: Path) -> None:
 @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a locked folder")
 def test_a_folder_that_cannot_be_written(file: Path) -> None:
     file.parent.mkdir(parents=True)
-    file.write_text('{"text_size": 150}')
+    file.write_text('{"text_size": 150}', encoding="utf-8")
     settings = Settings(file)
     settings.text_size = 200
     file.parent.chmod(0o500)
@@ -166,7 +166,7 @@ def test_a_folder_that_cannot_be_written(file: Path) -> None:
             settings.save()
     finally:
         file.parent.chmod(0o700)
-    assert file.read_text() == '{"text_size": 150}'
+    assert file.read_text("utf-8") == '{"text_size": 150}'
     settings.save()  # Nothing was forgotten.
     assert Settings(file).text_size == 200
 

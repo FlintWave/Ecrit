@@ -68,16 +68,16 @@ def test_the_first_window_fits_on_a_small_screen(desk) -> None:
 
 def test_settings_that_cannot_be_read_are_set_aside(desk) -> None:
     desk.data.mkdir()
-    (desk.data / "settings.json").write_text('{"text_size": 150, "wind')
+    (desk.data / "settings.json").write_text('{"text_size": 150, "wind', encoding="utf-8")
     writer = desk.starts()
     [told, line] = writer.sees["words"]
     assert told.startswith("Écrit could not read its settings, so it starts with the usual ones.")
     assert (line, writer.sees["text_size"], writer.sees["buttons"]) == (KEPT, 16, ["OK"])
     aside = desk.data / "settings-unreadable.json"
-    assert told.endswith(f"{aside}.") and aside.read_text() == '{"text_size": 150, "wind'
+    assert told.endswith(f"{aside}.") and aside.read_text("utf-8") == '{"text_size": 150, "wind'
     writer.presses("Ctrl+=")
     writer.closes()
-    assert json.loads((desk.data / "settings.json").read_text())["text_size"] == 125
+    assert json.loads((desk.data / "settings.json").read_text("utf-8"))["text_size"] == 125
     assert desk.starts().sees["words"] == [KEPT]
 
 
@@ -90,7 +90,7 @@ def test_the_window_closes_if_the_settings_cannot_be_written(desk) -> None:
     desk.data.chmod(0o500)
     writer.closes()
     desk.data.chmod(0o700)
-    assert "The settings could not be written." in (desk.data / "ecrit.log").read_text()
+    assert "The settings could not be written." in (desk.data / "ecrit.log").read_text("utf-8")
     writer = desk.starts()
     assert (writer.sees["page"][0], writer.sees["text_size"]) == ("aINT. HUT - DAY", 16)
     writer.closes()

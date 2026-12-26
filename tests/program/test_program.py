@@ -269,7 +269,7 @@ def test_where_the_changes_are_kept_without_an_option(desk) -> None:
 
 
 def test_a_history_that_cannot_be_opened(desk) -> None:
-    desk.data.write_text("This is no folder.")
+    desk.data.write_text("This is no folder.", encoding="utf-8")
     writer = desk.starts()
     [why, settings, line] = writer.sees["words"]
     assert settings == "Écrit could not read its settings, so it starts with the usual ones."
@@ -287,7 +287,7 @@ def test_a_history_that_cannot_be_opened(desk) -> None:
     assert copied.split() == ["Low", "Water", "abINT.", "HUT", "-", "DAY", "Rain."]
     writer.clicks("Close Anyway")
     writer.ends()
-    assert desk.data.read_text() == "This is no folder."
+    assert desk.data.read_text("utf-8") == "This is no folder."
 
 
 def test_a_full_disk_keeps_the_window_open(desk, core_for_tests: ModuleType) -> None:
@@ -377,7 +377,7 @@ def test_a_folder_that_cannot_be_made_again_until_later(desk) -> None:
     writer.types("a")
     writer.until("it is kept", lambda sees: sees["waiting"] == 0)
     shutil.rmtree(desk.data)
-    desk.data.write_text("This is in the way.")
+    desk.data.write_text("This is in the way.", encoding="utf-8")
     writer.types("b")
     writer.until("it is told", lambda sees: sees["keeping"] == "not_kept" and sees["words"][1:])
     writer.stays_open()

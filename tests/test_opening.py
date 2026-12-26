@@ -57,7 +57,7 @@ def test_a_script_of_any_size_is_opened(desk: Desk) -> None:
     """There was a limit of 32 MB. This has a little more, in long paragraphs to be quick."""
     paragraph = "The lamp turns, étoile. " * 400
     count = (33 << 20) // len(paragraph.encode()) + 1
-    desk.script.write_text("\n\n".join([paragraph.strip()] * count))
+    desk.script.write_text("\n\n".join([paragraph.strip()] * count), encoding="utf-8")
     assert desk.script.stat().st_size > 32 << 20
 
     desk.opens_and_types()
@@ -285,10 +285,10 @@ def test_a_script_opens_although_its_history_does_not(desk: Desk, damage: str) -
         other = History(folder)
     elif damage == "no folder":
         shutil.rmtree(desk.root)
-        desk.root.write_text("no folder")
+        desk.root.write_text("no folder", encoding="utf-8")
     else:
         shutil.rmtree(folder)
-        folder.write_text("no folder")
+        folder.write_text("no folder", encoding="utf-8")
     opened = desk.opens()
     assert texts(opened) == ["INT. HUT", "Rain."]
     assert opened.history is None and opened.why_not.endswith("is being kept.")

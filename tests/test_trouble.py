@@ -213,7 +213,7 @@ def test_what_the_core_says_is_named_by_its_reason(noted, tmp_path: Path) -> Non
         project.undo(0)
     except ValueError as refusal:
         log.error("Refused.", exc_info=refusal)
-    (tmp_path / "file").write_text(SECRET)
+    (tmp_path / "file").write_text(SECRET, encoding="utf-8")
     with pytest.raises(HistoryFault) as fault:
         ecrit._core.History(tmp_path / "file")
     log.warning("No history: %s", fault.value)
@@ -341,7 +341,7 @@ def test_nobody_else_can_read_it(noted) -> None:
 
 
 def test_a_log_that_cannot_be_written(tmp_path: Path, capfd) -> None:
-    (tmp_path / "file").write_text("no folder")
+    (tmp_path / "file").write_text("no folder", encoding="utf-8")
     trouble = Trouble(tmp_path / "file" / "ecrit.log")
     heard = Listening(trouble)
     trouble.begin()

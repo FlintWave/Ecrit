@@ -173,7 +173,7 @@ def test_what_cannot_be_is_refused_in_plain_words(tmp_path: Path) -> None:
     for work in (history.flush, history.last_file, lambda: Project().keep(history)):
         assert fault(work).reason == "misuse"
     assert history.close() == ()
-    (tmp_path / "file").write_text("x")
+    (tmp_path / "file").write_text("x", encoding="utf-8")
     refused = fault(lambda: History(tmp_path / "file" / "a"))
     assert refused.reason == "disk" and refused.__cause__ is not None
 
