@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use common::desk::{Bell, Desk, LONG, older, opens, quick};
-use common::{Scratch, acknowledge, check, known, left_behind, names, seal};
+use common::{Scratch, check, known, left_behind, names, seal};
 use ecrit_core::{
     Command, Document, DocumentKind, Fields, Origin, ParaId, ParaKind, Paragraph, PartId, Place,
     Project, RECORD_FORMAT, Record, Refusal, Selection, Session, SessionId, StepId,
@@ -94,6 +94,8 @@ mod told {
     pub const HAS_TO_BE_TOLD: &str = "ECRIT_HAS_TO_BE_TOLD";
     /// Everything before the new edits is to be erased.
     pub const ERASES: &str = "ECRIT_ERASES";
+    /// There is never a quiet moment in which the app would look through the whole file.
+    pub const HURRIES: &str = "ECRIT_HURRIES";
 }
 
 /// In front of what that process answers.
@@ -155,7 +157,11 @@ fn goes_on(folder: &Path) -> Result<Came, Fault> {
     let bell = Arc::new(Bell::default());
     peak();
     let folder = Folder::new(folder);
-    let keeper = opens(&folder, quick(), &bell)?;
+    let mut pace = quick();
+    if std::env::var(told::HURRIES).is_ok() {
+        pace.quiet = 10 * LONG;
+    }
+    let keeper = opens(&folder, pace, &bell)?;
     let mut later = vec![];
     let mut is_other = true;
     let mut said = None;
@@ -198,21 +204,14 @@ fn goes_on(folder: &Path) -> Result<Came, Fault> {
     bell.until("all of it is looked through", || {
         keeper.ask(LONG, |history| history.database().takes_over()) == Ok(Ok(None))
     });
-    let (found, mut is_told) = (keeper.found().findings, is_told());
+    let (found, is_told) = (keeper.found().findings, is_told());
     keeper.acknowledge(&found)?;
     keeper.close(LONG)?;
     drop(keeper);
     let memory = peak();
 
     let opens = || History::open(&folder).map(|opened| opened.expect("it is still there"));
-    let (mut history, mut again) = opens()?;
-    if erases && !is_told && again.damaged.is_some() {
-        // It came over with what was not erased, and nobody has looked at it before. It is told now.
-        is_told = true;
-        acknowledge(&mut history);
-        history.close()?;
-        (history, again) = opens()?;
-    }
+    let (mut history, again) = opens()?;
     assert_eq!(again, Default::default(), "it does not stay repaired");
     // The app looks through all of it at every opening, and would begin one new file after another.
     assert_eq!(check(&mut history), Ok(()), "it does not stay repaired");
@@ -1027,6 +1026,9 @@ struct Trial {
     has_copy: bool,
     /// Everything before is erased as soon as it is opened.
     erases: bool,
+    /// The same, and it is certain that the app has not looked through the file before. Otherwise that depends on how busy the
+    /// computer is, and how many cores it has.
+    hurries: bool,
     case: Case,
 }
 
@@ -1039,21 +1041,28 @@ fn all(desks: &[Desk; 2]) -> Vec<Trial> {
     });
     // What is spoiled can come from the second copy. Without that, something may be gone.
     let cases = cases.flat_map(|(is_film, case)| {
-        let ways = [(true, false), (false, false), (true, true)].into_iter();
-        let ways = ways.filter(move |(has_copy, _)| {
+        let ways = [
+            (true, false, false),
+            (false, false, false),
+            (true, true, false),
+            (true, true, true),
+        ];
+        let ways = ways.into_iter().filter(move |(has_copy, ..)| {
             is_film == *has_copy || !BEHIND_EVERYTHING.contains(&case.0)
         });
-        ways.map(move |(has_copy, erases)| Trial {
+        ways.map(move |(has_copy, erases, hurries)| Trial {
             what: [
                 case.0,
                 if is_film { " in a film" } else { "" },
                 if has_copy { "" } else { ", without a copy" },
                 if erases { ", erased" } else { "" },
+                if hurries { " at once" } else { "" },
             ]
             .concat(),
             is_film,
             has_copy,
             erases,
+            hurries,
             case: case.clone(),
         })
     });
@@ -1089,6 +1098,7 @@ fn whatever_the_files_are_nothing_runs_away() {
         }
         said_in(&project)
     });
+    assert!(!all(&desks).is_empty(), "no file has such a name");
     // Each file has to be done in some time, so there are never more of them at once than the computer can do.
     let shares = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(8));
     let next = AtomicUsize::new(0);
@@ -1109,7 +1119,6 @@ fn whatever_the_files_are_nothing_runs_away() {
         shares.flat_map(|share| share.join().unwrap()).collect()
     });
     assert!(problems.is_empty(), "{}", problems.join("\n"));
-    assert!(next.into_inner() > 0);
 }
 
 /// Makes one of the files, lets another process open it, and says what is not as it should be.
@@ -1145,6 +1154,9 @@ fn is_tried(trial: &Trial, desk: &Desk, said: &str) -> Option<String> {
     }
     if trial.erases {
         process.env(told::ERASES, "1");
+    }
+    if trial.hurries {
+        process.env(told::HURRIES, "1");
     }
     let begun = Instant::now();
     let mut running = process.spawn().unwrap();

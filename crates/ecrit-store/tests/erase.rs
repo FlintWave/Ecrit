@@ -13,7 +13,7 @@ use common::core::{add_part, para};
 use common::search::found;
 use common::{
     Life, Scratch, Story, acknowledge, assert_is, assert_script, calm, check, flush, known,
-    left_behind, names, number_of_copy, put_points, read, times, undo_all, undo_known,
+    left_behind, names, number_of_copy, put_points, read, seal, times, undo_all, undo_known,
 };
 use ecrit_core::{
     Command, Document, DocumentKind, FieldChange, ParaId, ParaKind, Paragraph, PartId, Project,
@@ -192,7 +192,8 @@ impl Words {
 
 fn erase(history: &mut History, until: u64, most: u64) -> Result<Vec<PathBuf>, Fault> {
     let mut erasure = history.start_erasing(until, &[])?;
-    loop {
+    for portion in 0.. {
+        assert!(portion < 5_000, "it does not come to an end");
         match history.erase_some(&mut erasure, most) {
             Ok(true) => {}
             Ok(false) => break,
@@ -806,6 +807,147 @@ fn new_damage_behind_an_edit_that_is_known_to_be_lost_is_repaired_first() {
     let (mut history, findings) = history.repair().unwrap();
     assert!(findings.lost.is_empty() && !history.database().lost().holds(gone));
     assert_eq!(erase(&mut history, gone + 5, 1_000), Ok(vec![]));
+}
+
+/// The disk has refused something, so everything began anew in another file, and what was before comes over from the old one a
+/// little at a time. Nothing is damaged. Much is missing in the new file until then, so nothing can be erased, and afterwards
+/// all that stays is there.
+#[test]
+fn nothing_is_erased_before_everything_has_come_over() {
+    for (seed, drafts) in [(60, 1), (61, 3)] {
+        let life = Life::new("coming-over", Story::new(seed, drafts).with(1, 150));
+        let mut history = life.begin();
+        life.writes_all(&mut history);
+        put_points(history.database_mut(), &life.story, &[30, 60, 90, 120]);
+        history.abandon();
+        let mut history = life.begins_again(100).unwrap();
+        let mut portions = 0;
+        loop {
+            let before = names(life.folder.path());
+            let refused = erase(&mut history, 45, 20);
+            assert!(matches!(refused, Err(Fault::Misuse(_))), "{refused:?}");
+            assert_eq!(names(life.folder.path()), before);
+            if history.take_over_some(20).unwrap().is_none() {
+                break;
+            }
+            portions += 1;
+            if history.database().takes_over().unwrap().is_none() {
+                break;
+            }
+        }
+        assert!(portions > 3, "{portions}");
+        assert_eq!(erase(&mut history, 45, 20), Ok(vec![]));
+        assert_eq!(check(&mut history), Ok(()));
+        let first = life.story.end(45) + 1;
+        let rows = history.database().all_rows().unwrap();
+        let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, (first..=life.story.len()).collect::<Vec<_>>());
+        for after in [first - 1, 60, 90, 120, life.story.len()] {
+            assert_script(history.database(), &life.story, after);
+        }
+    }
+}
+
+/// However many edits are lost, they are no work, and the others still come a few at a time.
+#[test]
+fn edits_that_are_lost_are_passed_over_at_once() {
+    let life = Life::new("gap", Story::of(62, 1, 60));
+    let story = &life.story;
+    let (gap, behind) = (story.whole(20), story.whole(40));
+    let mut history = life.begin();
+    life.writes(&mut history, gap);
+    let mut lost = Numbers::default();
+    lost.add(gap + 1, behind);
+    history.database_mut().add_lost(&lost).unwrap();
+    for stored in &story.records[behind as usize..] {
+        history.database_mut().append(stored).unwrap();
+    }
+    let point = story.point(behind, None);
+    history.database_mut().put(&point).unwrap();
+    let mut erasure = history.start_erasing(10, &[]).unwrap();
+    let mut portions = 1;
+    while history.erase_some(&mut erasure, 1).unwrap() {
+        portions += 1;
+    }
+    let stay = gap - story.end(10) + story.len() - behind;
+    assert_eq!(portions, stay);
+    history.finish_erasing(erasure, &[]).unwrap();
+    assert_eq!(history.database().all_rows().unwrap().len() as u64, stay);
+    assert_eq!(check(&mut history), Ok(()));
+    assert_script(history.database(), story, story.len());
+}
+
+/// A row has vanished without a sign, or one has come that belongs nowhere. The project opens all the same, so only the look
+/// through the whole file would find it, and somebody erases before that. The new file must not have the same damage,
+/// and the second copy, which goes with the old file, may be the only one that still has what is missing.
+#[test]
+fn what_nobody_has_looked_at_yet_is_repaired_before_the_old_files_go() {
+    let mut story = Story::new(59, 2);
+    story.goes_on(12);
+    let until = story.len();
+    story.pastes(0, "Lost", false);
+    let mut lost = Numbers::default();
+    lost.add(until + 1, story.len());
+    story.pastes(1, "Only the copy at the next point has these words.", false);
+    let begins_anew = story.len();
+    story.pastes(1, "More", false);
+    story.pastes(0, "And more", false);
+    let newest = story.len();
+    let life = Life::new("vanished", story);
+    let mut history = life.begin();
+    life.writes(&mut history, until);
+    history.database_mut().add_lost(&lost).unwrap();
+    for stored in &life.story.records[lost.last().unwrap() as usize..] {
+        history.database_mut().append(stored).unwrap();
+    }
+    for (after, known) in [(begins_anew, None), (newest, Some(begins_anew))] {
+        let point = life.story.point(after, known);
+        history.database_mut().put(&point).unwrap();
+    }
+    history.second_copy(&calm()).unwrap();
+    history.close().unwrap();
+    let whole = left_behind(life.folder.path());
+    let draft = life.story.drafts[1];
+    let changes = [
+        format!("DELETE FROM copies WHERE after_id = {begins_anew} AND part = '{draft}'"),
+        format!("DELETE FROM points WHERE after_id = {newest}"),
+        "INSERT INTO copies SELECT part, 9007199254740000, version, at_ms, data, crc FROM copies
+         LIMIT 1"
+            .to_owned(),
+    ];
+    // With portions as small as the gap, there is one in which nothing is left.
+    let ways = [(false, 1_000), (false, 1), (true, 1)].into_iter();
+    for (change, (packs, most)) in changes
+        .iter()
+        .flat_map(|c| ways.clone().map(move |w| (c, w)))
+    {
+        let left = left_behind(whole.path());
+        let folder = Folder::new(left.path());
+        let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
+        assert_eq!(conn.execute(change, []), Ok(1), "{change}");
+        seal(&conn, "copies");
+        drop(conn);
+        let (mut history, findings) = History::open(&folder).unwrap().unwrap();
+        assert_eq!(findings, Findings::default(), "{change}");
+        assert!(check(&mut history).is_err(), "{change}");
+        while packs && history.database_mut().pack_some(&[], 45).unwrap() {}
+        // The app does the same: it repairs what is damaged, and then it is tried again.
+        if let Err(fault) = erase(&mut history, until, most) {
+            assert!(matches!(fault, Fault::Damaged(_)), "{change}: {fault:?}");
+            assert!(folder.second_copy().exists(), "{change}");
+            history = history.repair().unwrap().0;
+            while packs && history.database_mut().pack_some(&[], 45).unwrap() {}
+            assert_eq!(erase(&mut history, until, most), Ok(vec![]), "{change}");
+        }
+        assert_eq!(check(&mut history), Ok(()), "{change}");
+        for after in [until, begins_anew, newest] {
+            assert_script(history.database(), &life.story, after);
+        }
+        acknowledge(&mut history);
+        history.close().unwrap();
+        let (_, findings) = History::open(&folder).unwrap().unwrap();
+        assert_eq!(findings, Findings::default(), "{change}");
+    }
 }
 
 /// An edit says that so many records of it are still to come, and that is made up. A later point says what the project

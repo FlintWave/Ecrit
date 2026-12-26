@@ -294,6 +294,9 @@ impl History {
         }
         let mut last = newest.min(first.saturating_add(most.max(1) - 1));
         let packs = self.database.packs_with(first, last)?;
+        // If edits are lost behind these, that can be more numbers than anybody can count, in a file that somebody has made up.
+        let next = self.database.next_present(last)?;
+        last = next.map_or(newest, |next| newest.min(next - 1));
         last = packs.iter().fold(last, |last, pack| last.max(pack.1));
         let mut taken: Vec<Pack> = vec![];
         for (key, _) in packs {
@@ -393,9 +396,17 @@ impl History {
     }
 
     /// The points and full copies after the erased part, the sessions, and what is known about script files.
+    ///
+    /// All other files go when this is done, and one of them may be the only one that still has what is missing here. The app
+    /// looks for that in a quiet moment, and there may have been none yet. So whatever that look would find in what
+    /// stays has to be repaired first. Rows that cannot be read and edits that are missing are found while they are brought
+    /// over.
     fn bring_the_rest(&self, erasure: &mut Erasure, open: &[SessionId]) -> Result<(), Fault> {
         let until = erasure.until;
         let mut points = self.database.all::<PointRow>(until + 1, u64::MAX)?;
+        for point in &points {
+            self.database.look_for_copies(point)?;
+        }
         if !erasure.forget.is_empty() {
             // The one that was open then has not changed any more.
             let open = points.iter().map(|point| point.open).collect();
@@ -425,6 +436,9 @@ impl History {
         }
         if !is_whole || !indexed.is_empty() {
             return Err(damaged_row::<Copy>());
+        }
+        for copy in &copies {
+            self.database.look_for_point(copy)?;
         }
         let mut sessions = self.database.sessions()?;
         sessions.retain(|sitting| {

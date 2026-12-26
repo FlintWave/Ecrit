@@ -42,7 +42,7 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: linux-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
       - name: Qt system libraries
         run: |
@@ -73,6 +73,8 @@ jobs:
           if curl -sS --max-time 5 https://github.com >/dev/null 2>&1; then echo "The network is still on."; exit 1; fi
           cargo test --workspace --offline --locked | tee /tmp/cargo.txt
           if grep -qE "[1-9][0-9]* ignored" /tmp/cargo.txt; then echo "Ignored tests count as failures here."; exit 1; fi
+          # With one core the threads of the history come to their work in another order, and some faults show only then.
+          ECRIT_ONLY="far away" taskset --cpu-list 0 cargo test --workspace --offline --locked --test erase --test hostile --test keeper --test keeper_erase --test keeper_undo
           python -m pytest -q --import-mode=importlib -p no:cacheprovider -W error::pytest.PytestUnhandledThreadExceptionWarning | tee /tmp/pytest.txt
           if grep -qE "[0-9]+ skipped" /tmp/pytest.txt; then echo "Skipped tests count as failures here."; exit 1; fi
           cd / && python -m ecrit --self-check
@@ -211,7 +213,7 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
       # cargo test downloads only what this system needs, but the boundary test
       # reads the full dependency list offline.
@@ -229,7 +231,7 @@ jobs:
           # Whatever fails, the rest runs too, so that one failure does not hide the next.
           failed=0
           cargo test --workspace --locked --no-fail-fast -- --skip "$LONGEST" || failed=1
-          cargo test --locked -p ecrit-store --test model "$LONGEST" -- --test-threads "$THREADS" || failed=1
+          cargo test --workspace --locked --test model "$LONGEST" -- --test-threads "$THREADS" || failed=1
           exit "$failed"
 
       - name: Build and test the package

@@ -5,12 +5,13 @@ mod common;
 
 use std::io::ErrorKind;
 
-use common::Undoing;
 use common::desk::{Desk, Does, LONG, opens, quick};
 use common::search::found;
+use common::{Undoing, check, seal};
 use ecrit_core::{Origin, Refusal};
 use ecrit_store::history::Fault;
 use ecrit_store::history::keeper::Pace;
+use ecrit_store::history::open::{Findings, History};
 
 /// Someone writes a few words and takes them out again.
 fn with_a_secret(name: &str, seed: u64) -> (Desk, Vec<String>) {
@@ -131,6 +132,103 @@ fn erasing_that_fails_changes_nothing() {
         desk.writes(5);
         desk.keeper.close(LONG).unwrap();
         assert_eq!(found(desk.folder.path(), &words), Default::default());
+    }
+}
+
+/// The app looks through the whole file in a quiet moment after opening. Here somebody erases before there is one. What the
+/// look would have found is repaired first all the same, and the new file is whole.
+#[test]
+fn erasing_right_after_opening_takes_no_damage_along() {
+    for change in [
+        "DELETE FROM points WHERE after_id = (SELECT max(after_id) FROM points)",
+        "INSERT INTO copies SELECT part, 9007199254740000, version, at_ms, data, crc FROM copies
+         LIMIT 1",
+    ] {
+        let (mut desk, _) = with_a_secret("erase-at-once", 4);
+        let until = desk.standing().handed_over / 2;
+        desk.keeper.close(LONG).unwrap();
+        desk.kept = None;
+        let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+        assert_eq!(conn.execute(change, []), Ok(1), "{change}");
+        seal(&conn, "copies");
+        drop(conn);
+        let never = Pace {
+            quiet: 10 * LONG,
+            ..quick()
+        };
+        desk.keeper = opens(&desk.folder, never, &desk.bell).unwrap();
+        desk.resumes();
+        desk.writes(5);
+        desk.flush().unwrap();
+        assert_eq!(desk.keeper.found().findings, Findings::default());
+        let refused = desk.keeper.erase(until, &[], LONG);
+        assert!(matches!(refused, Err(Fault::Damaged(_))), "{refused:?}");
+        let erased = desk.keeper.erase(until, &[], LONG).unwrap();
+        desk.writer.session.forget_before_point(&erased.versions);
+        assert_eq!(desk.standing().troubles, 1, "{change}");
+        let found = desk.keeper.found().findings;
+        assert!(
+            found.damaged.is_some() && found.lost.is_empty(),
+            "{found:?}"
+        );
+        desk.keeper.acknowledge(&found).unwrap();
+        desk.writes(5);
+        desk.kept = None;
+        desk.keeper.close(LONG).unwrap();
+        let (mut history, findings) = History::open(&desk.folder).unwrap().unwrap();
+        assert_eq!(findings, Findings::default(), "{change}");
+        assert_eq!(check(&mut history), Ok(()), "{change}");
+        let rows = history.database().all_rows().unwrap();
+        assert_eq!(
+            rows.len() as u64,
+            desk.handed.last().unwrap().0 - rows[0].id + 1
+        );
+        let last = history.recall(None, 1).unwrap().unwrap().past;
+        assert_eq!(last.project(), desk.writer.session.project());
+    }
+}
+
+/// The disk has refused something while nothing was damaged, so a new file was begun. Somebody erases while the old one is
+/// still being taken over, and nobody looks through the new one before. It is whole all the same.
+#[test]
+fn erasing_waits_until_everything_has_come_over() {
+    for seed in [2, 3] {
+        let (mut desk, words) = with_a_secret("erase-over", seed);
+        let until = desk.standing().handed_over;
+        desk.writes(50);
+        desk.flush().unwrap();
+        desk.keeper.close(LONG).unwrap();
+        desk.kept = None;
+        let never = Pace {
+            quiet: 10 * LONG,
+            ..quick()
+        };
+        desk.keeper = opens(&desk.folder, never, &desk.bell).unwrap();
+        desk.resumes();
+        desk.disk.takes_over(Does::Hangs);
+        desk.disk.in_use(Does::RefusesOnce(ErrorKind::Other));
+        desk.writes(20);
+        desk.until("there was trouble", |now| now.troubles > 0);
+        desk.disk.is_stuck();
+        let keeper = desk.keeper.clone();
+        let erases = std::thread::spawn(move || keeper.erase(until, &[], LONG));
+        desk.disk.takes_over(Does::Works);
+        let erased = erases.join().unwrap().unwrap();
+        desk.writer.session.forget_before_point(&erased.versions);
+        desk.writes(5);
+        desk.kept = None;
+        desk.keeper.close(LONG).unwrap();
+        assert_eq!(found(desk.folder.path(), &words), Default::default());
+        let (mut history, findings) = History::open(&desk.folder).unwrap().unwrap();
+        assert_eq!(findings, Findings::default());
+        assert_eq!(check(&mut history), Ok(()));
+        let rows = history.database().all_rows().unwrap();
+        let ids: Vec<u64> = rows.iter().map(|row| row.id).collect();
+        let last = desk.handed.last().unwrap().0;
+        assert_eq!(ids, (ids[0]..=last).collect::<Vec<_>>());
+        assert!(ids[0] <= until + 10, "{}", ids[0]);
+        let recalled = history.recall(None, 1).unwrap().unwrap().past;
+        assert_eq!(recalled.project(), desk.writer.session.project());
     }
 }
 
