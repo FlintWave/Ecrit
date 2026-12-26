@@ -2148,6 +2148,77 @@ fn an_id_that_both_know_tells_which_of_two_equal_lines_is_the_old_one() {
     assert_eq!(times(&old, &one, &other, "Great."), 2);
 }
 
+/// One has the line twice, and the other has cut it in two. All its words are common ones in this script, so the
+/// pieces are only found again beside the copy, and the old line seems to be gone.
+#[test]
+fn a_copied_line_is_there_twice_if_the_other_side_cut_it() {
+    let (begins, ends) = ("Desk heavy that", "her road kettle under her newspaper.");
+    let line = format!("{begins} {ends}");
+    let rest = |rows: std::ops::Range<usize>| -> String {
+        let line = |row| format!("Line {row}: her newspaper under the kettle on the road.\n");
+        rows.map(line).collect()
+    };
+    let old = file_version(&format!("{}{line}\n{}", rest(0..2), rest(2..16)));
+    let one = file_version(&format!("{}{line}\n{line}\n{}", rest(0..1), rest(1..16)));
+    let other = file_version(&format!("{}{begins}\n{ends}\n{}", rest(0..1), rest(1..16)));
+    assert_eq!(times(&old, &one, &other, ends), 2);
+}
+
+/// Equal lines are counted, and the count must not find any that are not there. Two persons became one, and the
+/// new name was forgotten in one line.
+#[test]
+fn if_only_one_side_changed_something_it_is_the_result() {
+    let version = |lines: &[(u128, ParaKind, &str)]| Version {
+        paras: lines
+            .iter()
+            .map(|(number, kind, text)| Paragraph {
+                id: ParaId::from_u128(*number),
+                kind: *kind,
+                text: (*text).to_owned(),
+            })
+            .collect(),
+        ..Version::default()
+    };
+    let (name, action, how) = (
+        ParaKind::Character,
+        ParaKind::Action,
+        ParaKind::Parenthetical,
+    );
+    let old = version(&[
+        (1, name, "ANNA"),
+        (
+            2,
+            action,
+            "Karl can carry the lamp. Nobody but Anna sees the dog.",
+        ),
+        (
+            3,
+            action,
+            "Anna waits for the last train, and Karl waits as well.",
+        ),
+        (4, how, "(to Karl)"),
+    ]);
+    let one = version(&[
+        (1, name, "ODETTE"),
+        (4, how, "(to Odette)"),
+        (5, how, "(to Anna)"),
+        (
+            2,
+            action,
+            "Odette can carry the lamp. Nobody but Odette sees the dog.",
+        ),
+        (
+            3,
+            action,
+            "Odette waits for the last train, and Odette waits as well.",
+        ),
+    ]);
+    for [first, second] in [[&one, &old], [&old, &one]] {
+        let result = go(Some(&old), first, second);
+        assert_eq!(short(&result.paras), short(&one.paras));
+    }
+}
+
 /// "PANEL 1" is the heading of every page, so with known IDs a new one is never taken for one that is gone.
 #[test]
 fn a_new_page_of_a_comic_is_not_the_one_that_was_taken_out() {

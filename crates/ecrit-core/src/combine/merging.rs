@@ -873,7 +873,7 @@ impl<'a> Merging<'a> {
     pub fn put_back_equal_lines(&mut self) {
         // A line with a new name in it is still equal to the others, also to those in which the new name was
         // forgotten.
-        let named = |paras: &[Paragraph]| -> Vec<Paragraph> {
+        let with_new_names = |paras: &[Paragraph]| -> Vec<Paragraph> {
             let named = paras.iter().map(|para| {
                 let mut para = para.clone();
                 for names in &self.names {
@@ -884,7 +884,8 @@ impl<'a> Merging<'a> {
             named.collect()
         };
         let has_new_names = self.names.iter().any(|names| !names.is_empty());
-        let named = has_new_names.then(|| [self.old, self.sides[0], self.sides[1]].map(named));
+        let named =
+            has_new_names.then(|| [self.old, self.sides[0], self.sides[1]].map(with_new_names));
         let [old, first, second] = named
             .as_ref()
             .map_or([self.old, self.sides[0], self.sides[1]], |named| {
@@ -942,30 +943,40 @@ impl<'a> Merging<'a> {
             }
             count
         };
-        let standing = self.stands.iter().flatten().map(|line| Paragraph {
+        let standing = self.stands.iter().map(|line| Paragraph {
             id: ParaId::from_u128(0),
-            kind: line.kind,
-            text: line.text.clone(),
+            kind: line.as_ref().map_or(ParaKind::Action, |line| line.kind),
+            text: line
+                .as_ref()
+                .map(|line| line.text.clone())
+                .unwrap_or_default(),
         });
-        let standing: Vec<Paragraph> = standing.collect();
+        let mut now: Vec<Paragraph> = standing.collect();
+        if has_new_names {
+            // A speech under the old name still has a name of its own, that no other speech can do without.
+            let renamed = with_new_names(&now).into_iter().zip(&mut now);
+            renamed
+                .filter(|(para, _)| para.kind != ParaKind::Character)
+                .for_each(|(para, now)| *now = para);
+        }
         let [before, one, other] = find_equal_lines([old, first, second], &wanted);
         let (before, mut on) = (count(&before), [count(&one), count(&other)]);
-        let [standing, _, _] = find_equal_lines([&standing, &[], &[]], &wanted);
+        let [standing, _, _] = find_equal_lines([&now, &[], &[]], &wanted);
         let mut there = count(&standing);
         for (side, paras) in [first, second].into_iter().enumerate() {
             let on_side = |line: usize| {
                 let row = self.lines.all[line].at[side]?;
                 Some(([Some(row); 2], paras[row].text.as_str()))
             };
-            for line in self.in_other_shapes(old, &wanted, on_side) {
+            for line in self.in_other_shapes([old, first, second], &wanted, on_side) {
                 *on[side].entry(line).or_default() += 1;
             }
         }
         let standing = |line: usize| {
-            let text = self.stands[line].as_ref()?.text.as_str();
-            Some((self.lines.all[line].at, text))
+            self.stands[line].as_ref()?;
+            Some((self.lines.all[line].at, now[line].text.as_str()))
         };
-        for line in self.in_other_shapes(old, &wanted, standing) {
+        for line in self.in_other_shapes([old, first, second], &wanted, standing) {
             *there.entry(line).or_default() += 1;
         }
         let get = |count: &HashMap<EqualLines, usize>, line: &EqualLines| {
@@ -989,7 +1000,7 @@ impl<'a> Merging<'a> {
     /// one after the other. `on` tells in which row of either side a line stands, and what it says.
     fn in_other_shapes<'t>(
         &self,
-        old: &[Paragraph],
+        [old, first, second]: [&[Paragraph]; 3],
         wanted: &HashSet<&EqualLines>,
         on: impl Fn(usize) -> Option<([Option<usize>; 2], &'t str)>,
     ) -> Vec<EqualLines> {
@@ -1005,7 +1016,16 @@ impl<'a> Merging<'a> {
         let mut found = vec![];
         for lines in groups.into_values() {
             let olds = lines.iter().filter_map(|line| old.get(*line));
-            let olds: HashSet<EqualLines> = olds.map(EqualLines::of).collect();
+            let mut whole: HashSet<EqualLines> = olds.map(EqualLines::of).collect();
+            if whole.is_empty() {
+                // One side has cut a copy that the other has made of an old line. The copy is the longest of them.
+                let on_sides = lines.iter().flat_map(|line| {
+                    let at = self.lines.all[*line].at;
+                    [at[0].map(|row| &first[row]), at[1].map(|row| &second[row])]
+                });
+                let copy = on_sides.flatten().max_by_key(|para| para.text.len());
+                whole.extend(copy.map(EqualLines::of));
+            }
             let mut there: Vec<_> = lines.iter().filter_map(|line| on(*line)).collect();
             // Lines that are decided together stand as one of the sides has them.
             let has_all = |side: &usize| there.iter().all(|(at, _)| at[*side].is_some());
@@ -1013,7 +1033,7 @@ impl<'a> Merging<'a> {
                 there.sort_unstable_by_key(|(at, _)| at[side]);
             }
             let texts: Vec<&str> = there.iter().map(|(_, text)| *text).collect();
-            for line in olds.into_iter().filter(|line| wanted.contains(line)) {
+            for line in whole.into_iter().filter(|line| wanted.contains(line)) {
                 let alone = texts.iter().filter(|text| line.are_all_of(text)).count();
                 let times = line.times_in(&texts.join(" ")).saturating_sub(alone);
                 found.extend(std::iter::repeat_n(line, times));
