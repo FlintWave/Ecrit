@@ -8,12 +8,14 @@
 use std::borrow::Cow;
 
 use super::look::is_text;
-use super::read::{Line, Script, View, is_control, read_lines};
+use super::read::{Line, Script, View, is_control, paragraphs_of, read_lines};
 use super::rustwell::parser::scanner::{breaks_note, is_blank};
 use super::source::{Kept, Source, ends_everything, holds_speech, is_blank_text, is_held};
 use super::spell::{JOINER, open_marks, spell};
 use super::title::Top;
-use super::{Written, source::Space};
+use super::{Reshaped, Saved, Written, source::Space};
+use crate::combine::made_for;
+use crate::ids::ParaId;
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::snapshot::Snapshot;
 
@@ -108,18 +110,82 @@ struct Writer<'a> {
 }
 
 pub(super) fn write(script: &Snapshot, source: &Source) -> Written {
-    let mut writer = Writer::new(script, source, false);
-    let mut file = writer.settle();
-    if !is_text(&file) {
-        // Copied control characters do no harm among enough words. When most of the words are gone,
-        // the file would not pass for text any more, and could not be opened again.
-        writer = Writer::new(script, source, true);
-        file = writer.settle();
-    }
+    let (writer, file) = Writer::settled(script, source);
     writer.finish(file)
 }
 
+/// Writes a script and reads it again. Each paragraph has the ID of the one that was written where it
+/// stands.
+pub(super) fn as_saved(script: &Snapshot, source: &Source) -> Saved {
+    let (writer, file) = Writer::settled(script, source);
+    let read = read_lines(&file);
+    let (mut paras, places) = paragraphs_of(read.lines);
+    // The part of the script that was written where each paragraph starts.
+    let parts = &writer.parts;
+    let part_at = |place: &std::ops::Range<usize>| {
+        let above = parts.partition_point(|part| part.start <= place.start);
+        above.checked_sub(1)
+    };
+    // The parts that each paragraph is made of, and with it those that share one of them.
+    let mut reshaped: Vec<(std::ops::Range<usize>, Vec<ParaId>)> = vec![];
+    let mut last: Option<usize> = None;
+    let mut pieces = 0;
+    for (para, place) in paras.iter_mut().zip(&places) {
+        let Some(written) = part_at(place) else {
+            continue;
+        };
+        let id = parts[written].para.id;
+        if last == Some(written) {
+            pieces += 1;
+            para.id = made_for(id, &format!("piece {pieces}"));
+        } else {
+            pieces = 0;
+            para.id = id;
+        }
+        last = Some(written);
+        // What was written further down in the same paragraph has become a part of it.
+        let inside = parts[written + 1..].iter();
+        let inside = inside.take_while(|part| part.start < place.end);
+        let end = written + 1 + inside.count();
+        match reshaped
+            .last_mut()
+            .filter(|(parts, _)| parts.contains(&written))
+        {
+            Some((parts, ids)) => {
+                parts.end = parts.end.max(end);
+                ids.push(para.id);
+            }
+            None => reshaped.push((written..end, vec![para.id])),
+        }
+    }
+    let reshaped = reshaped
+        .into_iter()
+        .filter(|(parts, ids)| parts.len() > 1 || ids.len() > 1);
+    let reshaped = reshaped.map(|(range, in_file)| Reshaped {
+        in_script: parts[range].iter().map(|part| part.para.id).collect(),
+        in_file,
+    });
+    Saved {
+        paras,
+        fields: read.title.fields,
+        reshaped: reshaped.collect(),
+    }
+}
+
 impl<'a> Writer<'a> {
+    /// The finished file, and the writer that knows where everything stands in it.
+    fn settled(script: &'a Snapshot, source: &'a Source) -> (Self, String) {
+        let mut writer = Self::new(script, source, false);
+        let mut file = writer.settle();
+        if !is_text(&file) {
+            // Copied control characters do no harm among enough words. When most of the words are gone,
+            // the file would not pass for text any more, and could not be opened again.
+            writer = Self::new(script, source, true);
+            file = writer.settle();
+        }
+        (writer, file)
+    }
+
     fn new(script: &'a Snapshot, source: &'a Source, is_clean: bool) -> Self {
         let file = &source.opened;
         let mut top = file

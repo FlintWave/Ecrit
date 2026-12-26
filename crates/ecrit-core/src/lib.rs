@@ -2,6 +2,7 @@
 //! The project at the heart of Écrit: its drafts, its plan documents and what is known about it.
 #![forbid(unsafe_code)]
 
+pub mod combine;
 mod command;
 mod count;
 mod document;
