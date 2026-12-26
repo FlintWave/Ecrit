@@ -231,6 +231,12 @@ for files that someone has made to do harm. It grows with the size of the file, 
 an edit of several parts counts as lost with what is missing, and stays in the file, also at the very end of the history. A row that has vanished without a sign is noted at the
 point that lists it.
 
+**A database and its `-wal` file never get different names.** A file that had trouble is set aside in two steps, its `-wal` file first. When the disk refuses the second
+step, the first is taken back. If that is refused as well, the next attempt first finishes taking it back. Before, it chose a new name for the database alone, and all
+that was only in the `-wal` file counted as lost. It was still in the folder, but Écrit never put the two together again. On Linux and macOS the files are kept open and
+written once more, so nobody noticed. On Windows no file can be kept open like that, and there the test that lets the disk do whatever it likes found edits 1 to 36
+missing (run 51891187787). That test runs both ways on every system now.
+
 **Erasing** makes a point with copies of all documents at the chosen edit, or at the end of that edit when it has several records. All later points and copies come
 over as they are. A draft can be left out altogether only while no session is open, and stays if anything later names it, also as the one that was open. One draft
 always stays, and the answer names each draft that did, and why: something later needs it, or there would be none.

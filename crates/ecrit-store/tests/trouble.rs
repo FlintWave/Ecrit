@@ -129,6 +129,44 @@ fn a_new_file_goes_on_at_once_and_the_rest_comes_over() {
     }
 }
 
+/// The `-wal` file has its new name, and then the disk refuses to rename the database, and to take the first back too. When
+/// the next trouble comes, the two must not get different names: without its `-wal` file a database looks whole, and nobody
+/// would know why so many edits are missing.
+#[test]
+fn a_database_never_stays_without_its_wal_file() {
+    let (mut life, history) = long_life("apart", 71);
+    history.abandon();
+    let path = life.folder.path().to_owned();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let watch = move |step: &Step| match step {
+        Step::Rename(from, to)
+            if [from, to].iter().any(|path| path.ends_with("history-1.db"))
+                || [from, to]
+                    .iter()
+                    .any(|path| path.ends_with("history-1.db-wal")) =>
+        {
+            match counted.fetch_add(1, Ordering::Relaxed) {
+                1 | 2 => Err(io::ErrorKind::StorageFull.into()),
+                _ => Ok(()),
+            }
+        }
+        _ => Ok(()),
+    };
+    life.folder = Folder::watched(&path, Arc::new(watch));
+    let history = life.begins_again(life.story.len()).unwrap();
+    assert_eq!(asked.load(Ordering::Relaxed), 3);
+    let there = names(&path);
+    assert!(there.contains(&"history-1.db".to_owned()), "{there:?}");
+    assert!(!there.contains(&"history-1.db-wal".to_owned()), "{there:?}");
+    // The next trouble, before anything has come over.
+    history.abandon();
+    let mut history = life.begins_again(life.story.len()).unwrap();
+    assert_eq!(take_all(&mut history, 1_000), Findings::default());
+    assert_holds(history.database(), &life.story);
+    assert_undone(&undo_all(&history), &life.story, 0);
+}
+
 /// SQLite would take a `-wal` file for one of a new history that has the same name.
 #[test]
 fn a_new_file_never_gets_a_number_that_was_used() {

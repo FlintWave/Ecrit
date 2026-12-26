@@ -1437,25 +1437,34 @@ fn whatever_else_somebody_does_closing_loses_nothing() {
     somebody_does_whatever(20 * times()..40 * times());
 }
 
-/// The disk does whatever it likes, and in the end everything is there.
+/// The disk does whatever it likes, and in the end everything is there. Half of the time that is so without holding any file,
+/// as on Windows, where nothing puts right afterwards what went wrong with the names.
 #[test]
 fn whatever_the_disk_does_nothing_is_lost() {
-    for round in 0..12 * times() {
+    for round in 0..16 * times() {
         let pace = Pace {
             copy_every: 37,
             pack: 10,
             ..impatient()
         };
-        let mut desk = Desk::either("random", 100 + round, pace);
+        let as_on_windows = round % 4 > 1;
+        println!("round {round}, as on Windows: {as_on_windows}");
+        let mut desk = if as_on_windows {
+            Desk::either_as_on_windows("random", 100 + round, pace)
+        } else {
+            Desk::either("random", 100 + round, pace)
+        };
         let (send, crashes) = std::sync::mpsc::channel();
         for _ in 0..40 {
-            let does = match desk.random.below(9) {
+            let does = match desk.random.below(11) {
                 0 => Does::Hangs,
                 1 => Does::Refuses(FULL),
                 2 => Does::Refuses(BROKEN),
                 3 => Does::RefusesOnce(FULL),
                 4 => Does::RefusesOnce(BROKEN),
                 5 => Does::PanicsOnce,
+                6 => Does::RefusesSomeNames(FULL),
+                7 => Does::RefusesSomeNames(BROKEN),
                 _ => Does::Works,
             };
             match desk.random.below(3) {
@@ -1467,7 +1476,7 @@ fn whatever_the_disk_does_nothing_is_lost() {
             desk.writes(edits);
             match desk.random.below(6) {
                 0 => drop(desk.keeper.flush(Duration::from_millis(3))),
-                1 if !cfg!(windows) => {
+                1 if !cfg!(windows) && !as_on_windows => {
                     let _ = std::fs::remove_file(desk.folder.path().join("flushed"));
                 }
                 2 => std::thread::sleep(Duration::from_millis(desk.random.below(12) as u64)),
@@ -1494,10 +1503,9 @@ fn whatever_the_disk_does_nothing_is_lost() {
         }
         desk.disk.does(Does::Works);
         desk.until_kept();
-        assert!(
-            desk.keeper.found().findings.lost.is_empty(),
-            "round {round}"
-        );
+        let found = desk.keeper.found().findings;
+        let there = names(desk.folder.path());
+        assert!(found.lost.is_empty(), "{found:?}, and there is {there:#?}");
         desk.close_and_check();
     }
 }

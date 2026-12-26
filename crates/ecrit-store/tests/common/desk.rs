@@ -10,11 +10,13 @@ use ecrit_core::{Paragraph, PartId, Project, Record, Refusal};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Step};
 use ecrit_store::history::format::Stored;
-use ecrit_store::history::keeper::{Keeper, Keeping, Pace, Session, Standing};
+use ecrit_store::history::keeper::{Chore, Keeper, Keeping, Pace, Session, Standing};
 use ecrit_store::history::open::History;
 
 use super::core::{Random, Writer, small_script};
-use super::{Scratch, Undoing, before_all, does_something, drafts_of, film, undo_all, without_own};
+use super::{
+    Scratch, Undoing, before_all, does_something, drafts_of, film, names, undo_all, without_own,
+};
 
 /// Long enough for the slowest machine. Only a test that fails waits for it.
 pub const LONG: Duration = Duration::from_secs(60);
@@ -28,6 +30,9 @@ pub enum Does {
     Refuses(ErrorKind),
     /// Only the next time.
     RefusesOnce(ErrorKind),
+    /// About every second time that something is to get another name, as when some other program has files open. So it also
+    /// refuses in the middle of something that is done in several steps.
+    RefusesSomeNames(ErrorKind),
     PanicsOnce,
     /// Every time.
     Panics,
@@ -189,6 +194,13 @@ impl Disk {
             let answer = match *does {
                 Does::Works => Ok(()),
                 Does::Refuses(kind) => Err(kind.into()),
+                Does::RefusesSomeNames(kind) => {
+                    let is_name = matches!(step, Step::Rename(..));
+                    match is_name && Random(now.asked as u64).one_in(2) {
+                        true => Err(kind.into()),
+                        false => Ok(()),
+                    }
+                }
                 Does::RefusesOnce(kind) => {
                     *does = Does::Works;
                     Err(kind.into())
@@ -402,6 +414,12 @@ pub fn older(session: &mut ecrit_core::Session, kept: &Session) -> Option<Fault>
     why
 }
 
+fn writer_of_film(seed: u64) -> Writer {
+    let film = film(seed, 3);
+    let open = drafts_of(&film)[0];
+    Writer::of(ecrit_core::Session::of_project(film, open).unwrap())
+}
+
 impl Desk {
     pub fn new(name: &str, seed: u64, pace: Pace) -> Self {
         Self::with(name, seed, pace, small_script())
@@ -422,10 +440,7 @@ impl Desk {
 
     /// With a project of several drafts, a plan and fields, in which some edits change more than one part.
     pub fn of_film(name: &str, seed: u64, pace: Pace) -> Self {
-        let film = film(seed, 3);
-        let open = drafts_of(&film)[0];
-        let session = ecrit_core::Session::of_project(film, open).unwrap();
-        Self::of(name, seed, pace, Writer::of(session))
+        Self::of(name, seed, pace, writer_of_film(seed))
     }
 
     pub fn of_project(name: &str, pace: Pace, project: Project, open: PartId) -> Self {
@@ -438,9 +453,22 @@ impl Desk {
     }
 
     fn of(name: &str, seed: u64, pace: Pace, writer: Writer) -> Self {
+        Self::on(|folder| folder, name, seed, pace, writer)
+    }
+
+    /// As [`Desk::either`], with a history that holds no files, on whatever system this is.
+    pub fn either_as_on_windows(name: &str, seed: u64, pace: Pace) -> Self {
+        let writer = match seed.is_multiple_of(2) {
+            true => Writer::new(small_script()),
+            false => writer_of_film(seed),
+        };
+        Self::on(Folder::as_on_windows, name, seed, pace, writer)
+    }
+
+    fn on(system: fn(Folder) -> Folder, name: &str, seed: u64, pace: Pace, writer: Writer) -> Self {
         let scratch = Scratch::new(name);
         let disk = Disk::new();
-        let folder = disk.folder(&scratch.path().join("projects/salt"));
+        let folder = system(disk.folder(&scratch.path().join("projects/salt")));
         let bell = Arc::new(Bell::default());
         let keeper = opens(&folder, pace, &bell).unwrap();
         let first = writer.session.project().clone();
@@ -581,22 +609,27 @@ impl Desk {
     }
 
     /// A mistake of Écrit itself is put right in a new file like trouble with the disk, so it has to be asked for.
+    ///
+    /// Returns what was left to do.
     #[track_caller]
-    fn closes(&self) {
-        self.keeper.close(LONG).unwrap();
+    fn closes(&self) -> Vec<Chore> {
+        let undone = self.keeper.close(LONG).unwrap();
         let mistake = self.standing().mistake;
         let is_misuse = matches!(mistake, Some(Fault::Misuse(_)));
         assert_eq!(is_misuse, self.asks_wrong, "{mistake:?}");
+        undone
     }
 
     /// Closes everything, and looks whether every edit is there.
     #[track_caller]
     pub fn close_and_check(self) {
-        self.closes();
-        assert_eq!(
-            self.problems(self.scratch.path().join("projects/salt")),
-            Vec::<String>::new()
-        );
+        let undone = self.closes();
+        // Only what is printed says later what went wrong on another computer.
+        let path = self.scratch.path().join("projects/salt");
+        let there = names(&path);
+        let (problems, now) = (self.problems(path.clone()), names(&path));
+        let said = format!("closing left {undone:?} and {there:#?}, and opening made it {now:#?}");
+        assert_eq!(problems, Vec::<String>::new(), "{said}");
     }
 
     /// What is wrong with the history in a folder, compared with what was handed over.

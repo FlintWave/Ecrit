@@ -58,8 +58,8 @@ impl Files {
 impl Held {
     /// For a database that is there. `None` on Windows, where nobody can delete a file that is open, and for
     /// something that is no file: opening a pipe would wait for ever.
-    pub fn of(path: &Path, number: u32) -> Result<Option<Self>, Fault> {
-        if !cfg!(unix) || !are_plain(path) {
+    pub fn of(folder: &Folder, path: &Path, number: u32) -> Result<Option<Self>, Fault> {
+        if !folder.holds() || !are_plain(path) {
             return Ok(None);
         }
         let wal = match File::open(wal_of(path)) {
@@ -87,7 +87,7 @@ impl Held {
             .ok()
             .flatten();
         let number = number.and_then(|number| u32::try_from(number).ok());
-        let held = Self::of(&path, number.unwrap_or(1).max(1))?;
+        let held = Self::of(folder, &path, number.unwrap_or(1).max(1))?;
         Ok(held.map(|held| Self {
             is_second_copy: true,
             ..held
@@ -254,7 +254,7 @@ impl AllHeld {
             if !is_other {
                 self.numbers.push(number);
             }
-            let held = Held::of(&path, number).ok().flatten();
+            let held = Held::of(folder, &path, number).ok().flatten();
             self.hold(held.map(|held| Held { is_other, ..held }));
         }
     }

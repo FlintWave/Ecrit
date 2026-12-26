@@ -29,6 +29,9 @@ const BESIDE: [&str; 3] = ["-wal", "-journal", "-shm"];
 pub struct Folder {
     path: PathBuf,
     watch: Option<Watch>,
+    /// Whether the files of a history that is given up stay open, so that they can be written once more when somebody
+    /// deletes them.
+    holds: bool,
 }
 
 /// Something that is about to be done to the files.
@@ -145,14 +148,28 @@ impl Folder {
         Self {
             path: path.to_owned(),
             watch: None,
+            holds: cfg!(unix),
         }
     }
 
     pub fn watched(path: &Path, watch: Watch) -> Self {
         Self {
-            path: path.to_owned(),
             watch: Some(watch),
+            ..Self::new(path)
         }
+    }
+
+    /// The same folder as it is used on Windows. Nobody can delete a file there that is open, and nobody can rename one that
+    /// SQLite had open here. So nothing stays open, and everything has to be right without that.
+    pub fn as_on_windows(self) -> Self {
+        Self {
+            holds: false,
+            ..self
+        }
+    }
+
+    pub(super) fn holds(&self) -> bool {
+        self.holds
     }
 
     pub(super) fn about_to(&self, step: impl FnOnce() -> Step) -> io::Result<()> {
@@ -263,12 +280,40 @@ impl Folder {
         self.rename_with(&aside.path, to, has_own_wal).map(|_| ())
     }
 
+    /// Gives a database its `-wal` file back that has the name already under which both were to be set aside, because the
+    /// disk had refused the rest of that. With another name for the database nobody could tell any more that the two belong
+    /// together, and what is only in the `-wal` file would count as lost.
+    fn take_wal_back(&self, database: &Path) -> io::Result<()> {
+        let name = |path: &Path| path.file_name()?.to_str().map(str::to_owned);
+        let number = name(database).and_then(|name| number_of(&name));
+        if !is_there(database) || size_of(&wal_of(database)) > 0 {
+            return Ok(());
+        }
+        // One that is set aside already only ever gets a name that says that it is of another history.
+        let is_used = number.is_some_and(|number| self.history(number) == database);
+        let is_its_own = |path: &Path| {
+            let is_other = |name: String| name.contains(OTHER);
+            name(path)
+                .is_some_and(|name| name.starts_with(SET_ASIDE) && (is_used || is_other(name)))
+        };
+        let alone = self.list()?.alone.into_iter();
+        let alone = alone.filter(|(own, path)| Some(*own) == number && is_its_own(path));
+        match alone
+            .map(|(_, path)| path)
+            .max_by_key(|path| order_of(path))
+        {
+            Some(wal) => self.rename_if_there(&wal, &wal_of(database)),
+            None => Ok(()),
+        }
+    }
+
     fn rename_aside(&self, number: u32, to: PathBuf, with_wal: bool) -> io::Result<PathBuf> {
         self.rename_with(&self.history(number), to, with_wal)
     }
 
     fn rename_with(&self, from: &Path, to: PathBuf, with_wal: bool) -> io::Result<PathBuf> {
         if with_wal {
+            self.take_wal_back(from)?;
             self.rename_if_there(&wal_of(from), &wal_of(&to))?;
         }
         if let Err(error) = self.rename_if_there(from, &to) {
@@ -571,6 +616,8 @@ fn compact_time(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::*;
 
     #[test]
@@ -608,6 +655,75 @@ mod tests {
         ] {
             assert_eq!(number_of(name), None, "{name}");
         }
+    }
+
+    /// The disk lets the `-wal` file have its new name, and then refuses the database and the way back.
+    #[test]
+    fn a_wal_file_goes_where_its_database_goes_however_often_that_is_refused() {
+        let path = std::env::temp_dir().join(format!("ecrit-names-{}", std::process::id()));
+        let aside = |is_other| SetAside {
+            number: 1,
+            path: path.join("set-aside-20261224T153012Z-history-1.db"),
+            is_other,
+        };
+        type Way = fn(&Folder, &SetAside) -> io::Result<()>;
+        let ways: [(bool, Way); 3] = [
+            (true, |folder, _| folder.set_aside(1).map(|_| ())),
+            (true, |folder, _| {
+                folder.set_other_aside(1, true).map(|_| ())
+            }),
+            (false, |folder, aside| {
+                folder.is_other_after_all(aside, true)
+            }),
+        ];
+        for (n, (is_used, way)) in ways.into_iter().enumerate() {
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir(&path).unwrap();
+            let database = if is_used {
+                path.join("history-1.db")
+            } else {
+                aside(false).path
+            };
+            fs::write(&database, "one").unwrap();
+            fs::write(wal_of(&database), "two").unwrap();
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let folder = Folder::watched(
+                &path,
+                Arc::new(move |step| {
+                    let is_name = matches!(step, Step::Rename(..));
+                    let asked = asked.fetch_add(usize::from(is_name), Ordering::Relaxed);
+                    match is_name && [1, 2, 3].contains(&asked) {
+                        true => Err(io::ErrorKind::PermissionDenied.into()),
+                        false => Ok(()),
+                    }
+                }),
+            );
+            // The second time it cannot even be taken back.
+            for _ in 0..2 {
+                assert!(way(&folder, &aside(false)).is_err(), "way {n}");
+                assert!(is_there(&database) && !is_there(&wal_of(&database)));
+            }
+            way(&folder, &aside(false)).unwrap();
+            let listing = folder.list().unwrap();
+            let [now] = &listing.set_aside[..] else {
+                panic!("way {n}: {listing:?}");
+            };
+            assert!(listing.alone.is_empty() && listing.histories.is_empty());
+            assert_eq!(now.is_other, n > 0);
+            assert_eq!(fs::read(&now.path).unwrap(), b"one");
+            assert_eq!(fs::read(wal_of(&now.path)).unwrap(), b"two");
+        }
+        // One of ours that is alone never goes to a database that is set aside already.
+        let folder = Folder::new(&path);
+        let [now] = &folder.list().unwrap().set_aside[..] else {
+            panic!("it is gone");
+        };
+        fs::remove_file(wal_of(&now.path)).unwrap();
+        let alone = path.join("set-aside-20250101T000000Z-history-1.db-wal");
+        fs::write(&alone, "ours").unwrap();
+        folder.is_other_after_all(now, true).unwrap();
+        assert_eq!(fs::read(&alone).unwrap(), b"ours");
+        fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]

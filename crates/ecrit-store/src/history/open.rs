@@ -278,7 +278,7 @@ impl History {
     /// For a database that was just opened. If its files are gone already, nobody could save them later.
     pub(super) fn with(folder: &Folder, database: Database) -> Result<Self, Fault> {
         let place = Place::of(database.path());
-        let held = Held::of(database.path(), database.number())?;
+        let held = Held::of(folder, database.path(), database.number())?;
         Ok(Self {
             folder: folder.clone(),
             database,
