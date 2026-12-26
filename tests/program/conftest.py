@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Starts the real program in a process of its own, with folders of its own."""
+
+import json
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+DRIVER = Path(__file__).resolve().parent / "driver"
+LONG = 60  # Seconds. Only a test that fails waits for so long.
+# Qt says this for every window on the platform without a screen.
+CHATTER = "This plugin does not support propagateSizeHints()"
+# What leads to the data, the settings or the desktop of whoever runs the tests.
+PRIVATE = ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
+
+
+class Program:
+    """The program while it runs. `sees` is what its window showed last."""
+
+    def __init__(self, command: list[str], env: dict[str, str], errors: Path) -> None:
+        self._errors = errors
+        self.may_err = False
+        """Whether Écrit itself may make a mistake. Only a test that asked for one says so."""
+        with errors.open("wb") as stream:
+            self.process = subprocess.Popen(
+                command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stream
+            )
+        self._answers: queue.Queue[bytes] = queue.Queue()
+        threading.Thread(target=self._listen, daemon=True).start()
+        self.sees = self._answer()
+
+    def _listen(self) -> None:
+        for line in self.process.stdout:
+            self._answers.put(line)
+        self._answers.put(b"")
+
+    def _answer(self) -> dict:
+        line = self._answers.get(timeout=LONG)
+        assert line, f"The program has ended. {self.said}"
+        answer = json.loads(line)
+        assert self.may_err or answer["mistake"] is None, answer["mistake"]
+        return answer
+
+    @property
+    def said(self) -> str:
+        """What it has written for whoever started it from a terminal."""
+        lines = self._errors.read_text(encoding="utf-8").splitlines()
+        return "\n".join(line for line in lines if line != CHATTER)
+
+    def _ask(self, do: str, **more: object) -> dict:
+        self.process.stdin.write(json.dumps({"do": do, **more}).encode() + b"\n")
+        self.process.stdin.flush()
+        self.sees = self._answer()
+        return self.sees
+
+    def looks(self) -> dict:
+        return self._ask("look")
+
+    def types(self, text: str) -> dict:
+        return self._ask("type", text=text)
+
+    def presses(self, *keys: str) -> dict:
+        return self._ask("press", keys=keys)
+
+    def repeats(self, keys: str) -> dict:
+        """Presses the same until the page does not change any more."""
+        before = None
+        while before != self.sees["page"]:
+            before = self.sees["page"]
+            self.presses(keys)
+        return self.sees
+
+    def clicks(self, name: str) -> dict:
+        return self._ask("click", name=name)
+
+    def disk(self, does: str) -> dict:
+        return self._ask("disk", does=does)
+
+    def is_impatient(self) -> dict:
+        """The window makes one attempt to close, and not ten of a second each."""
+        return self._ask("attempts", count=1)
+
+    def core_breaks(self) -> dict:
+        """At the next edit."""
+        return self._ask("break")
+
+    def until(self, what: str, is_so: Callable[[dict], bool]) -> dict:
+        start = time.monotonic()
+        while not is_so(self.looks()):
+            assert time.monotonic() - start < LONG, f"never: {what}. {self.sees}"
+        return self.sees
+
+    def closes(self) -> None:
+        """Closes the window, and the program ends with that."""
+        assert not self._ask("close")["is_open"], self.sees
+        self.ends()
+
+    def stays_open(self) -> dict:
+        assert self._ask("close")["is_open"]
+        return self.sees
+
+    def ends(self) -> None:
+        self._answer()  # The last word, with a mistake if there was one.
+        assert self.process.wait(LONG) == 0
+        assert "Traceback" not in self.said
+
+    def is_killed(self) -> None:
+        self.process.kill()
+        self.process.wait(LONG)
+        assert "Traceback" not in self.said
+
+
+class Desk:
+    """A computer with the program on it, and one script."""
+
+    def __init__(self, folder: Path, cache: Path) -> None:
+        self.home = folder / "home"
+        self.home.mkdir()
+        self.data = folder / "data"
+        self.script = folder / "Low Water.fountain"
+        self.script.write_bytes(b"Title: Low Water\r\n\r\nINT. HUT - DAY\r\n\r\nRain.\r\n")
+        self.programs: list[Program] = []
+        self.env = {name: value for name, value in os.environ.items() if name not in PRIVATE}
+        self.env |= {
+            "HOME": str(self.home),
+            "USERPROFILE": str(self.home),
+            "XDG_DATA_HOME": str(self.home / "data"),
+            "XDG_CONFIG_HOME": str(self.home / "config"),
+            "XDG_CACHE_HOME": str(cache),
+            "PYTHONPATH": str(DRIVER),
+            "PYTHONIOENCODING": "utf-8",
+            "QT_QPA_PLATFORM": "offscreen",
+            "ECRIT_STRICT": "1",
+        }
+
+    def starts(
+        self,
+        script: Path | None = None,
+        *,
+        options: Sequence[str] | None = None,
+        core: ModuleType | None = None,
+    ) -> Program:
+        env = self.env | ({"ECRIT_CORE_FOR_TESTS": str(core.__file__)} if core else {})
+        if options is None:
+            options = ("--data-folder", str(self.data))
+        command = [sys.executable, "-m", "ecrit", *options, str(script or self.script)]
+        errors = self.home / f"errors-{len(self.programs)}.txt"
+        program = Program(command, env, errors)
+        self.programs.append(program)
+        return program
+
+
+@pytest.fixture(scope="session")
+def cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The system looks through all fonts once, and not again for every start."""
+    return tmp_path_factory.mktemp("cache")
+
+
+@pytest.fixture
+def desk(tmp_path: Path, cache: Path) -> Iterator[Desk]:
+    desk = Desk(tmp_path, cache)
+    yield desk
+    for program in desk.programs:
+        if program.process.poll() is None:
+            program.process.kill()
+            program.process.wait(LONG)

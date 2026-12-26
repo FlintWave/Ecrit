@@ -1,0 +1,385 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""One test through everything: the program as a writer starts it, with real keys."""
+
+import contextlib
+import shutil
+import sqlite3
+import sys
+import time
+from types import ModuleType
+
+import pytest
+
+KEPT = "Your changes are kept by Écrit. They are not in the file yet."
+NOT_KEPT = "Your changes are not being kept right now."
+NEVER_KEPT = "Nothing you type here is being kept."
+AS_IN_THE_FILE = ["INT. HUT - DAY", "Rain."]
+
+
+def test_closing_and_starting_again_brings_everything_back(desk) -> None:
+    before = desk.script.read_bytes()
+    writer = desk.starts()
+    assert writer.sees["page"] == ["INT. HUT - DAY", "Rain."]
+    assert writer.sees["title"] == "Low Water.fountain"
+    assert writer.sees["words"] == [KEPT]
+    assert writer.sees["focus"] == "Script page, Escape to leave"
+    writer.presses("MoveToEndOfDocument")
+    writer.types(" It falls.")
+    writer.presses("Return")
+    writer.types("Dust.")
+    writer.presses("Undo")
+    assert writer.sees["page"] == ["INT. HUT - DAY", "Rain. It falls.", ""]
+    writer.closes()
+    assert writer.said == ""
+
+    writer = desk.starts()
+    assert writer.sees["page"] == ["INT. HUT - DAY", "Rain. It falls.", ""]
+    assert writer.sees["words"] == [KEPT]
+    assert writer.presses("Redo")["page"] == ["INT. HUT - DAY", "Rain. It falls.", "Dust."]
+    assert writer.repeats("Undo")["page"] == ["INT. HUT - DAY", "Rain."]
+    assert writer.repeats("Redo")["page"] == ["INT. HUT - DAY", "Rain. It falls.", "Dust."]
+    writer.closes()
+    assert writer.said == ""
+    assert desk.script.read_bytes() == before
+
+
+def test_a_program_that_is_killed_has_lost_nothing(desk) -> None:
+    writer = desk.starts()
+    writer.presses("MoveToEndOfDocument")
+    writer.types(" It falls")
+    writer.presses("MoveToStartOfDocument")
+    typed = time.monotonic()
+    writer.types("x")
+    writer.until("everything is on the disk", lambda sees: sees["waiting"] == 0)
+    assert time.monotonic() - typed < 1
+    writer.is_killed()
+
+    writer = desk.starts()
+    assert writer.sees["page"] == ["xINT. HUT - DAY", "Rain. It falls"]
+    assert writer.sees["words"] == [KEPT]
+    assert writer.presses("Undo")["page"] == ["INT. HUT - DAY", "Rain. It falls"]
+    assert writer.repeats("Undo")["page"] == ["INT. HUT - DAY", "Rain."]
+    writer.closes()
+    assert writer.said == ""
+
+
+# The file and its history.
+
+
+def test_a_file_that_another_program_has_changed_is_not_opened(desk) -> None:
+    before = desk.script.read_bytes()
+    writer = desk.starts()
+    writer.types("a")
+    writer.closes()
+
+    theirs = before.replace(b"Rain", b"Snow")
+    desk.script.write_bytes(theirs)
+    writer = desk.starts()
+    [why] = writer.sees["words"]
+    assert why.startswith("Another program has changed Low Water.fountain since you last opened it")
+    assert "Écrit still has your own changes" in why
+    assert (writer.sees["page"], writer.sees["buttons"]) == (None, [])
+    assert writer.sees["focus"] == why
+    writer.closes()
+    assert desk.script.read_bytes() == theirs
+
+    desk.script.write_bytes(before)
+    writer = desk.starts()
+    assert writer.sees["page"] == ["aINT. HUT - DAY", "Rain."]
+    assert writer.repeats("Undo")["page"] == AS_IN_THE_FILE
+    writer.closes()
+
+
+def test_a_script_that_was_moved_goes_on_and_a_copy_begins_anew(desk) -> None:
+    writer = desk.starts()
+    writer.types("a")
+    writer.closes()
+    copy = desk.script.with_name("copy.fountain")
+    shutil.copyfile(desk.script, copy)
+    writer = desk.starts(copy)
+    assert (writer.sees["page"], writer.sees["words"]) == (AS_IN_THE_FILE, [KEPT])
+    writer.closes()
+
+    moved = desk.home / "Lower Water.fountain"
+    desk.script.rename(moved)
+    writer = desk.starts(moved)
+    assert writer.sees["page"] == ["aINT. HUT - DAY", "Rain."]
+    [news, line] = writer.sees["words"]
+    assert news.startswith(f"This script was at {desk.script} before. ")
+    assert line == KEPT
+    assert writer.clicks("OK")["words"] == [KEPT]
+    writer.closes()
+    writer = desk.starts(moved)
+    assert (writer.sees["page"][0], writer.sees["words"]) == ("aINT. HUT - DAY", [KEPT])
+    writer.closes()
+
+
+@pytest.mark.parametrize("content", [None, "Café.".encode("cp1252")])
+def test_a_file_that_cannot_be_read_is_explained(desk, content: bytes | None) -> None:
+    desk.script.unlink()
+    if content is not None:
+        desk.script.write_bytes(content)
+    writer = desk.starts()
+    [why] = writer.sees["words"]
+    assert why.startswith("Low Water.fountain cannot be opened")
+    assert writer.sees["page"] is None
+    writer.closes()
+    assert not desk.data.exists()
+
+
+def test_a_script_that_is_gone_still_has_its_changes(desk) -> None:
+    before = desk.script.read_bytes()
+    writer = desk.starts()
+    writer.types("a")
+    writer.closes()
+    desk.script.unlink()
+    writer = desk.starts()
+    assert "Écrit still has the changes you made to it" in writer.sees["words"][0]
+    writer.closes()
+    desk.script.write_bytes(before)
+    writer = desk.starts()
+    assert writer.sees["page"] == ["aINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+def test_where_the_changes_are_kept_without_an_option(desk) -> None:
+    if not sys.platform.startswith("linux"):
+        return  # Other systems do not let a test say where this account has its data.
+    writer = desk.starts(options=())
+    writer.types("a")
+    writer.closes()
+    assert [own.name for own in (desk.home / "data").iterdir()] == ["org.flintwave.Ecrit"]
+    assert (desk.home / "data" / "org.flintwave.Ecrit" / "histories").stat().st_mode & 0o077 == 0
+    writer = desk.starts(options=())
+    assert writer.sees["page"] == ["aINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+# Trouble.
+
+
+def test_a_history_that_cannot_be_opened(desk) -> None:
+    desk.data.write_text("This is no folder.")
+    writer = desk.starts()
+    [why, line] = writer.sees["words"]
+    assert why.endswith("Nothing you type here is being kept.")
+    assert (writer.sees["page"], line) == (AS_IN_THE_FILE, NEVER_KEPT)
+    writer.closes()  # Nothing was typed, so there is nothing to ask.
+
+    writer = desk.starts()
+    writer.types("a")
+    writer.stays_open()
+    assert "Écrit is staying open because what you typed is only in" in writer.sees["words"][1]
+    assert writer.sees["buttons"] == ["Copy Everything", "Close Anyway"]
+    assert writer.types("b")["page"] == ["abINT. HUT - DAY", "Rain."]
+    copied = writer.clicks("Copy Everything")["copied"]
+    assert copied.split() == ["abINT.", "HUT", "-", "DAY", "Rain."]
+    writer.clicks("Close Anyway")
+    writer.ends()
+    assert desk.data.read_text() == "This is no folder."
+
+
+def test_a_full_disk_keeps_the_window_open(desk, core_for_tests: ModuleType) -> None:
+    writer = desk.starts(core=core_for_tests)
+    writer.types("a")
+    writer.until("it is kept", lambda sees: sees["waiting"] == 0)
+    writer.disk("is full")
+    writer.types("b")
+    writer.until("it is told", lambda sees: sees["keeping"] == "not_kept" and sees["words"][1:])
+    [trouble, line] = writer.sees["words"]
+    assert trouble.startswith("The disk is full, so your changes are not being kept right now.")
+    assert line == NOT_KEPT
+    writer.stays_open()
+    [trouble, why, line] = writer.sees["words"]
+    assert why.startswith("Écrit is staying open because your last changes are not safe yet. The d")
+    assert writer.sees["buttons"] == ["Copy Everything", "Close Anyway"]
+    assert writer.types("c")["page"] == ["abcINT. HUT - DAY", "Rain."]
+
+    writer.disk("works")
+    writer.until("it is kept again", lambda sees: sees["words"][-1] == KEPT)
+    [over, line] = writer.sees["words"]
+    assert over.endswith("They are being kept again, and nothing was lost.")
+    assert writer.sees["buttons"] == ["OK"]
+    writer.closes()
+    writer = desk.starts()
+    assert writer.sees["page"] == ["abcINT. HUT - DAY", "Rain."]
+    assert writer.sees["words"] == [KEPT]
+    writer.closes()
+
+
+def test_closing_waits_for_a_disk_that_does_not_answer(desk, core_for_tests: ModuleType) -> None:
+    writer = desk.starts(core=core_for_tests)
+    writer.disk("hangs")
+    writer.types("a")
+    writer.stays_open()
+    assert any("closes when that is done" in words for words in writer.sees["words"])
+    assert not writer.sees["can_write"]
+    writer.disk("works")
+    writer.ends()
+    writer = desk.starts()
+    assert writer.sees["page"] == ["aINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+def test_nobody_has_to_wait_for_a_disk_that_never_answers(desk, core_for_tests: ModuleType) -> None:
+    writer = desk.starts(core=core_for_tests)
+    writer.is_impatient()
+    writer.disk("hangs")
+    writer.types("a")
+    writer.stays_open()
+    assert any("The disk does not answer. Wait a little" in own for own in writer.sees["words"])
+    assert writer.types("b")["page"] == ["abINT. HUT - DAY", "Rain."]
+    writer.stays_open()
+    writer.clicks("Close Anyway")
+    writer.ends()
+
+
+@pytest.mark.parametrize("closes_at_once", [True, False])
+def test_a_folder_that_is_deleted_while_someone_writes(desk, closes_at_once: bool) -> None:
+    if sys.platform == "win32":
+        return  # Nobody can delete files there that are open.
+    writer = desk.starts()
+    writer.types("a")
+    writer.until("it is kept", lambda sees: sees["waiting"] == 0)
+    shutil.rmtree(desk.data)
+    writer.types("b")
+    writer.until("it is told", lambda sees: sees["keeping"] == "not_kept" and sees["words"][1:])
+    assert writer.sees["words"][0].startswith("The folder where Écrit keeps your changes was del")
+    if closes_at_once:
+        writer.closes()
+    else:
+        writer.until("it is kept again", lambda sees: sees["words"][-1] == KEPT)
+        writer.types("c")
+        writer.until("that is kept too", lambda sees: sees["waiting"] == 0)
+        writer.is_killed()
+    writer = desk.starts()
+    assert writer.sees["page"][0] == ("ab" if closes_at_once else "abc") + "INT. HUT - DAY"
+    assert writer.sees["words"][-1] == KEPT
+    assert writer.repeats("Undo")["page"] == AS_IN_THE_FILE
+    writer.closes()
+
+
+def test_a_folder_that_cannot_be_made_again_until_later(desk) -> None:
+    if sys.platform == "win32":
+        return  # Nobody can delete files there that are open.
+    writer = desk.starts()
+    writer.types("a")
+    writer.until("it is kept", lambda sees: sees["waiting"] == 0)
+    shutil.rmtree(desk.data)
+    desk.data.write_text("This is in the way.")
+    writer.types("b")
+    writer.until("it is told", lambda sees: sees["keeping"] == "not_kept" and sees["words"][1:])
+    writer.stays_open()
+    assert writer.sees["buttons"] == ["Copy Everything", "Close Anyway"]
+    assert writer.types("cd")["can_write"]
+    desk.data.unlink()
+    writer.closes()
+    writer = desk.starts()
+    assert (writer.sees["page"][0], writer.sees["words"]) == ("abcdINT. HUT - DAY", [KEPT])
+    writer.closes()
+
+
+def test_two_programs_on_the_same_script(desk) -> None:
+    first = desk.starts()
+    first.types("a")
+    second = desk.starts()
+    [why, line] = second.sees["words"]
+    assert why.startswith("This script is already open in another window of Écrit.")
+    assert (second.sees["page"], line) == (AS_IN_THE_FILE, NEVER_KEPT)
+    second.types("b")
+    second.stays_open()
+    first.types("c")
+    second.clicks("Close Anyway")
+    second.ends()
+    assert first.sees["words"] == [KEPT]
+    first.closes()
+    writer = desk.starts()
+    assert writer.sees["page"] == ["acINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+def test_damage_is_told_once(desk) -> None:
+    writer = desk.starts()
+    writer.types("abc")
+    writer.closes()
+    [folder] = (desk.data / "histories").glob("*/history")
+    (folder / "second-copy.db").unlink()
+    with contextlib.closing(sqlite3.connect(folder / "history-1.db")) as database:
+        database.execute("UPDATE packs SET data = x'00'")
+        database.commit()
+
+    writer = desk.starts()
+    [found, line] = writer.sees["words"]
+    assert found.startswith("What Écrit has kept of your changes was damaged.")
+    assert "Something that you wrote last may be missing." in found
+    assert line == KEPT
+    writer.types("d")
+    writer.closes()
+    writer = desk.starts()
+    assert writer.sees["words"] == [KEPT]
+    assert writer.sees["page"] == ["dINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+def test_a_mistake_of_our_own_is_told(desk, core_for_tests: ModuleType) -> None:
+    """The history puts it right by itself. No other test here may pass when it happens."""
+    writer = desk.starts(core=core_for_tests)
+    writer.types("a")
+    writer.until("it is kept", lambda sees: sees["waiting"] == 0)
+    writer.disk("makes a mistake")
+    with pytest.raises(AssertionError, match="a test asked for this"):
+        writer.types("b")
+        writer.until("nobody sees it", lambda _: False)
+    writer.may_err = True
+    told = "Écrit made a mistake while it was keeping your changes. It has put that right"
+    writer.until("it is told", lambda sees: any(own.startswith(told) for own in sees["words"]))
+    writer.types("c")
+    writer.until("it is kept again", lambda sees: sees["words"][-1] == KEPT)
+    writer.closes()
+    writer = desk.starts()
+    assert writer.sees["page"] == ["abcINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+def test_a_core_that_stops_leaves_every_word(desk, core_for_tests: ModuleType) -> None:
+    writer = desk.starts(core=core_for_tests)
+    writer.types("ab")
+    writer.core_breaks()
+    writer.types("c")
+    [stopped, _] = writer.sees["words"]
+    assert stopped.startswith("Typing has stopped because a part of Écrit failed.")
+    assert (writer.sees["page"][0], writer.sees["can_write"]) == ("abINT. HUT - DAY", False)
+    assert "abINT. HUT - DAY" in writer.clicks("Copy Everything")["copied"]
+    writer.closes()
+    writer = desk.starts()
+    assert writer.sees["page"] == ["abINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+# The keyboard.
+
+
+def test_everything_can_be_reached_from_the_keyboard(desk) -> None:
+    writer = desk.starts()
+    page = writer.sees["focus"]
+    assert writer.presses("Escape")["focus"] == KEPT
+    assert writer.presses("Escape")["focus"] == page
+    [tab, _] = writer.presses("Tab")["words"]
+    assert tab.startswith("The Tab key does nothing on the page yet.")
+    assert writer.sees["focus"] == page
+    assert writer.presses("Escape")["focus"] == tab
+    assert writer.presses("Tab")["focus"] == "OK"
+    writer.presses("Return")
+    assert (writer.sees["words"], writer.sees["focus"]) == ([KEPT], page)
+    assert writer.types("a")["page"] == ["aINT. HUT - DAY", "Rain."]
+    writer.closes()
+
+
+def test_the_typing_test_keeps_nothing(desk) -> None:
+    writer = desk.starts(options=("--data-folder", str(desk.data), "--typing-test"))
+    assert writer.types("a")["page"] == ["aINT. HUT - DAY", "Rain."]
+    writer.closes()
+    assert not desk.data.exists()
+    writer = desk.starts()
+    assert writer.sees["page"] == AS_IN_THE_FILE
+    writer.closes()
