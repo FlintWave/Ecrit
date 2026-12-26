@@ -100,36 +100,43 @@ fn both_are_there(desk: &Desk, other: &Desk, what: &str) {
 /// Two histories have different edits under the same numbers. Whatever name the other one gets, the own edits
 /// are not taken for its edits.
 #[test]
-fn another_history_in_the_folder_takes_nothing_away() {
+fn another_history_in_front_of_ours_takes_nothing_away() {
+    another_history_takes_nothing_away(7);
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
+fn another_history_in_the_place_of_ours_takes_nothing_away() {
+    another_history_takes_nothing_away(1);
+}
+
+fn another_history_takes_nothing_away(number: u32) {
     for shares_its_beginning in [false, true] {
-        for number in [7, 1] {
-            // On Windows nobody can put a file in the place of one that is open.
-            if cfg!(windows) && number == 1 {
-                continue;
-            }
-            let what = format!("history-{number}.db, shares its beginning: {shares_its_beginning}");
-            let mut desk = Desk::either("own", 61, quick());
-            let mut other = if shares_its_beginning {
-                desk.writes(100);
-                copied(&mut desk, 62)
-            } else {
-                Desk::either("other", 62, quick())
-            };
-            desk.writes(300 - desk.handed.len());
-            other.writes(340 - other.handed.len());
-            other.kept = None;
-            other.keeper.close(LONG).unwrap();
-            let new = desk.folder.path().join("new");
-            std::fs::copy(other.folder.history(1), &new).unwrap();
-            std::fs::rename(&new, desk.folder.history(number)).unwrap();
-            desk.kept = None;
-            let mut closed = desk.keeper.close(LONG);
-            if closed == Err(Fault::Gone) {
-                closed = desk.keeper.close(LONG);
-            }
-            assert_eq!(closed, Ok(vec![]), "{what}");
-            both_are_there(&desk, &other, &what);
+        let what = format!("history-{number}.db, shares its beginning: {shares_its_beginning}");
+        let mut desk = Desk::either("own", 61, quick());
+        let mut other = if shares_its_beginning {
+            desk.writes(100);
+            copied(&mut desk, 62)
+        } else {
+            Desk::either("other", 62, quick())
+        };
+        desk.writes(300 - desk.handed.len());
+        other.writes(340 - other.handed.len());
+        other.kept = None;
+        other.keeper.close(LONG).unwrap();
+        let new = desk.folder.path().join("new");
+        std::fs::copy(other.folder.history(1), &new).unwrap();
+        std::fs::rename(&new, desk.folder.history(number)).unwrap();
+        desk.kept = None;
+        let mut closed = desk.keeper.close(LONG);
+        if closed == Err(Fault::Gone) {
+            closed = desk.keeper.close(LONG);
         }
+        assert_eq!(closed, Ok(vec![]), "{what}");
+        both_are_there(&desk, &other, &what);
     }
 }
 
@@ -139,93 +146,115 @@ fn another_history_in_the_folder_takes_nothing_away() {
 /// come over, because the old one was deleted: then nothing is beside the other history that tells whose place it has,
 /// and it is newer than a file of ours that is still needed. The disk may even refuse to set it aside at first.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn another_history_can_come_while_a_new_file_is_begun() {
-    if cfg!(windows) {
-        return;
-    }
     for (moment, number, length, is_refused) in [
         ("history-51.db.new", 1, 90, false),
         ("history-51.db.new", 1, 340, false),
-        ("history-51.db.new", 7, 90, false),
         ("history-51.db", 1, 90, false),
-        ("history-51.db", 7, 90, false),
-        ("coming over", 7, 90, false),
-        ("coming over", 7, 340, false),
         ("history-52.db.new", 51, 90, false),
         ("history-52.db.new", 51, 340, false),
         ("history-52.db.new", 51, 90, true),
     ] {
-        let what = format!("history-{number}.db with {length} edits, {moment}, {is_refused}");
-        let pace = Pace {
-            look: LONG,
-            ..quick()
-        };
-        let mut desk = Desk::either("own", 65, pace);
-        desk.writes(300);
-        desk.flush().unwrap();
-        let mut other = Desk::either("other", 66, quick());
-        other.writes(length);
-        other.kept = None;
-        other.keeper.close(LONG).unwrap();
-        // There was one before, so that the new file gets a much higher number than the old one.
-        let before = "set-aside-20260101T000000Z-other-history-50.db";
-        std::fs::copy(other.folder.history(1), desk.folder.path().join(before)).unwrap();
-        let (from, folder) = (other.folder.history(1), desk.folder.path().to_owned());
-        let (mut is_done, mut is_deleted, mut refuses) = (false, false, is_refused);
-        let disk = Arc::clone(&desk.disk);
-        desk.disk.before_each(Some(Box::new(move |step| {
-            let own = Folder::new(&folder);
-            // A new file is in its place, and the old one has just been set aside.
-            let is_begun = matches!(step, Step::FlushNames)
-                && own.history(51).exists()
-                && !own.history(1).exists();
-            if is_begun && number == 51 && !is_deleted {
-                is_deleted = true;
-                let old = aside(&folder).into_iter();
-                for old in old.filter(|old| !old.ends_with(before)) {
-                    std::fs::remove_file(wal_of(&old)).unwrap();
-                    std::fs::remove_file(old).unwrap();
-                }
-                if is_refused {
-                    disk.once_more(Does::RefusesOnce(FULL));
-                }
-            }
-            let is_set_aside = |from: &Path| {
-                let names = ["history-51.db-wal", "history-51.db"];
-                names.iter().any(|name| from.ends_with(name))
-            };
-            if matches!(step, Step::Rename(from, _) if refuses && is_set_aside(from)) {
-                refuses = false;
-                disk.writes(Does::RefusesOnce(FULL));
-            }
-            let is_now = match step {
-                Step::FlushNames if moment == "coming over" => is_begun,
-                Step::Commit(path) | Step::Rename(_, path) => path.ends_with(moment),
-                _ => false,
-            };
-            if is_now && !is_done {
-                is_done = true;
-                let new = folder.join("new");
-                std::fs::copy(&from, &new).unwrap();
-                std::fs::rename(new, own.history(number)).unwrap();
-            }
-        })));
-        // Nothing in the new file has a number that is in the old one too.
-        desk.disk.in_use(Does::RefusesOnce(BROKEN));
-        desk.writes(1);
-        desk.until("it is noticed", |now| now.troubles > 0);
-        desk.until_kept();
-        desk.writes(20);
-        desk.flush().unwrap();
-        desk.kept = None;
-        let mut closed = desk.keeper.close(LONG);
-        if closed == Err(Fault::Gone) {
-            closed = desk.keeper.close(LONG);
-        }
-        assert_eq!(closed, Ok(vec![]), "{what}");
-        println!("{what}");
-        both_are_there(&desk, &other, &what);
+        comes_while_a_new_file_is_begun(Desk::either, moment, number, length, is_refused);
     }
+}
+
+/// The same with a name that is still free, which works on every system. Once more as on Windows, where nothing is held.
+#[test]
+fn another_history_in_front_can_come_while_a_new_file_is_begun() {
+    for begins in [Desk::either, Desk::either_as_on_windows] {
+        for (moment, length) in [
+            ("history-51.db.new", 90),
+            ("history-51.db", 90),
+            ("coming over", 90),
+            ("coming over", 340),
+        ] {
+            comes_while_a_new_file_is_begun(begins, moment, 7, length, false);
+        }
+    }
+}
+
+fn comes_while_a_new_file_is_begun(
+    begins: fn(&str, u64, Pace) -> Desk,
+    moment: &'static str,
+    number: u32,
+    length: usize,
+    is_refused: bool,
+) {
+    let what = format!("history-{number}.db with {length} edits, {moment}, {is_refused}");
+    let pace = Pace {
+        look: LONG,
+        ..quick()
+    };
+    let mut desk = begins("own", 65, pace);
+    desk.writes(300);
+    desk.flush().unwrap();
+    let mut other = Desk::either("other", 66, quick());
+    other.writes(length);
+    other.kept = None;
+    other.keeper.close(LONG).unwrap();
+    // There was one before, so that the new file gets a much higher number than the old one.
+    let before = "set-aside-20260101T000000Z-other-history-50.db";
+    std::fs::copy(other.folder.history(1), desk.folder.path().join(before)).unwrap();
+    let (from, folder) = (other.folder.history(1), desk.folder.path().to_owned());
+    let (mut is_done, mut is_deleted, mut refuses) = (false, false, is_refused);
+    let disk = Arc::clone(&desk.disk);
+    desk.disk.before_each(Some(Box::new(move |step| {
+        let own = Folder::new(&folder);
+        // A new file is in its place, and the old one has just been set aside.
+        let is_begun = matches!(step, Step::FlushNames)
+            && own.history(51).exists()
+            && !own.history(1).exists();
+        if is_begun && number == 51 && !is_deleted {
+            is_deleted = true;
+            let old = aside(&folder).into_iter();
+            for old in old.filter(|old| !old.ends_with(before)) {
+                std::fs::remove_file(wal_of(&old)).unwrap();
+                std::fs::remove_file(old).unwrap();
+            }
+            if is_refused {
+                disk.once_more(Does::RefusesOnce(FULL));
+            }
+        }
+        let is_set_aside = |from: &Path| {
+            let names = ["history-51.db-wal", "history-51.db"];
+            names.iter().any(|name| from.ends_with(name))
+        };
+        if matches!(step, Step::Rename(from, _) if refuses && is_set_aside(from)) {
+            refuses = false;
+            disk.writes(Does::RefusesOnce(FULL));
+        }
+        let is_now = match step {
+            Step::FlushNames if moment == "coming over" => is_begun,
+            Step::Commit(path) | Step::Rename(_, path) => path.ends_with(moment),
+            _ => false,
+        };
+        if is_now && !is_done {
+            is_done = true;
+            let new = folder.join("new");
+            std::fs::copy(&from, &new).unwrap();
+            std::fs::rename(new, own.history(number)).unwrap();
+        }
+    })));
+    // Nothing in the new file has a number that is in the old one too.
+    desk.disk.in_use(Does::RefusesOnce(BROKEN));
+    desk.writes(1);
+    desk.until("it is noticed", |now| now.troubles > 0);
+    desk.until_kept();
+    desk.writes(20);
+    desk.flush().unwrap();
+    desk.kept = None;
+    let mut closed = desk.keeper.close(LONG);
+    if closed == Err(Fault::Gone) {
+        closed = desk.keeper.close(LONG);
+    }
+    assert_eq!(closed, Ok(vec![]), "{what}");
+    println!("{what}");
+    both_are_there(&desk, &other, &what);
 }
 
 /// A closed history of a story, in a file.
@@ -422,6 +451,8 @@ fn removes(folder: &Path, is_one: impl Fn(&str) -> bool) {
     }
 }
 
+const IN_FRONT: &str = "another one in front";
+
 const WAYS: [(&str, Way); 8] = [
     ("the database", |folder, _| {
         removes(folder, |name| name == "history-1.db");
@@ -436,7 +467,7 @@ const WAYS: [(&str, Way); 8] = [
     ("the folder", |folder, _| {
         let _ = std::fs::remove_dir_all(folder);
     }),
-    ("another one in front", |folder, other| {
+    (IN_FRONT, |folder, other| {
         replaces(folder, "history-7.db", other);
     }),
     ("another one in its place", |folder, other| {
@@ -493,12 +524,24 @@ fn edits_in(folder: &Path, own: &BTreeMap<u64, String>) -> BTreeSet<u64> {
 /// The app is killed while it saves what somebody has deleted or replaced. At every step the next opening finds
 /// every edit that is in any file, nothing of another history, and says what is missing.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn the_app_can_be_killed_at_every_step_of_saving() {
-    if cfg!(windows) {
-        return;
-    }
+    is_killed_at_every_step(|what| what != IN_FRONT);
+}
+
+/// Nothing of ours is taken away here, so this works on every system.
+#[test]
+fn the_app_can_be_killed_at_every_step_when_another_history_is_in_front() {
+    is_killed_at_every_step(|what| what == IN_FRONT);
+}
+
+fn is_killed_at_every_step(is_one: fn(&str) -> bool) {
     std::thread::scope(|scope| {
-        for (n, (what, way)) in WAYS.into_iter().enumerate() {
+        let ways = WAYS.into_iter().enumerate();
+        for (n, (what, way)) in ways.filter(|(_, (what, _))| is_one(what)) {
             for shares_its_beginning in [false, true] {
                 // The others put nothing there.
                 if shares_its_beginning && !what.contains("another") {
@@ -646,10 +689,11 @@ fn is_killed_while(seed: u64, what: &str, way: Way, shares_its_beginning: bool) 
 /// The app was closed before everything had come over, and at the next opening something is in the way. If somebody
 /// deletes the old file then, it is as bad as if they had done it right after the trouble.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn what_is_still_to_come_over_is_held_from_the_start() {
-    if cfg!(windows) {
-        return;
-    }
     for what in ["set-aside-", "second-copy.db"] {
         let life = written("held", Story::of(91, 1, 200));
         if what == "second-copy.db" {
@@ -691,10 +735,11 @@ fn what_is_still_to_come_over_is_held_from_the_start() {
 /// Somebody has deleted a long history, and there is no room to write it once more. What is written from then on needs
 /// little, and is on the disk. The old file comes as soon as there is room, also when the app has let go of it all.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn new_edits_are_on_the_disk_when_there_is_no_room_for_the_old_file() {
-    if cfg!(windows) {
-        return;
-    }
     for is_dropped in [false, true] {
         let mut desk = Desk::either("no-room", 92, quick());
         desk.writes(300);
@@ -756,10 +801,11 @@ fn new_edits_are_on_the_disk_when_there_is_no_room_for_the_old_file() {
 /// Somebody has deleted the history, and the disk cannot even read it any more for the program that still has it open.
 /// Then it is given up, or nothing could ever be kept again. Closing does not hide that.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn closing_says_it_when_a_deleted_file_was_given_up() {
-    if cfg!(windows) {
-        return;
-    }
     for has_second_copy in [false, true] {
         let mut desk = Desk::either("unreadable", 93, quick());
         desk.writes(100);

@@ -676,7 +676,7 @@ fn cases(desk: &Desk) -> Vec<Case> {
     };
     let circles =
         |table: &'static str| -> Spoils { Rc::new(move |folder| goes_in_circles(folder, table)) };
-    let mut cases: Vec<Case> = vec![
+    let cases: Vec<Case> = vec![
         // The control: nothing is wrong.
         ("nothing", &[Whole], Rc::new(|_| {})),
         // Programs inside of the file.
@@ -914,23 +914,15 @@ fn cases(desk: &Desk) -> Vec<Case> {
             Rc::new(|folder| std::fs::create_dir(folder.join("history-2.db")).unwrap()),
         ),
     ];
-    if cfg!(unix) {
-        cases.extend(links());
-    }
     cases
 }
 
 /// Is written by nobody. The links lead to it.
 const VICTIM: &str = "Not yours.";
 
-#[cfg(not(unix))]
-fn links() -> Vec<Case> {
-    vec![]
-}
-
 /// Every place where Écrit reads or writes leads somewhere else, or to a pipe that nobody writes into.
 #[cfg(unix)]
-fn links() -> Vec<Case> {
+fn links(_: &Desk) -> Vec<Case> {
     fn link(name: &'static str) -> Spoils {
         Rc::new(move |folder| {
             let _ = std::fs::remove_file(folder.join(name));
@@ -1033,7 +1025,7 @@ struct Trial {
 }
 
 /// All of them for both histories, each with a name.
-fn all(desks: &[Desk; 2]) -> Vec<Trial> {
+fn all(desks: &[Desk; 2], cases: fn(&Desk) -> Vec<Case>) -> Vec<Trial> {
     let only = std::env::var("ECRIT_ONLY").unwrap_or_default();
     let cases = [false, true].into_iter().flat_map(|is_film| {
         let cases = cases(&desks[usize::from(is_film)]).into_iter();
@@ -1089,6 +1081,21 @@ fn whatever_the_files_are_nothing_runs_away() {
         // The name of the test may already stand in the line.
         return println!("\n{CAME}{}", serde_json::to_string(&came).unwrap());
     }
+    assert!(are_tried(cases) > 0, "no file has such a name");
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "making a link takes a right there that few have, a folder holds no pipes, and an endless file would fill the disk"
+)]
+fn whatever_the_files_lead_to_nothing_runs_away() {
+    #[cfg(unix)]
+    let _ = are_tried(links);
+}
+
+/// Returns how many there were.
+fn are_tried(cases: fn(&Desk) -> Vec<Case>) -> usize {
     let desks = [good(false), good(true)];
     let said = desks.each_ref().map(|desk| {
         let mut project = desk.writer.session.project().clone();
@@ -1098,14 +1105,13 @@ fn whatever_the_files_are_nothing_runs_away() {
         }
         said_in(&project)
     });
-    assert!(!all(&desks).is_empty(), "no file has such a name");
     // Each file has to be done in some time, so there are never more of them at once than the computer can do.
     let shares = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(8));
     let next = AtomicUsize::new(0);
     let tries = || {
         let mut problems = vec![];
         // What takes long to make is made by the one whose turn it is.
-        let mut all: Vec<_> = all(&desks).into_iter().map(Some).collect();
+        let mut all: Vec<_> = all(&desks, cases).into_iter().map(Some).collect();
         while let Some(trial) = all.get_mut(next.fetch_add(1, Ordering::Relaxed)) {
             let trial = trial.take().unwrap();
             let is_film = usize::from(trial.is_film);
@@ -1119,6 +1125,7 @@ fn whatever_the_files_are_nothing_runs_away() {
         shares.flat_map(|share| share.join().unwrap()).collect()
     });
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+    next.into_inner() - shares
 }
 
 /// Makes one of the files, lets another process open it, and says what is not as it should be.

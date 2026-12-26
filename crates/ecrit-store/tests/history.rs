@@ -366,10 +366,11 @@ fn a_second_process_is_refused_and_changes_nothing() {
 
 /// The mark says how far a history was flushed, and must not say that of another one or of none.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn closing_says_when_the_file_is_gone() {
-    if cfg!(windows) {
-        return;
-    }
     let ways: [fn(&std::path::Path); 3] = [
         |file| std::fs::remove_file(file).unwrap(),
         |file| std::fs::write(file.with_extension("new"), "another").unwrap(),
@@ -415,11 +416,11 @@ fn it_shows_whether_the_last_session_crashed() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn it_shows_when_the_files_are_moved_or_deleted() {
-    if cfg!(windows) {
-        // There nobody can do that to a file that is open.
-        return;
-    }
     let begin = || {
         let life = Life::new("moved", Story::of(9, 1, 30));
         let mut history = life.begin();
@@ -638,17 +639,22 @@ fn many_edits_since_the_last_point_are_all_read_back() {
 }
 
 /// The history holds every deleted line, so other users of the computer have no business in it.
-#[cfg(unix)]
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "there the folder gets its rights from the one above, which is the user's own, and Écrit sets none"
+)]
 fn only_the_owner_can_look_into_the_folder() {
-    use std::os::unix::fs::PermissionsExt;
     let life = Life::new("private", Story::of(13, 1, 3));
     drop(life.begin());
-    let mode = std::fs::metadata(life.folder.path())
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o700);
+    let rights = std::fs::metadata(life.folder.path()).unwrap().permissions();
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&rights) & 0o777,
+        0o700
+    );
+    #[cfg(not(unix))]
+    panic!("nothing is known about {rights:?}");
 }
 
 const HELD: &str = "ECRIT_HOLDS_HISTORY";

@@ -422,12 +422,58 @@ const REPLACED: (&str, Way) = ("replaced", |path| {
     }
 });
 
+type Takes = fn(&Path) -> std::io::Result<()>;
+
+/// What somebody does to the files in use, except to write into them.
+const TAKES_AWAY: [(&str, Takes); 6] = [
+    ("deletes the database", |path| {
+        std::fs::remove_file(path.join("history-1.db"))
+    }),
+    ("deletes the wal", |path| {
+        std::fs::remove_file(path.join("history-1.db-wal"))
+    }),
+    ("moves the database", |path| {
+        std::fs::rename(path.join("history-1.db"), path.join("moved"))
+    }),
+    ("moves the wal", |path| {
+        std::fs::rename(path.join("history-1.db-wal"), path.join("moved"))
+    }),
+    ("replaces the database", |path| {
+        std::fs::copy(path.join("history-1.db"), path.join("other"))?;
+        std::fs::rename(path.join("other"), path.join("history-1.db"))
+    }),
+    ("moves the folder", |path| {
+        std::fs::rename(path, path.with_file_name("moved"))
+    }),
+];
+
+/// Windows refuses all of this while a file is open, so nothing is held there, and the tests that take files away in use say
+/// that they do not run there. If Windows ever allowed one of these, this would show it. Files that are not open can be taken
+/// away on every system, and those tests run on every one: `another_history_that_is_there_on_opening_is_only_set_aside`,
+/// `another_history_in_front_can_come_while_a_new_file_is_begun` and most of `trouble.rs`.
+#[test]
+fn files_in_use_can_only_be_taken_away_where_they_are_held() {
+    for (n, (what, takes)) in TAKES_AWAY.into_iter().enumerate() {
+        let mut desk = Desk::either("in-use", 120 + n as u64, quick());
+        desk.writes(60);
+        desk.flush().unwrap();
+        let taken = takes(desk.folder.path());
+        assert_eq!(taken.is_err(), cfg!(windows), "{what}: {taken:?}");
+        desk.writes(20);
+        desk.bell
+            .until("it is closed", || desk.keeper.close(LONG).is_ok());
+        let problems = desk.problems(desk.folder.path().to_owned());
+        assert_eq!(problems, Vec::<String>::new(), "{what}");
+    }
+}
+
 /// Someone deletes or replaces the files while they are open.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn a_file_that_is_deleted_or_replaced_is_noticed_and_written_again() {
-    if cfg!(windows) {
-        return;
-    }
     // The control: other files are nobody's business.
     let nothing: (&str, Way) = ("nothing", |path| {
         std::fs::write(path.join("notes.txt"), "x").unwrap()
@@ -585,7 +631,10 @@ fn however_many_edits_wait_all_of_them_are_kept() {
 /// The disk refuses something before anyone has noticed that the file was deleted. What is in it can still be
 /// read, as long as nobody closes it.
 #[test]
-#[cfg(unix)]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn a_deleted_file_is_saved_whatever_goes_wrong_first() {
     let pace = Pace {
         flush: LONG,
@@ -621,10 +670,11 @@ fn patient() -> Pace {
 
 /// Closing is the last moment at which deleted files can still be read.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn closing_saves_files_that_are_gone() {
-    if cfg!(windows) {
-        return;
-    }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for moment in ["nobody knows", "nothing is begun yet", "a new one is begun"] {
             let look = match moment {
@@ -686,10 +736,11 @@ fn assert_done(desk: &Desk, left: &[Chore], what: &str) {
 
 /// Making the second copy takes longer than anybody waits. What somebody has deleted is saved before that.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn what_is_gone_is_saved_before_anything_that_takes_long() {
-    if cfg!(windows) {
-        return;
-    }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         let pace = Pace {
             quiet: LONG,
@@ -720,9 +771,6 @@ fn what_is_gone_is_saved_before_anything_that_takes_long() {
 /// The files go before any write that is made on closing or after a fault, and what was set aside goes too.
 /// `first` says what has happened before.
 fn files_go_before_any_write(first: &str) {
-    if cfg!(windows) {
-        return;
-    }
     let aside: (&str, Way) = ("what was set aside", |path| removes(path, "set-aside", ""));
     let ways = WAYS.into_iter().chain([REPLACED, aside]);
     for (n, (what, way)) in ways.enumerate() {
@@ -770,26 +818,39 @@ fn files_go_before_any_write(first: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn files_go_at_any_moment_of_closing() {
     files_go_before_any_write("nothing");
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn files_go_at_any_moment_after_a_fault() {
     files_go_before_any_write("a fault");
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn files_go_again_at_any_moment() {
     files_go_before_any_write("gone");
 }
 
 /// What cannot be saved is not called safe, and nothing is closed. Whoever writes can go on.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn closing_says_when_files_that_are_gone_cannot_be_saved() {
-    if cfg!(windows) {
-        return;
-    }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for kind in [FULL, BROKEN] {
             let mut desk = Desk::either("closing-refused", 70 + n as u64, patient());
@@ -814,10 +875,11 @@ fn closing_says_when_files_that_are_gone_cannot_be_saved() {
 /// Nothing has to be saved when all of it is there, so closing needs no disk that keeps anything new. It only
 /// has to answer.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn closing_needs_no_new_file_when_everything_is_there() {
-    if cfg!(windows) {
-        return;
-    }
     for does in [Does::Refuses(FULL), Does::Refuses(BROKEN), Does::Hangs] {
         let pace = Pace {
             look: quick().look,
@@ -846,10 +908,11 @@ fn closing_needs_no_new_file_when_everything_is_there() {
 
 /// The same when there is no time for it. It is tried all the same.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn closing_says_when_there_is_no_time_to_save_files_that_are_gone() {
-    if cfg!(windows) {
-        return;
-    }
     let soon = Duration::from_millis(20);
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for limit in [Duration::ZERO, soon] {
@@ -902,10 +965,18 @@ fn assert_locked(desk: &Desk, round: usize) {
 }
 
 /// The files that are held for saving them are closed before the same history is opened again.
-#[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only Linux says who has locked a file: see another_process_is_kept_out_and_leaves_everything_when_it_is_killed"
+)]
 fn no_other_process_gets_in_after_files_were_held() {
-    let mut desk = Desk::either("locks", 87, quick());
+    #[cfg(target_os = "linux")]
+    is_always_locked(Desk::either("locks", 87, quick()));
+}
+
+#[cfg(target_os = "linux")]
+fn is_always_locked(mut desk: Desk) {
     for round in 0..30 {
         desk.writes(40);
         desk.flush().unwrap();
@@ -930,7 +1001,6 @@ fn no_other_process_gets_in_after_files_were_held() {
 /// Closing takes a while, and somebody opens the same history before it is over. The first keeper has closed the
 /// database by then, but still holds its files. If the second one could have them already, it would lose its lock as
 /// soon as the first one lets go of them, and another program could write into the same file.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     let mut desk = Desk::either("ending", 88, quick());
@@ -943,11 +1013,15 @@ fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     assert!(undone.contains(&Chore::CloseFile), "{undone:?}");
     desk.disk.is_stuck();
     desk.kept = None;
+    #[cfg(target_os = "linux")]
     assert!(!is_locked(&desk.folder.history(1)).unwrap());
 
-    // The same folder has other names too.
+    // The same folder has other names too, and one of them goes through a link. Making that takes a right on Windows.
     let link = desk.scratch.path().join("link");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(desk.folder.path(), &link).unwrap();
+    #[cfg(not(unix))]
+    let link = desk.scratch.path().join("projects/../projects/salt");
     for path in [desk.folder.path(), &link] {
         let second = opens(&Folder::new(path), quick(), &desk.bell);
         assert_eq!(second.err(), Some(Fault::InUse), "{path:?}");
@@ -961,16 +1035,18 @@ fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     desk.resumes();
     desk.writes(20);
     desk.flush().unwrap();
+    #[cfg(target_os = "linux")]
     assert_locked(&desk, 0);
     desk.close_and_check();
 }
 
 /// A mistake in Écrit itself comes back every time. It is tried again now and then, and not all the time.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn a_panic_while_files_that_are_gone_are_saved_does_not_come_back_at_once() {
-    if cfg!(windows) {
-        return;
-    }
     let mut desk = Desk::either("panic-gone", 86, quick());
     desk.writes(120);
     desk.flush().unwrap();
@@ -992,10 +1068,11 @@ fn a_panic_while_files_that_are_gone_are_saved_does_not_come_back_at_once() {
 
 /// Nobody closes the history. The threads still save what they have, before they end.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn files_that_are_gone_are_saved_when_the_keeper_is_dropped() {
-    if cfg!(windows) {
-        return;
-    }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for refused in [0, 1, 2] {
             let pace = Pace {
@@ -1081,10 +1158,11 @@ fn what_is_only_in_memory_is_kept_after_the_keeper_is_dropped() {
 
 /// Erasing brings everything that stays into another file, and the old one may be gone by then.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn erasing_loses_nothing_else_when_the_files_are_gone() {
-    if cfg!(windows) {
-        return;
-    }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for number in 0.. {
             let mut desk = Desk::either("erasing-gone", 100 + n as u64, patient());
@@ -1121,10 +1199,11 @@ fn erasing_loses_nothing_else_when_the_files_are_gone() {
 
 /// The files go while the history is being closed already, and cannot be saved. Then it is not closed.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn files_that_go_while_closing_are_saved_later() {
-    if cfg!(windows) {
-        return;
-    }
     for (n, (what, way)) in WAYS.into_iter().enumerate() {
         for does in [Does::Refuses(FULL), Does::Refuses(BROKEN), Does::Hangs] {
             let (mut number, mut limit) = (0, LONG);
@@ -1331,9 +1410,6 @@ fn assert_survived(desk: &Desk, killed: &Killed, what: &str) -> bool {
 /// closing says that it is done, everything is there. And once everything is in the folder, the app can be killed at
 /// any moment until somebody touches the files again.
 fn somebody_does_whatever(rounds: std::ops::Range<u64>) {
-    if cfg!(windows) {
-        return;
-    }
     let mut other = Desk::either("another", 299, quick());
     other.writes(90);
     other.kept = None;
@@ -1440,11 +1516,19 @@ fn somebody_does_whatever(rounds: std::ops::Range<u64>) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn whatever_somebody_does_closing_loses_nothing() {
     somebody_does_whatever(0..20 * times());
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows takes no file away that is open: see files_in_use_can_only_be_taken_away_where_they_are_held"
+)]
 fn whatever_else_somebody_does_closing_loses_nothing() {
     somebody_does_whatever(20 * times()..40 * times());
 }

@@ -215,6 +215,17 @@ can have the same names and the same edit numbers. Nothing of two histories is m
 What cannot be told: another history takes the place of ours, and the app is killed in the moment before the keeper has noticed. That
 looks the same as somebody who has changed the files while the app was closed. Then the history in the folder is opened.
 
+### D15. What is tested on Windows
+Windows does not let anybody delete, move or replace a file that a program has open, so there is nothing to hold there, and the tests in
+which somebody does that cannot run. They are left out there with their reason, and the output says so. It is never a test that returns
+at once, because that looks like one that has passed. `tests/test_no_stand_ins.py` refuses a test that is left out without a reason.
+- **What carries this is tested itself:** `files_in_use_can_only_be_taken_away_where_they_are_held` tries to delete, move and replace the
+  files in use, on every system. If Windows ever allowed that, it would fail.
+- **What can happen on Windows runs there,** also the parts of these tests that only need a name which is still free:
+  `another_history_in_front_of_ours_takes_nothing_away`, `another_history_in_front_can_come_while_a_new_file_is_begun`,
+  `the_app_can_be_killed_at_every_step_when_another_history_is_in_front`, `whatever_the_disk_does_nothing_is_lost`.
+- **The other way round,** half of the rounds of `whatever_the_disk_does_nothing_is_lost` hold no file on any system, as on Windows.
+
 ## Risks
 
 - **A resumed session differs from the one that was closed.** A model test closes and reopens after every few random edits, with

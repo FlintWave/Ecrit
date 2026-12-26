@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-RUST = re.compile(r"\b(todo|unimplemented)!\s*[(\[{]|#\[ignore|(?i:\bnot (yet )?implemented\b)")
+RUST = re.compile(
+    r"\b(todo|unimplemented)!\s*[(\[{]"
+    # On a system that cannot do something its test is left out, and says why.
+    r"|#\[ignore|#\[cfg_attr\([^\"]*,\s*ignore\s*[,)]"
+    r"|(?i:\bnot (yet )?implemented\b)"
+)
 
 
 def in_rust(text: str) -> list[int]:
@@ -48,6 +53,7 @@ def test_there_are_none() -> None:
         "fn save() { todo!() }",
         'fn save() { unimplemented!("later") }',
         "#[ignore]\n#[test]\nfn saves() {}",
+        "#[test]\n#[cfg_attr(windows, ignore)]\nfn saves() {}",
         'fn save() -> Result<(), &str> { Err("Not implemented") }',
     ],
 )
@@ -70,4 +76,5 @@ def test_python_that_pretends_is_found(text: str) -> None:
 
 def test_real_code_is_left_alone() -> None:
     assert not in_rust("fn count() -> usize { 1 } // what is still to do stands in openspec/")
+    assert not in_rust('#[cfg_attr(windows, ignore = "there is no such thing")]')
     assert not in_python('def count():\n    """One."""\n    return 1')
