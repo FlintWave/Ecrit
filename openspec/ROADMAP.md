@@ -42,11 +42,18 @@ From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`) an
   Panel, and the section depths. An announcement of its own would get through.
 - **Step 8:** repeat the desktop check with emoji pickers, KDE, X11, a touchpad, high contrast and a real core failure.
 
+From the last test of `project-backbone`, in which a project has two drafts:
+
+- **Step 10, before there is a way to make a second draft:** Copy Kept Changes and Copy Everything take only the open draft
+  and the plan, so another draft would be left out without a word. And the program opens the draft that was open last under the name
+  of the script's file, and says nowhere which draft it is.
+- **Step 11:** the scene list shows the color of a scene as the note that it is, `[[COLOR BLUE]]`.
+
 From the CI of `page-width-and-escape`:
 
-- **Before a macOS version:** try on a real Mac that the keyboard is back where it was after Escape closes a list or the
-  menu. On GitHub's Macs, offscreen, no window is active once a popup has closed, although the window still remembers
-  the box or the page. Whether a real Mac does the same cannot be told without one.
+- **Before a macOS version:** try on a real Mac that the keyboard is back where it was after Escape closes a list, such as the
+  line type box. For the menus it was tried on 2026-12-26 with real menus, and the page has the keyboard again (D12 of
+  `project-backbone`).
 
 ## After that
 
@@ -61,8 +68,7 @@ them together, and no rule about scripts. Apple's store needs more rights than t
 terms for contributors have to cover that.
 What goes through a store costs a few dollars there. The code stays open source, and the same app stays free to download from the project itself.
 
-**Before the repository is public:** the owner reviews the wording on paid builds and the terms for contributors, and only then do they go into the README and
-CONTRIBUTING.md. The draft is in `ideas/contribution-terms.md`. No code from anybody else is accepted before that.
+**Code from other people** waits for a legal review of the terms for contributors. What is planned is in `CONTRIBUTING.md`.
 
 Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
 took 12.6 ms, against 16 ms for a whole frame.
