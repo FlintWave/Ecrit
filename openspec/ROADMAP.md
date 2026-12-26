@@ -75,8 +75,11 @@ What goes through a store costs a few dollars there. The code stays open source,
 
 **Code from other people** waits for a legal review of the terms for contributors. What is planned is in `CONTRIBUTING.md`.
 
-Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
-took 12.6 ms, against 16 ms for a whole frame.
+Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines every emoji in a
+paragraph makes each key in the same paragraph 0.3 ms slower, and symbols such as ☂ 0.2 ms: with 60 of them a key takes 24 ms, against
+16 ms for a whole frame. Other paragraphs are as fast as before. It is the same with a release core, letters with accents and Chinese
+characters cost nothing extra, and on Linux emoji do not either. So it is Qt on Windows, and most of the time goes into the layout
+of the paragraph, not into painting it (measured 2026-12-26).
 
 ## The 55 features of the September prototype
 
