@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The script, its title and the plan documents in the running program, with one undo for all."""
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+
 import pytest
 
-HUT, PIER = "INT. HUT - DAY", "EXT. PIER - NIGHT"
+from ecrit._core import History, Project
+
+# The color of a scene is a note in its heading.
+HUT, PIER = "INT. HUT - DAY [[COLOR BLUE]]", "EXT. PIER - NIGHT"
 SCRIPT = [HUT, "Rain.", PIER, "Wind."]
 FILE = f"Title: Low Water\nAuthor: M. Quay\n\n{HUT}\n\nRain.\n\n{PIER}\n\nWind.\n".encode()
 PAGE = "Script page, Escape to leave"
@@ -26,19 +32,72 @@ def state(sees: dict) -> tuple:
     return (title["of"], title["text"]), sees["page"], documents["rows"], documents["here"]
 
 
+@contextmanager
+def project_of(desk) -> Iterator[Project]:
+    """The project as its history has it, while the program is not running."""
+    [folder] = (desk.data / "histories").glob("*/history")
+    with closing(History(folder)) as history:
+        project = Project.resume(history)
+        assert project is not None
+        yield project
+
+
+def add_draft(desk) -> str:
+    """A second draft, which the program cannot make yet: a copy with words of its own, and with
+    something of its own to undo and to redo."""
+    with project_of(desk) as project:
+        first = project.snapshot(project.draft)
+        paras = first.paragraphs()
+        end = paras[-1][0], len(paras[-1][2])
+        here = first.part, end, end
+        done = project.add_part("draft", paras, first.fields(), first.part, 0, here)
+        [(second, _, _, _)] = done.changes
+        project.open_draft(second)
+        for now, words in (0, " Fog."), (10_000, " Snow."):
+            project.replace(second, end, end, words, "typing", now, end, end)
+        project.undo(20_000)
+        assert project.labels() == ("Typing", "Typing")
+        # The first one is the last that is open, or the program would show the other.
+        project.open_draft(first.part)
+        project.add_field(second, ":name", "With fog", None, 30_000, here)
+        return second
+
+
+def in_history(desk, part: str) -> tuple:
+    """All of a part. The version tells of every change, also of one that was taken back."""
+    with project_of(desk) as project:
+        own = project.snapshot(part)
+        return own.version, own.paragraphs(), own.fields()
+
+
 @pytest.mark.parametrize("end", ["is closed", "is killed"])
 def test_undo_goes_across_script_plan_and_title_also_after_a_restart(film, end: str) -> None:
+    """The project also has a second draft. Nothing of it is shown, undone or lost."""
+    film.starts().closes()
+    second = add_draft(film)
+    other = in_history(film, second)
+    assert [text for _, _, text in other[1]] == [*SCRIPT[:-1], "Wind. Fog."]
+    assert other[2] == (("Title", "Low Water"), ("Author", "M. Quay"), (":name", "With fog"))
     writer = film.starts()
     states, steps = [state(writer.sees)], []
+
+    def offers() -> list[str]:
+        return [own["text"] for own in writer.menus()["menus"]["Edit"][:2]]
+
+    def ends() -> None:
+        is_saved(writer)
+        writer.closes() if end == "is closed" else writer.is_killed()
+        assert in_history(film, second) == other
 
     def did(step: str) -> None:
         """What was done just now is one step of undo with this name."""
         writer.until("the list has heard of it", lambda now: now["scenes"] is not None)
         states.append(state(writer.sees))
         steps.append(step)
-        assert writer.menus()["menus"]["Edit"][0]["text"] == f"Undo {step}"
+        assert offers()[0] == f"Undo {step}"
 
     assert states == [(("Script title", "Low Water"), SCRIPT, ["Script"], 0)]
+    assert offers() == ["Undo (nothing to undo)", "Redo (nothing to redo)"]
     writer.types("a")
     did("Typing")
     writer.presses("Ctrl+Shift+T", "End")
@@ -65,19 +124,22 @@ def test_undo_goes_across_script_plan_and_title_also_after_a_restart(film, end: 
     writer.types("c")
     assert writer.sees["page"] == [f"abc{HUT}", *SCRIPT[1:]]
     did("Typing")
+    writer.presses("scene.move_down")
+    moved = [PIER, "Wind.", f"abc{HUT}", "Rain."]
+    assert writer.sees["page"] == moved
+    did("Move Scene")
     writer.clicks_document(1)
     writer.chooses("Plan", "Delete Document")
-    assert state(writer.sees)[1:] == ([f"abc{HUT}", *SCRIPT[1:]], ["Script"], 0)
+    assert state(writer.sees)[1:] == (moved, ["Script"], 0)
     did("Delete Document")
-    is_saved(writer)
-    writer.closes() if end == "is closed" else writer.is_killed()
+    ends()
 
     writer = film.starts()
     assert state(writer.sees) == states[-1]
     # Everything goes back in turn, and each time the page shows what it was.
     shown = []
     for step, before in zip(reversed(steps), reversed(states[:-1]), strict=True):
-        assert writer.menus()["menus"]["Edit"][0]["text"] == f"Undo {step}"
+        assert offers()[0] == f"Undo {step}"
         writer.presses("Ctrl+Z")
         _, page, documents, here = state(writer.sees)
         shown.append(here)
@@ -86,24 +148,27 @@ def test_undo_goes_across_script_plan_and_title_also_after_a_restart(film, end: 
             assert state(writer.sees) == before
         else:
             assert here < len(before[2]) and page != before[1]
-    # Delete, typing in the script, two steps in the document, its name, making it, the script.
-    assert shown == [1, 0, 1, 1, 1, 0, 0, 0, 0]
+    # Delete, two steps in the script, two in the document, its name, making it, the script.
+    assert shown == [1, 0, 0, 1, 1, 1, 0, 0, 0, 0]
+    assert offers()[0] == "Undo (nothing to undo)"
+    writer.presses("Ctrl+Z")
     assert state(writer.sees) == states[0]
     assert writer.sees["bar"] == "Low Water (Low Water.fountain)"
-    is_saved(writer)
-    writer.closes() if end == "is closed" else writer.is_killed()
+    ends()
 
     writer = film.starts()
     assert state(writer.sees) == states[0]
     shown = []
     for step, after in zip(steps, states[1:], strict=True):
-        assert writer.menus()["menus"]["Edit"][1]["text"] == f"Redo {step}"
+        assert offers()[1] == f"Redo {step}"
         writer.presses("Ctrl+Shift+Z")
         assert state(writer.sees)[2] == after[2]
         shown.append(state(writer.sees)[3])
-    assert shown == [0, 0, 0, 1, 1, 1, 1, 0, 0]
+    assert shown == [0, 0, 0, 1, 1, 1, 1, 0, 0, 0]
+    assert offers()[1] == "Redo (nothing to redo)"
+    writer.presses("Ctrl+Shift+Z")
     assert state(writer.sees) == states[-1]
-    writer.closes()
+    ends()
     assert film.script.read_bytes() == FILE
 
 

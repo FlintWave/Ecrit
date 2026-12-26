@@ -601,7 +601,10 @@ Every later step makes this test longer.
   because it hears of it after the page was painted.
 - **Undo goes across all parts:** `test_undo_goes_across_script_plan_and_title_also_after_a_restart` types in the script, its title and a plan document, makes, names and
   deletes that document, and closes or kills the program. Then it undoes everything, one step at a time, and compares the page, the title and the list with what was
-  to be seen before each step. It ends the program again and redoes everything.
+  to be seen before each step. It ends the program again and redoes everything. A scene with a color in its heading is moved on the way. The project also has a
+  second draft, a copy with words and steps of its own. The program cannot make one before step 10, so the test puts it in the history while the program is not
+  running. After each end it is read from there, and its version, paragraphs, IDs and fields have to be what they were. In a script this short the program never
+  writes the whole project down once more, which it does after 10,000 edits. That a second draft is in it then is tested in `keeper_parts.rs`.
 - **Slow work holds up nothing:** `test_slow_counting_delays_no_key_and_shows_nothing_old` has the driver make every count take half a second, types quickly, and looks at
   the slowest key and at every number that was to be seen. Then it closes the program while a count runs, and starts it again. The exact limit of 16 ms is held by
   `test_a_job_that_takes_half_a_second_holds_up_no_key` in `tests/page/test_speed.py`, on a release build with 120 pages.
