@@ -89,6 +89,7 @@ That is as long as the window tries to close before it says that the disk does n
 most of it. In the same process a keeper waits as long, and one second for one that is not closing, as before. After that the answer is a
 reason of its own, `still_closing`, and the window says that Écrit is still busy closing the script, and to open it again in a little while.
 Whoever only looks whether there are changes in another history waits one second, and then nobody can say, as when it is open.
+Copy Kept Changes waits one second too, because the window is in use meanwhile.
 
 ### D4. Close Anyway leaves the history
 It ends the window although not everything is on the disk, so the history was never closed, and the sign would stay until the process has ended. Now

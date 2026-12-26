@@ -49,6 +49,11 @@ From the last test of `project-backbone`, in which a project has two drafts:
   of the script's file, and says nowhere which draft it is.
 - **Step 11:** the scene list shows the color of a scene as the note that it is, `[[COLOR BLUE]]`.
 
+From `reopen-at-once`:
+
+- **Step 6:** the window comes only after the script has been opened. If the disk is slow and Écrit is still busy closing the same
+  script, there is nothing to see for as long as ten seconds. The window has to come first and say what it waits for.
+
 From the CI of `page-width-and-escape`:
 
 - **Before a macOS version:** try on a real Mac that the keyboard is back where it was after Escape closes a list, such as the

@@ -686,6 +686,13 @@ def test_the_other_history_is_just_being_closed(
         assert "close_file" in closing.close(limit_ms=50)
         assert edits_on_disk(place.history) == 0
         assert histories.has_changes(place) is None
+        # Whoever wants to copy it has the window open meanwhile.
+        monkeypatch.setattr(opening, "History", core_for_tests.History)
+        began = time.monotonic()
+        with pytest.raises(core_for_tests.HistoryFault) as caught:
+            words_in(place)
+        assert caught.value.reason == "still_closing"
+        assert time.monotonic() - began < 5
     finally:
         core_for_tests.disk_for_test("works")
     closing.close()  # It waits until the files are let go of.
