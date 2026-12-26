@@ -69,8 +69,8 @@ took 12.6 ms, against 16 ms for a whole frame.
 
 ## The 55 features of the September prototype
 
-It listed all of them as done. This is what testing and code reading found on 2026-12-23. The code is readable
-under the tag `prototype-2026-09`.
+It listed all of them as done. This is what testing and code reading found on 2026-12-23. The code is not in
+this repository, because it never worked well enough to build on. The owner keeps a copy.
 
 | Feature | Old milestone | Tested state | Comes back in |
 |---|---|---|---|
