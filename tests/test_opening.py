@@ -114,6 +114,34 @@ def test_two_programs_that_begin_at_the_same_time_share_one(tmp_path: Path) -> N
     histories.begin(root, tmp_path / "b.fountain", A)
 
 
+def test_another_window_gets_its_history_although_a_drive_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first one holds the lock while it waits for the drive, but not as long as the other one
+    waits for the lock."""
+    assert histories.PATIENCE * 1_000 < histories.LOCK_MS / 2
+    root = tmp_path / "histories"
+    histories.begin(root, tmp_path / "drive" / "a.fountain", B)
+    asked, goes_on, was_free = threading.Event(), threading.Event(), []
+
+    def hangs(*_: object) -> bool:
+        lock = QLockFile(str(root / histories.LOCK))
+        was_free.append(lock.tryLock(0))
+        lock.unlock()
+        asked.set()
+        return goes_on.wait(20)
+
+    monkeypatch.setattr(histories, "_is_same", hangs)
+    script, places = tmp_path / "a.fountain", []
+    first = threading.Thread(target=lambda: places.append(histories.begin(root, script, A)))
+    first.start()
+    assert asked.wait(20) and was_free == [False]
+    second = histories.begin(root, tmp_path / "b.fountain", A)
+    first.join(20)
+    goes_on.set()
+    assert [own.script for own in (*places, second)] == [script, tmp_path / "b.fountain"]
+
+
 def test_the_same_file_under_another_name_is_the_same(desk: Desk) -> None:
     desk.opens_and_types()
     if sys.platform == "win32":
@@ -493,6 +521,37 @@ def test_nobody_waits_for_a_drive_that_hangs(desk: Desk, monkeypatch: pytest.Mon
     other.unlink()
     both = [Path(os.path.realpath(script)) for script in (same, other)]
     assert desk.hears(desk.script) == sentences.kept_elsewhere(both)
+
+
+def test_a_script_with_the_same_name_is_on_a_drive_that_hangs(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody can say whether it is the same file. Later the drive answers, and it is."""
+    there = desk.script.parent / "drive" / desk.script.name
+    there.parent.mkdir()
+    os.link(desk.script, there)
+    desk.opens_and_types(there)
+    desk.script.write_bytes(b"INT. HUT\n\nMore rain.\n")
+    goes_on, was_free = threading.Event(), []
+
+    def hangs(*_: object) -> bool:
+        lock = QLockFile(str(desk.root / histories.LOCK))
+        was_free.append(lock.tryLock(0))
+        lock.unlock()
+        return goes_on.wait(20)
+
+    monkeypatch.setattr(histories, "_is_same", hangs)
+    monkeypatch.setattr(histories, "PATIENCE", 0.05)
+    started = time.monotonic()
+    opened = desk.opens()
+    taken = time.monotonic() - started
+    opened.history.close()
+    goes_on.set()
+    assert (texts(opened), opened.why_not, opened.news) == (["INT. HUT", "More rain."], None, None)
+    # It was asked once, and no other window had to wait for the lock meanwhile.
+    assert was_free == [True] and taken < 15
+    monkeypatch.undo()
+    assert desk.hears(desk.script) == sentences.kept_elsewhere([Path(os.path.realpath(there))])
 
 
 def test_a_drive_that_does_not_answer_is_asked_again(

@@ -110,8 +110,9 @@ def _with_history(
     look_again: Callable[[], object],
 ) -> Opened:
     sha256 = hashlib.sha256(data)
-    match = histories.find(root, script, sha256.hexdigest())
-    place = match.place or histories.begin(root, script, sha256.hexdigest())
+    drives = histories.Drives(script)
+    match = histories.find(root, script, sha256.hexdigest(), drives)
+    place = match.place or histories.begin(root, script, sha256.hexdigest(), drives)
 
     history = History(place.history, look_again)
     known = history.last_file()
@@ -138,7 +139,7 @@ def _with_history(
         place._replace(script=script, sha256=sha256.hexdigest(), names=tuple(names)),
     )
     try:
-        kept, is_all = histories.others(root, place, name)
+        kept, is_all = histories.others(root, place, name, drives)
     except OSError as error:
         log.warning("Nobody can say what other histories there are: %s", error)
         kept, is_all = (), False

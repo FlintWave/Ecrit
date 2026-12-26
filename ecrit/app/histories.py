@@ -33,7 +33,8 @@ LOCK_MS = 5_000
 """Another program has the lock for a few milliseconds. If that one hangs, the script opens without
 a history."""
 PATIENCE = 1.0
-"""So many seconds the opening of a script waits at most for drives with other scripts."""
+"""So many seconds the opening of a script waits at most for drives with other scripts. It is less
+than `LOCK_MS`, or another window could end up without a history because of such a drive."""
 FORMAT = 1
 _SHA256 = re.compile("[0-9a-f]{64}")
 _HISTORY = re.compile("history(-[0-9a-f]+)?")
@@ -77,24 +78,76 @@ class Others(NamedTuple):
     """If not, a drive has not answered, or another window has only just begun to write."""
 
 
-def find(root: Path, script: Path, sha256: str | None) -> Match:
+class Answer(NamedTuple):
+    """What is at the place of another script now."""
+
+    is_gone: bool
+    is_same: bool
+    """It is the script that is being opened, under another name."""
+
+
+class Drives:
+    """Asks what is at the places of other scripts, while one script is opened.
+
+    One of them may be on a drive that does not answer any more, and nobody can take back such a
+    question. So threads of their own ask, one for each folder, and nobody waits for them longer
+    than `PATIENCE`. A place is asked about only once, so nobody waits again for the same drive.
+    """
+
+    def __init__(self, script: Path) -> None:
+        self._script = script
+        self._answers: dict[Path, Answer] = {}
+        self._asking: dict[Path, Thread] = {}
+        self._until = 0.0
+
+    def ask(self, places: Iterable[Place]) -> None:
+        """Nobody waits here."""
+        beside: dict[Path, list[Place]] = {}
+        for place in places:
+            if place.folder not in self._asking:
+                beside.setdefault(place.script.parent, []).append(place)
+        for own in beside.values():
+            thread = Thread(target=self._look, args=(own,), daemon=True)
+            self._asking |= dict.fromkeys((place.folder for place in own), thread)
+            thread.start()
+        if beside:
+            self._until = time.monotonic() + PATIENCE
+
+    def answers(self, places: Iterable[Place]) -> list[Answer | None]:
+        """For each of them, or `None` if there is no answer in time."""
+        places = list(places)
+        self.ask(places)
+        for thread in {self._asking[place.folder] for place in places}:
+            thread.join(max(0, self._until - time.monotonic()))
+        return [self._answers.get(place.folder) for place in places]
+
+    def _look(self, places: list[Place]) -> None:
+        for place in places:
+            is_same = _is_same(place.script, self._script)
+            self._answers[place.folder] = Answer(_is_gone(place.script), is_same)
+
+
+def find(root: Path, script: Path, sha256: str | None, drives: Drives | None = None) -> Match:
     """Looks for the history of a script by where it is, and then by what is in it.
 
     A script that is somewhere else now has been moved if nothing is left at the old place. If
     there is, or nobody can say, this is a copy, and a copy has a history of its own. `sha256` is
-    `None` if the script cannot be read.
+    `None` if there is no such script.
     """
     places, _ = _all(root)
-    if (place := _of(script, sha256, places)) is not None:
+    drives = drives or Drives(script)
+    if (place := _of(script, sha256, places, drives)) is not None:
         return Match(place)
-    if sha256 != NOTHING:
-        gone, _ = _gone([place for place in places if place.sha256 == sha256])
+    if sha256 not in (None, NOTHING):
+        alike = [place for place in places if place.sha256 == sha256]
+        answers = zip(alike, drives.answers(alike), strict=True)
+        gone = [place for place, answer in answers if answer and answer.is_gone]
         if len(gone) == 1:
             return Match(gone[0], moved_from=gone[0].script)
     return Match(None)
 
 
-def others(root: Path, place: Place, opened: Path) -> Others:
+def others(root: Path, place: Place, opened: Path, drives: Drives | None = None) -> Others:
     """The other histories with changes of the writer that may belong to this script, those first
     that are more likely to. Nobody can know, so none of them is used. Each is given until the
     writer has said that they know. `opened` is the name under which the script was opened."""
@@ -107,14 +160,15 @@ def others(root: Path, place: Place, opened: Path) -> Others:
     if place.is_new:
         if place.sha256 != NOTHING:
             found += [own for own in rest if own.sha256 == place.sha256]
-        gone, is_all = _gone(rest)
-        found += gone
+        answers = (drives or Drives(place.script)).answers(rest)
+        is_all = None not in answers
+        found += [own for own, answer in zip(rest, answers, strict=True) if answer and any(answer)]
         for folder in unreadable:
             if folder.name not in known:
                 found += [Place(folder, folder, "", name) for name in _histories_in(folder)]
-    answers = [(own, has_changes(own)) for own in {own.history: own for own in found}.values()]
-    is_all = is_all and all(has_any is not None for _, has_any in answers)
-    return Others(tuple(own for own, has_any in answers if has_any), is_all)
+    looked = [(own, has_changes(own)) for own in {own.history: own for own in found}.values()]
+    is_all = is_all and all(has_any is not None for _, has_any in looked)
+    return Others(tuple(own for own, has_any in looked if has_any), is_all)
 
 
 def has_changes(place: Place) -> bool | None:
@@ -151,16 +205,18 @@ def know(place: Place, of: Iterable[Place]) -> Place:
     return write_down(place._replace(told=tuple(told)))
 
 
-def begin(root: Path, script: Path, sha256: str) -> Place:
+def begin(root: Path, script: Path, sha256: str, drives: Drives | None = None) -> Place:
     """Makes the folder for a script that has none. If another program has done that in the
     meantime, it is that one, because of two only one would ever be found again."""
+    drives = drives or Drives(script)
     # What is in there is nobody else's business on this computer.
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = QLockFile(str(root / LOCK))
     if not lock.tryLock(LOCK_MS):
         raise OSError(0, f"cannot lock the folder with the histories: {lock.error().name}")
     try:
-        if (place := _of(script, sha256, _all(root)[0])) is not None:
+        # With the same `drives` as before, only what was made since then is asked about here.
+        if (place := _of(script, sha256, _all(root)[0], drives)) is not None:
             return place
         place = Place(root / secrets.token_hex(16), script, sha256, is_new=True)
         place.folder.mkdir()
@@ -194,15 +250,18 @@ def write_down(place: Place) -> Place:
     return place
 
 
-def _of(script: Path, sha256: str | None, places: list[Place]) -> Place | None:
+def _of(script: Path, sha256: str | None, places: list[Place], drives: Drives) -> Place | None:
     """The one that belongs to this very file, also if it has several names."""
     for place in places:
         if place.script == script:
             return place
-    for place in places:
-        # Only these are looked at on the disk. One of the others may be on a drive that hangs.
-        looks_alike = place.sha256 == sha256 or _plain(place.script) == _plain(script)
-        if looks_alike and _is_same(place.script, script):
+    if sha256 is None:
+        return None  # There is no such script, so it has no other name.
+    drives.ask(places)  # All at once, because most of them are asked about later on.
+    name = _plain(script)
+    alike = [own for own in places if own.sha256 == sha256 or _plain(own.script) == name]
+    for place, answer in zip(alike, drives.answers(alike), strict=True):
+        if answer and answer.is_same:
             return place
     return None
 
@@ -264,28 +323,6 @@ def _is_same(one: Path, other: Path) -> bool:
         return os.path.samefile(one, other)
     except OSError:
         return False
-
-
-def _gone(places: list[Place]) -> tuple[list[Place], bool]:
-    """Those whose script is certainly gone, and whether there was an answer for all. One may be on
-    a drive that hangs, and nobody can wait for that."""
-    answers: dict[Path, bool] = {}
-    beside: dict[Path, list[Place]] = {}
-    for place in places:
-        beside.setdefault(place.script.parent, []).append(place)
-
-    def ask(places: list[Place]) -> None:
-        for place in places:
-            answers[place.folder] = _is_gone(place.script)
-
-    asked = [Thread(target=ask, args=(own,), daemon=True) for own in beside.values()]
-    for thread in asked:
-        thread.start()
-    until = time.monotonic() + PATIENCE
-    for thread in asked:
-        thread.join(max(0, until - time.monotonic()))
-    known = dict(answers)
-    return [place for place in places if known.get(place.folder)], len(known) == len(places)
 
 
 def _is_gone(script: Path) -> bool:
