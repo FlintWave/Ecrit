@@ -499,8 +499,8 @@ If the history cannot be opened, the script is still opened from the file, and t
   script is open, the history makes it again by itself and the program writes the small file again, or nobody would find the history.
 - **The same file under another name** (a link, or other capitals on some systems) has the same history.
 - **A script that was moved or renamed** keeps its history: nothing is at the old place, and the words are the same. The writer is told, if there are changes. If something
-  is still at the old place, this one is a copy and begins its own history. If several scripts with the same words are gone, none is guessed. An empty script is never taken
-  for one that was moved.
+  is still at the old place, this one is a copy and begins its own history. If several scripts with the same words are gone, none is guessed. Neither is one if nobody can say
+  of all of them whether they are gone, because one is on a drive that does not answer. An empty script is never taken for one that was moved.
 - **More is never guessed, but nothing is hidden (4.3).** A message names the script of every other history with changes of the writer that may belong to this one. When a
   script gets a new history, these are the ones whose script is gone, or had the same words when it was last read. At any opening, it is one that was reached under the name
   that is opened now, such as a link that leads to another draft since. Without changes there is no message. What cannot be read may have had changes, so it is named too.

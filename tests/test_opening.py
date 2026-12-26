@@ -36,7 +36,7 @@ class Desk:
         opened.history.close()
 
     def writes(self, name: str, text: str) -> Path:
-        script = self.script.with_name(name)
+        script = self.script.parent / name
         script.write_bytes(text.encode())  # The same on every system, also the ends of the lines.
         return script
 
@@ -142,16 +142,19 @@ def test_another_window_gets_its_history_although_a_drive_hangs(
     assert [own.script for own in (*places, second)] == [script, tmp_path / "b.fountain"]
 
 
-def test_the_same_file_under_another_name_is_the_same(desk: Desk) -> None:
+@pytest.mark.skipif(sys.platform == "win32", reason="Links need a right there.")
+def test_a_link_to_a_script_is_the_same_script(desk: Desk) -> None:
     desk.opens_and_types()
-    if sys.platform == "win32":
-        return  # Links need a right there that nobody has by default.
     link = desk.script.with_name("link.fountain")
     link.symlink_to(desk.script)
     opened = desk.opens(link)
     assert texts(opened) == ["xINT. HUT", "Rain."]
     assert opened.news is None
     opened.history.close()
+
+
+def test_the_same_file_under_another_name_is_the_same(desk: Desk) -> None:
+    desk.opens_and_types()
     folder = desk.script.with_name("folder")
     folder.mkdir()
     os.link(desk.script, folder / "SALT.fountain")
@@ -170,6 +173,18 @@ def test_one_of_several_scripts_that_are_gone_is_not_guessed(tmp_path: Path) -> 
     first.script.touch()  # Now only one is gone.
     assert histories.find(root, tmp_path / "3", A) == histories.Match(second, second.script)
     assert histories.find(root, tmp_path / "3", B) == histories.Match(None)
+
+
+def test_a_script_that_does_not_exist_has_no_other_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So no drive is asked for it, and nobody has to wait."""
+    root, asked = tmp_path / "histories", []
+    place = histories.begin(root, tmp_path / "1", A)
+    monkeypatch.setattr(histories, "_is_same", lambda *both: asked.append(both))
+    assert histories.find(root, tmp_path / "2", None) == histories.Match(None)
+    assert histories.find(root, tmp_path / "1", None) == histories.Match(place)
+    assert not asked
 
 
 def test_an_empty_script_is_never_taken_for_one_that_was_moved(tmp_path: Path) -> None:
@@ -446,10 +461,9 @@ def test_a_script_on_a_drive_that_was_away_for_a_while(desk: Desk) -> None:
     assert desk.hears(desk.script) == sentences.kept_elsewhere([Path(os.path.realpath(copy))])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Links need a right there.")
 def test_a_name_that_leads_to_another_script_now(desk: Desk) -> None:
     """The writer knows nothing of links, and opens the same name as before."""
-    if sys.platform == "win32":
-        return  # Links need a right there that nobody has by default.
     drafts = [desk.writes(name, "INT. HUT\n") for name in ("1.fountain", "2.fountain")]
     drafts[1].write_text("INT. CASTLE\n")
     link = desk.script.with_name("current.fountain")
@@ -521,6 +535,74 @@ def test_nobody_waits_for_a_drive_that_hangs(desk: Desk, monkeypatch: pytest.Mon
     other.unlink()
     both = [Path(os.path.realpath(script)) for script in (same, other)]
     assert desk.hears(desk.script) == sentences.kept_elsewhere(both)
+
+
+def test_drives_that_hang_take_no_longer_than_one_and_hide_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    goes_on = threading.Event()
+
+    def hangs(there: Path, _: Path) -> bool:
+        return there.parent.name.startswith("drive") and goes_on.wait(60)
+
+    monkeypatch.setattr(histories, "_is_same", hangs)
+    monkeypatch.setattr(histories, "PATIENCE", 0.25)
+    folders = [*(f"drive {number}" for number in range(60)), "here"]
+    places = [histories.Place(tmp_path / own, tmp_path / own / "a.fountain", A) for own in folders]
+    started = time.monotonic()
+    answers = histories.Drives(tmp_path / "a.fountain").answers(places)
+    taken = time.monotonic() - started
+    goes_on.set()
+    assert answers == [None] * 60 + [histories.Answer(is_gone=True, is_same=False)]
+    assert taken < 10  # One after the other they would take 15 seconds.
+
+
+def test_all_drives_are_asked_at_the_same_time(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise the opening would wait for one that may be the script, and then for the rest."""
+    for name, text in (("1", desk.script.read_text()), ("2", "INT. PIER\n")):
+        (desk.script.parent / name).mkdir()
+        desk.opens_and_types(desk.writes(f"{name}/other.fountain", text))
+    goes_on, asked = threading.Event(), []
+
+    def hangs(*_: object) -> bool:
+        asked.append(time.monotonic())
+        return goes_on.wait(60)
+
+    monkeypatch.setattr(histories, "_is_same", hangs)
+    monkeypatch.setattr(histories, "PATIENCE", 1.5)
+    desk.opens().history.close()
+    goes_on.set()
+    assert len(asked) == 2 and max(asked) - min(asked) < 1
+
+
+@pytest.mark.parametrize("is_gone_too", [True, False])
+def test_nobody_guesses_which_was_moved_while_a_drive_hangs(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, is_gone_too: bool
+) -> None:
+    """One script with the same words is gone, and it cannot be said whether another one is."""
+    (desk.script.parent / "drive").mkdir()
+    text = desk.script.read_text()
+    gone, there = desk.writes("a.fountain", text), desk.writes("drive/b.fountain", text)
+    for script in (gone, there):
+        desk.opens_and_types(script)
+    gone.unlink()
+    goes_on, is_gone = threading.Event(), histories._is_gone
+
+    def hangs(script: Path) -> bool:
+        return goes_on.wait(60) if script.parent.name == "drive" else is_gone(script)
+
+    monkeypatch.setattr(histories, "_is_gone", hangs)
+    monkeypatch.setattr(histories, "PATIENCE", 0.5)
+    opened = desk.opens()
+    opened.history.close()
+    goes_on.set()
+    both = sentences.kept_elsewhere([Path(os.path.realpath(own)) for own in (gone, there)])
+    assert (texts(opened), opened.news) == (["INT. HUT", "Rain."], both)
+    # Later the drive answers, and it was right not to guess.
+    monkeypatch.undo()
+    if is_gone_too:
+        there.unlink()
+    assert desk.hears(desk.script) == both
 
 
 def test_a_script_with_the_same_name_is_on_a_drive_that_hangs(
@@ -645,8 +727,9 @@ def test_a_script_that_was_moved_is_not_told_without_changes(desk: Desk) -> None
     assert note["script"] == os.path.realpath(moved)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="The folder of the account has own rights there."
+)
 def test_what_is_kept_is_for_nobody_else(desk: Desk) -> None:
-    if sys.platform == "win32":
-        return  # The folder of the account has its own rights there.
     desk.opens_and_types()
     assert desk.root.stat().st_mode & 0o777 == 0o700

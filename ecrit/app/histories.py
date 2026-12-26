@@ -131,8 +131,8 @@ def find(root: Path, script: Path, sha256: str | None, drives: Drives | None = N
     """Looks for the history of a script by where it is, and then by what is in it.
 
     A script that is somewhere else now has been moved if nothing is left at the old place. If
-    there is, or nobody can say, this is a copy, and a copy has a history of its own. `sha256` is
-    `None` if there is no such script.
+    there is, or nobody can say, this is a copy, and a copy has a history of its own. That is so
+    too if several may be the one that was moved. `sha256` is `None` if there is no such script.
     """
     places, _ = _all(root)
     drives = drives or Drives(script)
@@ -140,9 +140,10 @@ def find(root: Path, script: Path, sha256: str | None, drives: Drives | None = N
         return Match(place)
     if sha256 not in (None, NOTHING):
         alike = [place for place in places if place.sha256 == sha256]
-        answers = zip(alike, drives.answers(alike), strict=True)
-        gone = [place for place, answer in answers if answer and answer.is_gone]
-        if len(gone) == 1:
+        answers = drives.answers(alike)
+        both = zip(alike, answers, strict=True)
+        gone = [place for place, answer in both if answer and answer.is_gone]
+        if len(gone) == 1 and None not in answers:
             return Match(gone[0], moved_from=gone[0].script)
     return Match(None)
 
