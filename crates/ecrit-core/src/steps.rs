@@ -317,6 +317,16 @@ impl Steps {
         }
     }
 
+    /// Forgets everything. It begins with the project as it is now, in which these parts have changed since it began before.
+    pub(crate) fn begin_anew(&mut self, changed: impl Iterator<Item = (PartId, u64)>) {
+        let mut start = std::mem::take(&mut self.start);
+        start.extend(changed);
+        *self = Self {
+            near: self.near,
+            ..Self::new(start, false)
+        };
+    }
+
     pub(crate) fn set_near(&mut self, edits: usize) {
         self.near = edits;
     }

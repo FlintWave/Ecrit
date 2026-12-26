@@ -314,7 +314,27 @@ impl Database {
         let Some((_, Some(row))) = self.point_until(after)?.filter(|(own, _)| *own == after) else {
             return Ok(None);
         };
-        Ok(self.whole(row, None, &mut { LOOKS })?.ok())
+        Ok(self.whole(row, None, &mut { usize::MAX })?.ok())
+    }
+
+    /// Whether a point can be read with all of its documents, when those that `known` has at the version that is needed are
+    /// taken from there.
+    pub(super) fn is_whole_at(&self, after: u64, known: &Project) -> Result<bool, Fault> {
+        let point = self.point_until(after)?.filter(|(own, _)| *own == after);
+        let Some((_, Some(row))) = point else {
+            return Ok(false);
+        };
+        let Ok(overview) = row.overview() else {
+            return Ok(false);
+        };
+        for listed in &overview.documents {
+            let own = known.document(listed.part);
+            let is_known = own.is_some_and(|own| own.version() == listed.version);
+            if !is_known && !matches!(self.copy_of(listed, after)?, Has::Copy(_)) {
+                return Ok(false);
+            }
+        }
+        Ok(overview.has_draft(row.open))
     }
 
     /// A point with all of its documents. If something is missing there, `Err` says whether that is news.

@@ -1082,37 +1082,130 @@ fn a_draft_that_is_known_to_be_gone_is_not_named_again() {
     assert_eq!((recalled.older, recalled.missing), (vec![plan], vec![]));
 }
 
-/// Where something was put right the steps begin anew, and in a very large project that can only be done so often. The
-/// steps since the last point can be undone all the same.
-#[test]
-fn the_last_steps_can_be_undone_however_much_is_wrong_before_them() {
+/// A project with a very long plan document, in which someone has typed 200 times in the draft.
+fn with_a_long_plan(more: &[&Document]) -> Story {
     let mut project = Session::new(vec![]).project().clone();
     let long = (1..=130_000).map(|n| para(n, ParaKind::Action, ""));
     let long = Document::new_plan(PartId::from_u128(0xf1), long.collect());
-    let gone = Document::new_plan(PartId::from_u128(0xf2), vec![]);
-    for plan in [&long, &gone] {
+    for plan in [&long].into_iter().chain(more.iter().copied()) {
         project.apply(&add_part(plan, None)).unwrap();
     }
     let mut story = Story::of_project(1, project);
+    types(&mut story, 200);
+    story
+}
+
+/// Someone types so many times at the start of the draft, and each time is a step.
+fn types(story: &mut Story, times: u64) {
     let draft = story.drafts[0];
-    for n in 0..200 {
-        let para = story.script(0, n).paragraphs()[0].id;
+    for n in 0..times {
+        let para = story.script(0, story.len()).paragraphs()[0].id;
         story.runs(vec![Command::InsertText {
             part: draft,
             at: Place { para, at: 0 },
             text: format!("{n} "),
         }]);
     }
-    let mut ruin = Ruin::of(story, 1);
+}
+
+/// Where something was put right the steps begin anew. In a very large project that must not cost more each time than
+/// what was put right.
+#[test]
+fn the_last_steps_can_be_undone_however_much_is_wrong_before_them() {
+    let gone = Document::new_plan(PartId::from_u128(0xf2), vec![]);
+    let mut ruin = Ruin::of(with_a_long_plan(&[&gone]), 1);
     ruin.points.retain(|point| *point <= 190);
     // No point is whole, and most of them have something that no edit leads to. The last ones have not.
     let lost = (1..=180).map(|id| (What::Record(id), Harm::Removes));
     ruin.harms.extend(lost);
     ruin.harms.push((What::Copy(gone.part(), 0), Harm::Spoils));
+    assert_undone_to(&ruin, 180);
+}
+
+/// All that was written after an edit can be undone in the draft, and that edit is where the steps begin.
+#[track_caller]
+fn assert_undone_to(ruin: &Ruin, start: u64) {
     let recalled = ruin.opens().recall(None, 10).unwrap().unwrap();
-    assert!(assert_left(&ruin, &recalled));
-    let mut session = Session::resume(recalled.past);
-    assert_eq!(session.document(), ruin.story().script(0, 200));
+    assert!(assert_left(ruin, &recalled));
+    assert_eq!(recalled.start, start);
+    let mut session = Session::resume(recalled.past.clone());
+    let story = ruin.story();
+    assert_eq!(session.document(), story.script(0, story.len()));
     undo_known(&mut session);
-    assert_eq!(session.document(), ruin.story().script(0, 190));
+    assert_eq!(session.document(), story.script(0, start));
+    assert_steps(ruin, recalled);
+}
+
+/// The same where no point can be read any more, but only the copies that were made there.
+#[test]
+fn undo_reaches_back_to_the_last_place_where_something_was_put_right() {
+    let mut ruin = Ruin::of(with_a_long_plan(&[]), 1);
+    ruin.points.retain(|point| *point <= 190);
+    let points = ruin.points[1..].iter().map(|point| What::Point(*point));
+    ruin.harms = points.map(|point| (point, Harm::Spoils)).collect();
+    let lost = (1..=180).map(|id| (What::Record(id), Harm::Removes));
+    ruin.harms.extend(lost);
+    assert_undone_to(&ruin, 180);
+}
+
+/// A plan document is gone for good. That is no reason to forget what was written in the draft since, however long that
+/// is.
+#[test]
+fn undo_does_not_end_early_because_a_document_is_gone() {
+    let mut project = Session::new(vec![]).project().clone();
+    let gone = Document::new_plan(PartId::from_u128(0xf2), vec![]);
+    project.apply(&add_part(&gone, None)).unwrap();
+    let mut story = Story::of_project(1, project);
+    types(&mut story, 12_000);
+    let mut ruin = Ruin::of(story, 3_700);
+    ruin.harms.push((What::Copy(gone.part(), 0), Harm::Spoils));
+    assert_undone_to(&ruin, 0);
+}
+
+/// Everything can be had but some copies, so that all edits since the last ones are gone through. Not all of the steps are
+/// kept in memory then. Older ones are read again when they are needed, and so none may be left out that nobody could read
+/// again.
+#[test]
+fn where_nothing_is_missing_older_steps_are_read_again() {
+    let mut project = Session::new(vec![]).project().clone();
+    let plan = Document::new_plan(PartId::from_u128(0xf2), vec![]);
+    project.apply(&add_part(&plan, None)).unwrap();
+    let writes = |story: &mut Story| {
+        let para = plan.paragraphs()[0].id;
+        story.runs(vec![Command::InsertText {
+            part: plan.part(),
+            at: Place { para, at: 0 },
+            text: "once ".to_owned(),
+        }]);
+    };
+    let plan_at = |after| (What::Copy(plan.part(), after), Harm::Spoils);
+    for (is_changed, each, harms, start) in [
+        (false, 5_000, vec![plan_at(5_000)], 20_000),
+        // What the plan was up to there can only be had by way of the edits before.
+        (true, 5_000, vec![plan_at(5_000), plan_at(15_000)], 10_000),
+        // More points than anybody looks through in one go.
+        (false, 100, vec![plan_at(100)], 19_800),
+    ] {
+        let mut story = Story::of_project(1, project.clone());
+        writes(&mut story);
+        types(&mut story, 11_000);
+        if is_changed {
+            writes(&mut story);
+        }
+        types(&mut story, 10_000);
+        let mut ruin = Ruin::of(story, each);
+        ruin.harms = harms;
+        let history = ruin.opens();
+        let recalled = history.recall(None, 10).unwrap().unwrap();
+        assert!(recalled.is_damaged);
+        assert!(!assert_left(&ruin, &recalled));
+        assert_eq!(recalled.start, start);
+        assert_steps(&ruin, recalled);
+        // Older ones are read in portions for as long as they are wanted, each with what the one after it began from.
+        let recalled = history.recall(None, 30_000).unwrap().unwrap();
+        assert_eq!(recalled.start, 0);
+        let mut session = Session::resume(recalled.past);
+        undo_known(&mut session);
+        assert_eq!(session.document(), ruin.story().script(0, 0));
+    }
 }

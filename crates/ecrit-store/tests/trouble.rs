@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use common::core::Random;
+use common::core::{Random, add_part, para};
 use common::{
     Life, Scratch, Story, acknowledge, assert_holds, assert_is, assert_script, assert_undone, calm,
-    check, flush, known, left_behind, names, number_of_copy, read, times, undo_all,
+    check, flush, known, left_behind, names, number_of_copy, put_points, read, times, undo_all,
     write_later_row,
 };
-use ecrit_core::{Fields, Project, SessionId};
+use ecrit_core::{Document, Fields, ParaKind, PartId, Project, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::{Folder, Reach, Step};
@@ -240,6 +240,78 @@ fn a_refused_step_is_tried_again() {
             return;
         }
     }
+}
+
+/// At every trouble the history begins anew, until it is known that the edits lead there. However often that was, and
+/// however large the project is, nothing of that is left in the end, and undo goes through all of these places.
+#[test]
+fn undo_goes_through_every_place_that_the_edits_lead_to() {
+    let mut project = Session::new(vec![]).project().clone();
+    let long = (1..=130_000).map(|n| para(n, ParaKind::Action, ""));
+    let long = Document::new_plan(PartId::from_u128(0xf1), long.collect());
+    project.apply(&add_part(&long, None)).unwrap();
+    let mut story = Story::of_project(3, project);
+    story.goes_on(20);
+    let life = Life::new("many-troubles", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    for after in life.story.edits_from(1) {
+        let point = life.story.point(after, None);
+        history.database_mut().put(&point).unwrap();
+    }
+    let begins_anew = |history: &History| {
+        let points = history.database().points().unwrap();
+        let starts = points.iter().filter(|(_, starts)| *starts);
+        starts.map(|(after, _)| *after).collect::<Vec<u64>>()
+    };
+    assert!(begins_anew(&history).len() > 15);
+    let (mut history, findings) = history.repair().unwrap();
+    assert!(findings.lost.is_empty());
+    take_all(&mut history, 1_000);
+    assert_eq!(begins_anew(&history), [0]);
+    assert_undone(&undo_all(&history), &life.story, 0);
+}
+
+/// A point behind a gap gets a copy of everything, which is far more than the point. A small file does not fill the disk
+/// with that, however many gaps it has.
+#[test]
+fn a_file_with_many_gaps_grows_only_as_far_as_its_size_allows() {
+    let mut random = Random(5);
+    let letters = (0..1 << 20).map(|_| char::from(b'0' + random.below(64) as u8));
+    let mut project = Session::new(vec![]).project().clone();
+    let long = vec![para(1, ParaKind::Action, &letters.collect::<String>())];
+    let long = Document::new_plan(PartId::from_u128(0xf1), long);
+    project.apply(&add_part(&long, None)).unwrap();
+    let mut story = Story::of_project(3, project);
+    story.goes_on(300);
+    let life = Life::new("many-gaps", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let ends: Vec<u64> = life.story.edits_from(1).collect();
+    put_points(history.database_mut(), &life.story, &ends);
+    let path = history.database().path().to_owned();
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let gone = conn.execute("DELETE FROM records WHERE id % 2 = 1", []);
+    assert!(gone.unwrap() >= 150);
+    drop(conn);
+    let size = |path: &Path| std::fs::metadata(path).unwrap().len();
+    let before = size(&path);
+    assert!(before < 5 << 20, "{before}");
+
+    let (mut history, findings) = life.opens().0.repair().unwrap();
+    assert!(findings.lost.count() >= 150);
+    take_all(&mut history, 1_000);
+    let points = history.database().points().unwrap();
+    let begin_anew = points.iter().filter(|(_, starts)| *starts).count();
+    assert!((50..120).contains(&begin_anew), "{begin_anew}");
+    // The last ones come first, because undo comes through them first.
+    let starts = |points: &[(u64, bool)]| points.iter().any(|(_, starts)| *starts);
+    assert!(starts(&points[points.len() - 5..]) && !starts(&points[1..20]));
+    let path = history.database().path().to_owned();
+    history.close().unwrap();
+    let after = size(&path);
+    assert!(after < (70 << 20) + 9 * before, "{after} from {before}");
 }
 
 /// Edits that were erased are not lost ones, also when the app is killed after the old file is gone.

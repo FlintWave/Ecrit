@@ -215,7 +215,9 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.
   Both are told to whoever resumes, and stay in `found` until the app has shown them.
 - The undo steps are those since the last place where a copy had to step in. An edit that goes back to a step that is missing is applied without being one, and the
-  steps begin behind it.
+  steps begin behind it. However often that happens and however large the project is, it costs as much as what was put right. All steps since the last such place
+  stay in memory. Where nothing is missing, only the last 10,000 or so do, and older ones are read again in the background when undo comes near them. That is only
+  done if they can be read again for sure.
 - If no draft can be read, an empty one with the same ID takes its place, and is named like the others. Otherwise the plan documents could not be opened.
 - After a gap in the edits undo ends behind it in all drafts, because nobody knows which of them the missing edits changed. If there is no point that can be read,
   the project itself is named as older, because its fields are not known.
@@ -224,8 +226,9 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - Lost edits are told by number. Their parts are named when a later edit or a point shows that something is missing in them.
 
 **Taking over** old files brings points and copies like edits, the newest first. Afterwards it is looked for every point behind a gap whether the edits lead to it.
-That is done up to a limit on work, because each of those points can get a copy of everything. Where it was not looked, undo ends. What is left of an edit of several
-parts counts as lost with what is missing, and stays in the file, also at the very end of the history. A row that has vanished without a sign is noted at the
+The last one comes first, and it goes on in the background, in portions of a tenth of a second. Each of those points can get a copy of everything, so there is a bound
+for files that someone has made to do harm. It grows with the size of the file, and no file that Écrit has written comes near it (FORMAT.md, "Bounds"). What is left of
+an edit of several parts counts as lost with what is missing, and stays in the file, also at the very end of the history. A row that has vanished without a sign is noted at the
 point that lists it.
 
 **Erasing** makes a point with copies of all documents at the chosen edit, or at the end of that edit when it has several records. All later points and copies come
@@ -403,8 +406,10 @@ Decided by the owner on 2026-12-25: Écrit does not limit how large anything is 
 | One edit that goes over the script more than 2,000 times, and over 64 GB in all, is refused | Écrit never refuses a change of its own for its size: replacing everywhere, combining two versions, a paste. Finding the place is cheap enough now, whatever the order of the changes is (see below) |
 | When 200,000 edits wait for a disk that hangs, the oldest are dropped from undo | They wait for as long as it takes. Memory is the only end of that: a million edits that are steps of their own take 800 MB in the session, and 48 MB more for waiting. They are written in 4 to 6 s when the disk is back |
 
-After damage, undo in a very large project could end earlier than it had to, because looking for more was too much work for one go. That work goes on in the
-background now.
+After damage, undo in a very large project could end earlier than it had to, because looking for more was too much work for one go. Three things did that. To put
+something right cost a copy of the whole project each time, and after 150 times in a project of 130,000 paragraphs nothing was noted any more: now it costs as much
+as what was put right. While something was missing, steps were forgotten after 10,000 edits that nobody could read again: now only such are forgotten that can be. And
+after a repair only the last 12 or so points of such a project were looked at: now all are, in the background.
 
 **How an edit of any size works** (`crates/ecrit-core/src/large.rs`). The limit was there because every new paragraph was compared with all others, every one that came
 or went moved all rows below it, and every change in a long paragraph moved the text behind it. With 100,000 paragraphs, a new line behind each took up to 20 s.

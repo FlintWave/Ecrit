@@ -331,6 +331,11 @@ impl Database {
         &self.path
     }
 
+    /// How many bytes the file has now.
+    pub(super) fn size(&self) -> u64 {
+        size_of(&self.path)
+    }
+
     pub fn number(&self) -> u32 {
         self.number
     }

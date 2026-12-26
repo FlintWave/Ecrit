@@ -145,16 +145,20 @@ no writer reaches, however large the script is:
 - **One edit** has no bound, neither for how many commands it has nor for how much work they are. Whoever reads it back should take care
   that the time for it grows with the size of the edit and of the script, and not with one times the other: a hundred thousand
   new paragraphs at a hundred thousand places are one edit that a writer can make.
-- **A point** is looked up in at most 100 steps back, and at most 100,000 documents are looked up on the way. After that everything is gone
-  through in one go. *Why nobody gets there:* the last point is good unless the file is damaged, and no project has so many documents. If
-  one had, only the way it is read would change, and nothing of it would be refused.
+- **A point** is looked up in at most 100 steps back, and behind the first of them at most 100,000 documents are looked up on the way. After that
+  everything is gone through in one go. *Why nobody gets there:* the last point is good unless the file is damaged. And if it is, only the way
+  changes in which the project is read, and nothing of it is refused.
 - **Very many points** are no bound either, but they are only gone through when the file is damaged. Then each document that a point lists is
   looked up once each time. That takes at least two bytes in the packed list and half a microsecond on a good computer, so it grows with
-  the size of the file and not faster. To note the whole project at every point would grow faster, so that is done until it was as much work as
-  moving 2,000,000,000 bytes, where each paragraph counts for 100 and each document for 1,000, and as often once more behind the last point. After that everything
-  is read all the same, but undo ends at the last point. *Why nobody gets there:* it is done where something had to be put right, and once in 10,000 edits.
-  A project with 30 drafts of 4,500 paragraphs (120 pages) can have 150 such places, and one with a single draft 4,000. For the same reason, points
-  behind a gap get a copy of everything only until that was as much work as 8,000,000,000 bytes, where each paragraph counts for 5,000 and each document for 50,000. Undo ends at the others.
+  the size of the file and not faster. Whoever puts something right at a point should take care that this costs as much as what was
+  wrong there, and not as much as the whole project each time.
+- **Where the history begins anew** after trouble, and behind every gap, it is looked whether the edits before a point lead to it. Everything
+  that the project was there is read for that, and if they do not, the point gets a copy of all of it. A few bytes can be a point, so this is
+  done, from the last point to the first, until it was as much work as moving 8,000,000,000 bytes and 20,000 more for each byte of the file.
+  Each paragraph counts for 5,000, each document for 50,000, each byte of text for 50, and the edits for what they are. The copies may
+  take 64 MB (64 × 2^20 bytes) and 8 times the size of the file. *Why nobody gets there:* a point where the history begins anew has a copy of
+  everything. The IDs in it are random, so each paragraph takes 16 bytes at the least, and they are worth 320,000. Behind a gap edits are
+  missing, and undo ends at the last one of those, which comes first. If the others are not looked at, nobody misses anything.
 - **One query** may take SQLite 20,000,000 steps, and 2 more for each byte of the file. *Why nobody gets there:* a query looks at every
   row a few times at most. For the shortest rows there are, looking through the whole structure takes less than a fifth of what the size
   of the file alone allows. The query for one row of `meta` may take 50,000 steps. It looks at every row there, and there

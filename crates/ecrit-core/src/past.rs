@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A stretch of the history that is read back: a full copy of the project and the edits that followed it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::command::{Command, Origin, Record, Refusal};
@@ -19,6 +20,8 @@ pub struct Past {
     /// The draft that will be open.
     open: PartId,
     steps: Steps,
+    /// The parts that have changed since the steps began.
+    changed: BTreeSet<PartId>,
     /// Records of an edit of several parts whose last one has not come yet. They have done nothing so far.
     waiting: Vec<Arc<Record>>,
 }
@@ -38,11 +41,20 @@ impl Past {
         Ok(Self::starting(copy, open, is_first))
     }
 
+    /// The same where something before it may be known. If that is no draft in it, the project comes back.
+    pub fn of_draft(copy: Project, open: PartId) -> Result<Self, Box<Project>> {
+        match copy.check_draft(open) {
+            Ok(()) => Ok(Self::starting(copy, open, false)),
+            Err(_) => Err(Box::new(copy)),
+        }
+    }
+
     fn starting(project: Project, open: PartId, is_first: bool) -> Self {
         Self {
             steps: Steps::new(project.versions(), is_first),
             project,
             open,
+            changed: BTreeSet::new(),
             waiting: vec![],
         }
     }
@@ -157,7 +169,38 @@ impl Past {
             Some(side) => self.steps.replayed(side, edit, reverse),
             None => self.steps.wrote(edit, reverse, joins),
         }
+        self.changed
+            .extend(records.iter().filter_map(|record| record.part()));
         Ok(())
+    }
+
+    /// Applies an edit all the same that [`Past::add`] has refused: see [`Project::take_in`]. The steps begin anew behind
+    /// it, because nobody could go back through it. If this refuses it too, nothing changes.
+    pub fn take_in(&mut self, edit: &[Arc<Record>]) -> Result<Vec<Command>, Misfit> {
+        let way_back = self.project.take_in(edit)?;
+        self.changed
+            .extend(edit.iter().filter_map(|record| record.part()));
+        self.begin_anew();
+        Ok(way_back)
+    }
+
+    /// Puts a document in the place of what it is here, as [`Project::restore_document`] does. The steps begin anew behind
+    /// that.
+    pub fn restore_document(&mut self, document: Document) -> Result<(), Refusal> {
+        let part = document.part();
+        self.project.restore_document(document)?;
+        self.changed.insert(part);
+        self.begin_anew();
+        Ok(())
+    }
+
+    /// Forgets all steps, and the records of an edit that is not whole. The stretch begins with the project as it is now.
+    /// That takes no longer than what has changed since it began before, however large the project is.
+    pub fn begin_anew(&mut self) {
+        let changed = std::mem::take(&mut self.changed).into_iter();
+        let changed = changed.filter_map(|part| Some((part, self.project.version_of(part)?)));
+        self.steps.begin_anew(changed);
+        self.waiting.clear();
     }
 
     /// How many records at the end belong to an edit whose last one never came. Nothing of it has happened, so a
@@ -214,7 +257,9 @@ impl Past {
     /// Adds the stretch that ends where this one starts. If it does not fit, nothing changes.
     pub fn put_before(&mut self, older: Self) -> Result<(), Misfit> {
         older.check_ends_at(self.project.part(), &self.steps)?;
-        self.steps.put_before(older.steps)
+        self.steps.put_before(older.steps)?;
+        self.changed.extend(older.changed);
+        Ok(())
     }
 
     /// Whether the history after this stretch goes on with these steps.
@@ -228,6 +273,11 @@ impl Past {
     /// Makes do with what is known, because nothing before it can be had any more.
     pub fn set_first(&mut self) {
         self.steps.set_first();
+    }
+
+    /// The project at the end of the stretch, without the steps.
+    pub fn into_project(self) -> Project {
+        self.project
     }
 
     pub(crate) fn into_parts(self) -> (Project, PartId, Steps) {

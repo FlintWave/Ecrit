@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ecrit_core::Project;
+use ecrit_core::{Document, Project};
 
 use super::Fault;
 use super::database::{Database, about};
@@ -70,11 +70,48 @@ struct LastLook {
     next_point: Option<u64>,
     /// The points of which it has to be found out whether the edits before them lead to them.
     doubtful: Option<Vec<u64>>,
-    /// How much work it was so far to read what the project was at those, and to write it down.
-    work: u64,
+    effort: Effort,
 }
 
-/// To read a whole project from its copies, and to make them anew, is so many times the work of noting what it is.
+/// What may still be done to find out which points the edits lead to. It grows with the size of the file, because in one
+/// that someone has made to do harm a hundred bytes are a point, and a project of any size may be read for it and get a
+/// copy.
+#[derive(Debug)]
+struct Effort {
+    /// See [`Document::work`](ecrit_core::Document::work).
+    work: u64,
+    /// The bytes of the copies that may still be written.
+    copies: u64,
+}
+
+impl Effort {
+    /// A point where the history begins anew has a copy of everything, of 16 bytes for each paragraph at the least, because
+    /// so much of its ID cannot be packed. Reading it back is some 10,000 for each of them. So for every such point that
+    /// Écrit has written there is far more than it takes.
+    fn for_file(size: u64) -> Self {
+        Self {
+            work: WORK + size.saturating_mul(20_000),
+            copies: (64 << 20) + size.saturating_mul(8),
+        }
+    }
+
+    fn takes(&mut self, work: u64) {
+        self.work = self.work.saturating_sub(work);
+    }
+
+    /// What it takes to read a project from its copies, and to make them anew. That goes by its text too.
+    fn copies(&mut self, project: &Project) {
+        let paras = project.documents().flat_map(Document::paragraphs);
+        let text = paras.map(|para| para.text.len()).sum::<usize>();
+        self.takes(COPYING * (work_of_noting(project) + text as u64));
+    }
+
+    fn reads(&mut self, room: &Room) {
+        self.takes(room.work + COPYING * room.taken);
+    }
+}
+
+/// To read a byte from the file, or a paragraph, is so many times the work of moving it.
 const COPYING: u64 = 50;
 
 /// A point of which it is being found out whether the edits before it lead to it.
@@ -1194,8 +1231,8 @@ impl History {
             taking.has_begun = true;
             return Ok(Some(found));
         }
-        if let Some(mut settling) = taking.settling.take() {
-            if settling.go_on(&mut self.database)? {
+        if let (Some(mut settling), Some(look)) = (taking.settling.take(), &mut taking.last_look) {
+            if settling.go_on(&mut self.database, &mut look.effort)? {
                 taking.settling = Some(settling);
             }
             return Ok(Some(Findings::default()));
@@ -1217,7 +1254,7 @@ impl History {
             gaps: database.lost().runs().to_vec(),
             next_point: Some(0),
             doubtful: None,
-            work: 0,
+            effort: Effort::for_file(database.size()),
         });
         if !look.gaps.is_empty() || look.next_point.is_some() {
             let mut found = Findings::default();
@@ -1240,15 +1277,14 @@ impl History {
         if look.doubtful.is_none() {
             look.doubtful = Some(doubtful_points(database)?);
         }
-        // There are only ever a few. In a file that someone has made to do harm it could be every one of very many, and
-        // each would get a copy of everything. Without that, undo ends there.
+        // The last one comes first, because undo comes through it first.
         let next = look.doubtful.as_mut().and_then(Vec::pop);
-        let next = next.filter(|_| look.work <= WORK);
+        let next = next.filter(|_| look.effort.work > 0);
         if let Some(after) = next
             && let Some((row, project)) = whole_point(database, after)?
         {
-            look.work += COPYING * work_of_noting(&project);
-            taking.settling = Settling::begin(database, row, project)?;
+            look.effort.copies(&project);
+            taking.settling = Settling::begin(database, row, project, &mut look.effort)?;
         }
         taking.last_look = Some(look);
         Ok(next.map(|_| Findings::default()))
@@ -1357,6 +1393,7 @@ impl Settling {
         database: &mut Database,
         row: PointRow,
         project: Project,
+        effort: &mut Effort,
     ) -> Result<Option<Self>, Fault> {
         let mut room = Room::default();
         let reading = stretch_before(database, row.after, &project).and_then(|stretch| {
@@ -1370,13 +1407,19 @@ impl Settling {
                 reading,
                 room,
             })),
-            Ok(None) => settle_point(database, &row, &project, Ok(false)).map(|()| None),
-            Err(fault) => settle_point(database, &row, &project, Err(fault)).map(|()| None),
+            Ok(None) => {
+                settle_point(database, &row, &project, Ok(false), effort)?;
+                Ok(None)
+            }
+            Err(fault) => {
+                settle_point(database, &row, &project, Err(fault), effort)?;
+                Ok(None)
+            }
         }
     }
 
     /// Goes through some more of the edits, and says whether there are any left.
-    fn go_on(&mut self, database: &mut Database) -> Result<bool, Fault> {
+    fn go_on(&mut self, database: &mut Database, effort: &mut Effort) -> Result<bool, Fault> {
         let until = Instant::now() + A_WHILE;
         let is_early = || Instant::now() < until;
         let is_more = self.reading.go_on(&mut self.room, &is_early);
@@ -1387,7 +1430,9 @@ impl Settling {
         // are.
         let leads_to_it = is_more.map(|_| is_same_project(self.reading.project(), &self.project));
         let leads_to_it = leads_to_it.map_err(Fault::from);
-        settle_point(database, &self.row, &self.project, leads_to_it).map(|()| false)
+        effort.reads(&self.room);
+        settle_point(database, &self.row, &self.project, leads_to_it, effort)?;
+        Ok(false)
     }
 }
 
@@ -1411,6 +1456,7 @@ fn settle_point(
     row: &PointRow,
     project: &Project,
     leads_to_it: Result<bool, Fault>,
+    effort: &mut Effort,
 ) -> Result<(), Fault> {
     let leads_to_it = match leads_to_it {
         Err(Fault::Newer(_)) => return Ok(()),
@@ -1430,6 +1476,13 @@ fn settle_point(
     }
     // It has a copy of everything, because nobody may look for one before it.
     let point = Point::of(project, row.open, row.after, row.at_ms, None)?;
+    let size = point.copies.iter().map(|copy| copy.data.len() as u64);
+    // Without that nothing is told to be there that is not. Whoever comes to it only has to find out once more that no
+    // edits lead there.
+    let Some(left) = effort.copies.checked_sub(size.sum()) else {
+        return Ok(());
+    };
+    effort.copies = left;
     database.put(&point)
 }
 

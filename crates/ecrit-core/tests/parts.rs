@@ -791,6 +791,72 @@ fn a_piece_of_an_edit_does_nothing() {
     newer(1).put_before(read(1)).unwrap();
 }
 
+/// A stretch that begins anew somewhere is the same as one that has never begun before, and so is one that goes on behind
+/// an edit that does not fit, or behind a document that was put in place.
+#[test]
+fn a_stretch_that_begins_anew_knows_nothing_of_before() {
+    let film = busy_film();
+    let start = self::film().project().clone();
+    let records = film.records();
+    let read = |past: &mut Past, records: &[Arc<Record>]| {
+        for record in records {
+            // A step from before may be taken back, but nobody can write in one.
+            if past.add(Record::clone(record)).is_err() {
+                past.take_in(std::slice::from_ref(record)).unwrap();
+            }
+        }
+    };
+    // A clone does not take over what is counted and remembered only to be quick.
+    let said = |past: &Past| format!("{:?}", past.clone());
+    let begins = |project: &Project| Past::of_project(project.clone(), DRAFT, false).unwrap();
+    let ends = (0..records.len()).filter(|n| records[*n].rest == 0);
+    for end in ends.map(|n| n + 1) {
+        let mut past = Past::of_project(start.clone(), DRAFT, true).unwrap();
+        read(&mut past, &records[..end]);
+        let project = past.project().clone();
+        let mut expected = begins(&project);
+        past.begin_anew();
+        assert_eq!(said(&past), said(&expected));
+        read(&mut past, &records[end..]);
+        read(&mut expected, &records[end..]);
+        assert_eq!(said(&past), said(&expected));
+        assert_eq!(past.clone().into_project(), *film.project());
+
+        // The plan is put back to what it was here. The edits since then are not in it any more.
+        let plan = project.document(PLAN).unwrap();
+        past.restore_document(plan.clone()).unwrap();
+        let mut project = film.project().clone();
+        project.restore_document(plan.clone()).unwrap();
+        assert_eq!(said(&past), said(&begins(&project)));
+    }
+    // It begins where older stretches lead to, also when one of them has been put before it.
+    let half = records.len() / 2;
+    let half = half
+        + records[half..]
+            .iter()
+            .position(|one| one.rest == 0)
+            .unwrap()
+        + 1;
+    let mut older = Past::of_project(start.clone(), DRAFT, true).unwrap();
+    read(&mut older, &records[..half]);
+    let mut past = begins(older.project());
+    records[half..]
+        .iter()
+        .for_each(|record| past.add(Record::clone(record)).unwrap());
+    past.put_before(older).unwrap();
+    past.begin_anew();
+    assert_eq!(said(&past), said(&begins(film.project())));
+
+    // Without an edit that is missing nothing of the next one is done, and the steps stay.
+    let mut past = Past::of_project(start, DRAFT, true).unwrap();
+    past.add(Record::clone(&records[0])).unwrap();
+    let before = said(&past);
+    assert!(past.take_in(&records[..1]).is_err());
+    let itself = Document::new(PROJECT, vec![]);
+    assert_eq!(past.restore_document(itself), Err(Refusal::DuplicatePart));
+    assert_eq!(said(&past), before);
+}
+
 /// When others are missing, what is left of a history can still be told by its commands and versions.
 #[test]
 fn an_edit_can_be_taken_in_without_its_step_and_what_was_selected() {
