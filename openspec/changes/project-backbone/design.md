@@ -625,7 +625,7 @@ Every later step makes this test longer.
     was tried on GitHub's Macs with macOS 15, with the menus of the system, keys and clicks from System Events, and a mouse. After Escape in File, Edit and View, and after Undo and
     Select All in Edit, the page had the keyboard and the next letter arrived. Command-Z worked too, also after a menu. On three machines, Undo and Escape followed 0.1 to 1
     second after the menu had opened. Écrit made no mistake in any of this. For comparison, a bare window of Qt did Undo and Escape, and TextEdit did Undo, without a mistake too.
-  - **The driver is not for `cocoa`,** and says so if somebody tries. It calls `processEvents` after each command, and on a Mac that takes events which a menu of the system
+  - **The driver is not for `cocoa`,** and does not start there. It calls `processEvents` after each command, and on a Mac that takes events which a menu of the system
     waits for ([event dispatcher](https://github.com/qt/qtbase/blob/6.12/src/plugins/platforms/cocoa/qcocoaeventdispatcher.mm)). In 2 of 30 tries with the driver, Undo in the
     menu was held up for more than six seconds, until the next key came. The program itself never calls it.
   - **The program does not fetch the keyboard back by itself.** On Wayland a menu does get it, and Qt gives it back
