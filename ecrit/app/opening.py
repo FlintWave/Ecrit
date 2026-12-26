@@ -42,8 +42,8 @@ def open_script(script: Path, root: Path, look_again: Callable[[], object]) -> O
 
     The file is only read. `root` is the folder with the histories of all scripts, and `look_again`
     is for the `History`. Whatever is wrong with a history, the script still opens, except in one
-    case: another program has changed the file. This version cannot combine that with what was done
-    here, and one of the two would have to give way without anybody asking the writer.
+    case: another program has changed the file after the writer has changed the script here. This
+    version cannot combine the two, and one of them would have to give way without anybody asking.
     """
     script = Path(os.path.realpath(script))
     try:
@@ -92,7 +92,10 @@ def _with_history(
             history.close()
         except HistoryFault as fault:  # Nothing was written, so nothing is lost.
             log.warning("The history could not be closed: %s", fault)
-        return Opened(None, None, sentences.changed_elsewhere(script, has_changes=has_changes))
+        if has_changes:
+            return Opened(None, None, sentences.changed_elsewhere(script))
+        place = histories.begin_again(place, sha256.hexdigest())
+        history, project = History(place.history, look_again), None
     is_from_file = project is None
     if project is None:
         project = Project(read.paragraphs, read.fields)

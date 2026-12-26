@@ -131,9 +131,10 @@ def test_an_empty_script_is_never_taken_for_one_that_was_moved(tmp_path: Path) -
         b"[]",
         b'{"format": 2}',
         b'{"format": 1, "script": "/x"}',
-        b'{"format": 1, "script": "/x", "sha256": "no"}',
-        b'{"format": 1, "script": "", "sha256": "%s"}' % A.encode(),
-        b'{"format": 1, "script": 1, "sha256": "%s"}' % A.encode(),
+        b'{"format": 1, "script": "/x", "sha256": "%s", "history": "../.."}' % A.encode(),
+        b'{"format": 1, "script": "/x", "sha256": "no", "history": "history"}',
+        b'{"format": 1, "script": "", "sha256": "%s", "history": "history"}' % A.encode(),
+        b'{"format": 1, "script": 1, "sha256": "%s", "history": "history"}' % A.encode(),
     ],
 )
 def test_a_note_that_cannot_be_read_is_told_and_left_alone(desk: Desk, note: bytes) -> None:
@@ -175,24 +176,25 @@ def test_a_file_changed_elsewhere_after_changes_here_is_not_opened(desk: Desk) -
     before = {file: file.read_bytes() for file in desk.root.glob("*/" + histories.NOTE)}
     desk.script.write_bytes(b"Snow.\n")
     opened = desk.opens()
-    why = sentences.changed_elsewhere(desk.script, has_changes=True)
+    why = sentences.changed_elsewhere(desk.script)
     assert opened == Opened(None, None, why)
     assert {file: file.read_bytes() for file in before} == before
     assert desk.opens() == opened  # Its history is free again, and the answer is the same.
 
 
-def test_nobody_is_told_of_changes_that_were_never_made(desk: Desk) -> None:
+def test_a_file_changed_elsewhere_without_changes_here_begins_anew(desk: Desk) -> None:
     desk.opens().history.close()
-    before = desk.script.read_bytes()
+    [folder] = desk.root.glob("*/")
     desk.script.write_bytes(b"Snow.\n")
+    for _ in range(2):
+        opened = desk.opens()
+        assert (texts(opened), opened.why_not, opened.news) == (["Snow."], None, None)
+        opened.history.close()
+    desk.opens_and_types()
     opened = desk.opens()
-    why = sentences.changed_elsewhere(desk.script, has_changes=False)
-    assert opened == Opened(None, None, why)
-    assert "still has your own changes" not in why
-    desk.script.write_bytes(before)
-    opened = desk.opens()
-    assert texts(opened) == ["INT. HUT", "Rain."]
+    assert texts(opened) == ["xSnow."]
     opened.history.close()
+    assert len(list(folder.glob("history*"))) == 2  # The old one is still there.
 
 
 def test_changes_that_were_undone_are_changes_too(desk: Desk) -> None:

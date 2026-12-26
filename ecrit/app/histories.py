@@ -29,6 +29,7 @@ LOCK_MS = 5_000
 a history."""
 FORMAT = 1
 _SHA256 = re.compile("[0-9a-f]{64}")
+_HISTORY = re.compile("history(-[0-9a-f]+)?")
 NOTHING = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 """The hash of an empty file. Two of them have nothing in common."""
 
@@ -38,11 +39,12 @@ class Place(NamedTuple):
     script: Path
     sha256: str
     """What was in the script when it was last read, as 64 hexadecimal characters."""
+    name: str = HISTORY
 
     @property
     def history(self) -> Path:
         """The folder that `History` gets."""
-        return self.folder / HISTORY
+        return self.folder / self.name
 
 
 class Match(NamedTuple):
@@ -94,9 +96,19 @@ def begin(root: Path, script: Path, sha256: str) -> Place:
         lock.unlock()
 
 
+def begin_again(place: Place, sha256: str) -> Place:
+    """The script gets a new history, beside the one that it had."""
+    return write_down(place._replace(sha256=sha256, name=f"{HISTORY}-{secrets.token_hex(4)}"))
+
+
 def write_down(place: Place) -> Place:
     """Replaces the note as a whole, so that there is always either the old one or the new one."""
-    note = {"format": FORMAT, "script": str(place.script), "sha256": place.sha256}
+    note = {
+        "format": FORMAT,
+        "script": str(place.script),
+        "sha256": place.sha256,
+        "history": place.name,
+    }
     text = json.dumps(note, indent=1).encode()
     file = QSaveFile(str(place.folder / NOTE))
     is_open = file.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -137,7 +149,7 @@ def _all(root: Path) -> tuple[list[Place], list[Path]]:
         try:
             places.append(_read(folder))
         except (OSError, ValueError) as error:
-            if (folder / HISTORY).is_dir():
+            if any(folder.glob(f"{HISTORY}*")):
                 log.warning("The note in %s cannot be read: %s", folder, error)
                 unreadable.append(folder)
             # Otherwise the app ended while it made the folder, and nothing is in it.
@@ -148,12 +160,12 @@ def _read(folder: Path) -> Place:
     note = json.loads((folder / NOTE).read_bytes())
     if not isinstance(note, dict) or note.get("format") != FORMAT:
         raise ValueError("another format")
-    script, sha256 = note.get("script"), note.get("sha256")
-    if not (isinstance(script, str) and isinstance(sha256, str)):
+    script, sha256, name = (note.get(key) for key in ("script", "sha256", "history"))
+    if not (isinstance(script, str) and isinstance(sha256, str) and isinstance(name, str)):
         raise ValueError("something is missing")
-    if not (script and _SHA256.fullmatch(sha256)):
+    if not (script and _SHA256.fullmatch(sha256) and _HISTORY.fullmatch(name)):
         raise ValueError("something is not what it should be")
-    return Place(folder, Path(script), sha256)
+    return Place(folder, Path(script), sha256, name)
 
 
 def _plain(script: Path) -> str:

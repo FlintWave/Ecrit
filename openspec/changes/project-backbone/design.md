@@ -316,8 +316,7 @@ If the history cannot be opened, the script is still opened from the file, and t
   is never taken for one that was moved.
 - **Two programs** that open a new script at the same moment share one folder, because one makes it under a lock. The second one is told that the script is open
   already and keeps nothing.
-- **Without any change of the writer** the last row of the table holds as well, with a message that does not speak of changes. It would be possible to begin a
-  new history there, because nothing can be lost. That is to be decided.
+- **Without any change of the writer** the last row of the table does not hold, because there is nothing to combine. A new history begins beside the old one, which stays.
 - **If nothing of a history can be read,** its files are set aside, a new one begins with the script from the file, and the message says that the earlier changes cannot
   be read.
 - **A script file is read whole,** whatever its size.

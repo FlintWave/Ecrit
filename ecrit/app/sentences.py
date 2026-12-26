@@ -114,21 +114,15 @@ def unreadable(script: Path, why: OSError | CoreRefusal, *, is_known: bool = Fal
     return f"{name} cannot be opened. {why}"
 
 
-def changed_elsewhere(script: Path, *, has_changes: bool) -> str:
-    """The file is not the one that the history belongs to. `has_changes` says whether the writer
-    has changed anything here."""
+def changed_elsewhere(script: Path) -> str:
+    """The file is not the one that the changes in the history belong to."""
     said = (
         f"Another program has changed {name_of(Path(script.name))} since you last opened it here."
     )
-    if has_changes:
-        return (
-            f"{said} Écrit still has your own changes, but this version cannot combine the two "
-            "yet. So nothing was opened, and nothing was changed. Your changes are back as soon as "
-            "the file is as it was before."
-        )
     return (
-        f"{said} This version of Écrit cannot go on with a script after that yet. So nothing was "
-        "opened, and nothing was changed. You had made no changes in Écrit, so none are missing."
+        f"{said} Écrit still has your own changes, but this version cannot combine the two yet. So "
+        "nothing was opened, and nothing was changed. Your changes are back as soon as the file is "
+        "as it was before."
     )
 
 

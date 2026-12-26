@@ -82,8 +82,12 @@ The program MUST show the script, the plan, the title and the undo steps as they
 - **THEN** the next start shows every word that was typed
 
 #### Scenario: The file was changed by another program
-- **WHEN** the script file is not the one that the history knows
+- **WHEN** the script file is not the one that the history knows, and the writer has changed the script in Écrit
 - **THEN** nothing is opened, changed or combined, and a message says why
+
+#### Scenario: The file was changed by another program and never here
+- **WHEN** the script file is not the one that the history knows, and nothing was ever changed in Écrit
+- **THEN** the script opens as it is in the file, and a new history begins
 
 ### Requirement: Trouble is told
 A mistake in any part of the app MUST be shown to the writer in plain words and written to a log that holds no words from scripts.
