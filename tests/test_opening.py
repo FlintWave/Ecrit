@@ -37,7 +37,7 @@ class Desk:
 
     def writes(self, name: str, text: str) -> Path:
         script = self.script.with_name(name)
-        script.write_text(text, encoding="utf-8")
+        script.write_bytes(text.encode())  # The same on every system, also the ends of the lines.
         return script
 
     def hears(self, script: Path) -> str:
