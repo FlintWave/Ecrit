@@ -450,12 +450,13 @@ def test_a_folder_that_is_deleted_while_someone_writes(desk, closes_at_once: boo
     writer.until("it is kept", lambda sees: sees["waiting"] == 0)
     shutil.rmtree(desk.data)
     writer.types("b")
-    writer.until("it is told", lambda sees: sees["keeping"] == "not_kept" and sees["words"][1:])
-    assert writer.sees["words"][0].startswith("The folder where Écrit keeps your changes was del")
     if closes_at_once:
         writer.closes()
     else:
-        writer.until("it is kept again", lambda sees: sees["words"][-1] == KEPT)
+        # The folder is made again so soon that what is said until then may never be seen.
+        over = "They are being kept again, and nothing was lost."
+        writer.until("nothing was lost", lambda sees: sees["words"][0].endswith(over))
+        assert writer.sees["words"][1:] == [KEPT]
         writer.types("c")
         writer.until("that is kept too", lambda sees: sees["waiting"] == 0)
         writer.is_killed()
