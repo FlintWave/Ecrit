@@ -855,6 +855,31 @@ pub fn assert_undone(undone: &Session, story: &Story, from: u64) {
     assert_eq!(without_own(undone.project()), story.undone(from));
 }
 
+/// Gives every row of a table the checksum that belongs to it. Whoever makes such a file can do that too.
+pub fn seal(conn: &rusqlite::Connection, table: &str) {
+    use rusqlite::types::Value;
+    let mut query = conn
+        .prepare(&format!("SELECT *, rowid FROM {table}"))
+        .unwrap();
+    let count = query.column_count();
+    let mut rows = query.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let column = |n: usize| match row.get(n).unwrap() {
+            Value::Null => vec![],
+            Value::Integer(number) => number.to_string().into_bytes(),
+            Value::Real(number) => number.to_string().into_bytes(),
+            Value::Text(text) => text.into_bytes(),
+            Value::Blob(blob) => blob,
+        };
+        let columns: Vec<Vec<u8>> = (0..count - 2).map(column).collect();
+        let columns: Vec<&[u8]> = columns.iter().map(Vec::as_slice).collect();
+        let crc = ecrit_store::history::format::checksum(&columns);
+        let key: i64 = row.get(count - 1).unwrap();
+        let change = format!("UPDATE {table} SET crc = ?1 WHERE rowid = ?2");
+        conn.execute(&change, (crc, key)).unwrap();
+    }
+}
+
 /// The columns of a row of a later format, with a checksum that is right.
 pub fn write_later_row(path: &Path, id: u64, part: PartId, base: u64) {
     let part = part.to_string();

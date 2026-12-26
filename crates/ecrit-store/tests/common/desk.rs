@@ -47,6 +47,10 @@ struct Now {
     second_copy: Option<Does>,
     /// When an old file is written once more, which can take much more room than a new one.
     once_more: Option<Does>,
+    /// When an old file is removed because everything has come over.
+    removes: Option<Does>,
+    /// When some more comes over from an old file.
+    takes_over: Does,
     /// When it is read for that.
     reads_deleted: Does,
     /// How many threads are waiting for an answer.
@@ -79,6 +83,8 @@ impl Disk {
             in_use: None,
             second_copy: None,
             once_more: None,
+            removes: None,
+            takes_over: Does::Works,
             reads_deleted: Does::Works,
             stuck: 0,
             asked: 0,
@@ -134,7 +140,8 @@ impl Disk {
 
     fn asked(&self, step: &Step) -> io::Result<()> {
         let is_flush = matches!(step, Step::Flush(_) | Step::FlushNames);
-        let is_write = !is_flush && !matches!(step, Step::ReadDeleted(_));
+        let is_taken_over = matches!(step, Step::TakeOver(_));
+        let is_write = !is_flush && !is_taken_over && !matches!(step, Step::ReadDeleted(_));
         if is_write {
             self.does_between();
         }
@@ -154,17 +161,22 @@ impl Disk {
         };
         let is_read = matches!(step, Step::ReadDeleted(_));
         let is_once_more = matches!(step, Step::Commit(path) if is_aside(path));
+        let is_removed = matches!(step, Step::Remove(path) if is_aside(path));
         loop {
             let now_does = &mut *now;
             let does = match (&mut now_does.flusher, &mut now_does.in_use) {
                 (Some(does), _) if is_flusher => does,
                 (_, Some(does)) if is_in_use => does,
                 _ if is_read => &mut now_does.reads_deleted,
+                _ if is_taken_over => &mut now_does.takes_over,
                 _ if is_once_more && now_does.once_more.is_some() => {
                     now_does.once_more.get_or_insert(Does::Works)
                 }
                 _ if is_second_copy && now_does.second_copy.is_some() => {
                     now_does.second_copy.get_or_insert(Does::Works)
+                }
+                _ if is_removed && now_does.removes.is_some() => {
+                    now_does.removes.get_or_insert(Does::Works)
                 }
                 _ if is_flush => &mut now_does.flushes,
                 _ => &mut now_does.writes,
@@ -200,6 +212,16 @@ impl Disk {
 
     pub fn writes(&self, does: Does) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).writes = does;
+        self.1.notify_all();
+    }
+
+    pub fn takes_over(&self, does: Does) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).takes_over = does;
+        self.1.notify_all();
+    }
+
+    pub fn removes(&self, does: Does) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).removes = Some(does);
         self.1.notify_all();
     }
 

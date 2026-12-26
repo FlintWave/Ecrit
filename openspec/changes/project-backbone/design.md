@@ -193,6 +193,13 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - What is found is written in the same transaction as the point that makes it permanent. Otherwise nobody would hear of it if the app is killed between the two.
 - What nobody can understand while repairing, such as a point of a later format, is passed over and stays in the old file. A repair that fails at the same place
   again does not begin another file: it stops, keeps all files, and says so.
+- **How that is told apart from trouble with the disk:** damage, a later format, a panic and a misuse come again whenever the same is tried once more. A full disk
+  or one that refuses does not, and is tried again more and more rarely, for as long as it takes. The first failure of the first kind begins a new file as always,
+  because the new file itself may be what is wrong. At the second one the edits that were to come next are left out: those that are not here count as lost, each
+  time twice as many, and every old file stays for good. So it always ends.
+- **Numbers that somebody has made up** never stop the reading. A query for a number that no row can have finds nothing. A line in `flushed` that is more than 2^40
+  ahead counts as damaged. When the highest number is used up, everything is read, the next edit is refused, and the program says that nothing is kept.
+- The same goes for the second copy: one that cannot be made because of what is in the file begins a new file once, and after that waits longer and longer.
 - A note about a lost copy says which part it was of. A file that names another project than ours in `meta.project` is another's, whatever its number is.
 - A copy whose point cannot be read counts for its own document.
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.

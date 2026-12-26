@@ -11,7 +11,7 @@ use super::database::{Database, about, damaged_row, forgive_damage};
 use super::folder::Reach;
 use super::format::{Listed, Overview, Unreadable, pack_copy, pack_point, unpack_copy};
 use super::numbers::Numbers;
-use super::rows::{Copy, Kept, PointRow, number_out};
+use super::rows::{Copy, Kept, PointRow, number_out, number_to_find};
 use super::stretch::Stretch;
 
 /// The version of every part of a project, with that of the project itself.
@@ -118,13 +118,13 @@ impl Database {
     /// Whether there is a point after an edit, damaged or not.
     pub fn has_point(&self, after: u64) -> Result<bool, Fault> {
         let query = "SELECT EXISTS(SELECT 1 FROM points WHERE after_id = ?1)";
-        self.asks(query, [number_out(after)?])
+        self.asks(query, [number_to_find(after)])
     }
 
     /// Whether there is a full copy of a document that was made after an edit, damaged or not.
     pub(super) fn has_copy(&self, part: &str, after: u64) -> Result<bool, Fault> {
         let query = "SELECT EXISTS(SELECT 1 FROM copies WHERE part = ?1 AND after_id = ?2)";
-        self.asks(query, (part, number_out(after)?))
+        self.asks(query, (part, number_to_find(after)))
     }
 
     /// The edits after which there is a point, and whether the history begins anew there.
@@ -171,7 +171,11 @@ impl Database {
                 false
             })?;
             let Some(point) = point else { continue };
-            for listed in point.overview()?.documents {
+            // What a later version has written there is for that one to judge.
+            let Ok(overview) = point.overview() else {
+                continue;
+            };
+            for listed in overview.documents {
                 if !self.has_listed(&listed, &point)? {
                     let mut here = Numbers::default();
                     here.add(point.after, point.after);
@@ -199,9 +203,8 @@ impl Database {
         let Some((_, Some(row))) = self.point_until(to)? else {
             return Ok(None);
         };
-        let overview = match row.overview() {
-            Err(Unreadable::Damaged(_)) => return Ok(None),
-            overview => overview?,
+        let Ok(overview) = row.overview() else {
+            return Ok(None);
         };
         let mut known = Versions::new();
         for listed in overview.documents {
@@ -220,7 +223,7 @@ impl Database {
             "SELECT version, after_id FROM copies WHERE part = ?1 AND after_id <= ?2
              ORDER BY after_id DESC LIMIT 1",
         )?;
-        let mut found = query.query((part.to_string(), number_out(to)?))?;
+        let mut found = query.query((part.to_string(), number_to_find(to)))?;
         let Some(row) = found.next()? else {
             return Ok(None);
         };
@@ -238,7 +241,7 @@ impl Database {
         let query = format!(
             "SELECT {columns}, {key} FROM points WHERE {key} <= ?1 ORDER BY {key} DESC LIMIT 1"
         );
-        let to = i64::try_from(to).unwrap_or(i64::MAX);
+        let to = number_to_find(to);
         let mut query = self.prepare(&query)?;
         let last = query.column_count() - 1;
         let mut found = query.query([to])?;
@@ -338,7 +341,7 @@ impl Database {
         );
         let found = (|| {
             let mut query = self.prepare(&query)?;
-            let mut found = query.query((listed.part.to_string(), number_out(after)?))?;
+            let mut found = query.query((listed.part.to_string(), number_to_find(after)))?;
             let found = found.next()?.map(Copy::read).transpose()?;
             Ok(found)
         })();

@@ -4,7 +4,7 @@
 
 use super::Fault;
 use super::database::{Database, about, damaged, damaged_row};
-use super::format::Row;
+use super::format::{Row, Unreadable};
 use super::numbers::Numbers;
 use super::rows::{Copy, FileRow, Kept, Meta, Pack, PointRow, Sitting};
 
@@ -101,7 +101,11 @@ impl Database {
 
     /// Everything that a point lists has to be there. Says how much work it was to look for that.
     fn look_for_copies(&self, point: &PointRow) -> Result<usize, Fault> {
-        let documents = point.overview()?.documents;
+        let documents = match point.overview() {
+            // It is of a later version, and that knows what has to be there.
+            Err(Unreadable::Newer(_)) => return Ok(LOOK),
+            overview => overview?.documents,
+        };
         if self.takes_over()?.is_none() {
             for listed in &documents {
                 if !self.has_listed(listed, point)? {

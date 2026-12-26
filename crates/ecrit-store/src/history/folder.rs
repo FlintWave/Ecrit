@@ -43,6 +43,8 @@ pub enum Step {
     Remove(PathBuf),
     /// Some more of a file that somebody has deleted is read, to be written under this name.
     ReadDeleted(PathBuf),
+    /// Some more is taken over into this file from earlier ones.
+    TakeOver(PathBuf),
 }
 
 /// Is asked before every step, and can refuse it as a disk would. The tests look at the files at that
@@ -109,6 +111,27 @@ pub enum Said {
     Unreadable,
     /// The number of the history file, and how far it was flushed.
     Flushed(u32, Reach),
+}
+
+/// So many more edits than there are in the file were never flushed. A thousand edits every second would take 35 years.
+const LEAP: u64 = 1 << 40;
+
+impl Said {
+    /// What it says of a history that goes this far. Whoever has written that very many more edits were flushed has not
+    /// written them, and there might be no number left for the next one.
+    pub(super) fn of(self, reach: Reach) -> Self {
+        match self {
+            Self::Flushed(_, said) if !said.can_follow(reach) => Self::Unreadable,
+            said => said,
+        }
+    }
+}
+
+impl Reach {
+    /// Whether a history that went as far as this once can be the same one that goes only that far now.
+    pub(super) fn can_follow(self, now: Self) -> bool {
+        self.edit <= now.edit.saturating_add(LEAP) && self.file <= now.file.saturating_add(LEAP)
+    }
 }
 
 impl fmt::Debug for Folder {

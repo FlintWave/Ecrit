@@ -22,6 +22,7 @@ use super::claim::Claim;
 use super::erase::Erased;
 use super::findings::SPOILED;
 use super::folder::{Folder, Said, now_ms};
+use super::numbers::HIGHEST;
 use super::open::{Beginning, Findings, History, Recalled};
 use super::rows::{FileState, KnownFile, Sitting};
 use super::waiting::{At, CLOSED, Erase, HALF, Life, Line, Older, Own, Shared, State, What, wait};
@@ -433,6 +434,10 @@ impl Keeper {
         self.shared().check_process()?;
         let mut state = self.shared().lock();
         let number = state.next_file;
+        if number > HIGHEST {
+            let what = "There is no number left for another script file.";
+            return Err(Fault::Damaged(what.to_owned()));
+        }
         state.next_file += 1;
         state.add_note(What::File(number, Arc::new(file)));
         self.shared().wake_writer(state);
@@ -803,7 +808,7 @@ mod tests {
         let start = (read.start, read.first);
         let old = ecrit_core::Session::resume(read.past);
         keeper.erase(3, &[], LONG).unwrap();
-        let kept = keeper.keep(&old, false, start.clone(), Some(erasures));
+        let kept = keeper.keep(&old, None, start.clone(), Some(erasures));
         let kept = kept.unwrap();
         assert!(kept.is_none(), "it still knows what was erased");
         // While it is going on, nobody knows yet.
@@ -811,7 +816,7 @@ mod tests {
         let erasures = state.erasures;
         state.is_erasing = true;
         drop(state);
-        let kept = keeper.keep(&old, false, start, Some(erasures));
+        let kept = keeper.keep(&old, None, start, Some(erasures));
         assert!(kept.unwrap().is_none());
         keeper.shared().lock().is_erasing = false;
 

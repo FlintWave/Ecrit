@@ -18,7 +18,7 @@ use super::Fault;
 use super::erase::Erased;
 use super::folder::{Reach, now_ms};
 use super::format::Stored;
-use super::numbers::Numbers;
+use super::numbers::{HIGHEST, Numbers};
 use super::open::{Findings, Flusher, History};
 use super::point::{Point, Versions};
 use super::rows::{KnownFile, Sitting};
@@ -313,7 +313,8 @@ pub(super) struct State {
     pub mistake: Option<Fault>,
     /// How often it could not be begun again.
     pub failures: u64,
-    /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app.
+    /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app. Or there is no
+    /// number left for one.
     pub out_of_step: Option<Fault>,
     /// The edits that had to make room before they were flushed, when the file was given up after that. As soon
     /// as everything has come over, only those are left of them that are gone and were not shown yet.
@@ -552,6 +553,14 @@ impl State {
             record.commands[0].part(),
             record.base + record.commands.len() as u64,
         );
+        let last = self.handed.edit + own.pieces.len() as u64 + 1 + u64::from(record.rest);
+        if last.max(version) > HIGHEST {
+            // Only a file that somebody has made up can say that so many were used.
+            let fault = Fault::Damaged("There is no number left for another edit.".to_owned());
+            self.has_trouble(&fault);
+            self.out_of_step = Some(fault.clone());
+            return Err(fault);
+        }
         own.versions.insert(part, version);
         own.next += 1;
         if record.rest == 0 && own.pieces.is_empty() {

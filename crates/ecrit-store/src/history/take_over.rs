@@ -13,7 +13,7 @@ use ecrit_core::Project;
 use super::Fault;
 use super::database::{Database, about};
 use super::findings::{Findings, OTHERS, SPOILED};
-use super::folder::{Folder, Listing, Reach, SetAside, is_plain};
+use super::folder::{Folder, Listing, Reach, SetAside, Step, is_plain};
 use super::format::{Row, Stored, Unreadable};
 use super::numbers::{HIGHEST, Numbers};
 use super::open::{History, is_same_project};
@@ -472,7 +472,9 @@ impl TakingOver {
             let copied = copied.chain(remains.points.iter().copied()).max();
             let packed = remains.last_packed()?.max(copied.unwrap_or(0));
             let (row, damaged) = remains.database.last_whole::<Row>()?;
-            let edit = packed.max(row.unwrap_or(packed) + damaged);
+            // Those that are known to be lost had their numbers too.
+            let lost = remains.numbers_in(about::LOST)?.last().unwrap_or(0);
+            let edit = packed.max(row.unwrap_or(packed) + damaged).max(lost);
             let (row, damaged) = remains.database.last_whole::<FileRow>()?;
             reach.edit = reach.edit.max(edit.min(HIGHEST));
             reach.file = reach.file.max((row.unwrap_or(0) + damaged).min(HIGHEST));
@@ -1057,12 +1059,47 @@ impl History {
         let Some(mut taking) = self.taking_over.take() else {
             return Ok(None);
         };
+        let path = || Step::TakeOver(self.database.path().to_owned());
+        self.folder.about_to(path)?;
         let done = self.take_portion(&mut taking, before, most);
         // After a fault the files are looked at again from the start. What came over is not taken twice.
         if matches!(done, Ok(Some(_))) {
             self.taking_over = Some(taking);
         }
         done
+    }
+
+    /// Leaves out what cannot be taken over, because nothing can be made of it a second time either. What is not here of the
+    /// last `most` edits that were to come next counts as lost. All earlier files stay, because it may still be in them.
+    /// When the edits are here already, that was all.
+    pub(super) fn pass_over(&mut self, most: u64) -> Result<Findings, Fault> {
+        self.taking_over = None;
+        self.database.roll_back();
+        let Some(before) = self.database.takes_over()? else {
+            return Ok(Findings::default());
+        };
+        let mut keeps = second_copy();
+        keeps.add(1, u64::from(self.database.number()).saturating_sub(1));
+        self.database.at_once(|database| {
+            let mut found = told(SPOILED);
+            let lowest = database.first()?;
+            let first = before.saturating_sub(most).max(lowest);
+            if let Some(last) = before.checked_sub(1).filter(|last| *last >= first) {
+                let missing = database.present(first, last)?.missing(first, last);
+                found.lost = missing.without(database.lost());
+            }
+            database.add_lost(&found.lost)?;
+            database.add_numbers(about::KEEPS, &keeps)?;
+            match before {
+                0 => database.remove_meta(about::TAKES_OVER)?,
+                _ => {
+                    let next = if first == lowest { 0 } else { first };
+                    database.set_meta(about::TAKES_OVER, &next.to_string())?;
+                }
+            }
+            database.add_found(&found)?;
+            Ok(found)
+        })
     }
 
     /// Opens the files that something is still to come over from, unless they are open. From then on it does
@@ -1219,7 +1256,8 @@ fn torn_at(database: &Database, number: u64) -> Result<Numbers, Fault> {
     Ok(torn)
 }
 
-/// What is left of an edit of several parts when other records of it are in a gap. Nothing can be done with that.
+/// What is left of an edit of several parts when other records of it are in a gap. That is no whole edit any more, but it
+/// still counts for the parts that it changes.
 fn torn_beside(database: &Database, (first, last): (u64, u64)) -> Result<Numbers, Fault> {
     let mut torn = Numbers::default();
     let edit = |number: u64| -> Result<Option<(u64, u64)>, Fault> {

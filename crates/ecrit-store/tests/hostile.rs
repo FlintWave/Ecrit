@@ -14,19 +14,18 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::desk::{Desk, LONG, opens, quick};
-use common::{Scratch, known, left_behind, names};
+use common::{Scratch, check, known, left_behind, names, seal};
 use ecrit_core::{
     Command, Document, DocumentKind, Fields, Origin, ParaId, ParaKind, Paragraph, PartId, Place,
     Project, RECORD_FORMAT, Record, Selection, SessionId, StepId,
 };
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::format::{self, Listed, Overview, Stored, checksum};
+use ecrit_store::history::format::{self, Listed, Overview, Stored};
 use ecrit_store::history::keeper::Pace;
 use ecrit_store::history::numbers::HIGHEST;
 use ecrit_store::history::open::History;
 use ecrit_store::history::rows::FileState;
-use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 
 /// More than the slowest machine needs, and far less than for ever.
@@ -125,8 +124,10 @@ fn goes_on(
     keeper.close(LONG)?;
     drop(keeper);
     let memory = peak();
-    let (history, again) = History::open(&folder)?.expect("it is still there");
+    let (mut history, again) = History::open(&folder)?.expect("it is still there");
     assert_eq!(again, Default::default(), "it does not stay repaired");
+    // The app looks through all of it at every opening, and would begin one new file after another.
+    assert_eq!(check(&mut history), Ok(()), "it does not stay repaired");
     let rows = history.database().all_rows()?;
     for number in &later {
         assert!(
@@ -163,29 +164,6 @@ fn peak() -> Option<u64> {
     let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     std::fs::write("/proc/self/clear_refs", "5").ok()?;
     Some(kilobytes / 1024)
-}
-
-/// Gives every row of a table the checksum that belongs to it. Whoever makes such a file can do that too.
-fn seal(conn: &Connection, table: &str) {
-    let mut query = conn
-        .prepare(&format!("SELECT *, rowid FROM {table}"))
-        .unwrap();
-    let count = query.column_count();
-    let mut rows = query.query([]).unwrap();
-    while let Some(row) = rows.next().unwrap() {
-        let column = |n: usize| match row.get(n).unwrap() {
-            Value::Null => vec![],
-            Value::Integer(number) => number.to_string().into_bytes(),
-            Value::Real(number) => number.to_string().into_bytes(),
-            Value::Text(text) => text.into_bytes(),
-            Value::Blob(blob) => blob,
-        };
-        let columns: Vec<Vec<u8>> = (0..count - 2).map(column).collect();
-        let columns: Vec<&[u8]> = columns.iter().map(Vec::as_slice).collect();
-        let key: i64 = row.get(count - 1).unwrap();
-        let change = format!("UPDATE {table} SET crc = ?1 WHERE rowid = ?2");
-        conn.execute(&change, (checksum(&columns), key)).unwrap();
-    }
 }
 
 fn change(folder: &Path, file: &str, sql: &str, sealed: &[&str]) {
@@ -614,7 +592,9 @@ fn cases(desk: &Desk) -> Vec<Case> {
         ("notes in circles", &[Repaired], circles("meta")),
         ("files in circles", &[Repaired], circles("files")),
         // Numbers that nobody can have reached, all with the right checksum.
-        ("the highest mark", &[Told], bytes("flushed", mark(1, HIGHEST - 100).into())),
+        // No history can have grown by so much since. If one had, there would be no number left for the next edit.
+        ("a very high mark", &[Whole], bytes("flushed", mark(1, HIGHEST - 100).into())),
+        ("the highest mark", &[Whole], bytes("flushed", mark(1, HIGHEST).into())),
         ("a mark beyond", &[Whole], bytes("flushed", mark(1, HIGHEST + 1).into())),
         ("a mark of no file", &[Whole], bytes("flushed", mark(u64::from(u32::MAX), 3).into())),
         (

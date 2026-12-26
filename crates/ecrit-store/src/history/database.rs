@@ -24,7 +24,7 @@ use super::format::{
 use super::numbers::{HIGHEST, Numbers};
 use super::rows::{
     Copy, FileRow, FileState, Kept, KnownFile, Meta, Pack, PointRow, SCHEMA, Sitting,
-    is_other_value, number_out,
+    is_other_value, number_out, number_to_find,
 };
 use super::stretch::Stretch;
 
@@ -379,6 +379,13 @@ impl Database {
         Ok(())
     }
 
+    /// Undoes what a panic has left half done.
+    pub(super) fn roll_back(&mut self) {
+        if !self.is_alone() {
+            let _ = self.conn().execute_batch("ROLLBACK");
+        }
+    }
+
     /// Does several writes as one: all of them are there afterwards, or none.
     pub fn at_once<T>(
         &mut self,
@@ -443,7 +450,8 @@ impl Database {
     /// The number of the first edit after those that are still to be taken over from an earlier file.
     /// `None` when that is done, and 0 when only the end of it is left to do.
     pub fn takes_over(&self) -> Result<Option<u64>, Fault> {
-        self.number_in(about::TAKES_OVER)
+        // Behind the highest edit that there can be stands none any more.
+        self.number_up_to(about::TAKES_OVER, HIGHEST + 1)
     }
 
     /// The number of the first file that was begun after something was erased. All files with lower numbers
@@ -463,8 +471,12 @@ impl Database {
     }
 
     pub(super) fn number_in(&self, key: &str) -> Result<Option<u64>, Fault> {
+        self.number_up_to(key, HIGHEST)
+    }
+
+    fn number_up_to(&self, key: &str, highest: u64) -> Result<Option<u64>, Fault> {
         let number = self.meta(key)?.map(|number| number.parse::<u64>());
-        let number = number.map(|number| number.ok().filter(|n| *n <= HIGHEST));
+        let number = number.map(|number| number.ok().filter(|n| *n <= highest));
         number
             .map(|number| number.ok_or_else(|| damaged(SENSELESS)))
             .transpose()
@@ -543,8 +555,7 @@ impl Database {
             "SELECT {columns}, {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
         ))?;
         let last = query.column_count() - 1;
-        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
-        let mut rows = query.query([highest(from), highest(to)])?;
+        let mut rows = query.query([number_to_find(from), number_to_find(to)])?;
         let mut next = from;
         while let Some(row) = rows.next()? {
             self.patience.begins_anew();
@@ -573,8 +584,7 @@ impl Database {
         let mut query = self.conn().prepare_cached(&format!(
             "SELECT {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key} LIMIT 1"
         ))?;
-        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
-        let mut rows = query.query([highest(from), highest(to)])?;
+        let mut rows = query.query([number_to_find(from), number_to_find(to)])?;
         let row = rows.next()?;
         row.map(|row| in_order(row, 0, &mut { from })).transpose()
     }
@@ -611,11 +621,10 @@ impl Database {
         let mut query = self.conn().prepare(&format!(
             "SELECT {key}, {column} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
         ))?;
-        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
         let mut keys = vec![];
         let first_key = |from| self.first_key::<T>(from, u64::MAX);
         let is_whole = behind_damage(0, u64::MAX, first_key, |from, last| {
-            let mut rows = query.query([highest(from), i64::MAX])?;
+            let mut rows = query.query([number_to_find(from), i64::MAX])?;
             let mut next = from;
             while let Some(row) = rows.next()? {
                 self.patience.begins_anew();
@@ -725,7 +734,7 @@ impl Database {
         }
         let query = "SELECT id FROM records WHERE id BETWEEN ?1 AND ?2 ORDER BY id";
         let mut query = self.conn().prepare_cached(query)?;
-        let mut rows = query.query([number_out(from)?, number_out(to)?])?;
+        let mut rows = query.query([number_to_find(from), number_to_find(to)])?;
         let mut next = from;
         while let Some(row) = rows.next()? {
             self.patience.begins_anew();
@@ -766,7 +775,7 @@ impl Database {
             "SELECT first_id, last_id FROM packs WHERE first_id <= ?2 AND last_id >= ?1
              ORDER BY first_id",
         )?;
-        let packs = query.query_map([number_out(from)?, number_out(to)?], |row| {
+        let packs = query.query_map([number_to_find(from), number_to_find(to)], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
         })?;
         packs
@@ -837,7 +846,9 @@ impl Database {
         let query = "SELECT data FROM packs WHERE first_id = ?1";
         let data = self
             .conn()
-            .query_row(query, [number_out(first)?], |row| row.get::<_, Vec<u8>>(0));
+            .query_row(query, [number_to_find(first)], |row| {
+                row.get::<_, Vec<u8>>(0)
+            });
         match data {
             Ok(data) => Ok(unpack_rest(&data)),
             Err(error) => {
@@ -860,7 +871,7 @@ impl Database {
         let mut data = vec![];
         let blob = self
             .conn()
-            .blob_open(MAIN_DB, Pack::TABLE, "data", number_out(first)?, true);
+            .blob_open(MAIN_DB, Pack::TABLE, "data", number_to_find(first), true);
         let blob = match blob {
             Ok(blob) => blob,
             Err(error) => return forgive_damage(Err(error.into())).map(|()| data),
@@ -969,7 +980,7 @@ impl Database {
             FileRow::COLUMNS
         );
         let mut query = self.conn().prepare_cached(&query)?;
-        let mut found = query.query([number_out(id)?])?;
+        let mut found = query.query([number_to_find(id)])?;
         let mut next = id;
         while let Some(row) = found.next()? {
             let row = FileRow::read(row)?.ok_or_else(damaged_row::<FileRow>)?;
@@ -1054,7 +1065,7 @@ impl Database {
             "WHERE part = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
             params![
                 part.to_string(),
-                below.map_or(Ok(i64::MAX), number_out)?,
+                below.map_or(i64::MAX, number_to_find),
                 most
             ],
         )

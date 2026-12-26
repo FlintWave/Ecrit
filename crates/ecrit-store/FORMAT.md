@@ -45,7 +45,8 @@ history 3 edit 48210 file 96 crc32 935d8646
 
 That is the number of the history file, the number of the last edit and of the last row in `files` that were flushed, and the CRC-32
 of the text before ` crc32 ` in hexadecimal. If the history ends before that edit, something was lost. The line itself is not
-always flushed, so after a power cut it may name an older edit or be missing.
+always flushed, so after a power cut it may name an older edit or be missing. A line that is more than 2^40 edits or rows ahead of the
+history is damaged: a thousand edits a second take 35 years for that many.
 
 ## The tables
 
@@ -89,7 +90,7 @@ CREATE INDEX files_by_hash ON files(sha256);
 
 Rows of a later format can stand in a file of format 1. In `records` and in the lines of a pack `format` tells, and in packed JSON the
 field `format`. All columns but `edit` keep their meaning. An app that does not know the format reads everything that does
-not need those rows, and refuses the rest. When a later version of Écrit writes something that an older one must not overlook, it raises
+not need those rows, and refuses the rest. While repairing it passes over them, and the file with them stays. When a later version of Écrit writes something that an older one must not overlook, it raises
 `user_version` and the `format` in `meta`. An older one then refuses the whole file and changes nothing about it. If only
 `user_version` is higher, it is damaged, and the file is repaired. If `meta` cannot be read at all, `user_version` alone decides.
 
@@ -126,7 +127,8 @@ no writer reaches, however large the script is:
 
 - **Numbers** of edits, versions, rows and sessions' edits are at most 9007199254740991 (2^53 - 1), and numbers of files at most
   999999999. *Why nobody gets there:* a thousand edits a second, day and night, take 285,000 years. A new file is begun only after
-  trouble and after erasing. One every second would take 31 years.
+  trouble and after erasing. One every second would take 31 years. If somebody has made a file that has used the highest number, everything
+  in it can be read, and nothing more can be written into it. Écrit says so and begins no other file because of that.
 - **Packed data** unpacks to at most 16 MB (16 × 2^20 bytes), or to 16 times its own size if that is more. Data that would unpack to
   more than that gets an empty frame behind it that makes it large enough: `50 2a 4d 18`, the length of the rest in four bytes with the
   lowest first, and zeros. Every zstd passes over it. No frame needs a window of more than 8 MB (2^23 bytes). *Why nobody gets there:*
@@ -176,14 +178,14 @@ portions, and ends when nobody waits for it any more.
 | `project` | The ID of the project itself as a part, or nothing while there is no project |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
 | `follows` | The number of the file whose place it took, or nothing. Another history that stands in the folder with a number that none of the files names is not part of this one |
-| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed |
+| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed. This may be one more than the highest number of an edit |
 | `clears` | Only after erasing, and only until it is done: the number of the file that was begun then. All files with lower numbers, and a second copy of one, still hold what was erased. They are to be removed, and nothing is taken from them any more |
 | `clears_told` | Only together with `clears`, and with the same number, when an opening has told the writer that this erasing was finished. As long as a file cannot be removed, that is not said again |
 | `first` | Only after erasing: the number of the first edit that has to be there. Those before it were erased. In a history from which nothing was ever erased, it is 1 |
-| `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage |
+| `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage. A number in here can still have a row: what is left of an edit of several parts of which other records are gone. That is no whole edit, but it still counts for the part it changes |
 | `lost_files` | The same for rows in `files` |
 | `lost_copies` | The same for points and full copies: the numbers of the edits after which there was one that is gone. If nobody knows when a copy was made, it is the number of the point that lists it. The project is still there if an earlier point and the edits since are |
-| `keeps` | Only after trouble: the numbers of the files that stay although everything has been taken over from them, written as in `lost`. Something in them could not be read, or something is missing and one of them may have it. They go when the history is erased. `0` means that the second copy of that time stays too |
+| `keeps` | Only after trouble: the numbers of the files that stay although everything has been taken over from them, written as in `lost`. Something in them could not be read, or something is missing and one of them may have it. They go when the history is erased. `0` means that the second copy of that time stays too. If taking over fails twice because of what is in the files, what it failed on is left out, and all of them stay |
 | `found` | What has come to light about the history and was not shown to the writer yet, as a JSON object |
 
 An object in `found` with everything that can be in it. What was not found is left out:

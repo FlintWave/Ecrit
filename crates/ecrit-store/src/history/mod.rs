@@ -25,6 +25,7 @@
 //! [`Fault::Full`] from anything that writes or flushes only the second will do.
 
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub mod check;
 mod claim;
@@ -94,6 +95,30 @@ impl fmt::Display for Fault {
 }
 
 impl std::error::Error for Fault {}
+
+impl Fault {
+    /// Whether it comes from what is in a file, or from a mistake with it, and not from the disk. Then it comes again
+    /// whenever the same is tried once more.
+    fn comes_again(&self) -> bool {
+        matches!(
+            self,
+            Self::Newer(_) | Self::Damaged(_) | Self::Panicked(_) | Self::Misuse(_)
+        )
+    }
+}
+
+/// Does something with a file, where a panic is a fault like any other.
+fn without_panic<T>(work: impl FnOnce() -> Result<T, Fault>) -> Result<T, Fault> {
+    let done = catch_unwind(AssertUnwindSafe(work));
+    done.unwrap_or_else(|panic| Err(Fault::Panicked(said(&*panic))))
+}
+
+/// What a panic said.
+fn said(panic: &(dyn std::any::Any + Send)) -> String {
+    let fixed = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
+    let made = || panic.downcast_ref::<String>().cloned();
+    fixed.or_else(made).unwrap_or_default()
+}
 
 impl From<std::io::Error> for Fault {
     fn from(error: std::io::Error) -> Self {

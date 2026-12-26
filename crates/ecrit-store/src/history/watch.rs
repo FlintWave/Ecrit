@@ -10,9 +10,9 @@ use super::Fault;
 use super::findings::SPOILED;
 use super::format::Unreadable;
 use super::open::is_same_project;
+use super::said;
 use super::stretch::{Reading, Room};
 use super::waiting::{At, Fetched, Life, Older, Shared, State, wait};
-use super::writer::said;
 
 /// While something is going on, it looks so many times in the time that the disk has.
 const LOOKS: u32 = 4;

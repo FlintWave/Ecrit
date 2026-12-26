@@ -574,9 +574,15 @@ impl Kept for Meta {
     }
 }
 
+/// A number that is written into a file.
 pub(super) fn number_out(number: u64) -> Result<i64, Fault> {
     let fitting = i64::try_from(number).ok().filter(|_| number <= HIGHEST);
-    fitting.ok_or(Fault::Disk("A number is too large.".to_owned()))
+    fitting.ok_or(Fault::Misuse("A number is too large."))
+}
+
+/// A number that is looked for. No row has one that is too large for the file.
+pub(super) fn number_to_find(number: u64) -> i64 {
+    i64::try_from(number).unwrap_or(i64::MAX)
 }
 
 /// A damaged row can hold anything in any column, so a value of the wrong type is damage too.

@@ -7,8 +7,8 @@ use std::time::Instant;
 use super::Fault;
 use super::folder::Reach;
 use super::open::Flusher;
+use super::said;
 use super::waiting::{At, Life, Shared, State, wait};
-use super::writer::said;
 
 /// Puts everything that is written on the disk, now and then and whenever somebody asks.
 pub(super) fn run(shared: &Shared) {

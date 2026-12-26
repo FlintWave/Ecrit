@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use ecrit_core::{PartId, SessionId};
 
-use super::Fault;
 use super::check::Check;
 use super::claim::Claim;
 use super::erase::Erased;
@@ -23,6 +22,7 @@ use super::stretch::Stretch;
 use super::waiting::{
     At, Chore, Erase, Fetched, Job, Life, Line, Older, Request, Shared, State, What, rest_of, wait,
 };
+use super::{Fault, said, without_panic};
 
 /// So many edits come over from an earlier file at a time, or are fetched for undo. It takes some
 /// milliseconds, and then the edits that were handed over meanwhile come first.
@@ -63,6 +63,8 @@ pub(super) struct Writer {
     line: Option<(u64, Line)>,
     /// What is being fetched for undo in the session with this place in the list.
     reading: Option<(usize, Stretch)>,
+    /// How often something could not be taken over, whatever the disk does, since that was last done.
+    dead_ends: u32,
     packs: bool,
     check: Option<Check>,
     checks_structure: bool,
@@ -141,6 +143,7 @@ impl Writer {
             second_copy_rest: Rest::new(now),
             line: None,
             reading: None,
+            dead_ends: 0,
             packs: true,
             check: Some(database.start_check()),
             checks_structure: true,
@@ -634,11 +637,19 @@ impl Writer {
                 Ok(())
             }
             Ok(()) => {
-                self.rest.failures = 0;
+                // Much may come over well before the same fails once more.
+                if !self.shared.lock().takes_over {
+                    self.rest.failures = 0;
+                }
                 Ok(())
             }
             Err(Fault::Interrupted) => {
                 self.last_write = Instant::now();
+                Ok(())
+            }
+            // Beginning a new file has not helped the last time.
+            Err(Fault::Damaged(_)) if is_second_copy && self.second_copy_rest.failures > 0 => {
+                self.second_copy_rest.begins(retry);
                 Ok(())
             }
             // That was another file. This one is as good as before.
@@ -647,7 +658,12 @@ impl Writer {
                 Ok(())
             }
             // The new file will be good, and somebody may be waiting for what comes over into it.
-            Err(fault @ Fault::Damaged(_)) => Err(fault),
+            Err(fault @ Fault::Damaged(_)) => {
+                if is_second_copy {
+                    self.second_copy_rest.begins(retry);
+                }
+                Err(fault)
+            }
             Err(fault) => {
                 self.rest.begins(retry);
                 Err(fault)
@@ -662,12 +678,31 @@ impl Writer {
     }
 
     fn take_over(&mut self) -> Result<(), Fault> {
-        let taken = self
-            .open_old_files()
-            .and_then(|()| self.on_disk(|history| history.take_over_some(PORTION)));
-        if matches!(taken, Ok(None)) {
-            self.held.clear();
-        }
+        let taken = self.open_old_files().and_then(|()| {
+            self.on_disk(|history| without_panic(|| history.take_over_some(PORTION)))
+        });
+        let taken = match taken {
+            Err(fault) if fault.comes_again() => {
+                self.dead_ends += 1;
+                match self.dead_ends {
+                    // It may have to do with the new file. Whatever fails after that would begin one after another.
+                    1 => Err(fault),
+                    more => {
+                        let most = PORTION << more.min(32);
+                        self.on_disk(|history| history.pass_over(most)).map(Some)
+                    }
+                }
+            }
+            Ok(None) => {
+                self.held.clear();
+                self.dead_ends = 0;
+                Ok(None)
+            }
+            taken => {
+                self.dead_ends = self.dead_ends.min(1);
+                taken
+            }
+        };
         let mut state = self.shared.lock();
         state.takes_over_later = taken.is_err();
         state.takes_over = !matches!(taken, Ok(None));
@@ -1276,11 +1311,4 @@ fn write_edits(
 fn about_to_write(history: &History) -> Result<(), Fault> {
     let path = || Step::Commit(history.database().path().to_owned());
     Ok(history.folder().about_to(path)?)
-}
-
-/// What a panic said.
-pub(super) fn said(panic: &(dyn std::any::Any + Send)) -> String {
-    let fixed = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
-    let made = || panic.downcast_ref::<String>().cloned();
-    fixed.or_else(made).unwrap_or_default()
 }
