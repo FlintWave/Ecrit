@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs the tests of a full disk on a small file system that only this process sees, and the one of a script that may not
-# be written as an administrator, who can write everything. Linux only, by hand.
+# be written as an administrator, who can write everything. Linux only. CI runs it, and it works by hand too.
 set -e
 disk="$(mktemp -d)"
 unshare --user --map-root-user --mount sh -c '

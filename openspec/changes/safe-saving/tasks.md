@@ -8,14 +8,17 @@ Starts when `history-store`, `project-backbone` and `combine-versions` are merge
 - [x] 1.2 The folder that was opened once, and links (D3).
 - [ ] 1.3 The swap and the spare (D1, D2), permissions, attributes, hard links, on three systems.
   Built, and shown on Linux. Open until the CI is green on macOS and Windows.
+- [ ] 1.4 The rare cases that long random runs still find when a file is read again, and a title field with control characters between its lines, which
+  loses a line break. Each has a test of its own.
 
 ## 2. The open script
 
 - [ ] 2.1 Opening in every state of the table (D5), each from a prepared folder.
-- [ ] 2.2 Saving in the order of D1, with a kill between any two steps.
+- [ ] 2.2 Saving in the order of D1, with a kill between any two steps. What a failed save has left beside the script is dealt with after the next good one, too.
 - [ ] 2.3 When it saves (D4), and one save at a time.
-- [ ] 2.4 Outside changes (D6), questions, and an open composition.
-- [ ] 2.5 Closing (D7), states (D8), and a test with a very large script (D9).
+- [ ] 2.4 Outside changes (D6), questions, and an open composition. A file that another program is still writing, in pieces and with pauses.
+- [ ] 2.5 Closing (D7), a copy elsewhere, states (D8), and a test with a very large script (D9).
+- [ ] 2.6 A folder or a script that is moved, renamed, put into the trash or replaced while it is open (D10).
 
 ## 3. The app
 

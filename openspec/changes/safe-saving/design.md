@@ -81,10 +81,16 @@ rules 1, 3 and 4 of "Which version to compare with" in `openspec/research/2026-1
 While a composition is running, the change waits. Where the app has to ask, saving stops, typing and the history go on, and the state
 says that a question is open.
 
+**A file that is still being written is not a change yet.** Many programs empty a script and write it anew, and on a slow disk or in a cloud
+folder that can take a while. Whoever reads it in between finds a piece, and everything that is missing would look deleted. So a file that differs
+is taken in only when it has stayed the same for a while, in size, time and content, and a save waits for that too. How long is settled in 2.4 from
+what other programs do. If what stays is empty, or a known version that breaks off, the app asks.
+
 ### D7. Closing
 The script is saved, then the history is flushed. If the script cannot be saved but the history can, closing is possible and says where
 the words are. If neither works, the app does not close by itself: it offers to save a copy elsewhere. When the computer shuts down, it asks
-the system for time and does the same.
+the system for time and does the same. A copy goes to a name that nothing has yet. It is written and flushed beside that and then gets the name, so
+it is never there in part, and it takes the place of nothing.
 
 ### D8. How things stand
 `Saved`, `Saving`, `Unsaved` for a moment, `NotSaved` with a reason in plain words, `Question`, and whether the history is kept. The page
@@ -92,6 +98,18 @@ never waits for any of it. A disk that does not answer for a second is a reason.
 
 ### D9. Files of any size
 There is no size that would not be written or could not be opened again (D13 of `project-backbone`). The first plan refused more than 32 MB.
+
+### D10. A folder that is moved while its script is open
+On Linux and macOS an open folder stays the same one wherever it goes, so without a look at its path the script would be saved into the trash
+and nobody would know. With each look of D6 it is compared whether the path still leads to this folder.
+- **It has another place:** saving goes on there, because the script belongs to its folder. The window and the small file of the history
+  (`place.json`) take over the new path.
+- **It is in the trash, or gone:** saving stops, typing and the history go on, and the state says where the script was and what can be done.
+- **Something else is at the old path:** that is another folder, and nothing is written into it.
+- **Only the script is gone from its folder,** or has another name: saving stops, and the state says so and offers to put it back. That is never done
+  without asking, because the writer may have renamed or deleted it on purpose.
+
+On Windows nobody can move or rename the folder while the script is open. Windows says itself that the folder is in use.
 
 ## Risks
 
@@ -105,4 +123,6 @@ There is no size that would not be written or could not be opened again (D13 of 
 - **In place there is a gap.** Another program that saves between the last look and the writing is overwritten on Linux and macOS. That is
   about as long as the script takes to be written once. Windows keeps others out for that time.
 - **A program that holds the old file open** and writes into it after the look at what was swapped out writes into a file that is gone.
+- **Reading a file again is not perfect.** Long random runs find about one case in some hundred thousand in which the next save spells a line
+  differently from before, always in files that are hardly text. No words were lost in any of them (1.4).
 - **Other programs hold the file open** (Windows virus scanners). A swap that is refused is tried again for some seconds.
