@@ -166,7 +166,7 @@ impl Keeper {
     /// nothing of it can be read any more.
     pub fn begin(&self, session: &ecrit_core::Session) -> Result<Session, Fault> {
         let first = session.project().clone();
-        let kept = self.keep(session, true, (0, first), None)?;
+        let kept = self.keep(session, Some(Findings::default()), (0, first), None)?;
         kept.ok_or(Fault::Interrupted)
     }
 
@@ -187,17 +187,16 @@ impl Keeper {
                 return Ok(None);
             };
             let is_older = recalled.is_older();
-            let found = Findings {
-                older: recalled.older.into_iter().collect(),
-                missing: recalled.missing.into_iter().collect(),
+            let found = is_older.then(|| Findings {
+                older: recalled.older.iter().copied().collect(),
+                missing: recalled.missing.iter().copied().collect(),
                 ..Findings::default()
-            };
+            });
             let known = (recalled.start, recalled.first);
             let session = ecrit_core::Session::resume(recalled.past);
             // If something was erased meanwhile, this session still knows it. So it is read once more, after
             // that.
-            if let Some(kept) = self.keep(&session, is_older, known, Some(erasures))? {
-                self.has_found(found);
+            if let Some(kept) = self.keep(&session, found, known, Some(erasures))? {
                 return Ok(Some(Resumed {
                     session,
                     kept,
@@ -205,19 +204,6 @@ impl Keeper {
                 }));
             }
         }
-    }
-
-    /// Tells the app something that has come to light, and writes it down until the app has shown it.
-    fn has_found(&self, new: Findings) {
-        if new == Findings::default() {
-            return;
-        }
-        let mut state = self.shared().lock();
-        state.found.findings.add(new);
-        state.news += 1;
-        state.add_note(What::Found);
-        self.shared().wake_writer(state);
-        self.shared().watch.notify_one();
     }
 
     fn recall(&self, open: Option<PartId>, by: Instant) -> Result<Option<Recalled>, Fault> {
@@ -317,11 +303,14 @@ impl Keeper {
         }
     }
 
+    /// `found` says that nothing before leads to the project with which the session begins, and what is wrong with it.
+    /// That is written with the first point, which says from then on that this is the project.
+    ///
     /// `None` if something was erased, or is being erased, since there were so many `erasures`.
     fn keep(
         &self,
         session: &ecrit_core::Session,
-        starts: bool,
+        found: Option<Findings>,
         (start, first): (u64, Project),
         erasures: Option<u64>,
     ) -> Result<Option<Session>, Fault> {
@@ -351,7 +340,7 @@ impl Keeper {
             versions: session.project().versions(),
             next: session.records().last().map_or(0, |last| last.seq + 1),
             pieces: vec![],
-            starts,
+            starts: found.is_some(),
             written: 0,
             copied: 0,
             work: 0,
@@ -360,6 +349,11 @@ impl Keeper {
             start,
             first,
         });
+        if let Some(found) = found.filter(|found| *found != Findings::default()) {
+            state.found.findings.add(found);
+            state.news += 1;
+            shared.watch.notify_one();
+        }
         state.has_project = true;
         let from = state.handed.edit;
         state.add_note(What::Opened(number));

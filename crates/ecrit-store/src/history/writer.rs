@@ -426,11 +426,14 @@ impl Writer {
         }
     }
 
-    /// Writes that a session has begun, and what the project was then.
+    /// Writes that a session has begun, and what the project was then. If the history begins anew there, everything that was
+    /// found is written with it: from then on nobody can see any more that a part is older than it was.
     fn write_opened(&mut self, session: usize) -> Result<(), Fault> {
-        let (sitting, starts) = {
-            let own = &self.shared.lock().sessions[session];
-            (own.sitting.clone(), own.starts)
+        let (sitting, starts, found) = {
+            let state = self.shared.lock();
+            let own = &state.sessions[session];
+            let found = state.found.findings.clone();
+            (own.sitting.clone(), own.starts, own.starts.then_some(found))
         };
         let here = self.point_begins();
         let last = self.on_disk(|history| history.database().last_point(here))?;
@@ -461,6 +464,9 @@ impl Writer {
             about_to_write(history)?;
             history.database_mut().at_once(|database| {
                 database.open_session(&sitting)?;
+                if let Some(found) = &found {
+                    database.set_found(found)?;
+                }
                 if let Some(project) = &project {
                     database.set_project(project)?;
                 }

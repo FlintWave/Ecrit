@@ -4,11 +4,14 @@
 mod common;
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::desk::{Desk, Does, LONG, opens, quick};
 use common::{Scratch, known, left_behind, left_behind_of, names};
+use ecrit_core::PartId;
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::keeper::{Chore, Keeping, Pace};
@@ -236,6 +239,63 @@ fn what_was_found_is_told_until_the_app_has_shown_it() {
     desk.flush().unwrap();
     assert_eq!(told_after_a_kill(&desk), Findings::default());
     desk.keeper.close(LONG).unwrap();
+}
+
+/// A draft is gone or older than it was, and the app is killed at any moment while the project is opened. Either the next
+/// opening finds that again, or it is written down: the first point of the new session says that all is well.
+#[test]
+fn which_parts_are_older_is_never_forgotten_by_a_kill() {
+    for changes in [
+        // Nothing is left of the draft.
+        vec!["UPDATE copies SET data = x'00' WHERE part = ?1"],
+        // Only what it was in the beginning.
+        vec![
+            "UPDATE copies SET data = x'00' WHERE part = ?1 AND after_id > 0",
+            "UPDATE packs SET data = x'00' WHERE ?1 = ?1",
+        ],
+    ] {
+        let mut desk = closed("forgotten", true);
+        std::fs::remove_file(desk.folder.second_copy()).unwrap();
+        let draft = desk.writer.session.draft();
+        let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+        for change in &changes {
+            assert!(conn.execute(change, [draft.to_string()]).unwrap() > 0);
+        }
+        drop(conn);
+        let left = Arc::new(Mutex::new(vec![]));
+        let (steps, path) = (Arc::clone(&left), desk.folder.path().to_owned());
+        desk.disk.before_each(Some(Box::new(move |_| {
+            steps.lock().unwrap().push(left_behind(&path));
+        })));
+        desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+        let resumed = desk.keeper.resume(None, LONG).unwrap().unwrap();
+        assert!(resumed.is_older);
+        desk.keeper.flush(LONG).unwrap();
+        desk.disk.before_each(None);
+        let left = std::mem::take(&mut *left.lock().unwrap());
+        assert!(left.len() > 5, "{}", left.len());
+        let mut only_written = 0;
+        for (n, left) in left
+            .iter()
+            .chain([&left_behind(desk.folder.path())])
+            .enumerate()
+        {
+            let opened = History::open(&Folder::new(left.path())).unwrap();
+            let (history, findings) = opened.unwrap();
+            let (history, more) = history.repair().unwrap();
+            let recalled = history.recall(None, 10).unwrap().unwrap();
+            let names = |parts: &BTreeSet<PartId>| parts.contains(&draft);
+            let is_written = [&findings, &more]
+                .iter()
+                .any(|found| names(&found.older) || names(&found.missing));
+            let is_seen = recalled.older.contains(&draft) || recalled.missing.contains(&draft);
+            assert!(is_written || is_seen, "after {n} steps");
+            only_written += u32::from(!is_seen);
+        }
+        assert!(only_written > 0);
+        drop(resumed);
+        desk.keeper.close(LONG).unwrap();
+    }
 }
 
 /// Damage that is only met while the app is in use is as good a reason to tell the writer.
