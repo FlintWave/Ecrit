@@ -436,7 +436,10 @@ Settled while building 3.3:
   checked. If it was not taken, the page is held and the writer is told to copy everything.
 - **What the history found is acknowledged when its message has been painted.** The same words are not told twice, but what comes to light later is told, also if it
   reads the same.
-- **Trouble with keeping** is a message for as long as it lasts. When it is over, a message says so, and says that nothing was lost only if that is so.
+- **Trouble with keeping** is a message for as long as it lasts. When it is over, a message says so. It says that nothing was lost only when that is known (4.3): after some trouble a
+  new file is begun at once, and the older one is read later, piece by piece. `Standing.is_reading_older` says so as long as that is not done. The message is changed when it is
+  done, and also if a loss comes to light later, so that no two messages say the opposite of each other. If the writer has taken the message away, it does not come back for that.
+  "Nothing is missing", in the messages about damage, follows the same rule.
 - **A mistake of Écrit's own** while keeping gets a message of its own, once. The driver of `tests/program/` looks for one in every answer, so each test there fails
   on it.
 - **All sentences for writers** about files and keeping are in `ecrit/app/sentences.py`.
@@ -475,7 +478,8 @@ job that still runs. If the window stays open because something is not safe, cou
 - **The file** is `ecrit.log` in the folder for the state of programs ([Qt](https://doc.qt.io/qt-6/qstandardpaths.html)). It is 500 KB at most, with one older file beside it, and
   only this account can read it. Python's own `RotatingFileHandler` does that.
 - **If the app cannot start** because of a mistake, a dialog says so. If closing makes one, the window stays and offers Copy Everything and Close Anyway.
-- **Messages have at most 40 percent of the height of the window** and can be scrolled, with the newest in view. At 200 percent their words were cut off before.
+- **Messages have at most 40 percent of the height of the window** and can be scrolled, with the newest in view. At 200 percent their words were cut off before. Whether there is a
+  scroll bar follows from the room alone (4.3). Left to Qt, one that was there for a moment could stay: it made the words need another line, and for that line it was needed.
 - **Not done:** a crash of the whole process leaves nothing in the log. If a file of the app is missing, the check at the start says so only in the terminal.
 
 ### D10. Which history belongs to a file
@@ -494,11 +498,31 @@ If the history cannot be opened, the script is still opened from the file, and t
   `org.flintwave.Ecrit`. The small file is `place.json`: where the script is, and the hash of what was in it when it was last read. If somebody deletes the folder while the
   script is open, the history makes it again by itself and the program writes the small file again, or nobody would find the history.
 - **The same file under another name** (a link, or other capitals on some systems) has the same history.
-- **A script that was moved or renamed** keeps its history: nothing is at the old place, and the words are the same. The writer is told. If something is still at the old
-  place, this one is a copy and begins its own history. If several scripts with the same words are gone, none is guessed, and the message names them. An empty script
-  is never taken for one that was moved.
+- **A script that was moved or renamed** keeps its history: nothing is at the old place, and the words are the same. The writer is told, if there are changes. If something
+  is still at the old place, this one is a copy and begins its own history. If several scripts with the same words are gone, none is guessed. An empty script is never taken
+  for one that was moved.
+- **More is never guessed, but nothing is hidden (4.3).** A message names the script of every other history with changes of the writer that may belong to this one. When a
+  script gets a new history, these are the ones whose script is gone, or had the same words when it was last read. At any opening, it is one that was reached under the name
+  that is opened now, such as a link that leads to another draft since. Without changes there is no message. What cannot be read may have had changes, so it is named too.
+  - The small file also has the other names under which a script was opened or where it was before, and which histories the writer has been told of.
+  - The message comes at every opening until the writer has pressed OK, and then never again for the same ones. In Kate a notice that comes back although somebody has
+    answered it was reported as a fault ([1](https://bugs.kde.org/show_bug.cgi?id=514797), [2](https://bugs.kde.org/show_bug.cgi?id=515346)).
+  - It has one form for one script and for a hundred: what is the matter, what to do, and then the scripts, each in a line of its own. So the beginning and the buttons are
+    in view, and the list can be scrolled. Vim tells the same way which file its notes are about ([Vim](https://vimhelp.org/usr_11.txt.html)), and Emacs lists the files of
+    a session that was interrupted ([Emacs](https://www.gnu.org/software/emacs/manual/html_node/emacs/Recover.html)).
+- **Copy Kept Changes** is a button of every message that speaks of changes which are not on the page, also when the script is gone or another program has changed it. It copies each
+  of the scripts as the writer has left it, with its title and plan documents. If there are several, the place of each stands before it. Without this button, there was nothing to be
+  done as long as Écrit cannot save: moving the file back helps only if it still has the old words. A message says what cannot be copied, because it is damaged or open in another
+  window, and where some of it may be missing.
+- **Whether a script is gone** is asked of every place that a history knows, and one of them may be on a drive that hangs. So the opening waits for the answers for one second at
+  most. Nobody can say then that the script is gone, so it is not named, unless it had the same words or the same name. It is asked again at the next opening. That also goes for a
+  history that another window has only just begun, and which does not show yet whether there are changes.
+- **A new history counts as new** until an opening has found nothing that the writer does not know yet. So a message that was not answered, or an answer that did not come in
+  time, costs nothing.
 - **Two programs** that open a new script at the same moment share one folder, because one makes it under a lock. The second one is told that the script is open
   already and keeps nothing.
+- **A mistake of Écrit's own with a history** is like any other trouble with it: the script opens from the file, and the message says that nothing is being kept. If the words
+  themselves lead to the mistake, a dialog says that the script cannot be opened. A panic of the core counts as such a mistake.
 - **Without any change of the writer** the last row of the table does not hold, because there is nothing to combine. A new history begins beside the old one, which stays.
 - **If nothing of a history can be read,** its files are set aside, a new one begins with the script from the file, and the message says that the earlier changes cannot
   be read.
@@ -582,7 +606,10 @@ Every later step makes this test longer.
   documents and their titles, in the running program with 120 pages. The time goes from before the press until the letter is painted, with all else that is done in
   that turn, without the time in which other programs had all the processors. `tests/page/test_speed.py` has the same window for every kind of key.
   **One thing takes longer:** going from a plan document to a script of 120 pages takes about 50 ms, because the page has one document of Qt and draws all paragraphs
-  of the script anew. That happens at a click, and at an undo or redo that reaches the script while a plan document is on the page. Whether that may stay is open (4.1).
+  of the script anew. That happens at a click, and at an undo or redo that reaches the script while a plan document is on the page. It is measured like opening a script and not
+  like a key, with a limit of its own: 100 ms at 120 pages, held by `test_going_back_to_the_script` (decided in 4.1). Below 100 ms it feels immediate
+  ([Nielsen](https://www.nngroup.com/articles/response-times-3-important-limits/)), and a second way for the page to follow the project would be a risk for the words without
+  anybody seeing the gain.
 - **A kill at any moment costs nothing that was called safe:** `tests/program/test_kills.py`, 32 times in CI, by hand with `ECRIT_KILLS=500`.
 
 ### D13. No limit that a writer can reach
