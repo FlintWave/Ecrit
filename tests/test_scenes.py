@@ -321,6 +321,19 @@ def test_moving_with_the_keyboard(desk: Desk, said: list[str]) -> None:
     )
 
 
+def test_moving_a_scene_that_nobody_writes_in(desk: Desk) -> None:
+    """The keyboard stays with it, and the cursor where it is on the page."""
+    desk.press(Key.Key_Escape)
+    desk.press(Key.Key_Down)
+    for way, rows in [
+        (Key.Key_Down, [HUT, ARCHIVE, PIER]),
+        (Key.Key_Up, [HUT, PIER, ARCHIVE]),
+        (Key.Key_Up, [PIER, HUT, ARCHIVE]),
+    ]:
+        desk.press(way, Mod.AltModifier)
+        assert (desk.rows, desk.chosen, desk.here) == (rows, PIER, HUT)
+
+
 def test_moving_with_the_buttons(desk: Desk) -> None:
     """They move the scene that is written in, and nobody has to drag anything."""
     desk.press(Key.Key_Down)
@@ -357,13 +370,27 @@ def test_moving_with_the_mouse(desk: Desk, row: int, to: int, down: float, rows)
     assert desk.view.state() == desk.view.State.NoState
 
 
+def test_a_drop_after_the_script_was_held_does_nothing(desk: Desk) -> None:
+    """The window may begin to close while a scene is on its way."""
+    position = desk.view.dropEvent
+
+    def holds(event: QDropEvent) -> None:
+        desk.program._hold()
+        position(event)
+        assert not event.isAccepted()
+
+    desk.view.dropEvent = holds
+    desk.drag(0, 2, 0.9)
+    assert not desk.scenes.down.isEnabled() and desk.page.toPlainText() == WHOLE
+
+
 def test_a_drop_from_elsewhere_is_nothing_to_the_list(desk: Desk) -> None:
     mime = QMimeData()
     mime.setText("words")
     mime.setData(FORMAT, desk.page.ids[0].encode())
-    both = Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
-    for kind in (QDragEnterEvent, QDragMoveEvent, QDropEvent):
-        event = kind(QPointF(desk.at(2)), both, mime, Qt.MouseButton.LeftButton, Mod.NoModifier)
+    move = Qt.DropAction.MoveAction
+    for kind in (QDragEnterEvent, QDropEvent):
+        event = kind(QPointF(desk.at(2)), move, mime, Qt.MouseButton.LeftButton, Mod.NoModifier)
         desk.send(event)
         assert not event.isAccepted()
     assert desk.page.toPlainText() == WHOLE

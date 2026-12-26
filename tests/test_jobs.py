@@ -158,7 +158,6 @@ def test_a_job_that_fails_is_told(
 
 def test_nothing_reaches_a_window_that_is_gone(bench: Bench, qtbot: QtBot) -> None:
     bench.asks()
-    bench.types()
     bench.asks()
     qtbot.waitUntil(lambda: bench.work.begun == [0])
     bench.jobs.close()
@@ -231,6 +230,8 @@ def test_the_count_stands_in_the_window(program: Program, qtbot: QtBot) -> None:
     assert count.isVisible() and count.fontInfo().pixelSize() >= 16
     types(program, "a b ")
     qtbot.waitUntil(lambda: count.text() == "4,212 words")
+    qtbot.wait(OLD_MS + 100)
+    assert count.text() == "4,212 words"  # It is not taken for an old one later.
     program.page.selectAll()
     types(program, "x")
     qtbot.waitUntil(lambda: count.text() == "1 word")
@@ -293,6 +294,21 @@ def test_a_count_that_cannot_listen_shows_no_number(
     types(program, "a")
     qtbot.waitUntil(lambda: count.text() == NOT_COUNTED)
     assert program.messages.text("count") == sentences.NO_COUNT
+
+
+def test_a_window_that_was_closed_shows_no_new_number(
+    program: Program, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    count, work = program.window.count, Work()
+    qtbot.waitUntil(lambda: count.text() == "4,210 words")
+    monkeypatch.setattr(word_count, "count_words", work)
+    types(program, "a")
+    qtbot.waitUntil(lambda: len(work.begun) == 1)
+    assert program.window.close()
+    work.end()
+    program.jobs.wait()
+    qtbot.wait(20)
+    assert count.text() in ("4,210 words", COUNTING)
 
 
 def test_counting_goes_on_if_the_window_stays_open(

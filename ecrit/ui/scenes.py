@@ -28,7 +28,6 @@ from PySide6.QtGui import (
     QDrag,
     QDragEnterEvent,
     QDragLeaveEvent,
-    QDragMoveEvent,
     QDropEvent,
     QFont,
     QFontMetrics,
@@ -434,17 +433,12 @@ class View(QListView):
         self._carried = None
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        """Only a scene from this very list. Another window may show another script."""
+        """Only a scene from this very list. Another window may show another script. Of a drag that
+        is not taken here nothing more is heard."""
         if self._carried is None:
             event.ignore()
         else:
             super().dragEnterEvent(event)
-
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        if self._carried is None:
-            event.ignore()
-        else:
-            super().dragMoveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
         side = self.dropIndicatorPosition()

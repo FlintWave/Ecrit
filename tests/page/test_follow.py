@@ -204,6 +204,18 @@ def test_edits_elsewhere_do_not_move_what_is_in_view(long_script, is_in_view: bo
     assert writer.page.selected[1] == (writer.ids[200 + 26], 3)
 
 
+def test_an_edit_between_the_cursor_and_what_is_in_view(long_script) -> None:
+    writer = long_script
+    bar = writer.page.verticalScrollBar()
+    bar.setValue(bar.value() + 3_000)
+    row = next(row for row in range(400) if top_of(writer, row) > 200)
+    para, before = writer.ids[row], top_of(writer, row)
+    here = writer.ids[210], 0
+    assert top_of(writer, 210) < 0
+    writer.part.replace(here, here, "\n".join("new" * 9), "co_writer", 0, here, here)
+    assert abs(top_of(writer, writer.ids.index(para)) - before) <= 1
+
+
 def test_the_page_goes_along_with_the_scene_that_is_written_in(long_script) -> None:
     writer = long_script
     para, before = writer.ids[200], top_of(writer, 200)

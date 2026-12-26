@@ -78,7 +78,6 @@ class Jobs(QObject):
     def close(self) -> None:
         """Nothing starts any more, and nobody hears of what is still running."""
         self._is_closed = True
-        self._waiting.clear()
 
     def wait(self) -> None:
         """Until the last job is done. Python must not end while one uses it."""

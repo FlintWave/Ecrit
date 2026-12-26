@@ -190,6 +190,16 @@ def test_listeners_wait_until_the_page_is_painted(film: Film, qapp: QApplication
     page.deleteLater()
 
 
+def test_listeners_do_not_wait_for_ever_if_nothing_is_painted(film: Film, qtbot: QtBot) -> None:
+    """But they give the page some time, because not every system paints at once."""
+    ear = Ear()
+    film.live.listen("ear", film.first, ear)
+    started = time.monotonic()
+    film.types(film.first, ONE, "a")
+    qtbot.waitUntil(lambda: len(ear.heard) == 2)
+    assert time.monotonic() - started > 0.9 * live_module.UNPAINTED_MS / 1_000
+
+
 def test_who_begins_to_listen_hears_nothing_older(film: Film, qtbot: QtBot) -> None:
     early, late = Ear(), Ear()
     film.live.listen("early", film.first, early)
