@@ -16,7 +16,10 @@ from types import ModuleType
 import pytest
 
 DRIVER = Path(__file__).resolve().parent / "driver"
-LONG = 60  # Seconds. Only a test that fails waits for so long.
+LONG = 60  # Seconds. Only a test that fails waits for so long, and only if nobody answers.
+STILL = 20
+"""If the window shows the same for so many seconds, nothing more will come. The window itself tries
+ten times for a second to close, and that is the longest that it stands still."""
 # Qt says this on the platform without a screen: the first for every window, the second on a Mac,
 # where the font that this platform takes for the usual one does not exist. Any other font that is
 # missing counts.
@@ -32,13 +35,19 @@ PRIVATE = ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIM
 class Program:
     """The program while it runs. `sees` is what its window showed last."""
 
-    def __init__(self, command: list[str], env: dict[str, str], errors: Path) -> None:
+    def __init__(self, command: list[str], env: dict[str, str], errors: Path, at: Path) -> None:
+        """`at` is the folder that it is started in."""
         self._errors = errors
         self.may_err = False
         """Whether Écrit itself may make a mistake. Only a test that asked for one says so."""
         with errors.open("wb") as stream:
             self.process = subprocess.Popen(
-                command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stream
+                command,
+                env=env,
+                cwd=at,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stream,
             )
         self._answers: queue.Queue[bytes] = queue.Queue()
         threading.Thread(target=self._listen, daemon=True).start()
@@ -50,7 +59,10 @@ class Program:
         self._answers.put(b"")
 
     def _answer(self) -> dict:
-        line = self._answers.get(timeout=LONG)
+        try:
+            line = self._answers.get(timeout=LONG)
+        except queue.Empty:
+            pytest.fail(f"The program does not answer. {self.said}")
         assert line, f"The program has ended. {self.said}"
         answer = json.loads(line)
         assert self.may_err or answer["mistake"] is None, answer["mistake"]
@@ -92,8 +104,8 @@ class Program:
         """What stands in every menu, by its name."""
         return self._ask("menus")
 
-    def chooses(self, menu: str, entry: str) -> dict:
-        return self._ask("choose", menu=menu, entry=entry)
+    def chooses(self, menu: str, entry: str, *, with_mouse: bool = False) -> dict:
+        return self._ask("choose", menu=menu, entry=entry, with_mouse=with_mouse)
 
     def resizes(self, width: int, height: int) -> dict:
         return self._ask("resize", width=width, height=height)
@@ -131,10 +143,14 @@ class Program:
         """Types quickly. The answer also says how long the slowest key took."""
         return self._ask("time_keys", text=text)
 
-    def until(self, what: str, is_so: Callable[[dict], bool]) -> dict:
-        start = time.monotonic()
+    def until(self, what: str, is_so: Callable[[dict], bool], still: float = STILL) -> dict:
+        """Looks until it is so, or until nothing has changed for `still` seconds."""
+        before, since = None, time.monotonic()
         while not is_so(self.looks()):
-            assert time.monotonic() - start < LONG, f"never: {what}. {self.sees}"
+            now = time.monotonic()
+            if self.sees != before:
+                before, since = self.sees, now
+            assert now - since < still, f"never: {what}. {self.sees}"
         return self.sees
 
     def closes(self) -> None:
@@ -189,28 +205,32 @@ class Desk:
         core: ModuleType | None = None,
         screens: Sequence[tuple[int, int, int, int]] = (),
     ) -> Program:
-        """The screens are given as x, y, width and height."""
+        """The screens are given as x, y, width and height. The script has to be named with its
+        whole path."""
         env = self.env | ({"ECRIT_CORE_FOR_TESTS": str(core.__file__)} if core else {})
+        at = Path.cwd()
         if screens:
+            # A colon would end the name for Qt, so it cannot be that of a file on another drive.
+            at = self.home
             env["QT_QPA_PLATFORM"] = f"offscreen:configfile={self._written_down(screens)}"
         if options is None:
             options = ("--data-folder", str(self.data))
         command = [sys.executable, "-m", "ecrit", *options, str(script or self.script)]
         errors = self.home / f"errors-{len(self.programs)}.txt"
-        program = Program(command, env, errors)
+        program = Program(command, env, errors, at)
         self.programs.append(program)
         return program
 
     def _written_down(self, screens: Sequence[tuple[int, int, int, int]]) -> str:
         names = ("x", "y", "width", "height")
         as_usual = {"logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}
-        file = self.home / "screens.json"
+        file = "screens.json"
         all_ = [
             {"name": f"screen {n}"} | dict(zip(names, own, strict=True)) | as_usual
             for n, own in enumerate(screens)
         ]
-        file.write_text(json.dumps({"screens": all_}))
-        return os.path.relpath(file)  # A colon would end it for Qt.
+        (self.home / file).write_text(json.dumps({"screens": all_}), encoding="utf-8")
+        return file
 
 
 @pytest.fixture(scope="session")

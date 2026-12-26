@@ -6,6 +6,7 @@ program knows nothing of it. A command comes in as a line of JSON, is carried ou
 the window with real keys and clicks, and the answer says what the window shows then.
 """
 
+import faulthandler
 import importlib.machinery
 import importlib.util
 import json
@@ -15,6 +16,10 @@ import threading
 import time
 
 import typist
+
+HANG = 40
+"""After so many seconds without an answer the program writes down where each of its threads is. The
+test waits a little longer."""
 
 
 def _use(file: str) -> None:
@@ -26,11 +31,12 @@ def _use(file: str) -> None:
     loader.exec_module(core)
 
 
+faulthandler.dump_traceback_later(HANG)  # Until it has told what its window shows.
 if file := os.environ.get("ECRIT_CORE_FOR_TESTS"):
     _use(file)
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence  # noqa: E402
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QWindow  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
@@ -52,12 +58,16 @@ from ecrit.ui.title import TitleRow  # noqa: E402
 from ecrit.ui.window import Window  # noqa: E402
 
 histories = []
+"""Those that the program writes to. It goes on with the last one."""
 _History = core.History
 
 
-def _remember(*args):
-    histories.append(_History(*args))
-    return histories[-1]
+def _remember(folder, *look_again):
+    """Of these the program wants to hear what is new. Others are only opened to look into them."""
+    own = _History(folder, *look_again)
+    if look_again:
+        histories.append(own)
+    return own
 
 
 core.History = _remember
@@ -94,6 +104,7 @@ class Driver(QObject):
             *lines, rest = (rest + piece).split(b"\n")
             for line in lines:
                 with self._asking:
+                    faulthandler.dump_traceback_later(HANG)
                     self.asked.emit(line.decode())
         os._exit(3)  # The test is gone.
 
@@ -102,6 +113,7 @@ class Driver(QObject):
         # From here on it asks for nothing more.
         self._asking.acquire()
         tell({"mistake": mistake()})
+        faulthandler.dump_traceback_later(HANG)
 
     def obey(self, line: str) -> None:
         window = shown_window()
@@ -118,19 +130,21 @@ class Driver(QObject):
                     QTest.keyClick(handle, letter)
             case "press":
                 for name in command["keys"]:
-                    # Whatever this system uses for Undo, or else the keys themselves.
+                    # Whatever this system has for a command or for Undo, or else the keys
+                    # themselves.
                     standard = getattr(QKeySequence.StandardKey, name, None)
                     known = [] if standard is None else QKeySequence.keyBindings(standard)
+                    if name in commands.BY_NAME:
+                        known = commands.keys_of(name)
                     key = (known[0] if known else QKeySequence(name))[0]
                     QTest.keyClick(handle, key.key(), key.keyboardModifiers())
             case "click":
                 [button] = [own for own in buttons(window) if own.text() == command["name"]]
-                at = button.mapTo(window, button.rect().center())
-                QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=QPoint(at))
+                click(handle, button.mapTo(window, button.rect().center()))
             case "menus":
                 return menus(window)
             case "choose":
-                choose(window, command["menu"], command["entry"])
+                choose(window, command["menu"], command["entry"], command["with_mouse"])
             case "resize":
                 window.resize(command["width"], command["height"])
             case "move":
@@ -139,8 +153,7 @@ class Driver(QObject):
                 own = {"scenes": SceneList, "documents": DocumentList}[command["of"]]
                 view = window.findChild(own).view
                 row = view.visualRect(view.model().index(command["row"]))
-                at = view.viewport().mapTo(window, row.center())
-                QTest.mouseClick(handle, Qt.MouseButton.LeftButton, pos=QPoint(at))
+                click(handle, view.viewport().mapTo(window, row.center()))
             case "close":
                 handle.close()  # As the button in the title bar does.
             case "disk":
@@ -251,11 +264,12 @@ def menus(window: QWidget) -> dict:
     return {"menus": found, "commands": [own.name for own in commands.COMMANDS]}
 
 
-def open_menu(window: QWidget, action: QAction) -> QMenu:
-    """With Alt and the letter that is underlined."""
+def open_menu(window: QWidget, action: QAction, with_mouse: bool = False) -> QMenu:
+    """With Alt and the letter that is underlined, or with a click. A Mac has no such letters."""
     letter = action.text().partition("&")[2][0]
-    if sys.platform == "darwin":  # A Mac has no such letters.
-        window.findChild(QMenuBar).setActiveAction(action)
+    if with_mouse or sys.platform == "darwin":
+        bar = window.findChild(QMenuBar)
+        click(window.windowHandle(), bar.mapTo(window, bar.actionGeometry(action).center()))
     else:
         QTest.keyClick(window.windowHandle(), letter, Qt.KeyboardModifier.AltModifier)
     menu = QApplication.activePopupWidget()
@@ -263,12 +277,19 @@ def open_menu(window: QWidget, action: QAction) -> QMenu:
     return menu
 
 
-def choose(window: QWidget, name: str, entry: str) -> None:
-    """Opens a menu with the keyboard, goes down to an entry and presses Enter."""
+def click(window: QWindow, at: QPoint) -> None:
+    QTest.mouseClick(window, Qt.MouseButton.LeftButton, pos=at)
+
+
+def choose(window: QWidget, name: str, entry: str, with_mouse: bool) -> None:
+    """Opens a menu, goes down to an entry with the keyboard and presses Enter, or clicks both."""
     [action] = [own for own in window.findChild(QMenuBar).actions() if bare(own.text()) == name]
-    menu = open_menu(window, action)
+    menu = open_menu(window, action, with_mouse)
     [wanted] = [own for own in menu.actions() if bare(own.text()) == entry]
     assert wanted.isEnabled(), entry
+    if with_mouse:
+        click(menu.windowHandle(), menu.actionGeometry(wanted).center())
+        return
     for _ in menu.actions():
         if menu.activeAction() is wanted:
             break
@@ -384,6 +405,7 @@ def mistake() -> str | None:
 
 
 def tell(answer: dict) -> None:
+    faulthandler.cancel_dump_traceback_later()
     os.write(1, json.dumps(answer).encode() + b"\n")
 
 

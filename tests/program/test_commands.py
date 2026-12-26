@@ -122,7 +122,10 @@ def test_every_command_does_something(film, core_for_tests: ModuleType) -> None:
     writer.ends()
     seen["message.close_anyway"] = "Close Anyway"
 
+    film.script.unlink()
     writer = film.starts()
+    assert writer.clicks("Copy Kept Changes")["copied"].startswith("Low Water\n\n")
+    seen["message.copy_kept"] = "Copy Kept Changes"
     writer.presses("Ctrl+W")
     writer.ends()
     seen["file.close"] = "Close"
@@ -160,6 +163,29 @@ def test_a_menu_says_what_can_be_done_and_why_not(film) -> None:
     writer.ends()
 
 
+def test_the_page_has_the_keyboard_again_after_a_menu(film) -> None:
+    """Whether somebody uses it with keys or with the mouse, and also if they choose nothing."""
+    writer = film.starts()
+    page = writer.sees["focus"]
+    for with_mouse in (True, False):
+        before = writer.sees["page"]
+        writer.chooses("Line", "Character", with_mouse=with_mouse)
+        assert (writer.sees["focus"], writer.sees["kinds"][0]) == (page, "character")
+        writer.chooses("Line", "Scene Heading", with_mouse=with_mouse)
+        assert writer.types("a")["page"][0] == f"a{before[0]}"
+        writer.chooses("Edit", "Undo Typing", with_mouse=with_mouse)
+        writer.menus()
+        assert writer.types("b")["page"][0] == f"b{before[0]}"
+        writer.chooses("Edit", "Select All", with_mouse=with_mouse)
+        assert "Wind." in writer.sees["selected"]
+        writer.chooses("Plan", "New Document", with_mouse=with_mouse)
+        assert writer.types("P")["title"]["text"] == "P"
+        writer.chooses("Plan", "Delete Document", with_mouse=with_mouse)
+        assert (writer.sees["page"][0], writer.sees["focus"]) == (f"b{before[0]}", page)
+        writer.presses("Left")  # Nothing is selected any more.
+    writer.closes()
+
+
 def test_the_list_of_scenes_without_room_for_it(film) -> None:
     """It stands in place of the page, and choosing a scene or Escape brings the page back."""
     writer = film.starts()
@@ -175,7 +201,7 @@ def test_the_list_of_scenes_without_room_for_it(film) -> None:
     assert writer.sees["page"] is None
     assert writer.presses("Escape")["focus"] == page and writer.sees["scenes"] is None
     # What undo changes is shown. The list shows where scenes stand, and the page all the rest.
-    writer.presses("Ctrl+L", "Alt+Up" if "Alt+Up" in keys_of(writer, "Scene") else "Ctrl+Alt+Up")
+    writer.presses("Ctrl+L", "scene.move_up")
     writer.until("moved", lambda now: now["scenes"]["rows"] == [f"The {PIER}", HUT])
     assert writer.presses("Ctrl+Z")["page"] is None
     writer.until("moved back", lambda now: now["scenes"]["rows"] == [HUT, f"The {PIER}"])
@@ -188,7 +214,3 @@ def test_the_list_of_scenes_without_room_for_it(film) -> None:
     writer.presses("Escape", "Ctrl+L")
     assert writer.sees["page"] is not None and writer.sees["focus"] == "Scenes"
     writer.closes()
-
-
-def keys_of(writer, menu: str) -> list[str]:
-    return [keys for own in writer.menus()["menus"][menu] for keys in own["keys"]]
