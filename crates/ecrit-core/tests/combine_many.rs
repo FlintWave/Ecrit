@@ -136,6 +136,53 @@ fn three_computers(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'s
     failed
 }
 
+/// The same two files are combined ten times more, always with the old shared version, because nobody
+/// remembered that it was done. Nothing may be lost, and with known IDs nothing may pile up.
+fn again_and_again(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'static str> {
+    let triple = Triple::random(library, seed);
+    let [one, other] = &triple.sides;
+    let combine_with = |script: &[Paragraph], side: &[Paragraph]| {
+        combined(Some(&triple.shared), script, side, ids_are_known).paras
+    };
+    let size = |script: &[Paragraph]| script.iter().map(|para| words(&para.text).len()).sum();
+    let first = combine_with(one, other);
+    let mut script = first.clone();
+    let mut sizes: Vec<usize> = vec![];
+    for round in 0..10 {
+        script = combine_with(&script, [one, other][round % 2]);
+        sizes.push(size(&script));
+    }
+    let mut failed = vec![];
+    if sizes[3] < sizes[9] {
+        failed.push("piles up");
+    }
+    if shape(&script) != shape(&first) {
+        failed.push("changed");
+    }
+    let bounds = Bounds::new(&triple.shared, &[one, other], &triple.kinship);
+    if !bounds.lost(&script).is_empty() {
+        failed.push("lost");
+    }
+    failed
+}
+
+#[test]
+fn combining_again_and_again_loses_nothing() {
+    let library = Library::new();
+    for ids_are_known in [true, false] {
+        let failures = for_many(50, |seed| again_and_again(&library, seed, ids_are_known));
+        // By words alone, "Yes." in another place is another line, because two people may both have written
+        // it. So it is added every time.
+        let [changed, piles_up, lost] = if ids_are_known {
+            [16.0, rarely(), 0.0]
+        } else {
+            [45.0, 22.0, rarely()]
+        };
+        let seldom = [("changed", changed), ("piles up", piles_up), ("lost", lost)];
+        judge(&failures, 50, &seldom);
+    }
+}
+
 #[test]
 fn three_computers_end_with_one_script() {
     let library = Library::new();

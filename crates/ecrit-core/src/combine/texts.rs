@@ -96,8 +96,8 @@ pub(super) fn has_only_more_marks(kind: ParaKind, text: &str, other: &str) -> bo
     change(&was, &now).0.is_empty() && counts(text) == counts(other)
 }
 
-/// The notes and cut text inside a text, its scene number and its "(CONT'D)". `None` if these are not all
-/// that does not count, as with a note that somebody broke.
+/// The notes and cut text inside a text, its scene number and its "(CONT'D)". Half a note, that somebody
+/// broke, is words. `None` if these are not all that does not count.
 fn marks(kind: ParaKind, text: &str) -> Option<Vec<String>> {
     let mut marks = vec![];
     let mut words = String::new();
@@ -112,7 +112,12 @@ fn marks(kind: ParaKind, text: &str) -> Option<Vec<String>> {
         } else {
             "*/"
         };
-        let end = start + 2 + rest[start + 2..].find(end)? + 2;
+        let inside = start + 2;
+        let Some(end) = rest[inside..].find(end).map(|end| inside + end + 2) else {
+            words.push_str(&rest[..inside]);
+            rest = &rest[inside..];
+            continue;
+        };
         words.push_str(&rest[..start]);
         marks.push(squeezed(&rest[start..end]));
         rest = &rest[end..];
@@ -363,6 +368,9 @@ mod tests {
         let both = |old, one, other| with_both_changes(ParaKind::Action, old, one, other);
         assert_eq!(both(one, two, "B. [[y]] [[x]]").unwrap(), "B. [[y]] [[x]]");
         assert_eq!(both(two, one, "B. [[x]]").unwrap(), "B. [[x]]");
+        // Also next to half a note that somebody broke.
+        let done = "PANEL 2 [[x]] /* or not";
+        assert_eq!(both("PANEL 2", done, "PANEL 2 [[x]]").unwrap(), done);
         let kind = ParaKind::SceneHeading;
         let both = |old, one, other| with_both_changes(kind, old, one, other);
         let (day, night) = ("HALL - DAY #3#", "HALL - NIGHT #3#");
