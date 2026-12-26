@@ -24,7 +24,7 @@ mod _core {
         FountainSource, OpenedScript, TextLook, WrittenScript, read_fountain, write_fountain,
     };
     #[pymodule_export]
-    use crate::history::{Found, History, HistoryFault, KnownFile, Standing};
+    use crate::history::{Found, History, HistoryFault, KnownFile, Standing, edits_on_disk};
     #[pymodule_export]
     use crate::outcome::Outcome;
     #[pymodule_export]

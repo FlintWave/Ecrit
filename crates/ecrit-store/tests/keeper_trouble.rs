@@ -84,6 +84,38 @@ fn after_a_fault_a_new_file_is_begun_and_nothing_is_missing() {
     }
 }
 
+/// Edits are kept again as soon as there is a new file. Whether something was lost with the old one is only known when
+/// that was read to its end, so the app has to know when that is, and is told to look again then.
+#[test]
+fn it_says_as_long_as_an_older_file_is_still_being_read() {
+    let mut desk = Desk::either("reading-older", 6, quick());
+    desk.writes(150);
+    desk.flush().unwrap();
+    assert!(!desk.standing().is_reading_older);
+    desk.disk.takes_over(Does::Hangs);
+    desk.disk.in_use(Does::RefusesOnce(BROKEN));
+    desk.writes(20);
+    desk.until("there was trouble", |now| now.troubles > 0);
+    desk.disk.is_stuck();
+    let now = desk.standing();
+    assert_eq!((now.keeping, now.is_reading_older), (Keeping::Kept, true));
+    // Everything that happened up to here has been told.
+    let mut rang = usize::MAX;
+    while rang != desk.bell.rang() {
+        rang = desk.bell.rang();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(desk.standing().is_reading_older);
+    desk.disk.takes_over(Does::Works);
+    desk.until("it is read to its end", |now| !now.is_reading_older);
+    let asked = desk
+        .keeper
+        .ask(LONG, |history| history.database().takes_over());
+    assert_eq!(asked, Ok(Ok(None)));
+    let bell = &desk.bell;
+    bell.until("the app is told to look again", || bell.rang() > rang);
+}
+
 /// The control for all of this: without the keeper, one refused write is one lost edit.
 #[test]
 fn without_a_keeper_a_fault_costs_an_edit() {

@@ -40,6 +40,7 @@ struct Told {
     trouble: Option<Fault>,
     is_behind: bool,
     troubles: u64,
+    takes_over: bool,
     news: u64,
 }
 
@@ -70,6 +71,7 @@ fn work(
             trouble: state.why_not(),
             is_behind: state.is_behind,
             troubles: state.troubles,
+            takes_over: state.takes_over,
             news: state.news,
         };
         match state.life {

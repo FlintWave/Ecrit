@@ -548,6 +548,11 @@ class Standing:
         history goes on in a new file after one, as after trouble with the disk, so nothing else
         would tell. This is always a bug."""
 
+    @property
+    def is_reading_older(self) -> bool:
+        """After trouble a new file was begun, and an older one is still being read or written once
+        more. Until this is over, nobody knows whether something was lost with it."""
+
 @final
 class Found:
     """What came to light about the history when it was opened, and since. All of it but the first
@@ -753,6 +758,11 @@ def write_fountain(snapshot: Snapshot, source: FountainSource) -> WrittenScript:
 
     This never leaves out a word. It touches no file on disk. Python's other threads run meanwhile.
     """
+
+def edits_on_disk(folder: str | PathLike[str]) -> int | None:
+    """How many edits the history in a folder has, by the line in it that says how far it was
+    flushed. This does not open the history, so it can be asked while another window has it. There
+    may be a few more by now. `None` if there is no such line, or none that makes sense."""
 
 def starts_scene(kind: Kind) -> bool:
     """Whether a paragraph of this kind is the heading of a scene, or of a page or a panel of a

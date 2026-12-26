@@ -56,6 +56,9 @@ pub struct Standing {
     /// The first mistake of Écrit's own since the history was opened. The keeper goes on in a new file after one, as
     /// after any other trouble, and still somebody has to hear of it.
     pub mistake: Option<Fault>,
+    /// Something is still to come over from an earlier file, also when that has failed and is tried again. Until it
+    /// is over, nobody knows whether something was lost with that file.
+    pub is_reading_older: bool,
 }
 
 /// The history of a project, kept by threads of its own.
@@ -381,6 +384,7 @@ impl Keeper {
                 troubles: 1,
                 last_trouble: Some(fault.clone()),
                 mistake: Some(fault),
+                is_reading_older: false,
             };
         }
         let state = self.shared().lock();
@@ -398,6 +402,7 @@ impl Keeper {
             troubles: state.troubles,
             last_trouble: state.last_trouble.clone(),
             mistake: state.mistake.clone(),
+            is_reading_older: state.takes_over || state.unsaved.is_some(),
         }
     }
 

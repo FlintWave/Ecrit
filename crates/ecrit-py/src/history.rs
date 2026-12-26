@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use ecrit_core::{PartId, Session as Core};
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::Folder;
+use ecrit_store::history::folder::{Folder, Said};
 use ecrit_store::history::format::pack_frame;
 use ecrit_store::history::keeper::{self, Chore, Keeper, Keeping, Pace, Resumed};
 use ecrit_store::history::open::{Erasing, Findings};
@@ -121,6 +121,7 @@ pub struct Standing {
     troubles: u64,
     last_trouble: Option<&'static str>,
     mistake: Option<String>,
+    is_reading_older: bool,
 }
 
 /// What was found when the history was opened, and since.
@@ -203,6 +204,16 @@ fn name_of(state: FileState) -> &'static str {
     }
 }
 
+/// How many edits there are in a folder with a history, as far as it says without being opened. `None` if it does
+/// not say.
+#[pyfunction]
+pub fn edits_on_disk(py: Python<'_>, folder: PathBuf) -> Option<u64> {
+    match py.detach(|| Folder::new(&folder).read_mark()) {
+        Ok(Said::Flushed(_, reach)) => Some(reach.edit),
+        Ok(Said::Nothing | Said::Unreadable) | Err(_) => None,
+    }
+}
+
 /// The history of a project.
 #[pyclass(frozen, module = "ecrit._core")]
 pub struct History {
@@ -266,6 +277,7 @@ impl History {
             troubles: now.troubles,
             last_trouble: now.last_trouble.map(|fault| words(&fault).1),
             mistake: now.mistake.map(|fault| fault.to_string()),
+            is_reading_older: now.is_reading_older,
         }
     }
 
