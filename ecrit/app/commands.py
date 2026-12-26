@@ -342,10 +342,11 @@ COMMANDS = (
         keys=("Ctrl+0",),
         why_not=lambda program: None if program.text_size != SIZES[0] else "it is that already",
     ),
-    Command("message.done", "OK", lambda program, key: program.messages.take_back(key)),
+    Command("message.done", "OK", lambda program, key: program.has_read(key)),
     Command(
         "message.copy_everything", "Copy Everything", lambda program: program.copy_everything()
     ),
+    Command("message.copy_kept", "Copy Kept Changes", lambda program: program.copy_kept()),
     Command("message.close_anyway", "Close Anyway", lambda program: program.close_anyway()),
 )
 BY_NAME = {command.name: command for command in COMMANDS}

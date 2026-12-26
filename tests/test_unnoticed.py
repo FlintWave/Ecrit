@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from test_documents import compose, field, makes, titled
 from test_scenes import HUT, PIER, Desk, opens
-from test_start import Ledger, program
+from test_start import Ledger, like, program
 
 from ecrit._core import CoreRefusal, History, Project
 from ecrit.app import histories, opening
@@ -20,12 +20,6 @@ from ecrit.ui import title as title_module
 
 __all__ = ["opens", "program", "titled"]
 Key, Mod = Qt.Key, Qt.KeyboardModifier
-
-
-def like(real: object, **otherwise: object) -> SimpleNamespace:
-    """The same as something from the core, with one thing that is otherwise."""
-    known = {name: getattr(real, name) for name in dir(real) if not name.startswith("_")}
-    return SimpleNamespace(**known | otherwise)
 
 
 # What is said
@@ -108,7 +102,7 @@ def test_what_is_typed_after_a_look_at_the_page_is_a_step_of_its_own(titled: Des
     titled.window.go_to_title()
     titled.type("b")
     assert field(titled).text == "Low Waterab"
-    titled.press(Key.Key_Z, Mod.ControlModifier)
+    titled.does("edit.undo")
     assert field(titled).text == "Low Watera"
 
 

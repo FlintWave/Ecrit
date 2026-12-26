@@ -2,8 +2,8 @@
 """Which history belongs to a script file.
 
 Every script that was opened has a folder of its own among the data of the app. The folder has a
-random name. In it are the history and a small note, which says where the script is and what was in
-it when it was last read.
+random name. In it are the history and a small note, which says where the script is, what was in it
+when it was last read, and what else is needed to tell the writer of changes that they may miss.
 """
 
 from __future__ import annotations
@@ -13,11 +13,16 @@ import logging
 import os
 import re
 import secrets
+import time
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
+from threading import Thread
 from typing import NamedTuple
 
 from PySide6.QtCore import QIODevice, QLockFile, QSaveFile
+
+from ecrit._core import History, HistoryFault, edits_on_disk
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +32,8 @@ LOCK = "lock"
 LOCK_MS = 5_000
 """Another program has the lock for a few milliseconds. If that one hangs, the script opens without
 a history."""
+PATIENCE = 1.0
+"""So many seconds the opening of a script waits at most for drives with other scripts."""
 FORMAT = 1
 _SHA256 = re.compile("[0-9a-f]{64}")
 _HISTORY = re.compile("history(-[0-9a-f]+)?")
@@ -40,6 +47,13 @@ class Place(NamedTuple):
     sha256: str
     """What was in the script when it was last read, as 64 hexadecimal characters."""
     name: str = HISTORY
+    names: tuple[str, ...] = ()
+    """Where the script was before, and the other names under which it was opened."""
+    is_new: bool = False
+    """This is a new history, and changes that are kept elsewhere may belong to the script. That is
+    looked for at every opening until nothing is left that the writer does not know."""
+    told: tuple[str, ...] = ()
+    """The folders of the histories of which the writer knows."""
 
     @property
     def history(self) -> Path:
@@ -53,11 +67,14 @@ class Match(NamedTuple):
     place: Place | None
     moved_from: Path | None = None
     """Where the script was before, if it has been moved since it was last read."""
-    alike: tuple[Path, ...] = ()
-    """Where scripts with the same words were that are gone. This may be one of them, or not, so
-    their changes are left alone."""
-    unknown: tuple[Path, ...] = ()
-    """Folders with a history of which nobody can say any more to which script it belongs."""
+
+
+class Others(NamedTuple):
+    """Other histories with changes that may belong to a script."""
+
+    places: tuple[Place, ...] = ()
+    is_all: bool = True
+    """If not, a drive has not answered, or another window has only just begun to write."""
 
 
 def find(root: Path, script: Path, sha256: str | None) -> Match:
@@ -67,15 +84,71 @@ def find(root: Path, script: Path, sha256: str | None) -> Match:
     there is, or nobody can say, this is a copy, and a copy has a history of its own. `sha256` is
     `None` if the script cannot be read.
     """
-    places, unreadable = _all(root)
+    places, _ = _all(root)
     if (place := _of(script, sha256, places)) is not None:
         return Match(place)
-    gone = [place for place in places if place.sha256 == sha256 and _is_gone(place.script)]
-    if sha256 == NOTHING:
-        gone = []
-    if len(gone) == 1:
-        return Match(gone[0], moved_from=gone[0].script)
-    return Match(None, alike=tuple(place.script for place in gone), unknown=tuple(unreadable))
+    if sha256 != NOTHING:
+        gone, _ = _gone([place for place in places if place.sha256 == sha256])
+        if len(gone) == 1:
+            return Match(gone[0], moved_from=gone[0].script)
+    return Match(None)
+
+
+def others(root: Path, place: Place, opened: Path) -> Others:
+    """The other histories with changes of the writer that may belong to this script, those first
+    that are more likely to. Nobody can know, so none of them is used. Each is given until the
+    writer has said that they know. `opened` is the name under which the script was opened."""
+    places, unreadable = _all(root)
+    known_as, known = {str(opened), str(place.script)}, {place.folder.name, *place.told}
+    rest = [own for own in places if own.folder.name not in known]
+    rest.sort(key=lambda own: str(own.script))
+    found = [own for own in rest if known_as & {str(own.script), *own.names}]
+    is_all = True
+    if place.is_new:
+        if place.sha256 != NOTHING:
+            found += [own for own in rest if own.sha256 == place.sha256]
+        gone, is_all = _gone(rest)
+        found += gone
+        for folder in unreadable:
+            if folder.name not in known:
+                found += [Place(folder, folder, "", name) for name in _histories_in(folder)]
+    answers = [(own, has_changes(own)) for own in {own.history: own for own in found}.values()]
+    is_all = is_all and all(has_any is not None for _, has_any in answers)
+    return Others(tuple(own for own, has_any in answers if has_any), is_all)
+
+
+def has_changes(place: Place) -> bool | None:
+    """Whether the writer has ever changed anything there. What cannot be read may have had
+    changes. `None` if another window has it open and has not written down any change so far, which
+    it does twice a second."""
+    if not place.history.is_dir():
+        return False  # The app ended right after it had written the note.
+    known = edits_on_disk(place.history)
+    if known:
+        return True
+    try:
+        history = History(place.history)
+    except HistoryFault as fault:
+        return None if fault.reason == "in_use" and known is not None else True
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:  # A panic in the core is no `Exception`.
+        log.warning("Another history could not be looked at.", exc_info=True)
+        return True
+    found = history.found()
+    is_less = found.lost or found.missing or found.is_end_unknown
+    has_any = bool(is_less) or history.standing().handed_over > 0
+    try:
+        history.close()
+    except HistoryFault as fault:  # Nothing was written, so nothing is lost.
+        log.warning("Another history could not be closed: %s", fault)
+    return has_any
+
+
+def know(place: Place, of: Iterable[Place]) -> Place:
+    """The writer has said that they know of these other histories."""
+    told = dict.fromkeys((*place.told, *(own.folder.name for own in of)))
+    return write_down(place._replace(told=tuple(told)))
 
 
 def begin(root: Path, script: Path, sha256: str) -> Place:
@@ -89,7 +162,7 @@ def begin(root: Path, script: Path, sha256: str) -> Place:
     try:
         if (place := _of(script, sha256, _all(root)[0])) is not None:
             return place
-        place = Place(root / secrets.token_hex(16), script, sha256)
+        place = Place(root / secrets.token_hex(16), script, sha256, is_new=True)
         place.folder.mkdir()
         return write_down(place)
     finally:
@@ -98,7 +171,8 @@ def begin(root: Path, script: Path, sha256: str) -> Place:
 
 def begin_again(place: Place, sha256: str) -> Place:
     """The script gets a new history, beside the one that it had."""
-    return write_down(place._replace(sha256=sha256, name=f"{HISTORY}-{secrets.token_hex(4)}"))
+    name = f"{HISTORY}-{secrets.token_hex(4)}"
+    return write_down(place._replace(sha256=sha256, name=name, is_new=True))
 
 
 def write_down(place: Place) -> Place:
@@ -108,6 +182,9 @@ def write_down(place: Place) -> Place:
         "script": str(place.script),
         "sha256": place.sha256,
         "history": place.name,
+        "names": place.names,
+        "is_new": place.is_new,
+        "told": place.told,
     }
     text = json.dumps(note, indent=1).encode()
     file = QSaveFile(str(place.folder / NOTE))
@@ -149,7 +226,7 @@ def _all(root: Path) -> tuple[list[Place], list[Path]]:
         try:
             places.append(_read(folder))
         except (OSError, ValueError) as error:
-            if any(folder.glob(f"{HISTORY}*")):
+            if _histories_in(folder):
                 log.warning("The note of a history cannot be read: %s", error)
                 unreadable.append(folder)
             # Otherwise the app ended while it made the folder, and nothing is in it.
@@ -165,7 +242,16 @@ def _read(folder: Path) -> Place:
         raise ValueError("something is missing")
     if not (script and _SHA256.fullmatch(sha256) and _HISTORY.fullmatch(name)):
         raise ValueError("something is not what it should be")
-    return Place(folder, Path(script), sha256, name)
+    names, told = (note.get(key, []) for key in ("names", "told"))
+    for own in (names, told):
+        if not (isinstance(own, list) and all(isinstance(name, str) for name in own)):
+            raise ValueError("something is no list of names")
+    is_new = bool(note.get("is_new"))
+    return Place(folder, Path(script), sha256, name, tuple(names), is_new, tuple(told))
+
+
+def _histories_in(folder: Path) -> list[str]:
+    return sorted(own.name for own in folder.glob(f"{HISTORY}*") if _HISTORY.fullmatch(own.name))
 
 
 def _plain(script: Path) -> str:
@@ -178,6 +264,28 @@ def _is_same(one: Path, other: Path) -> bool:
         return os.path.samefile(one, other)
     except OSError:
         return False
+
+
+def _gone(places: list[Place]) -> tuple[list[Place], bool]:
+    """Those whose script is certainly gone, and whether there was an answer for all. One may be on
+    a drive that hangs, and nobody can wait for that."""
+    answers: dict[Path, bool] = {}
+    beside: dict[Path, list[Place]] = {}
+    for place in places:
+        beside.setdefault(place.script.parent, []).append(place)
+
+    def ask(places: list[Place]) -> None:
+        for place in places:
+            answers[place.folder] = _is_gone(place.script)
+
+    asked = [Thread(target=ask, args=(own,), daemon=True) for own in beside.values()]
+    for thread in asked:
+        thread.start()
+    until = time.monotonic() + PATIENCE
+    for thread in asked:
+        thread.join(max(0, until - time.monotonic()))
+    known = dict(answers)
+    return [place for place in places if known.get(place.folder)], len(known) == len(places)
 
 
 def _is_gone(script: Path) -> bool:

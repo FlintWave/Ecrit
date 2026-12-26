@@ -32,8 +32,11 @@ def reasons() -> list[str]:
 
 
 def found(*, is_older: bool = False, is_from_file: bool = False, **what: object) -> str | None:
+    """As if everything had been looked through."""
     found = SimpleNamespace(**vars(NOTHING) | what)
-    return sentences.found(found, is_older=is_older, is_from_file=is_from_file)
+    return sentences.found(
+        found, is_older=is_older, is_from_file=is_from_file, is_all_there=not is_older
+    )
 
 
 def fault(reason: str) -> HistoryFault:
@@ -119,6 +122,8 @@ def test_a_message_names_the_document_that_is_meant(older: tuple, where: str) ->
 
 
 def test_whether_something_was_lost_is_not_glossed_over() -> None:
+    damaged = SimpleNamespace(**vars(NOTHING) | {"damaged": "x"})
+    assert sentences.found(damaged).endswith("It has been repaired.")
     assert "nothing was lost" in sentences.trouble_is_over(is_all_there=True)
     assert "nothing was lost" not in sentences.trouble_is_over(is_all_there=False)
 

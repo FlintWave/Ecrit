@@ -12,7 +12,8 @@ import logging
 import threading
 import time
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -136,6 +137,14 @@ class LiveProject(QObject):
 
     def title(self, part: str) -> str:
         return self._core.title(part)
+
+    def everything(self, shown: Mapping[str, tuple[str, str]] = MappingProxyType({})) -> str:
+        """The script and every plan document, each with its title, for another program. `shown` has
+        the title and words of parts of which a page knows better than the core."""
+        pieces = []
+        for part in (self._core.draft, *(own for own, _ in self.plan())):
+            pieces += shown.get(part) or (self.title(part), self.part(part).words())
+        return "\n\n".join(piece for piece in pieces if piece)
 
     def snapshot(self, part: str) -> Snapshot:
         return self._core.snapshot(part)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import platform
 import sys
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -24,7 +25,7 @@ from ecrit._core import CoreRefusal, HistoryFault
 from ecrit.app import histories, sentences
 from ecrit.app.jobs import Jobs
 from ecrit.app.live import Change, LivePart, LiveProject
-from ecrit.app.opening import Opened, open_script
+from ecrit.app.opening import Opened, open_script, words_in
 from ecrit.app.settings import FILE, SIZES, Settings
 from ecrit.app.trouble import TOLD, Ours, Trouble
 from ecrit.ui.controls import Controls
@@ -33,8 +34,10 @@ from ecrit.ui.window import Window
 from ecrit.ui.word_count import NAME as COUNT
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ecrit._core import Found, Outcome, SceneGoal
-    from ecrit.ui.messages import Words
+    from ecrit.ui.messages import Button, Words
     from ecrit.ui.page import ScriptPage
     from ecrit.ui.title import TitleField
 
@@ -88,9 +91,14 @@ def run(script: Path, folder: Path | None = None, trial: Trial | None = None) ->
         fonts.script_font()
         program = Program(script, folders.data, trial, settings, trouble)
         program.show()
-    except Exception:
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as mistake:
         log.exception("Écrit could not start.", extra=TOLD)
-        QMessageBox.critical(None, "Écrit", sentences.NOT_STARTED + _noted(trouble))
+        # A panic in the core is no `Exception`, and all that it has to do with here is the script.
+        is_panic = not isinstance(mistake, Exception)
+        said = sentences.breaks_on(script) if is_panic else sentences.NOT_STARTED
+        QMessageBox.critical(None, "Écrit", said + _noted(trouble))
         trouble.end()
         return 1
     code = app.exec()
@@ -135,6 +143,8 @@ class Program(QObject):
         else:
             opened = trial.opened
         self.history, self._place = opened.history, opened.place
+        self._kept = opened.kept
+        """Other histories with changes, of which a message tells."""
         self.script: LivePart | None = None
         """The draft that is open."""
         self.part: LivePart | None = None
@@ -156,6 +166,10 @@ class Program(QObject):
         self._tellings = 0
         self._found: dict[str, Found] = {}
         """What the messages with these keys tell, until somebody can have read it."""
+        self._findings: dict[str, Callable[..., str]] = {}
+        """The words of these messages, which depend on whether everything is there."""
+        self._at_opening: dict[str, bool] = {}
+        """What is only known since the opening, until the writer can have read it."""
         self._has_told_mistake = self._has_told_unfinished = False
         self._has_told_no_count = False
         self._troubles = 0
@@ -176,10 +190,11 @@ class Program(QObject):
             trouble.happened.connect(self._tell_trouble, Qt.ConnectionType.QueuedConnection)
             if trouble.has_happened:
                 self._tell_trouble()
+        copy = [self._controls.button("message.copy_kept")] if opened.kept else []
         if opened.why_not is not None:
-            self.messages.tell("opening", opened.why_not)
+            self.messages.tell("opening", opened.why_not, copy)
         if opened.news is not None:
-            self._tell_once("news", opened.news)
+            self._tell_once("news", opened.news, *copy)
         if self.settings.is_unreadable:
             self._tell_once("settings", sentences.no_settings(self.settings.set_aside))
         if opened.project is None:
@@ -209,7 +224,11 @@ class Program(QObject):
         self.live.edited.connect(self._is_it_taken)
         # Trouble while it was opened is over, and what came of it is in what was found.
         self._troubles = self.history.standing().troubles
-        self._look(is_older=opened.project.is_older, is_from_file=opened.is_from_file)
+        self._at_opening = {
+            "is_older": opened.project.is_older,
+            "is_from_file": opened.is_from_file,
+        }
+        self._look()
 
     def show(self) -> None:
         self.window.come_back(self.settings.window_size, self.settings.window_stood_at)
@@ -381,12 +400,13 @@ class Program(QObject):
 
     # What the history has to say
 
-    def _look(self, *, is_older: bool = False, is_from_file: bool = False) -> None:
-        """Tells the writer what is new. The two are known right after opening."""
+    def _look(self) -> None:
+        """Tells the writer what is new."""
+        if self._may_go:
+            return  # The history is closed, and nobody looks at the window any more.
+        # In this order: if nothing is being read any more, everything that was lost is found.
         standing, found = self.history.standing(), self.history.found()
-        titles = dict(self.live.plan()) | {self.script.id: None}
-        said = sentences.found(found, is_older=is_older, is_from_file=is_from_file, titles=titles)
-        self._tell_found(found, said)
+        self._tell_found(found, is_known=not standing.is_reading_older)
         trouble = sentences.trouble(standing)
         is_over = trouble is None and (self._is_in_trouble or standing.troubles > self._troubles)
         self._is_in_trouble, self._troubles = trouble is not None, standing.troubles
@@ -400,23 +420,37 @@ class Program(QObject):
                 histories.look_after(self._place)
             except OSError as error:  # Closing tries it again, and does not close without it.
                 log.warning("The note of the history could not be written: %s", error)
-            over = sentences.trouble_is_over(is_all_there=self._is_all_there)
-            self._tell_once("keeping", over)
+        if trouble is None and (is_over or self.messages.text("keeping") is not None):
+            # The older file is still being read to its end, and may turn out to be damaged.
+            is_all_there = self._is_all_there and not standing.is_reading_older
+            self._tell_once("keeping", sentences.trouble_is_over(is_all_there=is_all_there))
         if standing.mistake is not None and trouble is None and not self._has_told_mistake:
             log.error("Écrit made a mistake while keeping the history.", extra=TOLD)
             self._has_told_mistake = True
             self._tell_once("mistake", sentences.MISTAKE)
         self.window.line.setText(sentences.line(standing))
 
-    def _tell_found(self, found: Found, said: str | None) -> None:
-        if said is not None and said != self._told:
+    def _tell_found(self, found: Found, *, is_known: bool) -> None:
+        """With `is_known` somebody has looked through everything. What was told before is told
+        otherwise if it does not hold any more."""
+        titles = dict(self.live.plan()) | {self.script.id: None}
+        words = partial(sentences.found, found, titles=titles, **self._at_opening)
+        said, key = words(), None
+        if said is None:
+            self._at_opening = {}  # What comes to light from now on has to do with the window.
+        elif said != self._told:
             self._tellings += 1
             key = f"found {self._tellings}"
-            self._found[key] = found
-            self._tell_once(key, said)
+            self._found[key], self._findings[key] = found, words
             is_less = found.lost or found.older or found.missing or found.is_end_unknown
-            self._is_all_there = self._is_all_there and not is_less
+            if is_less or any(self._at_opening.values()):
+                self._is_all_there = False
         self._told = said
+        for own, words in tuple(self._findings.items()):
+            if own == key or self.messages.text(own) is not None:
+                self._tell_once(own, words(is_all_there=is_known and self._is_all_there))
+            else:
+                del self._findings[own]  # The writer has taken it away.
         if found.unfinished is not None and not self._has_told_unfinished:
             log.warning("Not everything could be taken over.")
             self._has_told_unfinished = True
@@ -431,7 +465,7 @@ class Program(QObject):
             except HistoryFault as fault:  # It is closed already, and tells it the next time.
                 log.info("What was found could not be acknowledged: %s", fault)
                 return
-            self._told = None
+            self._told, self._at_opening = None, {}
             self._look()  # More may have come to light since, and may read the same.
 
     def _stopped(self) -> None:
@@ -439,9 +473,43 @@ class Program(QObject):
         buttons = [self._controls.button("message.copy_everything")]
         self.messages.tell("stopped", sentences.STOPPED, buttons)
 
-    def _tell_once(self, key: str, text: str) -> None:
+    def _tell_once(self, key: str, text: str, *buttons: Button) -> None:
         """A message that has done its work once it was read."""
-        self.messages.tell(key, text, [self._controls.button("message.done", key)])
+        self.messages.tell(key, text, [*buttons, self._controls.button("message.done", key)])
+
+    def has_read(self, key: str) -> None:
+        """The writer has pressed OK."""
+        self.messages.take_back(key)
+        if key == "news" and self._kept:
+            try:
+                self._place = histories.know(self._place, self._kept)
+            except OSError as error:  # Then the message comes again the next time.
+                log.warning("What the writer knows could not be written down: %s", error)
+
+    def copy_kept(self) -> None:
+        """The scripts of which a message tells, each as the writer has left it. If there are
+        several, each has a line before it that says which one it is."""
+        copied, whole, less, failed = [], [], [], []
+        for place in self._kept:
+            try:
+                read = words_in(place)
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException:  # A panic in the core is no `Exception`.
+                log.warning("Another history cannot be read.", exc_info=True)
+                read = None
+            if read is None:
+                failed.append(place.script)
+                continue
+            words, is_less = read
+            (less if is_less else whole).append(place.script)
+            copied.append(sentences.name_of(place.script))
+            copied.append(words)
+        if copied:
+            QApplication.clipboard().setText(
+                "\n\n".join(copied if len(self._kept) > 1 else copied[1:])
+            )
+        self._tell_once("copied", sentences.copied(whole, less, failed))
 
     # The end
 
@@ -559,19 +627,12 @@ class Program(QObject):
     def copy_everything(self) -> None:
         """The script and every plan document, each with its title. What is on the page comes from
         there, because if the core has failed, only the page has the last words."""
-        parts = [self.script.id, *(part for part, _ in self.live.plan())]
-        if len(parts) == 1 and not self.window.title.field.text:
+        if not self.live.plan() and not self.window.title.field.text:
             self.page.selectAll()
             self.page.copy()  # Another window of Écrit gets the line types too.
             return
-        pieces = []
-        for part in parts:
-            is_shown = part == self.part.id
-            title = self.window.title.field.text if is_shown else self.live.title(part)
-            words = self.page.words if is_shown else self.live.part(part).words()
-            pieces += [title, words]
-        everything = "\n\n".join(piece for piece in pieces if piece)
-        QApplication.clipboard().setText(everything)
+        shown = {self.part.id: (self.window.title.field.text, self.page.words)}
+        QApplication.clipboard().setText(self.live.everything(shown))
 
     def close_anyway(self) -> None:
         log.warning("The window was closed although not everything was kept.")

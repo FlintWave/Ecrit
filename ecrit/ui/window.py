@@ -221,6 +221,9 @@ class Window(QWidget):
         """Something that had the keyboard is gone."""
         if self.is_list_alone:
             self._first_list.take_focus(Qt.FocusReason.OtherFocusReason)
+        elif not self._has_page:
+            if self.messages.isVisible():
+                self.messages.focus_first(Qt.FocusReason.OtherFocusReason)
         else:
             self.page.setFocus()
 

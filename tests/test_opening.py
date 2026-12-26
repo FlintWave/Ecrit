@@ -6,14 +6,17 @@ import json
 import os
 import shutil
 import sys
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QLockFile
 
-from ecrit._core import History
-from ecrit.app import histories, sentences
-from ecrit.app.opening import Opened, open_script
+from ecrit._core import History, edits_on_disk
+from ecrit.app import histories, opening, sentences
+from ecrit.app.opening import Opened, open_script, words_in
 
 A, B = (hashlib.sha256(text).hexdigest() for text in (b"a", b"b"))
 
@@ -31,6 +34,18 @@ class Desk:
         opened = self.opens(script)
         type_in(opened)
         opened.history.close()
+
+    def writes(self, name: str, text: str) -> Path:
+        script = self.script.with_name(name)
+        script.write_text(text, encoding="utf-8")
+        return script
+
+    def hears(self, script: Path) -> str:
+        """All that is said when this script is opened and closed again."""
+        opened = self.opens(script)
+        if opened.history is not None:
+            opened.history.close()
+        return "\n".join(filter(None, (opened.why_not, opened.news)))
 
     def notes(self) -> list[dict]:
         return [json.loads(note.read_bytes()) for note in self.root.glob("*/" + histories.NOTE)]
@@ -123,9 +138,7 @@ def test_one_of_several_scripts_that_are_gone_is_not_guessed(tmp_path: Path) -> 
     root = tmp_path / "histories"
     first = histories.begin(root, tmp_path / "1", A)
     second = histories.begin(root, tmp_path / "2", A)
-    match = histories.find(root, tmp_path / "3", A)
-    assert (match.place, match.moved_from) == (None, None)
-    assert sorted(match.alike) == [first.script, second.script]
+    assert histories.find(root, tmp_path / "3", A) == histories.Match(None)
     first.script.touch()  # Now only one is gone.
     assert histories.find(root, tmp_path / "3", A) == histories.Match(second, second.script)
     assert histories.find(root, tmp_path / "3", B) == histories.Match(None)
@@ -150,6 +163,10 @@ def test_an_empty_script_is_never_taken_for_one_that_was_moved(tmp_path: Path) -
         b'{"format": 1, "script": "/x", "sha256": "no", "history": "history"}',
         b'{"format": 1, "script": "", "sha256": "%s", "history": "history"}' % A.encode(),
         b'{"format": 1, "script": 1, "sha256": "%s", "history": "history"}' % A.encode(),
+        b'{"format": 1, "script": "/x", "sha256": "%s", "history": "history", "told": [1]}'
+        % A.encode(),
+        b'{"format": 1, "script": "/x", "sha256": "%s", "history": "history", "names": 1}'
+        % A.encode(),
     ],
 )
 def test_a_note_that_cannot_be_read_is_told_and_left_alone(desk: Desk, note: bytes) -> None:
@@ -192,7 +209,9 @@ def test_a_file_changed_elsewhere_after_changes_here_is_not_opened(desk: Desk) -
     desk.script.write_bytes(b"Snow.\n")
     opened = desk.opens()
     why = sentences.changed_elsewhere(desk.script)
-    assert opened == Opened(None, None, why)
+    [place] = opened.kept
+    assert opened == Opened(None, None, why, kept=(place,))
+    assert words_in(place) == ("xINT. HUT\nRain.", False)
     assert {file: file.read_bytes() for file in before} == before
     assert desk.opens() == opened  # Its history is free again, and the answer is the same.
 
@@ -241,7 +260,7 @@ def test_a_copy_has_a_history_of_its_own(desk: Desk) -> None:
     copy = desk.script.with_name("copy.fountain")
     shutil.copyfile(desk.script, copy)
     opened = desk.opens(copy)
-    assert (texts(opened), opened.news) == (["INT. HUT", "Rain."], None)
+    assert texts(opened) == ["INT. HUT", "Rain."]
     opened.history.close()
     opened = desk.opens()
     assert texts(opened) == ["xINT. HUT", "Rain."]
@@ -320,6 +339,235 @@ def test_why_a_script_cannot_be_read(desk: Desk, tmp_path: Path) -> None:
     if sys.platform != "win32" and os.geteuid() != 0:
         desk.script.chmod(0)
         assert "you are not allowed to read it" in desk.opens().why_not
+
+
+def test_a_mistake_with_a_history_does_not_stop_the_script(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A panic in the core is no `Exception`."""
+
+    class Panic(BaseException):
+        pass
+
+    def breaks(*_: object) -> None:
+        raise Panic("for a test")
+
+    monkeypatch.setattr(opening, "History", breaks)
+    opened = desk.opens()
+    assert (texts(opened), opened.history) == (["INT. HUT", "Rain."], None)
+    assert opened.why_not.startswith("Écrit made a mistake with what it has kept")
+    assert opened.why_not.endswith("Nothing you type here is being kept.")
+
+
+# Changes that are kept elsewhere. Nobody guesses that they belong to a script, but the writer
+# hears of them.
+
+
+def renamed_and_changed(desk: Desk) -> Path:
+    """The script is gone, and this one has other words."""
+    desk.script.rename(desk.script.with_name("second draft.fountain"))
+    return desk.writes("second draft.fountain", "INT. HUT\n\nMore rain.\n")
+
+
+def renamed_and_replaced(desk: Desk) -> Path:
+    """This one has the words that the script had when it was last read. Now that has others."""
+    desk.script.rename(old := desk.script.with_name("first draft.fountain"))
+    desk.script.write_text("INT. CASTLE\n\nSnow.\n")
+    return old
+
+
+def copied(desk: Desk) -> Path:
+    """Both have the same words."""
+    return Path(shutil.copyfile(desk.script, desk.script.with_name("backup.fountain")))
+
+
+CASES = [renamed_and_changed, renamed_and_replaced, copied]
+
+
+@pytest.mark.parametrize("happens", CASES)
+def test_changes_that_may_belong_to_a_script_are_named(
+    desk: Desk, happens: Callable[[Desk], Path]
+) -> None:
+    desk.opens_and_types()
+    opened = desk.opens(happens(desk))
+    opened.history.close()
+    assert texts(opened)[0] == "INT. HUT"
+    [place] = opened.kept
+    assert opened.news == sentences.kept_elsewhere([place.script])
+    assert opened.news.split("\n")[1:] == [os.path.realpath(desk.script)]
+    assert words_in(place) == ("xINT. HUT\nRain.", False)
+
+
+@pytest.mark.parametrize("happens", CASES)
+def test_nothing_is_told_without_changes(desk: Desk, happens: Callable[[Desk], Path]) -> None:
+    desk.opens().history.close()
+    assert desk.hears(happens(desk)) == ""
+    assert not any(note["is_new"] for note in desk.notes())  # So nobody has to look again.
+
+
+def test_a_script_on_a_drive_that_was_away_for_a_while(desk: Desk) -> None:
+    """Its history went to a copy, because the script itself seemed to be gone."""
+    desk.opens_and_types()
+    copy = copied(desk)
+    desk.script.rename(away := desk.script.with_name("away"))
+    opened = desk.opens(copy)
+    opened.history.close()
+    assert texts(opened)[0] == "xINT. HUT"
+    assert opened.news == sentences.moved(Path(os.path.realpath(desk.script)))
+    away.rename(desk.script)
+    assert desk.hears(desk.script) == sentences.kept_elsewhere([Path(os.path.realpath(copy))])
+
+
+def test_a_name_that_leads_to_another_script_now(desk: Desk) -> None:
+    """The writer knows nothing of links, and opens the same name as before."""
+    if sys.platform == "win32":
+        return  # Links need a right there that nobody has by default.
+    drafts = [desk.writes(name, "INT. HUT\n") for name in ("1.fountain", "2.fountain")]
+    drafts[1].write_text("INT. CASTLE\n")
+    link = desk.script.with_name("current.fountain")
+    link.symlink_to(drafts[0])
+    desk.opens_and_types(link)
+    desk.opens(drafts[1]).history.close()  # It has a history before the link leads to it.
+    link.unlink()
+    link.symlink_to(drafts[1])
+    told = sentences.kept_elsewhere([Path(os.path.realpath(drafts[0]))])
+    assert desk.hears(link) == told
+    assert desk.hears(drafts[1]) == ""  # Under its own name nothing is missing.
+
+
+def test_it_is_told_until_the_writer_knows_and_then_only_what_is_new(desk: Desk) -> None:
+    desk.opens_and_types()
+    copy = copied(desk)
+    first = Path(os.path.realpath(desk.script))
+    for _ in range(2):
+        opened = desk.opens(copy)
+        opened.history.close()
+        assert opened.news == sentences.kept_elsewhere([first])
+    histories.know(opened.place, opened.kept)
+    assert desk.hears(copy) == ""
+
+    # It begins anew, as after a change in another program, and one more script is gone.
+    more = desk.writes("more.fountain", "INT. PIER\n")
+    desk.opens_and_types(more)
+    more.unlink()
+    copy.write_text("INT. HUT\n\nMore rain.\n")
+    assert desk.hears(copy) == sentences.kept_elsewhere([Path(os.path.realpath(more))])
+
+
+def test_every_script_that_is_gone_is_named_however_many_there_are(desk: Desk) -> None:
+    names = [f"{number:03}.fountain" for number in range(100)]
+    for name in names:
+        script = desk.writes(name, f"INT. {name}\n")
+        opened = desk.opens(script)
+        if name != "007.fountain":
+            type_in(opened)
+        opened.history.close()
+        script.unlink()
+    [said, *listed] = desk.hears(desk.script).split("\n")
+    assert [Path(own).name for own in listed] == [own for own in names if own != "007.fountain"]
+    assert "Copy Kept Changes" in said and len(said) < 350
+
+
+def test_nobody_waits_for_a_drive_that_hangs(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whether a script on it is gone cannot be said, but it had the same words."""
+    same, other = desk.writes("a", desk.script.read_text()), desk.writes("b", "INT. PIER\n")
+    for script in (same, other):
+        desk.opens_and_types(script)
+    goes_on, asked = threading.Event(), []
+
+    def hangs(script: Path) -> bool:
+        asked.append(script.name)
+        return goes_on.wait(60)
+
+    monkeypatch.setattr(histories, "_is_gone", hangs)
+    monkeypatch.setattr(histories, "PATIENCE", 0.05)
+    started = time.monotonic()
+    said = desk.hears(desk.script)
+    taken = time.monotonic() - started
+    goes_on.set()
+    assert said == sentences.kept_elsewhere([Path(os.path.realpath(same))])
+    assert asked and taken < 30
+    # It is asked again the next time.
+    monkeypatch.undo()
+    same.unlink()
+    other.unlink()
+    both = [Path(os.path.realpath(script)) for script in (same, other)]
+    assert desk.hears(desk.script) == sentences.kept_elsewhere(both)
+
+
+@pytest.mark.parametrize("has_changes", [True, False])
+def test_the_other_history_is_open_in_another_window(desk: Desk, has_changes: bool) -> None:
+    other = desk.opens()
+    if has_changes:
+        type_in(other)
+        other.history.flush()
+    copy = copied(desk)
+    said = desk.hears(copy)
+    named = sentences.kept_elsewhere([Path(os.path.realpath(desk.script))])
+    assert said == (named if has_changes else "")
+    # The writer may change something there later.
+    if not has_changes:
+        type_in(other)
+    other.history.close()
+    assert desk.hears(copy) == named
+
+
+def test_what_cannot_be_read_may_have_had_changes(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened = desk.opens()
+    opened.history.close()
+    assert edits_on_disk(opened.place.history) == 0
+    assert not histories.has_changes(opened.place)
+    mark = opened.place.history / "flushed"
+    mark.unlink()  # It says how many there are.
+    assert edits_on_disk(opened.place.history) is None
+    assert histories.has_changes(opened.place)
+
+    mark.write_bytes(b"This is no mark.")
+    other = History(opened.place.history)
+    mark.write_bytes(b"This is no mark.")
+    is_told = histories.has_changes(opened.place) is True
+    other.close()
+    assert is_told
+
+    opened = desk.opens(desk.writes("other.fountain", "INT. PIER\n"))
+    opened.history.close()
+    assert not histories.has_changes(opened.place)
+
+    class Panic(BaseException):
+        pass
+
+    def breaks(*_: object) -> None:
+        raise Panic("for a test")
+
+    monkeypatch.setattr(histories, "History", breaks)
+    assert histories.has_changes(opened.place)
+
+
+def test_a_script_that_is_gone_and_was_never_changed_here(desk: Desk) -> None:
+    """Écrit has nothing of it, so it must not say that it still has the changes."""
+    desk.opens().history.close()
+    desk.script.unlink()
+    why = desk.hears(desk.script)
+    assert why == "salt.fountain cannot be opened, because there is no such file."
+
+
+def test_the_changes_to_a_script_that_is_gone_can_be_copied(desk: Desk) -> None:
+    desk.opens_and_types()
+    desk.script.unlink()
+    opened = desk.opens()
+    assert "Écrit still has the changes you made to it" in opened.why_not
+    [place] = opened.kept
+    assert words_in(place) == ("xINT. HUT\nRain.", False)
+
+
+def test_a_script_that_was_moved_is_not_told_without_changes(desk: Desk) -> None:
+    desk.opens().history.close()
+    moved = desk.script.rename(desk.script.with_name("moved.fountain"))
+    assert desk.hears(moved) == ""
+    [note] = desk.notes()
+    assert note["script"] == os.path.realpath(moved)
 
 
 def test_what_is_kept_is_for_nobody_else(desk: Desk) -> None:

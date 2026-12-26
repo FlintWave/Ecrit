@@ -58,6 +58,7 @@ ONLY_HERE = (
     "Écrit is staying open because what you typed is only in this window. Copy everything into "
     "another program first. If you close anyway, it is gone."
 )
+COPIED = "Copied. Paste it into another program before you copy anything else."
 CUT_OFF = (
     "Écrit cannot keep anything you type from here on. Copy everything into another program, then "
     "close Écrit and open the script again."
@@ -83,10 +84,14 @@ _WHY_NOT_AT_ALL = {
     "newer": "A newer version of Écrit was used for this script, and this version cannot read what "
     "it has kept.",
     "damaged": "What Écrit has kept of your changes to this script is damaged and cannot be read.",
+    "mistake": "Écrit made a mistake with what it has kept of your changes to this script.",
     "full": "The disk is full.",
     "no_answer": "The disk does not answer.",
 }
 _NO_PLACE = "Écrit cannot use the folder where it keeps your changes."
+_COPY_KEPT = (
+    "Copy Kept Changes copies the script as you left it here, to paste it into another program."
+)
 
 _WHY_STILL_OPEN = {
     "full": "The disk is full. Free some space, then close the window again.",
@@ -123,14 +128,14 @@ def no_settings(set_aside: Path | None) -> str:
     return f"{said} The old ones are in {name_of(set_aside)}."
 
 
-def unreadable(script: Path, why: OSError | CoreRefusal, *, is_known: bool = False) -> str:
-    """Why a script file is not opened."""
+def unreadable(script: Path, why: OSError | CoreRefusal, *, is_kept: bool = False) -> str:
+    """Why a script file is not opened. With `is_kept` there are changes that were made to it."""
     name = name_of(Path(script.name))
     match why:
-        case FileNotFoundError() if is_known:
+        case FileNotFoundError() if is_kept:
             return (
                 f"{name} is not there any more. Écrit still has the changes you made to it, and "
-                f"shows them again once the file is back at {name_of(script)}."
+                f"shows them again once the file is back at {name_of(script)}. {_COPY_KEPT}"
             )
         case FileNotFoundError():
             return f"{name} cannot be opened, because there is no such file."
@@ -143,6 +148,14 @@ def unreadable(script: Path, why: OSError | CoreRefusal, *, is_known: bool = Fal
     return f"{name} cannot be opened. {why}"
 
 
+def breaks_on(script: Path) -> str:
+    """The words in a script lead the core into a mistake."""
+    return (
+        f"{name_of(Path(script.name))} cannot be opened, because Écrit makes a mistake with what "
+        "is in it. The file was not changed."
+    )
+
+
 def changed_elsewhere(script: Path) -> str:
     """The file is not the one that the changes in the history belong to."""
     said = (
@@ -151,7 +164,7 @@ def changed_elsewhere(script: Path) -> str:
     return (
         f"{said} Écrit still has your own changes, but this version cannot combine the two yet. So "
         "nothing was opened, and nothing was changed. Your changes are back as soon as the file is "
-        "as it was before."
+        f"as it was before. {_COPY_KEPT}"
     )
 
 
@@ -162,29 +175,45 @@ def moved(before: Path) -> str:
     )
 
 
-def in_doubt(alike: Sequence[Path], unknown: Sequence[Path]) -> str | None:
-    """Nobody can tell whether changes that were kept belong to this script, so it is shown without
-    them. `alike` is where scripts with the same words were, and `unknown` has what cannot be
-    assigned to any script."""
-    if alike:
-        places = " and ".join(map(name_of, alike))
-        return (
-            "Écrit has kept changes to a script with the same words that is gone. It cannot tell "
-            "whether this is the same script, so you see it as it is in the file. If it is, move "
-            f"it back to where it was, and your changes are there again: {places}"
-        )
-    if unknown:
-        places = " and ".join(map(name_of, unknown))
-        return (
-            "Écrit has kept changes, but cannot tell any more to which script they belong. If you "
-            f"miss something in this one, it may be here: {places}"
-        )
-    return None
+def kept_elsewhere(scripts: Sequence[Path], lost: Sequence[Path] = ()) -> str:
+    """There are changes that may belong to this script, and nobody can tell. `scripts` is where the
+    scripts were to which they were made. In the folders `lost` there are some to a script of which
+    nobody knows any more where it was."""
+    places = [name_of(script) for script in scripts]
+    places += [f"a script whose name is lost, kept in {name_of(folder)}" for folder in lost]
+    is_one = len(places) == 1
+    a_script, them = ("a script", "it") if is_one else ("scripts", "them")
+    return "\n".join(
+        [
+            "Écrit has kept more changes than you see here. They were made to "
+            f"{a_script} that may be the same as this one, or an earlier version of it. Copy Kept "
+            f"Changes copies {them} as you left {them}, to paste {them} into another program. "
+            f"You last opened {them} as:",
+            *places,
+        ]
+    )
 
 
-def not_kept_at_all(fault: OSError | HistoryFault) -> str:
+def copied(whole: Sequence[Path], less: Sequence[Path], failed: Sequence[Path]) -> str:
+    """What came of copying these scripts. Of those in `less` something may be missing."""
+    said = [COPIED] if whole or less else []
+    if less:
+        said.append("What Écrit has kept of this is damaged, so some of it may be missing:")
+        said += map(name_of, less)
+    if failed:
+        said.append(
+            "This could not be copied, because it is open in another window of Écrit or cannot be "
+            "read:"
+        )
+        said += map(name_of, failed)
+    return "\n".join(said)
+
+
+def not_kept_at_all(fault: BaseException) -> str:
     """The script is open without a history."""
-    reason = fault.reason if isinstance(fault, HistoryFault) else ""
+    reason = "" if isinstance(fault, OSError) else "mistake"
+    if isinstance(fault, HistoryFault):
+        reason = fault.reason
     return (
         f"{_WHY_NOT_AT_ALL.get(reason, _NO_PLACE)} You see the script as it is in the file, "
         "without changes you made in Écrit. Nothing you type here is being kept."
@@ -201,6 +230,7 @@ def trouble(standing: Standing) -> str | None:
 
 
 def trouble_is_over(*, is_all_there: bool) -> str:
+    """`is_all_there` only if somebody has looked through everything that was kept before."""
     over = "For a while your changes could not be kept. They are being kept again"
     return f"{over}, and nothing was lost." if is_all_there else f"{over}."
 
@@ -210,11 +240,13 @@ def found(
     *,
     is_older: bool = False,
     is_from_file: bool = False,
+    is_all_there: bool = False,
     titles: Mapping[str, str | None] = MappingProxyType({}),
 ) -> str | None:
     """What came to light about the history. `is_older` is that of the project, and with
-    `is_from_file` nothing was left of it. `titles` has the title of every plan document by its ID,
-    and for the script `None`."""
+    `is_from_file` nothing was left of it. `is_all_there` only if somebody has looked through
+    everything, and nothing else has told of a loss. `titles` has the title of every plan document
+    by its ID, and for the script `None`."""
     said = []
     was_damaged = found.damaged is not None or bool(found.lost_files or found.lost_copies)
     is_less = found.lost or found.older or found.missing or found.is_end_unknown
@@ -235,7 +267,7 @@ def found(
         said.append("Your words are all there, but Undo does not reach back all the way.")
     if found.is_end_unknown:
         said.append("Écrit cannot tell whether the last thing you wrote is there.")
-    if was_damaged and len(said) == 1:
+    if was_damaged and len(said) == 1 and is_all_there:
         said.append("Nothing is missing.")
     if found.erasing == "finished":
         said.append("Erasing old changes had been interrupted. It is finished now.")
