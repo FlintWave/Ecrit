@@ -35,7 +35,16 @@ With the repair, on the same disk:
 | The real program, once | 300 KB/s | The same, after 0.3 s |
 | The real program with Close Anyway asked for, twice | 100 KB/s | The same, after 0.3 s. The window closed by itself before the button came |
 
-This was on Linux. On Windows and macOS only the tests run, in CI.
+This was on Linux. On macOS only the tests run, in CI. On Windows the steps of the test were repeated for 40 minutes on each of six
+of GitHub's machines, three with the repair and three without, while other programs wrote to the same disk:
+
+| Other programs that write | Without the repair | With it |
+|---|---|---|
+| none | 1,770 times, never refused | 1,827 times, never refused |
+| 2 | 921 times, never refused | 1,078 times, never refused |
+| 6 | 657 times, refused once: closing had returned after 10.0 s with the same three things left, and the history was free 3.8 s later | 779 times, never refused. Once closing ran out of time in the same way, and opening waited 6.2 s |
+
+So the cause is the same on Windows. That SQLite or Windows refuses a lock after everything is closed was never seen.
 
 ## How others do it
 
