@@ -21,7 +21,7 @@ script from above, and every past state of the work can be brought back.
 - Keep the September look. Change only what breaks the owner's interface rules.
 - Friendly to people coming from a Mac, not a copy of macOS and no glass effects. Equal on Linux,
   Windows and macOS.
-- Simplest possible layouts. No AI features.
+- Simplest possible layouts. No AI features in this version. Later ones are possible (the owner, 2026-12-26).
 
 **This fails, even if it runs, if:** a writer loses text; a button does nothing; the page count on
 screen differs from the PDF; a non-technical writer meets a word like "commit" or "node"; or a later
