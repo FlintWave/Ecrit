@@ -14,7 +14,7 @@ use ecrit_core::{Command, DocumentKind, PartId, Project, SessionId};
 use super::Fault;
 use super::database::{Database, Made, about, damaged, damaged_row, pack_up};
 use super::folder::{Folder, Step, now_ms};
-use super::format::{Row, Stored, pack_frame, pack_point};
+use super::format::{Row, Stored, Unreadable, pack_frame, pack_point};
 use super::open::History;
 use super::point::{Point, Versions};
 use super::rows::{Copy, FileRow, Pack, PointRow};
@@ -195,29 +195,40 @@ impl History {
         Ok(erasure)
     }
 
-    /// The last record of the edit that has a record with this number. What the record says of that has to be so.
+    /// The last record of the edit that has a record with this number. Whatever it says of itself, it ends where another one
+    /// begins. Whether it is whole comes out when the project is read.
     fn end_of_edit(&self, number: u64) -> Result<u64, Fault> {
-        let edit = |number: u64| -> Result<_, Fault> {
-            let row = self.database.edit(number)?;
-            let stored = row.map(|row| Stored::from_row(&row)).transpose()?;
-            Ok(stored.map(|stored| (stored.edit(), stored.record.session)))
+        let edit = |stored: Stored| (stored.edit(), stored.record.session);
+        let own = match self
+            .database
+            .edit(number)?
+            .map(|row| Stored::from_row(&row))
+        {
+            // Nobody knows how it goes on, and no repair can tell.
+            None | Some(Err(Unreadable::Damaged(_))) => return Ok(number),
+            Some(own) => edit(own?),
         };
-        let Some(own) = edit(number)? else {
-            return Ok(number);
+        let is_own = |number: u64| -> Result<bool, Fault> {
+            let row = self.database.edit(number)?;
+            let stored = row.and_then(|row| Stored::from_row(&row).ok());
+            Ok(stored.map(edit) == Some(own))
         };
         let (_, last) = own.0;
-        if last > self.database.newest() {
-            return Err(damaged("An edit does not end."));
+        let last = last.min(self.database.newest());
+        let there = self.database.present(number + 1, last)?;
+        match there.last() {
+            Some(next) if !is_own(next.min(last))? => {}
+            _ => return Ok(last),
         }
-        // Whether one that is not there is known to be lost comes out when the project is read.
-        for number in (number + 1..=last).rev() {
-            match edit(number)? {
-                None => {}
-                Some(other) if other == own => break,
-                Some(_) => return Err(damaged("An edit goes on in another one.")),
+        let mut there = there.runs().iter().flat_map(|(first, last)| *first..=*last);
+        let mut end = number;
+        while let Some(next) = there.next().filter(|next| *next <= last) {
+            if !is_own(next)? {
+                break;
             }
+            end = next;
         }
-        Ok(last)
+        Ok(end)
     }
 
     /// The point where the new history begins is written at the end, because only then it is clear which drafts are in it.

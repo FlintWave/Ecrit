@@ -234,9 +234,9 @@ point that lists it.
 over as they are. A draft can be left out altogether only while no session is open, and stays if anything later names it, also as the one that was open. One draft
 always stays, and the answer names each draft that did, and why: something later needs it, or there would be none.
 
-- What a record says of the end of its edit is only believed if the edit ends there. Otherwise the history is repaired first, and erasing can be tried again. One
-  record with a made-up end would take edits with it that nobody chose. If somebody has made up a whole edit without an end, erasing is refused up to that
-  one, and works up to a later one.
+- What a record says of the end of its edit is only believed as far as the records after it are of the same edit. One record with a made-up end would take edits with
+  it that nobody chose. Whether the edit is whole comes out when the project is read. Erasing is never refused for what an edit says of itself: a history in
+  which somebody has made up half an edit could not be erased then, however often it is tried.
 - When something is known to be lost before the chosen edit, all of it up to there is looked through first. New damage behind an old loss would otherwise be erased
   together with the only files that may still have what was lost.
 - The first point of the new file is written at the end, because only then it is clear which drafts stay.
@@ -247,6 +247,17 @@ always stays, and the answer names each draft that did, and why: something later
   named as older. What is taken over from old files does not depend on it.
 - After erasing, the newest frame of each draft stays although it may have words in it that were erased. Without it Écrit could not tell what another program has
   changed in the script file. That file has the same words until it is saved again, and erasing once more after that removes them here too.
+
+**What the test with the hostile files showed** (`crates/ecrit-store/tests/hostile.rs`), once each file is opened by a process of its own that also goes on writing, undoes and
+erases:
+
+- The test itself held up to 147 MB of what it had measured, and the store at most about 120 MB. The two are apart now, and the limit of 200 MB is the same.
+- A split told whoever shows the script the whole text of the new paragraph. 1,000 splits of a paragraph with a million letters took 1 GB that way. It tells the ID and
+  the kind now. Whoever listens has the text already.
+- A table of notes that goes round in circles is given up after 50,000 steps of SQLite for each note. In a real file it has some twenty rows.
+- Each case is tried in up to six ways: a script or a film, with a second copy or without one, and with everything old erased or not. Cases where everything that is
+  wrong stands behind what was there before are tried in three of them, because nothing in the others is read in another way.
+- The core and the store are built with a little optimization for tests (`profile.dev` in `Cargo.toml`). All assertions and checks for overflow stay.
 
 **The rest:**
 

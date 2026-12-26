@@ -26,12 +26,14 @@ pub enum Notice {
         /// The same count for the text that was taken out.
         wide_inside: usize,
     },
-    /// The text after `at` now stands in `new`, directly below `para`.
+    /// The text after `at` now stands in `new`, a paragraph of this kind directly below `para`. The text itself is not in
+    /// here: the listener has it, and an edit can split a paragraph as long as a novel very many times.
     Split {
         para: ParaId,
         at: usize,
         wide_before: usize,
-        new: Paragraph,
+        new: ParaId,
+        kind: ParaKind,
     },
     /// The text of `second` now follows the first `at` code points of `first`. `second` is gone.
     Joined {

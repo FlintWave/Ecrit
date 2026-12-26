@@ -431,7 +431,11 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
             at,
             wide_before,
             new,
-        } => ("split", id(para), at + wide_before, para_out(py, new)?).into_pyobject(py),
+            kind,
+        } => {
+            let new = (id(new), kind.name());
+            ("split", id(para), at + wide_before, new).into_pyobject(py)
+        }
         Notice::Joined {
             first,
             at,

@@ -92,6 +92,8 @@ const STEPS: u32 = 1_000;
 /// of a file takes far fewer.
 const ASKS: u64 = 20_000;
 const BYTES_AN_ASK: u64 = 500;
+/// To find a note about the file itself. There are never more than some twenty, and none is looked for with an index.
+const ASKS_FOR_A_NOTE: u64 = 50;
 
 /// Packing stops at this many bytes. A few edits can be very large.
 const PACK_BYTES: usize = 8 << 20;
@@ -107,6 +109,13 @@ struct Patience {
 impl Patience {
     fn begins_anew(&self) {
         self.asked.store(0, Ordering::Relaxed);
+    }
+
+    /// For something that takes hardly any time.
+    fn is_short(&self) {
+        let most = self.most.load(Ordering::Relaxed);
+        self.asked
+            .store(most.saturating_sub(ASKS_FOR_A_NOTE), Ordering::Relaxed);
     }
 
     /// Says how large the file is now.
@@ -425,7 +434,10 @@ impl Database {
     pub fn meta(&self, key: &str) -> Result<Option<String>, Fault> {
         let query = "SELECT key, value, crc FROM meta NOT INDEXED WHERE key = ?1";
         let mut query = self.conn().prepare_cached(query)?;
-        let found = query.query_row([key], Meta::read).optional()?;
+        self.patience.is_short();
+        let found = query.query_row([key], Meta::read).optional();
+        self.patience.begins_anew();
+        let found = found?;
         found
             .map(|meta| meta.ok_or_else(damaged_row::<Meta>))
             .transpose()

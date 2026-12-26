@@ -160,7 +160,8 @@ no writer reaches, however large the script is:
   behind a gap get a copy of everything only until that was as much work as 8,000,000,000 bytes, where each paragraph counts for 5,000 and each document for 50,000. Undo ends at the others.
 - **One query** may take SQLite 20,000,000 steps, and 2 more for each byte of the file. *Why nobody gets there:* a query looks at every
   row a few times at most. For the shortest rows there are, looking through the whole structure takes less than a fifth of what the size
-  of the file alone allows.
+  of the file alone allows. The query for one row of `meta` may take 50,000 steps. It looks at every row there, and there
+  are never more than some twenty, at a few steps each. How long a value is makes no difference to that.
 
 How much work it is to go through many edits is no bound. In a paragraph as long as a novel every edit may move all of it. A point is
 therefore made after 10,000 edits, in whichever parts, where one counts once more for every 800 bytes in it, or already after 500 when

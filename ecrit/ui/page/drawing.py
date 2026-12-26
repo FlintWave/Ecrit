@@ -53,7 +53,7 @@ class Drawing:
                 case "text_deleted", para, start, end:
                     block = self._go(self._places.row(para))
                     self._erase(block.position() + start, block.position() + end)
-                case "split", para, at, (new, kind, _):
+                case "split", para, at, (new, kind):
                     row = self._places.row(para)
                     self._split(row, at, kind)
                     ids.insert(row + 1, new)

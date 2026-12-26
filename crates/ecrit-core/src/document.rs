@@ -392,13 +392,14 @@ impl Document {
             text: text.split_off(before.bytes),
         };
         self.passed(whole);
-        self.paras.insert(row + 1, Arc::new(new.clone()));
+        self.paras.insert(row + 1, Arc::new(new));
         Ok((
             Notice::Split {
                 para: at.para,
                 at: at.at,
                 wide_before: before.wide,
-                new,
+                new: new_id,
+                kind: new_kind,
             },
             Command::Join {
                 part: self.part,

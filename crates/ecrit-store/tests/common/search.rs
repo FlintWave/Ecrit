@@ -52,7 +52,9 @@ fn unpacked(bytes: &[u8]) -> Vec<Vec<u8>> {
 fn values(path: &Path) -> Vec<Vec<u8>> {
     let conn = rusqlite::Connection::open(path).unwrap();
     let mut values = vec![];
-    for table in ["meta", "sessions", "records", "packs", "copies", "files"] {
+    for table in [
+        "meta", "sessions", "records", "packs", "points", "copies", "files",
+    ] {
         let mut query = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
         let count = query.column_count();
         let mut rows = query.query([]).unwrap();

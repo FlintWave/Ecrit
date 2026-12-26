@@ -15,7 +15,10 @@ use common::{
     Life, Scratch, Story, acknowledge, assert_is, assert_script, calm, check, flush, known,
     left_behind, names, number_of_copy, put_points, read, times, undo_all, undo_known,
 };
-use ecrit_core::{Document, ParaKind, Paragraph, PartId, Project, Session, SessionId};
+use ecrit_core::{
+    Command, Document, DocumentKind, FieldChange, ParaId, ParaKind, Paragraph, PartId, Project,
+    Session, SessionId,
+};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::Database;
 use ecrit_store::history::erase::Stays;
@@ -29,7 +32,7 @@ use ecrit_store::history::rows::FileState;
 /// All that is known of the words in a history.
 struct Words {
     life: Life,
-    /// Every word that was pasted, with the number of the edit.
+    /// Every word that was pasted or written somewhere else, with the number of the edit.
     pasted: Vec<(u64, String)>,
     /// The words in the frames and in the full copies of files, with the last edit in the file.
     in_files: Vec<(u64, String)>,
@@ -66,6 +69,8 @@ fn words(seed: u64) -> (Words, History) {
             words.life.writes_all(&mut history);
             words.adds_files(&mut history, draft, round, n);
         }
+        words.writes_elsewhere(round);
+        words.life.writes_all(&mut history);
         if round == 2 {
             break;
         }
@@ -93,6 +98,44 @@ impl Words {
         self.points.push(story.len());
     }
 
+    /// A word each in a field of the project, on a title page and in the plan, in the place of the one that was there before.
+    fn writes_elsewhere(&mut self, round: usize) {
+        let story = &mut self.life.story;
+        let (project, draft) = (story.project(0).part(), story.drafts[round % 2]);
+        for (part, name) in [(project, "Genre"), (draft, "Title")] {
+            let word = format!("{name}{round}xfieldx");
+            let now = story.project(story.len());
+            let fields = now.document(part).map_or(now.fields(), Document::fields);
+            let is_there = fields.as_slice().iter().any(|field| field.name == name);
+            let text = word.clone();
+            let change = match is_there {
+                true => FieldChange::Set(text),
+                false => FieldChange::Add { text, after: None },
+            };
+            let name = name.to_owned();
+            story.runs(vec![Command::SetField { part, name, change }]);
+            self.pasted.push((story.len(), word));
+        }
+        let now = story.project(story.len());
+        let is_plan = |own: &&Document| own.kind() == DocumentKind::Plan;
+        let plan = now.documents().find(is_plan).unwrap().part();
+        let card = |round: usize| ParaId::from_u128(9_000 + round as u128);
+        let word = format!("Card{round}x");
+        let mut commands = vec![Command::InsertParas {
+            part: plan,
+            after: None,
+            paras: vec![para(9_000 + round as u128, ParaKind::Action, &word)],
+        }];
+        let before = round.checked_sub(1).map(card);
+        let is_there = |id: &ParaId| now.document(plan).unwrap().row(*id).is_ok();
+        if let Some(before) = before.filter(is_there) {
+            let ids = vec![before];
+            commands.push(Command::DeleteParas { part: plan, ids });
+        }
+        story.runs(commands);
+        self.pasted.push((story.len(), word));
+    }
+
     fn adds_files(&mut self, history: &mut History, draft: usize, round: usize, n: usize) {
         let newest = self.life.story.len();
         let title = format!("Title{round}x{n}x");
@@ -116,11 +159,15 @@ impl Words {
         let mut left = String::new();
         // A word that a line break cuts in two is whole again when that goes, so the project after every edit counts.
         for after in [until].into_iter().chain(story.edits_from(until + 1)) {
-            for own in story.project(after).documents() {
-                for para in own.paragraphs() {
-                    left.push_str(&para.text);
-                    left.push('\n');
-                }
+            let project = story.project(after);
+            let paras = project.documents().flat_map(Document::paragraphs);
+            let fields = project.documents().map(Document::fields);
+            let fields = fields.chain([project.fields()]);
+            let fields = fields.flat_map(|fields| fields.as_slice());
+            let texts = paras.map(|para| &para.text);
+            for text in texts.chain(fields.map(|field| &field.text)) {
+                left.push_str(text);
+                left.push('\n');
             }
         }
         for stored in &story.records[until as usize..] {

@@ -55,7 +55,9 @@ make no difference. A name that starts with a colon belongs to Écrit and is on 
 type Notice = (
     tuple[Literal["text_inserted"], str, int, str]  # paragraph, position, text
     | tuple[Literal["text_deleted"], str, int, int]  # paragraph, start, end
-    | tuple[Literal["split"], str, int, Para]  # paragraph, position, the new paragraph below it
+    | tuple[
+        Literal["split"], str, int, tuple[str, Kind]
+    ]  # paragraph, position, the new one below with the text from there on
     | tuple[Literal["joined"], str, int, str]  # first, its length before, second (now gone)
     | tuple[Literal["kind_changed"], str, Kind]  # paragraph, its kind now
     | tuple[
