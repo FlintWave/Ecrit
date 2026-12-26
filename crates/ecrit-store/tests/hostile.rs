@@ -353,6 +353,57 @@ fn many_points_of_a_long_script(last: u64, project: &Project) -> Spoils {
     })
 }
 
+/// Very many documents, and after them one full copy after the other without a point beside it. Each says something else of
+/// the same document, so the project is another one each time.
+fn copies_without_points(last: u64, project: &Project) -> Spoils {
+    let plan = |id: u128, text: &str| {
+        let para = Paragraph {
+            id: ParaId::from_u128(1),
+            kind: ParaKind::Action,
+            text: text.to_owned(),
+        };
+        Document::new_plan(PartId::from_u128(id), vec![para])
+    };
+    let many: Vec<Document> = (1..=10_000).map(|id| plan(id, "")).collect();
+    let listed = project.documents().chain(&many).map(|own| Listed {
+        part: own.part(),
+        kind: own.kind(),
+        version: own.version(),
+    });
+    let overview = Overview {
+        part: project.part(),
+        version: project.version(),
+        fields: project.fields().clone(),
+        documents: listed.collect(),
+    };
+    let point = format::pack_point(&overview).unwrap();
+    let packed = |own: &Document| (own.part().to_string(), format::pack_copy(own).unwrap());
+    let copies: Vec<_> = many.iter().map(packed).collect();
+    let loose = ["one", "two"].map(|text| packed(&plan(1, text)).1);
+    Rc::new(move |folder| {
+        let mut conn = Connection::open(folder.join("history-1.db")).unwrap();
+        let change = conn.transaction().unwrap();
+        let first = last as i64 + 1;
+        let insert =
+            "INSERT INTO points VALUES(?1, 0, (SELECT open FROM points LIMIT 1), 0, ?2, 0)";
+        assert_eq!(change.execute(insert, params![first, point]), Ok(1));
+        for (part, data) in &copies {
+            let insert = "INSERT INTO copies VALUES(?1, ?2, 0, 0, ?3, 0)";
+            assert_eq!(change.execute(insert, params![part, first, data]), Ok(1));
+        }
+        let insert = "WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM n LIMIT 30000)
+                      INSERT INTO copies SELECT ?2, i, 0, 0, CASE i % 2 WHEN 0 THEN ?3 ELSE ?4 END, 0
+                      FROM n";
+        let loose = params![first + 1, copies[0].0, loose[0], loose[1]];
+        assert_eq!(change.execute(insert, loose), Ok(30_000));
+        seal(&change, "points");
+        seal(&change, "copies");
+        change.commit().unwrap();
+        // Up to there all of it is read.
+        std::fs::write(folder.join("flushed"), mark(1, last + 30_002)).unwrap();
+    })
+}
+
 fn start_of(document: &Document) -> Place {
     let para = document.paragraphs()[0].id;
     Place { para, at: 0 }
@@ -696,6 +747,10 @@ fn cases(desk: &Desk) -> Vec<Case> {
         ("many points of a long script", &[Told], {
             let project = desk.writer.session.project().clone();
             later(script, move |_| many_points_of_a_long_script(last, &project))
+        }),
+        ("many copies without points", &[Told], {
+            let project = desk.writer.session.project().clone();
+            later(script, move |_| copies_without_points(last, &project))
         }),
         ("packs of a gigabyte", &[Repaired], later(script, move |_| data("packs", bomb(1_000)))),
         (

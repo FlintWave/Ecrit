@@ -51,6 +51,8 @@ enum Item {
     Row,
     /// With the key of its row.
     Copy(u64),
+    /// A copy of this document is known to be gone.
+    LostCopy(PartId),
     Point,
 }
 
@@ -86,9 +88,10 @@ struct Salvage<'a> {
     /// The parts that something is missing of. Later edits of them are of no use, also when the version fits again by
     /// accident.
     behind: BTreeSet<PartId>,
-    /// The history began anew somewhere, and nothing says what these were there. What was written in them since counts for as
-    /// long as the versions fit, but nobody knows whether something else is missing.
-    unsure: BTreeSet<PartId>,
+    /// The history began anew behind this edit, and the point there cannot be read. What was not put right since may be
+    /// something else than the edits before have made of it. What was written in it since counts for as long as the versions
+    /// fit, but nobody knows whether something is missing.
+    begun: Option<u64>,
     /// What was moved by one of these may be nowhere.
     torn: Vec<Torn>,
     /// Up to where a part has everything after all, because a point or a copy said what it was.
@@ -139,6 +142,8 @@ pub(super) fn salvage(
             (Project::new(part, Fields::default()), None)
         }
     };
+    let indexed = database.indexed_copies()?;
+    let items = items_between(database, start.map_or(0, |start| start + 1), to, &indexed)?;
     let mut salvage = Salvage {
         database,
         goes_on,
@@ -150,7 +155,7 @@ pub(super) fn salvage(
         noted: 0,
         last_point: None,
         behind: BTreeSet::new(),
-        unsure: BTreeSet::new(),
+        begun: None,
         torn: vec![],
         put_right: BTreeMap::new(),
         lost_drafts: BTreeMap::new(),
@@ -163,13 +168,12 @@ pub(super) fn salvage(
         opened: 0,
         copies: vec![],
         begins_anew: false,
-        indexed: database.indexed_copies()?,
+        indexed,
         is_project_unknown: start.is_none(),
         has_anything: start.is_some(),
     };
     open.into_iter().for_each(|open| salvage.opens(open));
     salvage.begin_steps(start.unwrap_or(0), start.is_some());
-    let items = items_between(database, start.map_or(0, |start| start + 1), to)?;
     let last_point = items.iter().rfind(|(_, item)| *item == Item::Point);
     salvage.last_point = last_point.map(|(number, _)| *number);
     let mut items = items.into_iter().peekable();
@@ -187,8 +191,14 @@ pub(super) fn salvage(
 }
 
 /// All that stands in the file between two numbers, in order. What a row says of itself may be damaged, so it is looked
-/// at again when it is read.
-fn items_between(database: &Database, after: u64, to: u64) -> Result<Vec<(u64, Item)>, Fault> {
+/// at again when it is read. A copy also stands where the index says that it was made, because then it is still known of
+/// which document it was.
+fn items_between(
+    database: &Database,
+    after: u64,
+    to: u64,
+    indexed: &HashMap<u64, (String, u64)>,
+) -> Result<Vec<(u64, Item)>, Fault> {
     let mut items = vec![];
     let numbered = |(number, _), item| (number, item);
     let (rows, _) = database.keys::<Row>(Row::KEY)?;
@@ -201,6 +211,14 @@ fn items_between(database: &Database, after: u64, to: u64) -> Result<Vec<(u64, I
     let (copies, _) = database.keys::<Copy>("after_id")?;
     let copies = copies.into_iter();
     items.extend(copies.map(|(key, after)| (after, Item::Copy(key))));
+    // Of a run of them the last one says as much as all.
+    for (part, lost) in &database.lost_copies().copies {
+        let runs = lost.runs().iter();
+        items
+            .extend(runs.map(|(first, last)| ((*last).min(to.max(*first)), Item::LostCopy(*part))));
+    }
+    let indexed = indexed.iter();
+    items.extend(indexed.map(|(key, (_, after))| (*after, Item::Copy(*key))));
     items.retain(|(number, _)| *number >= after);
     // One that began before may reach into it.
     let (packs, _) = database.keys::<Pack>("last_id")?;
@@ -240,7 +258,10 @@ impl Salvage<'_> {
 
     /// Goes on from the project as it is now, with no steps before that. `is_right` says that nothing is missing in it.
     fn begin_steps(&mut self, start: u64, is_right: bool) {
-        self.noted += work_of_noting(self.project());
+        // Afterwards it is not even looked at how much it would be, because that takes a while too.
+        if self.noted <= NOTING {
+            self.noted += work_of_noting(self.project());
+        }
         if self.noted <= NOTING {
             self.note_steps(start, is_right);
         } else if let Now::Past(past) = &self.now {
@@ -265,6 +286,17 @@ impl Salvage<'_> {
         (self.start, self.first, self.is_first_right) = (start, first, is_right);
     }
 
+    /// The project, to change something in it. What becomes of it has to be put back.
+    fn take_project(&mut self) -> Project {
+        match &mut self.now {
+            Now::Bare(own) => {
+                let nothing = Project::new(own.part(), Fields::default());
+                std::mem::replace(own, nothing)
+            }
+            Now::Past(past) => past.project().clone(),
+        }
+    }
+
     /// Puts the project together anew: these documents take the place of what they were, and of the others only those
     /// stay for which that is said.
     fn restore(
@@ -273,11 +305,7 @@ impl Salvage<'_> {
         changed: BTreeMap<PartId, Document>,
         stays: impl Fn(PartId) -> bool,
     ) {
-        let own = match &mut self.now {
-            Now::Bare(own) => std::mem::replace(own, Project::new(part, Fields::default())),
-            Now::Past(past) => past.project().clone(),
-        };
-        let own = own.into_documents();
+        let own = self.take_project().into_documents();
         let own = own.filter(|own| stays(own.part()) && !changed.contains_key(&own.part()));
         let documents = own.collect::<Vec<_>>().into_iter();
         let documents = documents.chain(changed.into_values()).collect();
@@ -324,8 +352,16 @@ impl Salvage<'_> {
                 self.catch_up(number)?;
                 match self.database.readable::<Copy>(key)? {
                     Some(copy) => self.copies.extend(Some(copy).filter(|c| c.after == number)),
-                    None => self.names_lost_copy(key),
+                    None => {
+                        let part = self.indexed.get(&key);
+                        let part = part.and_then(|(part, _)| part.parse().ok());
+                        part.into_iter().for_each(|part| self.was_there(part));
+                    }
                 }
+            }
+            Item::LostCopy(part) => {
+                self.catch_up(number)?;
+                self.was_there(part);
             }
             Item::Point => {
                 self.catch_up(number)?;
@@ -341,12 +377,11 @@ impl Salvage<'_> {
         Ok(())
     }
 
-    /// A copy cannot be read. If nothing else is known of its document either, that is missing.
-    fn names_lost_copy(&mut self, key: u64) {
-        let part = self.indexed.get(&key);
-        let part = part.and_then(|(part, _)| part.parse::<PartId>().ok());
-        let is_unknown = |part: &PartId| self.project().version_of(*part).is_none();
-        if let Some(part) = part.filter(is_unknown) {
+    /// A copy of a document cannot be read. If nothing else is known of it here, it is missing.
+    fn was_there(&mut self, part: PartId) {
+        // The edit before may be the one that has added it.
+        self.end_edit();
+        if self.project().version_of(part).is_none() {
             self.behind.insert(part);
         }
     }
@@ -363,6 +398,11 @@ impl Salvage<'_> {
     fn are_right(&mut self, parts: impl IntoIterator<Item = PartId>, after: u64) {
         let right = parts.into_iter().map(|part| (part, after));
         self.put_right.extend(right);
+    }
+
+    /// Whether nothing says what a part of the project is since the history began anew.
+    fn is_unsure(&self, part: &PartId) -> bool {
+        self.begun.is_some() && self.put_right.get(part).copied() < self.begun
     }
 
     /// Goes on to a record. Those before it that were not seen are missing, and nobody knows of which parts they were.
@@ -432,6 +472,11 @@ impl Salvage<'_> {
         let records: BTreeMap<PartId, Arc<Record>> = records.collect();
         let is_whole = parts.iter().all(|part| records.contains_key(part));
         let before = work_in(self.project(), &parts);
+        // What comes new after a new beginning is nothing from before it.
+        let new = parts
+            .iter()
+            .filter(|part| self.project().version_of(**part).is_none());
+        let new: Vec<PartId> = new.copied().collect();
         let are_behind = parts.iter().any(|part| self.behind.contains(part));
         if is_whole
             && !are_behind
@@ -443,33 +488,37 @@ impl Salvage<'_> {
                 .is_ok()
             {
                 self.room.work += work_in(self.project(), &parts) - before;
+                self.are_right(new, id);
                 return;
             }
             past.drop_waiting();
         }
         let is_one = |part: &&PartId| records.contains_key(part) && !self.behind.contains(part);
+        let fit: Vec<PartId> = parts.iter().filter(is_one).copied().collect();
         let (mut taken, mut misfit) = (BTreeMap::new(), None);
-        if parts.iter().any(|part| is_one(&part)) {
+        if !fit.is_empty() {
             // It may go back to a step that is missing, or something was selected in a part that is behind. Neither
             // keeps it from being done, but there are no steps before it then.
-            let itself = self.project().part();
-            let mut project = match &mut self.now {
-                Now::Bare(own) => std::mem::replace(own, Project::new(itself, Fields::default())),
-                Now::Past(past) => past.project().clone(),
-            };
-            for part in parts.iter().filter(is_one) {
-                let record = without_origin(Arc::clone(&records[part]), &project);
+            let has_steps = matches!(self.now, Now::Past(_));
+            let mut project = self.take_project();
+            for part in fit {
+                let record = without_origin(Arc::clone(&records[&part]), &project);
                 match project.take_in(&[record]) {
-                    Ok(way_back) => drop(taken.insert(*part, way_back)),
+                    Ok(way_back) => drop(taken.insert(part, way_back)),
                     Err(why) => misfit = misfit.or(Some(why)),
                 }
             }
             if !taken.is_empty() {
                 self.now = Now::Bare(project);
+                self.are_right(new.into_iter().filter(|part| taken.contains_key(part)), id);
                 // Where its last records are missing, this is the last one that was gone through.
                 self.begin_steps(self.next - 1, false);
-            } else if let Now::Bare(own) = &mut self.now {
-                *own = project;
+            } else {
+                // The steps can stay. But it was as much work as to note where they begin.
+                self.noted += work_of_noting(&project);
+                if !has_steps || self.noted > NOTING {
+                    self.now = Now::Bare(project);
+                }
             }
         }
         let missed = parts.iter().filter(|part| !taken.contains_key(part));
@@ -560,16 +609,18 @@ impl Salvage<'_> {
                 != (overview.part, overview.version, &overview.fields)
             || own.documents().count() != there;
         let is_unsure = |part: &PartId| {
-            listed.contains(part) && !changed.contains_key(part) && !behind.contains(part)
+            self.is_unsure(part) && !changed.contains_key(part) && !behind.contains(part)
         };
-        self.unsure.retain(is_unsure);
+        let are_unsure = self.begun.is_some() && listed.iter().any(is_unsure);
         let lost = overview.documents.iter();
         let lost = lost.filter(|own| own.kind == DocumentKind::Draft && behind.contains(&own.part));
         self.lost_drafts = lost.map(|own| (own.part, own.version)).collect();
-        let is_right = behind.is_empty() && self.unsure.is_empty();
+        let is_right = behind.is_empty() && !are_unsure;
         let mut were_behind = std::mem::replace(&mut self.behind, behind);
         were_behind.retain(|part| !self.behind.contains(part));
         self.are_right(were_behind, point.after);
+        self.are_right(changed.keys().copied(), point.after);
+        self.begun = self.begun.filter(|_| are_unsure);
         self.is_project_unknown = false;
         let is_first_right = self.is_first_right;
         if is_changed {
@@ -597,7 +648,7 @@ impl Salvage<'_> {
         }
         self.end_edit();
         self.pass(after + 1);
-        let (mut documents, mut copied) = (BTreeMap::new(), BTreeSet::new());
+        let (mut documents, mut right) = (vec![], vec![]);
         let itself = self.project().part();
         let copies = std::mem::take(&mut self.copies).into_iter();
         for copy in copies.filter(|copy| copy.part != itself) {
@@ -612,29 +663,29 @@ impl Salvage<'_> {
             // The edits have led to something else, and none is missing that would explain it.
             let is_explained = same_version.is_none() && self.bad.is_some();
             begins_anew |= known.is_some() && !is_known && !is_behind && !is_explained;
+            right.push(copy.part);
             if !is_known || is_behind {
-                documents.insert(copy.part, document);
-            } else {
-                copied.insert(copy.part);
+                documents.push(document);
             }
         }
+        self.are_right(right, after);
         if begins_anew {
             // Everything had a copy there. What has none may be something else than the edits have made of it.
-            let own = self.project().documents().map(Document::part);
-            let is_there = |part: &PartId| copied.contains(part) || documents.contains_key(part);
-            self.unsure = own.filter(|part| !is_there(part)).collect();
+            self.begun = Some(after);
             self.is_project_unknown = true;
         }
         if documents.is_empty() {
             return Ok(());
         }
         self.has_anything = true;
-        self.behind.retain(|part| !documents.contains_key(part));
-        self.unsure.retain(|part| !documents.contains_key(part));
-        self.are_right(documents.keys().copied(), after);
-        let own = self.project();
-        let itself = (own.part(), own.version(), own.fields().clone());
-        self.restore(itself, documents, |_| true);
+        // Only these are touched. There can be very many others, and very many places like this one.
+        let mut project = self.take_project();
+        for document in documents {
+            self.behind.remove(&document.part());
+            // None of them has the ID of the project itself.
+            let _ = project.restore_document(document);
+        }
+        self.now = Now::Bare(project);
         self.begin_steps(after, false);
         Ok(())
     }
@@ -665,7 +716,8 @@ impl Salvage<'_> {
         if !self.has_anything {
             return None;
         }
-        let unsure = std::mem::take(&mut self.unsure);
+        let own = self.project().documents().map(Document::part);
+        let unsure: Vec<PartId> = own.filter(|part| self.is_unsure(part)).collect();
         let behind = std::mem::take(&mut self.behind).into_iter();
         let (mut missing, mut older): (Vec<_>, Vec<_>) =
             behind.partition(|part| self.project().version_of(*part).is_none());

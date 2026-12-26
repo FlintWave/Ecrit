@@ -348,12 +348,14 @@ pub(super) fn work_in(project: &Project, parts: &[PartId]) -> u64 {
     documents.map(Document::work).sum()
 }
 
-/// What it takes to note what a whole project is, on the same scale. Very many points of a very long script would
-/// take for ever, even if there are no edits between them.
+/// What it takes to note what a whole project is, on the same scale. Very many points of a very long script or of very many
+/// documents would take for ever, even if there are no edits between them.
 pub(super) fn work_of_noting(project: &Project) -> u64 {
     let documents = project.documents();
-    let size: usize = documents.map(|own| own.paragraphs().len() + 1).sum();
-    size as u64 * 100
+    let size: usize = documents
+        .map(|own| own.paragraphs().len() * 100 + 1_000)
+        .sum();
+    size as u64
 }
 
 #[cfg(test)]
@@ -443,7 +445,7 @@ mod tests {
         let mut reading = stretch().begin(&mut room).unwrap();
         // One document of two paragraphs is noted where it begins.
         let begun = room.work;
-        assert_eq!(begun, 300);
+        assert_eq!(begun, 1_200);
         for version in [0, 2] {
             assert_eq!(
                 reading.project().document(DRAFT).unwrap().version(),

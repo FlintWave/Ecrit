@@ -210,7 +210,10 @@ everything can be read, or from nothing, and goes over all that can be read afte
   says the ID. One thing comes before the ID: a file that has an edit of ours, with the same session and time, is ours. A session has a random ID, so that cannot happen
   by accident, while the ID of a project whose file could not be read at all is made up anew. Nothing is taken from a file of another project, it gets a name
   that says so, and it is never replaced by our second copy.
-- A copy whose point cannot be read counts for its own document.
+- A copy whose point cannot be read counts for its own document. One that is known to be gone itself still says that there was such a document. The index
+  of the copies says that too when a row is damaged, so a document of which nothing else is left is named as missing.
+- **The work does not grow with the number of documents times the number of copies.** Only the documents that a copy brings are put in place, and it is no longer
+  noted where undo could begin once that alone has taken as much work as reading may take.
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.
   Both are told to whoever resumes, and stay in `found` until the app has shown them.
 - The undo steps are those since the last place where a copy had to step in. An edit that goes back to a step that is missing is applied without being one, and the
@@ -229,7 +232,21 @@ point that lists it.
 
 **Erasing** makes a point with copies of all documents at the chosen edit, or at the end of that edit when it has several records. All later points and copies come
 over as they are. A draft can be left out altogether only while no session is open, and stays if anything later names it, also as the one that was open. One draft
-always stays.
+always stays, and the answer names each draft that did, and why: something later needs it, or there would be none.
+
+- What a record says of the end of its edit is only believed if the edit ends there. Otherwise the history is repaired first, and erasing can be tried again. One
+  record with a made-up end would take edits with it that nobody chose. If somebody has made up a whole edit without an end, erasing is refused up to that
+  one, and works up to a later one.
+- When something is known to be lost before the chosen edit, all of it up to there is looked through first. New damage behind an old loss would otherwise be erased
+  together with the only files that may still have what was lost.
+- The first point of the new file is written at the end, because only then it is clear which drafts stay.
+
+**Looked at and left as it is:**
+
+- If neither the row with the project ID nor any point can be read, the project gets a new ID. Nothing in the file says the old one then, and the project itself is
+  named as older. What is taken over from old files does not depend on it.
+- After erasing, the newest frame of each draft stays although it may have words in it that were erased. Without it Écrit could not tell what another program has
+  changed in the script file. That file has the same words until it is saved again, and erasing once more after that removes them here too.
 
 **The rest:**
 

@@ -155,6 +155,16 @@ impl Project {
         })
     }
 
+    /// Puts a document exactly as it was stored in the place of the one that has its ID, or adds it. That is quick however
+    /// many others there are. It is refused if it has the ID of the project itself.
+    pub fn restore_document(&mut self, document: Document) -> Result<(), Refusal> {
+        if document.part() == self.part {
+            return Err(Refusal::DuplicatePart);
+        }
+        self.documents.insert(document.part(), document);
+        Ok(())
+    }
+
     /// The ID of the project itself.
     pub fn part(&self) -> PartId {
         self.part

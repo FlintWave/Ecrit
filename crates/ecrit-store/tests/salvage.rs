@@ -8,7 +8,8 @@ use std::ops::RangeInclusive;
 
 use common::core::{Random, add_part, cursor, para, place};
 use common::{
-    Life, Story, acknowledge, check, drafts_of, put_points, times, undo_known, without_own,
+    Life, Story, acknowledge, check, drafts_of, number_of_copy, put_points, seal, times,
+    undo_known, without_own,
 };
 use ecrit_core::{
     Command, Document, DocumentKind, FieldChange, Fields, Origin, ParaId, ParaKind, Paragraph,
@@ -16,7 +17,7 @@ use ecrit_core::{
 };
 use ecrit_store::history::Fault;
 use ecrit_store::history::format::Stored;
-use ecrit_store::history::open::{History, Recalled};
+use ecrit_store::history::open::{Findings, History, Recalled};
 use ecrit_store::history::point::Point;
 
 /// What somebody or something has done to a row. Nobody sees of a row that is gone that it was ever there.
@@ -266,6 +267,13 @@ impl Left {
                 let version = project.version_of(part).unwrap();
                 self.versions.insert(part, version);
                 self.is_right(part, after);
+            } else if ruin
+                .harms
+                .contains(&(What::Copy(part, after), Harm::Spoils))
+                && !self.versions.contains_key(&part)
+            {
+                // The row says no more than that there was one.
+                self.behind.insert(part);
             }
         }
         if !ruin.is_good(What::Point(after)) {
@@ -962,6 +970,49 @@ fn a_new_beginning_that_cannot_be_read_is_one_all_the_same() {
         // Nobody knows its fields.
         assert!(recalled.older.contains(&itself), "{gone:?}");
     }
+}
+
+/// Nothing says any more that there was a document but the index of the full copies, because the number in the row is
+/// damaged and lower than where reading begins. After a repair only the note about the lost copy says it.
+#[test]
+fn a_document_of_which_only_a_lost_copy_is_known_is_named() {
+    let mut story = Story::of(93, 1, 150);
+    let start = story.len();
+    let new = Document::new(PartId::random(), vec![para(1, ParaKind::Action, "New.")]);
+    story.runs(vec![add_part(&new, None)]);
+    let added = story.len();
+    story.pastes(0, "later ", false);
+    let after = story.len();
+    story.pastes(0, "last ", false);
+    let life = Life::new("damaged-number", story);
+    let mut history = life.begin();
+    life.writes(&mut history, after);
+    put_points(history.database_mut(), &life.story, &[start, after]);
+    life.writes_all(&mut history);
+    history.close().unwrap();
+    let point = life.story.point(after, Some(start));
+    let copy = point.copies.iter().find(|copy| copy.part == new.part());
+    let mut bytes = std::fs::read(life.folder.history(1)).unwrap();
+    let number = number_of_copy(&bytes, copy.unwrap());
+    bytes[number].copy_from_slice(&[0, 5]);
+    std::fs::write(life.folder.history(1), bytes).unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    for change in [
+        format!("DELETE FROM records WHERE id = {added}"),
+        format!("UPDATE points SET data = x'00' WHERE after_id = {after}"),
+    ] {
+        assert_eq!(conn.execute(&change, []), Ok(1), "{change}");
+    }
+    // Otherwise it would be repaired at once.
+    seal(&conn, "points");
+    drop(conn);
+    let (history, findings) = life.opens();
+    assert_eq!(findings, Findings::default());
+    let missing = |history: &History| history.recall(None, 1).unwrap().unwrap().missing;
+    assert_eq!(missing(&history), [new.part()]);
+    let (history, findings) = history.repair().unwrap();
+    assert!(findings.lost_copies.copies[&new.part()].holds(after));
+    assert_eq!(missing(&history), [new.part()]);
 }
 
 /// That a copy is lost is known of one document. When that of another one from the same point vanishes later, it is news.
