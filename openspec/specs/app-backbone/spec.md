@@ -1,6 +1,10 @@
-# app-backbone
+# app-backbone Specification
 
-## ADDED Requirements
+## Purpose
+
+Connect the parts of the program, so that each of them works on the same project, hears of every change and never holds up the writer.
+
+## Requirements
 
 ### Requirement: One live project
 The core MUST hold all drafts with their title pages, all plan documents and the facts about the project itself, and it MUST be the only place where they can be

@@ -3,7 +3,7 @@
 
 It is written from https://fountain.io/syntax/, decisions D2, D3, D7 to D11 and D13 to D15 of
 `openspec/changes/fountain-file/design.md`, and "Settled between the two readers" under D2 of
-`openspec/changes/project-backbone/design.md`, and from no parser. It is meant to be easy to follow,
+`openspec/changes/archive/2026-12-26-project-backbone/design.md`, and from no parser. It is meant to be easy to follow,
 not fast. A comment that starts with "CHOICE:" marks a place where those sources leave something
 open, and "SETTLED:" one where the two readers differed.
 

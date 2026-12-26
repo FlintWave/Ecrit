@@ -35,9 +35,10 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 
 ## 4. Proof
 
-- [ ] 4.1 The limits of step 1 hold with everything connected: 16 ms worst from key to screen at 120 pages.
+- [x] 4.1 The limits of step 1 hold with everything connected: 16 ms worst from key to screen at 120 pages. Going from a plan document back to the script has
+  a limit of its own, 100 ms (D12). Measured last on 2026-12-26: a letter takes 1 ms, the slowest key took 11.5 ms, and going back to the script 53 ms.
 - [x] 4.2 The open proofs of `history-store` (its tasks 4.2 to 4.4), run on whole projects and on the real program.
-- [ ] 4.3 An Opus agent that did not write it tries to lose a word, to make two views differ, and to make undo surprise the writer. Findings fixed.
+- [x] 4.3 An Opus agent that did not write it tries to lose a word, to make two views differ, and to make undo surprise the writer. Findings fixed.
 - [x] 4.4 The two Fountain readers agree on random texts. They differed on about one text in eight. Each kind of difference is decided, by `fountain-file` or under D2,
   and the reader that was wrong is corrected. `tests/test_compare_readers.py` compares them in CI, and `tests/compare_readers.py --random` does it with as many texts as wanted.
-- [ ] 4.5 CI is green on three systems. `history-store` and this change are merged and archived, and five more parts in `BACKBONE.md` are connected. Saving stays missing until `safe-saving` and `project-folder`.
+- [x] 4.5 CI is green on three systems. `history-store` and this change are merged and archived, and five more parts in `BACKBONE.md` are connected. Saving stays missing until `safe-saving` and `project-folder`.

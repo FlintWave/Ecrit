@@ -49,7 +49,7 @@ decisions named here are those in `openspec/changes/fountain-file/design.md`.
   A word joiner (U+2060) holds what would mean nothing: an empty line, blank space at the edge of a value, and as the first key one
   that is not known. The first key is known by its name, without characters that nobody can see.
 
-What has no decision named here is under D2 in `openspec/changes/project-backbone/design.md`.
+What has no decision named here is under D2 in `openspec/changes/archive/2026-12-26-project-backbone/design.md`.
 
 Tests of its own that were changed for this: unclosed cut text, cut text inside notes, `!` below action, two synopses in a row,
 and a line with only a tab in a speech.

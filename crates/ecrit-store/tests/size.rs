@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! No size is too large: a script beyond any real one, and more edits than anybody makes while a disk hangs.
 //!
-//! On CI both are smaller than what `openspec/changes/project-backbone/specs/app-backbone/spec.md` says, so that they take
+//! On CI both are smaller than what `openspec/changes/archive/2026-12-26-project-backbone/specs/app-backbone/spec.md` says, so that they take
 //! seconds. The whole size, a script of 100 MB and a million edits, runs by hand, and has to fit in 4 GB:
 //! `ECRIT_WHOLE_SIZE=1 cargo test --release -p ecrit-store --test size -- --nocapture --test-threads=1`
 mod common;
