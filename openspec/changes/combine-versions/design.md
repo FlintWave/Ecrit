@@ -55,8 +55,12 @@ with the origin `OutsideFile`, with `place_after` for the cursor, and not while 
 
 - The title page is among the commands, as `set_field`. So one undo brings back the script and the title page. The live draft has to have been
   started with the fields of its file (`Opened::draft`), or its title page counts as removed.
-- It has to remember every version that it combined (`safe-saving`). Without that, combining the same two once more can still add a note
-  or move a line again in about 1% of heavily edited scripts with known IDs, and in 3% by words alone.
+- It has to remember every version that it combined (`safe-saving`), and take the newest of them for the shared one. Then combining once more
+  changes nothing. With the old shared version it adds a note or moves a line in about 1% of heavily edited scripts with known IDs, and in 3
+  to 4% by words alone. Ten times more with the old one loses nothing either. With known IDs hardly anything is added each time (3 of 20,000
+  scripts), by words alone a short line in another place is (1 to 2%), because both people may have written it.
+- Running the commands takes longer the more places change: 1 to 30 ms for a film (4,200 paragraphs), but 6 seconds for 100,000 paragraphs that
+  are all in another order. Time and size are under D8.
 - After combining by words alone, a paragraph that is new on this computer keeps its own ID here and has the common one elsewhere, until
   the IDs of the saved file are exchanged.
 - When both computers have combined the same two and still differ, `goes_before` tells which script to take.
@@ -78,6 +82,14 @@ The long runs of task 4.1 showed that this takes more than deciding line by line
 - **A line that somebody took out and put back in the same words is still that line,** also with known IDs, because another program gives
   it a new one. But one of fewer than four words under another name is not: somebody else says "Yes." there.
 - **If one side changed nothing, the result is the other side as it is.** No rule is asked.
+
+- **Of equal headings, what stands under them tells which is which.** A new scene is not the old one because it has the same heading. With known
+  IDs that is so even if it stands at the same place.
+
+By words alone there is something that no program can know. One person takes out "CUT TO:", and the other takes it out too, writes a new passage and ends
+it with "CUT TO:". The three files are the same as if the second person had left the line alone and written around it, so it goes. This
+happens to 3 to 10 of 100,000 heavily edited scripts, only with short lines, and never with known IDs. The tests count it apart from losses that
+the files show. Those are zero. To keep such a line always would mean that nobody can take out a short line any more.
 
 ### D2. No side is "here"
 The order of the two versions never changes the result. Which one goes first is decided by their words alone. If the IDs of only one
@@ -110,15 +122,32 @@ names start with a colon, are in no file: they are left out of every version, an
 A field that one side removed and the other emptied is gone. If both sides put the fields into another order, the one that comes first in the
 alphabet is taken. It must not depend on how long the pages are, because the result is longer than either.
 Comic scripts use the same rules, with a page or panel as the scene.
-Automatic comic numbers are left out of the comparison (step 9 adds them).
+Automatic comic numbers are left out of the comparison (step 9 adds them). So all pages and all panels without a title have the same heading, and with
+known IDs only the ID and the lines under it tell which one it is. By words alone, an empty panel that one side took out cannot be told from one that
+the other put in: the heading goes in 1 of 1,000 comics, and no words with it.
 
 ### D9. A file that another program laid out anew
 If at least 8 lines and 10% of a file differ only in quotes, dashes, line breaks, capitals of headings, "(CONT'D)" or blank lines, and
 nothing says that it comes from the app, those differences are left out. Fewer are taken as changes that somebody made on purpose.
 
-### D8. Limits
+### D8. Time and size
 Nothing takes more than about linear time and memory for real scripts, and a script of one line repeated 20,000 times, or two scripts
 with nothing in common, stays under a second. It can be stopped from outside.
+
+There is no limit on size: neither `combine` nor `commands` ever refuses or leaves out anything because a script is large. 150,000 paragraphs (about
+35 films) take 2 seconds. What can refuse today is `Session::run`, which has a limit on the work of one edit (`Refusal::TooMuch`). It
+goes away with D13 of `project-backbone`. Only thousands of separate places in one very large script reach it, because every command moves the rows
+behind it. Nothing has changed then.
+
+| The other side | Paragraphs | Commands | Work | Today |
+|---|---|---|---|---|
+| wrote something else, laid out anew, emptied, an evening | 42,000 | up to 2,400 | under 0.1 G | goes |
+| put all lines into another order | 100,000 | 55,000 | 37 G | goes, in 6 s |
+| the same | 150,000 | 77,000 | 77 G | refused |
+| wrote a new line behind every line | 42,000 | 45,000 | 38 G | goes, in 3 s |
+| the same | from about 54,000 | | over 64 G | refused |
+| took out every second line | 100,000 | 64,000 | 72 G | refused |
+| changed each line with the next one | 100,000 | 79,000 | 73 G | refused |
 
 ## Risks
 

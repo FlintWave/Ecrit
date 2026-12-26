@@ -62,6 +62,14 @@ fn measure(name: &str, shared: &Script, one: &Script, other: &Script) -> [Durati
     [combining, joining, planning, applying]
 }
 
+fn shuffled(script: &Script, random: &mut Random) -> Script {
+    let mut script = script.clone();
+    for n in (1..script.len()).rev() {
+        script.swap(n, random.below(n + 1));
+    }
+    script
+}
+
 fn is_long_series() -> bool {
     !cfg!(debug_assertions)
 }
@@ -79,11 +87,8 @@ fn time_for_scripts_of_all_sorts() {
         let other_evening = worked_on(&shared, 40, 3);
         let draft = worked_on(&shared, 600 * size / 4_200, 4);
         let stranger = long_script(size, 5);
-        let mut shuffled = shared.clone();
         let mut random = Random(6);
-        for n in (1..shuffled.len()).rev() {
-            shuffled.swap(n, random.below(n + 1));
-        }
+        let shuffled = shuffled(&shared, &mut random);
         let material = Material::new(&made_script(9, &mut random));
         let mut anew = Editor::new(&shared, &material, Random(8));
         anew.apply(Edit::LayOutAnew);
@@ -113,6 +118,34 @@ fn time_for_scripts_of_all_sorts() {
                 assert!(time < most, "{name}: {time:?}");
             }
         }
+    }
+}
+
+/// There is no limit on size. Every line is there, however many there are and wherever they went.
+#[test]
+fn nothing_is_left_out_of_a_very_large_script() {
+    let size = if is_long_series() { 100_000 } else { 10_000 };
+    let shared = long_script(size, 1);
+    let other = shuffled(&shared, &mut Random(6));
+    let mut one = shared.clone();
+    one[size / 2].text += " And more.";
+    for ids_are_known in [true, false] {
+        let result = combined(Some(&shared), &one, &other, ids_are_known);
+        // A speech that was taken away from its name gets the name once more.
+        let texts = |script: &Script| {
+            let lines = script
+                .iter()
+                .filter(|para| para.kind != ParaKind::Character);
+            let mut texts: Vec<String> = lines.map(|para| para.text.clone()).collect();
+            texts.sort_unstable();
+            texts
+        };
+        // By words alone "Yes." in another place is another line, so there may be more.
+        let (wanted, found) = (texts(&one), texts(&result.paras));
+        let is_there = |text: &String| found.binary_search(text).is_ok();
+        assert!(wanted.iter().all(is_there));
+        assert!(found.len() >= wanted.len());
+        assert!(!ids_are_known || found == wanted);
     }
 }
 

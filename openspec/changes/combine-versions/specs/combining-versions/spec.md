@@ -29,8 +29,12 @@ The result SHALL NOT depend on which version is called first, or on the computer
 - **THEN** both have the same script with the same paragraph IDs
 
 #### Scenario: Once more
-- **WHEN** the result is combined with one of the two versions again
+- **WHEN** the result is combined with one of the two versions again, and that version is known to be in it
 - **THEN** nothing changes
+
+#### Scenario: Once more, and nobody remembers
+- **WHEN** the result is combined with one of the two versions again, and only the old shared version is known
+- **THEN** no word is lost
 
 ### Requirement: Paragraphs keep their identity
 A paragraph that was moved, edited, split or joined elsewhere SHALL keep its ID, and SHALL NOT get that of another one when in doubt.
@@ -42,6 +46,13 @@ A paragraph that was moved, edited, split or joined elsewhere SHALL keep its ID,
 #### Scenario: A renamed character
 - **WHEN** a character has a new name throughout the file
 - **THEN** all names and speeches have the IDs they had
+
+### Requirement: Any size
+Combining SHALL NOT refuse a script or leave out a part of it because of its size.
+
+#### Scenario: A very large script
+- **WHEN** both versions have 100,000 paragraphs, and all of them stand in another order in one
+- **THEN** every paragraph is in the combined script
 
 ### Requirement: One step
 Taking in a changed file SHALL be one step for undo, and SHALL leave alone what the writer typed in the meantime.
