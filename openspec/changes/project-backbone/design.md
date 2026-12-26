@@ -58,8 +58,8 @@ Settled while building:
 
 Settled with task 3.6, in `plan.rs` of the core, so that a phone version finds the same:
 
-- **The title of a part is its field `Title`,** also if the file writes that key in other letters. For a draft it is the one of the title page. Setting it to nothing
-  removes the field.
+- **The title of a part is its field `Title`,** also if the file writes that key in other letters. For a draft it is the one of the title page. An empty title
+  keeps its line there for the next one, unless nothing else is on the title page.
 - **A new plan document** is made with two edits. The first adds the part with `Deleted` on it, which is no step. The second takes `Deleted` away, and that is the step
   "New Document". So undo of it brings back the state before without taking away the part, and whoever is killed in between has a deleted document and not a stray one.
 - **Deleting is a field.** `Deleted` says that a plan document is not shown. Its words stay in the history, one undo brings it back with all of them, and nothing else has

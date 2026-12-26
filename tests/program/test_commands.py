@@ -142,6 +142,8 @@ def test_a_menu_says_what_can_be_done_and_why_not(film) -> None:
         "Copy (nothing is selected)",
     ]
     assert says("Scene") == ["Move Scene Up (nothing is above it)", "Move Scene Down"]
+    assert says("Plan") == ["New Document", "Delete Document (the script is on the page)"]
+    assert "Script (it is on the page)" in says("View")
     entries = writer.sees["menus"]["Line"]
     assert [own["text"] for own in entries if own["is_marked"]] == ["Scene Heading"]
     writer.presses("Ctrl+3")

@@ -59,7 +59,7 @@ class TitleField(QPlainTextEdit):
         super().__init__()
         self._known = ""
         """The title that the core has."""
-        self._drawing = self._asking = self._is_composing = False
+        self._asking = self._is_composing = False
         self._origin: Origin = "typing"
         self._stood = 0
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -126,12 +126,8 @@ class TitleField(QPlainTextEdit):
         cursor = self.textCursor()
         cursor.setPosition(units(shown[:same]))
         cursor.setPosition(units(shown[: len(shown) - rest]), QTextCursor.MoveMode.KeepAnchor)
-        self._drawing = True
-        try:
-            cursor.insertText(title[same : len(title) - rest])
-            self.setTextCursor(cursor)
-        finally:
-            self._drawing = False
+        cursor.insertText(title[same : len(title) - rest])
+        self.setTextCursor(cursor)
         self._stood = self.textCursor().position()
 
     # What the writer does
@@ -140,7 +136,7 @@ class TitleField(QPlainTextEdit):
         """Something was typed, pasted or erased."""
         origin, self._origin = self._origin, "typing"
         text = self.text
-        if self._drawing or self._part is None or text == self._known:
+        if self._part is None or text == self._known:
             return
         self._stood = self.textCursor().position()
         self._asking = True
@@ -161,7 +157,7 @@ class TitleField(QPlainTextEdit):
         """If the writer has moved the cursor, what they type next is a new undo step."""
         position = self.textCursor().position()
         is_moved = position != self._stood or self.textCursor().hasSelection()
-        if is_moved and not self._drawing and self._part is not None and self.text == self._known:
+        if is_moved and self._part is not None and self.text == self._known:
             self._stood = position
             self._part.end_step()
 

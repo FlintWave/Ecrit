@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 from ecrit._core import HistoryFault
 from ecrit.app import histories, sentences, start
 from ecrit.app.start import Program
+from ecrit.ui.messages import Words
 
 
 class Ledger:
@@ -145,6 +146,18 @@ def test_what_comes_to_light_later_is_told_too(program: Program, qtbot) -> None:
     program._look()
     QApplication.processEvents()
     assert names(program) == ["OK", "OK"]
+
+
+def test_a_document_of_which_something_may_be_missing_is_named(program: Program) -> None:
+    program.new_document()
+    types(program, "Outline")
+    empty = program.history.found()
+    parts = {name: getattr(empty, name) for name in dir(empty) if not name.startswith("_")}
+    found = SimpleNamespace(**parts | {"lost": 1, "older": (program.part.id,)})
+    Ledger(program, found=lambda: found, acknowledge=lambda _: None)
+    program._look()
+    said = [own.text() for own in program.messages.findChildren(Words)]
+    assert any("may be missing in the document “Outline”." in words for words in said)
 
 
 def test_a_mistake_while_closing_keeps_the_window_open(program: Program, caplog) -> None:

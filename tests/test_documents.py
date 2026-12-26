@@ -3,16 +3,25 @@
 
 import os
 import random
+from collections.abc import Iterator
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QAccessible, QColor, QContextMenuEvent, QInputMethodEvent, QPalette
+from PySide6.QtGui import (
+    QAccessible,
+    QColor,
+    QContextMenuEvent,
+    QFont,
+    QInputMethodEvent,
+    QPalette,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 from test_scenes import HUT, PIER, Desk, contrast, desk, opens
 
 from ecrit._core import CoreRefusal
 from ecrit.app import sentences
+from ecrit.app.live import Change, LivePart
 from ecrit.app.sentences import MOST_SHOWN
 from ecrit.ui import title as title_module
 from ecrit.ui.documents import NAMELESS, SCRIPT
@@ -137,7 +146,39 @@ def test_undo_that_still_waits_is_called_off_by_a_letter_in_the_title(
         titled.press(Key.Key_Z, Mod.ControlModifier)
     titled.type("!")
     titled.page.look_again.emit()
+    QApplication.processEvents()
     assert field(titled).text == "Low Water!"
+
+
+def test_several_undos_that_wait_go_on_in_another_part(
+    titled: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first of them brings another part to the page, and the next one has to be read first."""
+    program = titled.program
+    titled.type("!")
+    outline = makes(titled, "Outline", "One.")
+    program.show_script()
+    titled.type("a")
+    program.show_part(outline)
+    asked: list[str] = []
+
+    def undo(own: LivePart, now: int) -> Change:
+        asked.append(own.id)
+        if len(asked) in (1, 3):
+            refusal = CoreRefusal("The history is still being read.")
+            refusal.reason = "not_yet"
+            raise refusal
+        return own._edit("undo", now)
+
+    monkeypatch.setattr(LivePart, "undo", undo)
+    titled.press(Key.Key_Z, Mod.ControlModifier)
+    assert asked == [outline]
+    titled.press(Key.Key_Z, Mod.ControlModifier)
+    assert program.part.id == program.script.id and titled.page.words.startswith(HUT)
+    assert program.live.part(outline).words() == "One."
+    titled.page.look_again.emit()
+    QApplication.processEvents()
+    assert program.live.part(outline).words() == "" == titled.page.words
 
 
 def test_composing_in_the_title(titled: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,8 +190,11 @@ def test_composing_in_the_title(titled: Desk, monkeypatch: pytest.MonkeyPatch) -
     # Whoever changes something elsewhere has it finished first.
     compose(own, "ご")
 
+    asked: list[str] = []
+
     class Method:
         commit = staticmethod(lambda: compose(own, "", "語"))
+        reset = staticmethod(lambda: (asked.append("reset"), compose(own, "")))
 
     class Application:
         inputMethod = staticmethod(Method)
@@ -158,7 +202,25 @@ def test_composing_in_the_title(titled: Desk, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(title_module, "QGuiApplication", Application)
     titled.program.new_document()
     assert script.title() == "Low Water日本語"
-    assert (own.text, titled.program.part.title()) == ("", "")
+    assert (own.text, titled.program.part.title(), asked) == ("", "", [])
+    # One that does not finish has to give up, or it would go on in the title of something else.
+    compose(own, "x")
+    Method.commit = staticmethod(lambda: None)
+    titled.program.show_script()
+    assert asked == ["reset"]
+
+
+def test_a_letter_in_the_title_waits_for_what_is_pending_on_the_page(titled: Desk) -> None:
+    """Something that Qt does by itself can have changed the page, and that came first."""
+    page = titled.page
+    page.strict = False
+    cursor = page.textCursor()
+    cursor.insertText("The ")
+    titled.type("!")
+    script = titled.program.script
+    assert (script.words()[:8], script.title()) == ("The INT.", "Low Water!")
+    titled.press(Key.Key_Z, Mod.ControlModifier)
+    assert (page.words[:8], field(titled).text) == ("The INT.", "Low Water")
 
 
 def test_a_title_that_the_core_did_not_take_stays_there(
@@ -300,43 +362,31 @@ def test_a_document_that_undo_takes_away(desk: Desk) -> None:
     assert page.hasFocus() and page.selected[1] == (page.ids[3], 0)
     desk.press(Key.Key_Z, Mod.ControlModifier | Mod.ShiftModifier)
     assert documents(desk) == [SCRIPT, NAMELESS] and program.part.id != first
-    # From another document, undo that takes one away leaves the writer where they are.
+    # If it takes away one that is not on the page, the writer stays where they are.
     second = program.part.id
-    makes(desk, "Outline")
+    program.new_document()
     program.show_part(second)
-    for _ in range(2):
-        desk.press(Key.Key_Z, Mod.ControlModifier)
+    desk.press(Key.Key_Z, Mod.ControlModifier)
     assert (program.part.id, documents(desk)) == (second, [SCRIPT, NAMELESS])
 
 
 def test_undo_shows_the_place_that_it_changed(opens) -> None:
+    """Also if that is in a part that is not on the page, where the writer had gone on elsewhere."""
     desk = opens("\n\n".join(f"Line {n}." for n in range(200)))
     program, page = desk.program, desk.page
+    outline = makes(desk, "Outline", "One.")
+    program.show_script()
     page.go_to(page.ids[150])
     desk.type("x")
-    page.go_to(page.ids[0])
-    page.verticalScrollBar().setValue(0)
-    makes(desk, "Outline", "One.")
-    for _ in range(3):
-        desk.press(Key.Key_Z, Mod.ControlModifier)
-    assert program.part.id == program.script.id and documents(desk) == [SCRIPT]
-    makes(desk, "Outline", "One.")
-    for _ in range(4):
-        desk.press(Key.Key_Z, Mod.ControlModifier)
-    assert page.toPlainText().split("\n")[150] == "Line 150."
-    # And with the change in a part that is not on the page.
-    desk.press(Key.Key_Z, Mod.ControlModifier | Mod.ShiftModifier)
-    program.new_document()
-    program.window.show_page()
-    program.show_script()
-    page.go_to(page.ids[0])
-    page.verticalScrollBar().setValue(0)
-    program.show_part(program.live.plan()[0][0])
-    desk.press(Key.Key_Z, Mod.ControlModifier)
-    desk.press(Key.Key_Z, Mod.ControlModifier)
-    assert page.toPlainText().split("\n")[150] == "Line 150."
-    assert 0 <= page.cursorRect().top() < page.viewport().height()
-    assert page.selected[1][0] == page.ids[150]
+    for held, line in ((Mod.NoModifier, "Line 150."), (Mod.ShiftModifier, "xLine 150.")):
+        page.go_to(page.ids[0])
+        page.verticalScrollBar().setValue(0)
+        program.show_part(outline)
+        desk.press(Key.Key_Z, Mod.ControlModifier | held)
+        assert program.part.id == program.script.id
+        assert page.toPlainText().split("\n")[150] == line
+        assert page.selected[1][0] == page.ids[150]
+        assert 0 <= page.cursorRect().top() < page.viewport().height()
 
 
 def test_each_part_is_found_as_it_was_left(opens) -> None:
@@ -391,16 +441,16 @@ def test_the_list_is_as_high_as_its_rows(desk: Desk) -> None:
 
 
 def test_a_row_has_its_height_as_soon_as_the_list_is_wider(opens) -> None:
-    desk = opens("INT. THE OLD HARBORMASTER'S OFFICE ABOVE THE PIER - NIGHT\n\nRain.\n" * 5)
+    desk = opens("INT. THE OLD HARBORMASTER'S OFFICE ABOVE THE PIER - NIGHT\n\nRain.\n\n" * 9)
     view = desk.view
-    before = view.visualRect(desk.scenes.model.index(0)).height()
-    desk.window.set_text_size(100)
+    before = view.visualRect(desk.scenes.model.index(1)).top()
     desk.window.resize(700, 900)
+    QApplication.processEvents()
+    assert not view.isVisible()
     desk.window.go_to_scenes()
-    QApplication.sendPostedEvents()
-    view.grab()
+    QApplication.processEvents()  # Qt's own tenth of a second is not over yet.
     assert view.viewport().width() > 600
-    assert view.visualRect(desk.scenes.model.index(0)).height() < before
+    assert view.visualRect(desk.scenes.model.index(1)).top() < before
 
 
 def test_a_click_opens_a_document(desk: Desk) -> None:
@@ -410,6 +460,16 @@ def test_a_click_opens_a_document(desk: Desk) -> None:
         at: QPoint = view.visualRect(view.model().index(row)).center()
         QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=at)
         assert desk.page.toPlainText().startswith(words) and desk.page.hasFocus()
+
+
+def test_whoever_leaves_the_list_leaves_no_other_row_chosen(desk: Desk) -> None:
+    makes(desk, "Outline", "One.")
+    desk.window.go_to_documents()
+    view = desk.program.documents.view
+    desk.press(Key.Key_Up)
+    assert view.currentIndex().data() == SCRIPT
+    desk.press(Key.Key_Escape)
+    assert view.currentIndex().data() == "Outline" and desk.page.toPlainText() == "One."
 
 
 def test_nothing_changes_while_the_history_is_closing(titled: Desk) -> None:
@@ -435,8 +495,20 @@ def test_nothing_changes_while_the_history_is_closing(titled: Desk) -> None:
     assert program.documents.new.isEnabled() and program.documents.delete.isEnabled()
 
 
+@pytest.fixture
+def font_of_the_desktop(qapp: QApplication) -> Iterator[None]:
+    """A desktop can have a font of its own for menus."""
+    usual, small = qapp.font(), QFont(qapp.font())
+    small.setPixelSize(11)
+    qapp.setFont(small, "QMenu")
+    yield
+    qapp.setFont(usual)
+
+
+@pytest.mark.usefixtures("font_of_the_desktop")
 def test_a_right_click_on_the_title_opens_the_menu_of_the_window(titled: Desk) -> None:
     own = field(titled)
+    titled.window.set_text_size(200)
     own.selectAll()
     at = own.viewport().rect().center()
     reason = QContextMenuEvent.Reason.Mouse
@@ -445,6 +517,7 @@ def test_a_right_click_on_the_title_opens_the_menu_of_the_window(titled: Desk) -
     menu = QApplication.activePopupWidget()
     assert menu is not None
     entries = {entry.text().replace("&", ""): entry for entry in menu.actions()}
+    assert menu.font().pixelSize() == 32
     entries["Copy"].trigger()
     menu.close()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
