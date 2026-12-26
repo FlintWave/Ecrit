@@ -423,6 +423,7 @@ _exec = QApplication.exec
 
 def _exec_with_driver(*_):
     """The window is there, and nothing was pressed yet."""
+    assert QGuiApplication.platformName() != "cocoa", "`processEvents` holds up the menus of a Mac"
     assert QTest.qWaitForWindowActive(shown_window().windowHandle())
     driver = Driver()
     tell(seen(shown_window()))

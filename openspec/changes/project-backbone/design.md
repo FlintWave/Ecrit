@@ -621,8 +621,13 @@ Every later step makes this test longer.
   not on macOS ([QApplication](https://github.com/qt/qtbase/blob/6.11/src/widgets/kernel/qapplication.cpp), `notifyActiveWindowChange`), so on GitHub's Mac nobody had the
   keyboard after a menu. Leaving out the same step on Linux made the same seven tests fail.
   - **A writer's Mac is not like that.** There Qt uses `cocoa`, which never says that a menu has the keyboard
-    ([cocoa](https://github.com/qt/qtbase/blob/6.11/src/plugins/platforms/cocoa/qcocoawindow.mm), `windowDidBecomeKey`), and the menus of the menu bar belong to the system. This
-    is read in the code and not yet seen on a Mac with a screen.
+    ([cocoa](https://github.com/qt/qtbase/blob/6.11/src/plugins/platforms/cocoa/qcocoawindow.mm), `windowDidBecomeKey`), and the menus of the menu bar belong to the system. It
+    was tried on GitHub's Macs with macOS 15, with the menus of the system, keys and clicks from System Events, and a mouse. After Escape in File, Edit and View, and after Undo and
+    Select All in Edit, the page had the keyboard and the next letter arrived. Command-Z worked too, also after a menu. On three machines, Undo and Escape followed 0.1 to 1
+    second after the menu had opened. Écrit made no mistake in any of this. For comparison, a bare window of Qt did Undo and Escape, and TextEdit did Undo, without a mistake too.
+  - **The driver is not for `cocoa`,** and says so if somebody tries. It calls `processEvents` after each command, and on a Mac that takes events which a menu of the system
+    waits for ([event dispatcher](https://github.com/qt/qtbase/blob/6.12/src/plugins/platforms/cocoa/qcocoaeventdispatcher.mm)). In 2 of 30 tries with the driver, Undo in the
+    menu was held up for more than six seconds, until the next key came. The program itself never calls it.
   - **The program does not fetch the keyboard back by itself.** On Wayland a menu does get it, and Qt gives it back
     ([wayland](https://github.com/qt/qtbase/blob/6.11/src/plugins/platforms/wayland/qwaylanddisplay.cpp)). Somebody who goes to another program while a menu is open would have
     the keyboard taken away from that program.
