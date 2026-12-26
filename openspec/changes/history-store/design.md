@@ -182,9 +182,8 @@ closest ones with a test that writes up to them. Two things look like bounds and
 
 What a stranger makes can still be a great deal of work. So reading back goes on in portions: the thread that watches the disk looks at
 it between them, what is taken over after trouble lets waiting edits pass after a tenth of a second, and opening a draft and erasing end
-when nobody waits any more. Only one edit cannot be interrupted, and that one has a bound of its own: 2,000 times the whole script. An
-edit that would change one long paragraph in thousands of places, as replacing a word everywhere might, has to do so with one
-replacement of the paragraph.
+when nobody waits any more. Only one edit cannot be interrupted. How long that takes grows with its size and that of the script, and
+not with one times the other (D13 of `project-backbone`), so it needs no bound.
 
 ### D13. What was found stays in the file
 A repair has many steps, and the app can be killed between any two of them. What a step finds, what is lost and which files have to stay

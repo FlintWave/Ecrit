@@ -141,8 +141,6 @@ pub enum Refusal {
     TwoDrafts,
     /// The edit has changes that undo leaves alone together with others.
     NotAlone,
-    /// The edit is more work than any that is read back from a history.
-    TooMuch,
 }
 
 impl fmt::Display for Refusal {
@@ -168,7 +166,6 @@ impl fmt::Display for Refusal {
             Self::OtherDraft(_) => "That step also changed another draft. Open that one first.",
             Self::TwoDrafts => "One edit cannot change two drafts.",
             Self::NotAlone => "Undo leaves some of that alone, so it takes more than one edit.",
-            Self::TooMuch => "That is too much for one edit.",
         })
     }
 }

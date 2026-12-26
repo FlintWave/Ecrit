@@ -756,7 +756,6 @@ fn a_refusal_explains_itself_in_plain_words() {
         Refusal::OtherDraft(DRAFT),
         Refusal::TwoDrafts,
         Refusal::NotAlone,
-        Refusal::TooMuch,
     ] {
         let words = refusal.to_string();
         assert!(words.ends_with('.') && words.contains(' '), "{words:?}");

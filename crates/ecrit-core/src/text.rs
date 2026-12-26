@@ -47,6 +47,15 @@ impl Before {
         }
     }
 
+    /// What is left of this when that much is taken out.
+    pub fn without(self, less: Self) -> Self {
+        Self {
+            letters: self.letters - less.letters,
+            bytes: self.bytes - less.bytes,
+            wide: self.wide - less.wide,
+        }
+    }
+
     /// The place in the same text that so many code points come before, or `None` when the text is shorter
     /// than that. This takes as long as the way from here is, or from the start if that is nearer.
     pub fn go_to(self, text: &str, at: usize) -> Option<Self> {
@@ -85,11 +94,7 @@ impl Before {
             }
             let passed = Self::all_of(&text[part]);
             here = if is_back {
-                Self {
-                    letters: here.letters - passed.letters,
-                    bytes: here.bytes - passed.bytes,
-                    wide: here.wide - passed.wide,
-                }
+                here.without(passed)
             } else {
                 here.and(passed)
             };

@@ -142,12 +142,9 @@ no writer reaches, however large the script is:
   Each counts for 170 bytes and its text in `edit`. *Why nobody gets there:* its line in a pack is never shorter than that, because
   the names of the columns, two IDs and the punctuation take that much. A pack is at least a 32nd of its lines, and an edit
   outside of a pack takes as much on the disk as it counts for. So the sum over any number of edits stays within 32 times their size.
-- **One edit** goes over the whole script at most 2,000 times. That is counted in bytes: text that is moved or passed over to find a
-  place, and 16 for every paragraph that is looked at. Up to 64,000,000,000 bytes are always allowed. An undo or a redo may be twice as
-  much of both, so that whatever was done can be taken back. An edit that is more is refused already when it is made. *Why nobody gets there:* one step
-  holds at most 200 changes, each of them moves the text behind it once and passes over it at most once to find its place, and undo and
-  redo repeat them once. The most that a test has found is 199 times. 64,000,000,000 bytes would have kept the window busy for several
-  seconds when the edit was made.
+- **One edit** has no bound, neither for how many commands it has nor for how much work they are. Whoever reads it back should take care
+  that the time for it grows with the size of the edit and of the script, and not with one times the other: a hundred thousand
+  new paragraphs at a hundred thousand places are one edit that a writer can make.
 - **A point** is looked up in at most 100 steps back, and at most 100,000 documents are looked up on the way. After that everything is gone
   through in one go. *Why nobody gets there:* the last point is good unless the file is damaged, and no project has so many documents. If
   one had, only the way it is read would change, and nothing of it would be refused.

@@ -92,7 +92,6 @@ impl Refused {
             Self::Core(Refusal::OtherDraft(_)) => "other_draft",
             Self::Core(Refusal::TwoDrafts) => "two_drafts",
             Self::Core(Refusal::NotAlone) => "not_alone",
-            Self::Core(Refusal::TooMuch) => "too_much",
             Self::UnknownKind | Self::UnknownPartKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",
             Self::UnknownCommand => "unknown_command",

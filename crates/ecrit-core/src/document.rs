@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A live script or plan document: an ordered list of paragraphs that only commands can change.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::command::{Command, Refusal};
-use crate::fields::{FieldChange, Fields};
+use crate::fields::{FieldChange, Fields, LiveFields};
 use crate::ids::{ParaId, PartId};
+use crate::large::{BLOCK, List, LongText, PIECE};
 use crate::notice::Notice;
 use crate::paragraph::{ParaKind, Paragraph, Place, admit};
 use crate::snapshot::Snapshot;
@@ -30,8 +31,10 @@ pub struct Document {
     kind: DocumentKind,
     /// Goes up by one with every command applied.
     version: u64,
-    fields: Fields,
+    fields: LiveFields,
     paras: Vec<Arc<Paragraph>>,
+    /// Only while an edit goes on, see [`Document::settle`].
+    large: Large,
     /// The row where the last search ended, tried first by the next one. It is only a guess: every
     /// search checks the ID found there, so a wrong guess costs time and nothing else.
     guess: AtomicUsize,
@@ -46,6 +49,31 @@ pub struct Document {
 /// Looking at a row takes about as long as counting so many bytes.
 pub(crate) const ROW: usize = 16;
 
+/// What an edit goes on with once it has gone over the document very often. How quick that is does not depend on the
+/// order of its commands.
+#[derive(Debug, Default)]
+struct Large {
+    /// All paragraphs. [`Document::paras`] is empty then.
+    rows: Option<List<Arc<Paragraph>>>,
+    /// The texts of long paragraphs. The paragraphs themselves have none then.
+    texts: HashMap<ParaId, LongText>,
+    /// How many rows this edit has looked at or moved so far.
+    passed: usize,
+    /// How often it has changed each long paragraph. One that comes out of another by a split goes on counting.
+    changes: HashMap<ParaId, usize>,
+}
+
+/// So often an edit goes over all rows before it makes a [`List`] of them, which takes about as long. A few rows more
+/// than there are make no difference in a short script.
+const PASSES: usize = if cfg!(test) { 2 } else { 64 };
+const FEW: usize = if cfg!(test) { 0 } else { 100 };
+
+/// A paragraph with more bytes than this is long.
+const LONG: usize = 2 * PIECE;
+
+/// So often an edit changes a long paragraph before it takes the text to pieces, which takes about as long.
+const CHANGES: usize = if cfg!(test) { 2 } else { 32 };
+
 impl Document {
     fn of(
         part: PartId,
@@ -58,8 +86,9 @@ impl Document {
             part,
             kind,
             version,
-            fields,
+            fields: fields.into(),
             paras,
+            large: Large::default(),
             guess: AtomicUsize::new(0),
             mark: Mutex::default(),
             work: AtomicU64::new(0),
@@ -88,6 +117,7 @@ impl Document {
 
     /// The same with these fields, such as the title page that a file has.
     pub fn with_fields(self, fields: Fields) -> Self {
+        let fields = fields.into();
         Self { fields, ..self }
     }
 
@@ -153,11 +183,12 @@ impl Document {
     }
 
     pub fn fields(&self) -> &Fields {
-        &self.fields
+        self.fields.as_fields()
     }
 
     /// Every paragraph in order. There is always at least one.
     pub fn paragraphs(&self) -> &[Arc<Paragraph>] {
+        debug_assert!(self.is_settled(), "an edit is under way");
         &self.paras
     }
 
@@ -184,23 +215,40 @@ impl Document {
 
     /// How much was gone through in this document so far, in bytes: text that was passed over on the way to a
     /// place, text that was moved to make room, and [`ROW`] for every row that was looked at. Going through the
-    /// same edits again takes about as long as it did here. To take a command back is never much more work
-    /// than the command, and it is counted that way.
+    /// same edits again takes about as long as it did here.
     pub fn work(&self) -> u64 {
         self.work.load(Ordering::Relaxed)
     }
 
-    /// How much work it is to go through all of it once.
-    pub(crate) fn size(&self) -> u64 {
-        let rows = self.paras.iter().map(|para| (ROW + para.text.len()) as u64);
-        rows.sum::<u64>() + self.fields.size() as u64
+    fn is_settled(&self) -> bool {
+        self.large.rows.is_none() && self.large.texts.is_empty()
     }
 
-    /// Lets go of what was looked at last, so that the work of the next edit depends on nothing but the edit and
-    /// the document.
-    pub(crate) fn forget_places(&mut self) {
-        self.guess = AtomicUsize::new(0);
-        self.mark = Mutex::default();
+    /// Ends an edit: everything is in plain lists again. Whoever calls [`Document::change`] has to do this before anyone
+    /// reads the document.
+    pub(crate) fn settle(&mut self) {
+        self.fields.settle();
+        self.large.passed = 0;
+        if self.is_settled() && self.large.changes.is_empty() {
+            return;
+        }
+        self.large.changes.clear();
+        if let Some(rows) = self.large.rows.take() {
+            self.paras = rows.into_items();
+            self.guess = AtomicUsize::new(0);
+        }
+        if self.large.texts.is_empty() {
+            return;
+        }
+        for para in &mut self.paras {
+            // Only a paragraph without a text can be one of these.
+            if para.text.is_empty()
+                && let Some(text) = self.large.texts.remove(&para.id)
+            {
+                Arc::make_mut(para).text = text.into_text();
+            }
+        }
+        debug_assert!(self.is_settled(), "each text is that of a paragraph");
     }
 
     fn passed(&self, bytes: usize) {
@@ -217,11 +265,14 @@ impl Document {
     /// Applies one command, or refuses it and changes nothing. Returns what changed, and the commands
     /// that take it back exactly.
     pub fn apply(&mut self, command: &Command) -> Result<(Vec<Notice>, Vec<Command>), Refusal> {
-        let (notice, reverse) = self.change(command)?;
+        let changed = self.change(command);
+        self.settle();
+        let (notice, reverse) = changed?;
         Ok((vec![notice], vec![reverse]))
     }
 
-    /// As [`Document::apply`]. Every command gives one notice and is taken back by one command.
+    /// As [`Document::apply`]. Every command gives one notice and is taken back by one command. After the last one of an
+    /// edit comes [`Document::settle`].
     pub(crate) fn change(&mut self, command: &Command) -> Result<(Notice, Command), Refusal> {
         if command.part() != self.part {
             return Err(Refusal::UnknownPart);
@@ -273,11 +324,13 @@ impl Document {
                         self.change(command)
                             .expect("the reverse of a command that was just applied always fits");
                     }
+                    self.settle();
                     self.version = version;
                     return Err(refusal);
                 }
             }
         }
+        self.settle();
         reverse.reverse();
         Ok((notices, reverse))
     }
@@ -286,9 +339,154 @@ impl Document {
         self.version = version;
     }
 
+    /// The row a paragraph stands in while an edit goes on.
+    fn go_to(&mut self, id: ParaId) -> Result<usize, Refusal> {
+        if let Some(rows) = &mut self.large.rows {
+            let row = rows.row_of(&id);
+            self.passed(ROW * BLOCK);
+            return row.ok_or(Refusal::UnknownParagraph);
+        }
+        let guess = self.guess.load(Ordering::Relaxed);
+        let row = self.row(id);
+        let passed = row
+            .as_ref()
+            .map_or(self.paras.len(), |row| row.abs_diff(guess));
+        self.passes(passed);
+        row
+    }
+
+    /// An edit has looked at so many rows of the plain list, or moved them.
+    fn passes(&mut self, rows: usize) {
+        self.large.passed += rows;
+        if self.large.passed > PASSES * (self.paras.len() + FEW) && self.large.rows.is_none() {
+            self.large.rows = Some(List::new(std::mem::take(&mut self.paras)));
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.large.rows.as_ref().map_or(self.paras.len(), List::len)
+    }
+
+    fn para(&self, row: usize) -> &Arc<Paragraph> {
+        match &self.large.rows {
+            Some(rows) => rows.get(row),
+            None => &self.paras[row],
+        }
+    }
+
+    /// All paragraphs from a row on.
+    fn paras_from(&self, row: usize) -> impl Iterator<Item = &Arc<Paragraph>> {
+        let listed = self
+            .large
+            .rows
+            .iter()
+            .flat_map(move |rows| rows.starting_at(row));
+        self.paras
+            .get(row..)
+            .unwrap_or_default()
+            .iter()
+            .chain(listed)
+    }
+
+    /// Whether one of these is there. No ID may come twice among them.
+    fn has_any(&mut self, ids: &mut [ParaId]) -> bool {
+        if self.large.rows.is_none() {
+            self.passes(self.paras.len());
+        }
+        if let Some(rows) = &self.large.rows {
+            self.passed(ROW * ids.len());
+            return ids.iter().any(|id| rows.holds(id));
+        }
+        self.passed(ROW * self.paras.len());
+        ids.sort_unstable();
+        let mut paras = self.paras.iter();
+        match ids {
+            [id] => paras.any(|para| para.id == *id),
+            ids => paras.any(|para| ids.binary_search(&para.id).is_ok()),
+        }
+    }
+
+    /// Puts paragraphs in, so that the first of them stands in this row.
+    fn put(&mut self, row: usize, paras: Vec<Arc<Paragraph>>) {
+        if self.large.rows.is_none() {
+            self.passes(self.paras.len() - row);
+        }
+        let passed = match &mut self.large.rows {
+            Some(rows) => {
+                let count = paras.len();
+                rows.insert(row, paras);
+                BLOCK + count
+            }
+            None => {
+                self.paras.splice(row..row, paras);
+                self.paras.len() - row
+            }
+        };
+        self.passed(ROW * passed);
+    }
+
+    /// Takes so many out from a row on.
+    fn take(&mut self, row: usize, count: usize) -> Vec<Arc<Paragraph>> {
+        if self.large.rows.is_none() {
+            self.passes(self.paras.len() - row);
+        }
+        let (passed, gone) = match &mut self.large.rows {
+            Some(rows) => (BLOCK + count, rows.remove(row, count)),
+            None => (
+                self.paras.len() - row,
+                self.paras.drain(row..row + count).collect(),
+            ),
+        };
+        self.passed(ROW * passed);
+        gone
+    }
+
+    /// Someone is about to change the text in a row, or to add so many bytes from another paragraph. If it is long and was
+    /// changed very often in this edit, it is taken to pieces.
+    fn touch(&mut self, row: usize, more: usize) {
+        let (id, length) = (self.para(row).id, self.para(row).text.len() + more);
+        if length <= LONG || self.pieces(id).is_some() {
+            return;
+        }
+        let changes = self.large.changes.entry(id).or_default();
+        *changes += 1;
+        if *changes > CHANGES {
+            self.passed(length);
+            self.take_to_pieces(row);
+        }
+    }
+
+    fn take_to_pieces(&mut self, row: usize) {
+        let para = self.edit(row);
+        let (id, text) = (para.id, std::mem::take(&mut para.text));
+        self.large.texts.insert(id, LongText::new(text));
+    }
+
+    /// The text of a paragraph if it is in pieces.
+    fn pieces(&mut self, id: ParaId) -> Option<&mut LongText> {
+        if self.large.texts.is_empty() {
+            return None;
+        }
+        self.large.texts.get_mut(&id)
+    }
+
+    /// What comes before a place in the paragraph of a row, while an edit goes on.
+    fn find_in(&mut self, row: usize, at: usize) -> Result<Before, Refusal> {
+        if self.large.texts.is_empty() {
+            return self.find(row, at);
+        }
+        let id = self.para(row).id;
+        let Some(pieces) = self.large.texts.get_mut(&id) else {
+            return self.find(row, at);
+        };
+        let found = pieces.find(at);
+        self.passed(PIECE);
+        found.ok_or(Refusal::OutOfRange)
+    }
+
     /// What comes before a place in the paragraph of a row.
     fn find(&self, row: usize, at: usize) -> Result<Before, Refusal> {
-        let para = &self.paras[row];
+        let para = self.para(row);
         let mut mark = self.mark.lock().unwrap_or_else(PoisonError::into_inner);
         let near = mark.filter(|(id, _)| *id == para.id);
         let near = near.map_or(Before::default(), |(_, before)| before);
@@ -304,24 +502,34 @@ impl Document {
     /// old one.
     fn edit(&mut self, row: usize) -> &mut Paragraph {
         self.mark = Mutex::default();
-        Arc::make_mut(&mut self.paras[row])
+        Arc::make_mut(match &mut self.large.rows {
+            Some(rows) => rows.get_mut(row),
+            None => &mut self.paras[row],
+        })
     }
 
     fn insert_text(&mut self, at: Place, text: &str) -> Result<(Notice, Command), Refusal> {
-        let row = self.row(at.para)?;
-        let before = self.find(row, at.at)?;
+        let row = self.go_to(at.para)?;
+        let before = self.find_in(row, at.at)?;
         if text.is_empty() {
             return Err(Refusal::Nothing);
         }
         if !is_clean(text) {
             return Err(Refusal::BadText);
         }
-        let para = self.edit(row);
-        para.text.insert_str(before.bytes, text);
-        let moved = para.text.len() - before.bytes;
-        self.passed(moved);
         let after = before.and(Before::all_of(text));
-        self.mark = Mutex::new(Some((at.para, after)));
+        self.touch(row, 0);
+        let moved = if let Some(pieces) = self.pieces(at.para) {
+            pieces.insert(at.at, text);
+            PIECE + text.len()
+        } else {
+            let para = self.edit(row);
+            para.text.insert_str(before.bytes, text);
+            let moved = para.text.len() - before.bytes;
+            self.mark = Mutex::new(Some((at.para, after)));
+            moved
+        };
+        self.passed(moved);
         Ok((
             Notice::TextInserted {
                 para: at.para,
@@ -344,19 +552,28 @@ impl Document {
         start: usize,
         end: usize,
     ) -> Result<(Notice, Command), Refusal> {
-        let row = self.row(para)?;
-        let (before, until) = (self.find(row, start)?, self.find(row, end)?);
+        let row = self.go_to(para)?;
+        let (before, until) = (self.find_in(row, start)?, self.find_in(row, end)?);
         if start > end {
             return Err(Refusal::OutOfRange);
         }
         if start == end {
             return Err(Refusal::Nothing);
         }
-        let edited = self.edit(row);
-        let moved = edited.text.len() - before.bytes;
-        let text: String = edited.text.drain(before.bytes..until.bytes).collect();
+        self.touch(row, 0);
+        let (text, moved) = if let Some(pieces) = self.pieces(para) {
+            (
+                pieces.remove(start, end),
+                PIECE + until.bytes - before.bytes,
+            )
+        } else {
+            let edited = self.edit(row);
+            let moved = edited.text.len() - before.bytes;
+            let text: String = edited.text.drain(before.bytes..until.bytes).collect();
+            self.mark = Mutex::new(Some((para, before)));
+            (text, moved)
+        };
         self.passed(moved);
-        self.mark = Mutex::new(Some((para, before)));
         Ok((
             Notice::TextDeleted {
                 para,
@@ -379,20 +596,34 @@ impl Document {
         new_id: ParaId,
         new_kind: ParaKind,
     ) -> Result<(Notice, Command), Refusal> {
-        let row = self.row(at.para)?;
-        let before = self.find(row, at.at)?;
-        if self.row(new_id).is_ok() {
+        let row = self.go_to(at.para)?;
+        let before = self.find_in(row, at.at)?;
+        if self.has_any(&mut [new_id]) {
             return Err(Refusal::DuplicateId);
         }
-        let text = &mut self.edit(row).text;
-        let whole = text.len();
-        let new = Paragraph {
+        self.touch(row, 0);
+        let mut new = Paragraph {
             id: new_id,
             kind: new_kind,
-            text: text.split_off(before.bytes),
+            text: String::new(),
         };
-        self.passed(whole);
-        self.paras.insert(row + 1, Arc::new(new));
+        let passed = if let Some(pieces) = self.pieces(at.para) {
+            let below = pieces.split_off(at.at);
+            self.large.texts.insert(new_id, below);
+            2 * PIECE
+        } else {
+            let text = &mut self.edit(row).text;
+            let whole = text.len();
+            new.text = text.split_off(before.bytes);
+            // Or each line that is cut from the front of a long text would go on taking the memory of all of it.
+            text.shrink_to_fit();
+            whole
+        };
+        if let Some(changes) = self.large.changes.get(&at.para) {
+            self.large.changes.insert(new_id, *changes);
+        }
+        self.passed(passed);
+        self.put(row + 1, vec![Arc::new(new)]);
         Ok((
             Notice::Split {
                 para: at.para,
@@ -410,16 +641,33 @@ impl Document {
     }
 
     fn join(&mut self, first: ParaId, second: ParaId) -> Result<(Notice, Command), Refusal> {
-        let row = self.row(first)?;
-        if self.row(second)? != row + 1 {
+        let row = self.go_to(first)?;
+        if self.go_to(second)? != row + 1 {
             return Err(Refusal::NotNeighbors);
         }
-        let gone = self.paras.remove(row + 1);
-        let kept = self.edit(row);
-        let before = Before::all_of(&kept.text);
-        kept.text.push_str(&gone.text);
-        let length = kept.text.len();
-        self.passed(self.paras.len() * ROW + length);
+        let gone = self.take(row + 1, 1).remove(0);
+        let below = self.large.texts.remove(&second);
+        let changes = &mut self.large.changes;
+        if let Some(more) = changes.remove(&second) {
+            let own = changes.entry(first).or_default();
+            *own = more.max(*own);
+        }
+        self.touch(row, gone.text.len());
+        if below.is_some() && self.pieces(first).is_none() {
+            self.take_to_pieces(row);
+        }
+        let (before, length) = if let Some(pieces) = self.pieces(first) {
+            let before = pieces.all();
+            // It cannot be shared, or it would have a text.
+            pieces.append(below.unwrap_or_else(|| LongText::new(gone.text.clone())));
+            (before, 2 * PIECE + gone.text.len())
+        } else {
+            let kept = self.edit(row);
+            let before = Before::all_of(&kept.text);
+            kept.text.push_str(&gone.text);
+            (before, kept.text.len())
+        };
+        self.passed(length);
         Ok((
             Notice::Joined {
                 first,
@@ -440,8 +688,8 @@ impl Document {
     }
 
     fn change_kind(&mut self, para: ParaId, kind: ParaKind) -> Result<(Notice, Command), Refusal> {
-        let row = self.row(para)?;
-        let old = self.paras[row].kind;
+        let row = self.go_to(para)?;
+        let old = self.para(row).kind;
         if old == kind {
             return Err(Refusal::Nothing);
         }
@@ -472,14 +720,11 @@ impl Document {
         let mut sorted = ids.clone();
         sorted.sort_unstable();
         let repeated = sorted.windows(2).any(|pair| pair[0] == pair[1]);
-        let mut present = self.paras.iter();
-        if repeated || present.any(|para| sorted.binary_search(&para.id).is_ok()) {
+        if repeated || self.has_any(&mut sorted) {
             return Err(Refusal::DuplicateId);
         }
-        let new = paras.iter().cloned().map(Arc::new);
-        self.paras.splice(row..row, new);
-        let text = paras.iter().map(|para| para.text.len());
-        self.passed(self.paras.len() * ROW + text.sum::<usize>());
+        self.put(row, paras.iter().cloned().map(Arc::new).collect());
+        self.passed(paras.iter().map(|para| para.text.len()).sum());
         Ok((
             Notice::ParasInserted {
                 after,
@@ -494,15 +739,21 @@ impl Document {
 
     fn delete_paras(&mut self, ids: &[ParaId]) -> Result<(Notice, Command), Refusal> {
         let row = self.first_row(ids)?;
-        if ids.len() == self.paras.len() {
+        if ids.len() == self.len() {
             return Err(Refusal::WouldEmpty);
         }
         let after = self.id_above(row);
         // One of them may come back later with other text.
         self.mark = Mutex::default();
-        self.passed(self.paras.len() * ROW);
-        let gone = self.paras.drain(row..row + ids.len());
-        let paras: Vec<Paragraph> = gone.map(Arc::unwrap_or_clone).collect();
+        let gone = self.take(row, ids.len());
+        let mut paras: Vec<Paragraph> = gone.into_iter().map(Arc::unwrap_or_clone).collect();
+        if !self.large.texts.is_empty() {
+            for para in &mut paras {
+                if let Some(text) = self.large.texts.remove(&para.id) {
+                    para.text = text.into_text();
+                }
+            }
+        }
         self.passed(paras.iter().map(|para| para.text.len()).sum());
         Ok((
             Notice::ParasDeleted { ids: ids.to_vec() },
@@ -523,13 +774,23 @@ impl Document {
         let end = start + ids.len();
         let to = self.row_after(after)?;
         let old_after = self.id_above(start);
-        if to < start {
-            self.paras[to..end].rotate_right(ids.len());
-        } else if to > end {
-            self.paras[start..to].rotate_left(ids.len());
-        } else {
+        if (start..=end).contains(&to) {
             // Already there, or `after` is one of the paragraphs to move.
             return Err(Refusal::Nothing);
+        }
+        if self.large.rows.is_none() {
+            let passed = to.max(end) - to.min(start);
+            self.passed(ROW * passed);
+            self.passes(passed);
+        }
+        if let Some(rows) = &mut self.large.rows {
+            let moved = rows.remove(start, ids.len());
+            rows.insert(if to < start { to } else { to - ids.len() }, moved);
+            self.passed(ROW * (2 * BLOCK + ids.len()));
+        } else if to < start {
+            self.paras[to..end].rotate_right(ids.len());
+        } else {
+            self.paras[start..to].rotate_left(ids.len());
         }
         Ok((
             Notice::ParasMoved {
@@ -556,26 +817,29 @@ impl Document {
     }
 
     /// Where the paragraphs named begin, which must be one unbroken run in order.
-    fn first_row(&self, ids: &[ParaId]) -> Result<usize, Refusal> {
+    fn first_row(&mut self, ids: &[ParaId]) -> Result<usize, Refusal> {
         let first = ids.first().ok_or(Refusal::Nothing)?;
-        let start = self.row(*first)?;
+        let start = self.go_to(*first)?;
         self.passed(ids.len() * ROW);
-        for (n, id) in ids.iter().enumerate() {
-            if self.paras.get(start + n).is_none_or(|para| para.id != *id) {
-                self.row(*id)?;
-                return Err(Refusal::NotTogether);
+        let mut paras = self.paras_from(start);
+        let mut ids = ids.iter();
+        match ids.find(|id| paras.next().is_none_or(|para| para.id != **id)) {
+            Some(other) => {
+                drop(paras);
+                self.go_to(*other)?;
+                Err(Refusal::NotTogether)
             }
+            None => Ok(start),
         }
-        Ok(start)
     }
 
     /// The row directly below `after`, or the first row.
-    fn row_after(&self, after: Option<ParaId>) -> Result<usize, Refusal> {
-        after.map_or(Ok(0), |id| Ok(self.row(id)? + 1))
+    fn row_after(&mut self, after: Option<ParaId>) -> Result<usize, Refusal> {
+        after.map_or(Ok(0), |id| Ok(self.go_to(id)? + 1))
     }
 
     fn id_above(&self, row: usize) -> Option<ParaId> {
-        row.checked_sub(1).map(|above| self.paras[above].id)
+        row.checked_sub(1).map(|above| self.para(above).id)
     }
 }
 
@@ -590,8 +854,8 @@ impl Clone for Document {
 impl PartialEq for Document {
     fn eq(&self, other: &Self) -> bool {
         (self.part, self.kind) == (other.part, other.kind)
-            && self.fields == other.fields
-            && self.paras == other.paras
+            && self.fields() == other.fields()
+            && self.paragraphs() == other.paragraphs()
     }
 }
 

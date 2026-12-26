@@ -558,7 +558,8 @@ fn in_and_out(document: &Document, times: usize) -> impl Iterator<Item = Vec<Com
     (0..times).flat_map(move |_| [vec![insert.clone()], vec![take_out.clone()]])
 }
 
-/// A megabyte is put in, and taken apart and put together again a thousand times in one edit.
+/// A megabyte is put in, and taken apart and put together again ten thousand times in one edit. All of the text goes by
+/// twenty thousand times that way, if nobody sees to it that it does not.
 fn apart_and_together(document: &Document) -> impl Iterator<Item = Vec<Command>> {
     let (draft, first) = (document.part(), start_of(document).para);
     let (new_id, new_kind) = (ParaId::random(), ParaKind::Action);
@@ -577,7 +578,7 @@ fn apart_and_together(document: &Document) -> impl Iterator<Item = Vec<Command>>
         first,
         second: new_id,
     };
-    let edit = vec![[split, join]; 1_000].concat();
+    let edit = vec![[split, join]; 10_000].concat();
     let mut edits: Vec<Vec<Command>> = in_and_out(document, 1).collect();
     edits.insert(1, edit);
     edits.into_iter()

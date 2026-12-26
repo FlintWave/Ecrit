@@ -9,6 +9,9 @@ use crate::ids::PartId;
 use crate::notice::Notice;
 use crate::paragraph::Paragraph;
 
+/// After an edit with more notices than this, a new snapshot takes no longer than looking for each of the paragraphs.
+const MOST_NOTICES: usize = 100;
+
 /// A document as it was at one version. It never changes, copies cheaply and can be read from any
 /// thread. Paragraphs are shared with the live document, which copies one before changing it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +37,10 @@ impl Snapshot {
     /// Brings a snapshot from just before an edit up to date, from the notices of that edit. While
     /// someone types this costs next to nothing, where a new snapshot goes through the whole script.
     pub fn follow(&mut self, document: &Document, notices: &[Notice]) {
+        if notices.len() > MOST_NOTICES {
+            *self = document.snapshot();
+            return;
+        }
         let about_paras = |notice: &&Notice| !matches!(notice, Notice::FieldSet { .. });
         let changed_rows = notices
             .iter()

@@ -113,8 +113,7 @@ from the draft menu. So a change to a field whose name starts with a colon is re
 never stands in the way of a step: whatever was renamed in between, every step in reach still goes back and forth exactly. The neighbor that a field of the
 title page is put after is therefore never one of Écrit's own.
 
-**An edit that could not be read back is refused when it is made.** `Past::add` has a limit on the work of one edit. The same limit holds where an edit is made,
-with an error that says so, and before anything has changed.
+**No edit is refused for its size** (D13). At first there was a limit on the work of one edit, the same where it is made and where it is read back. It is gone.
 
 Settled while building:
 
@@ -125,7 +124,6 @@ Settled while building:
   and the place exists. Otherwise the cursor stays where it is.
 - **Steps are kept in lanes:** one for all plan documents and the project itself, one for each draft. A step that changes both kinds is in two. So undo
   looks at the end of two lists, however much was written in other drafts.
-- **Undo and redo may be twice as much work as an edit**, both when they are made and when they are read back, so that whatever was done can be taken back.
 - **After a part was added or one of Écrit's own fields was changed,** the next letter starts a new step.
 - **When the past is erased** up to some point, a step that was undone and has lost an edit cannot be redone. It is set aside with what builds on it.
 
@@ -264,7 +262,7 @@ erases:
 - Stretches fit together when the versions of all parts are the same at the seam. The open draft may have been added after the point a stretch starts from, so
   `Past` starts with any draft and is told at the end which one is open.
 - The core gets a few small things for this: the versions of all parts can be asked for, a project takes in an edit that was read back without its selection and its
-  step (with the same limit on work), a project gives its documents away without copying them, and `Past` lets go of the records of an edit that never ended.
+  step, a project gives its documents away without copying them, and `Past` lets go of the records of an edit that never ended.
 - **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
   `FORMAT.md` says so at its top.
 
@@ -402,11 +400,27 @@ Decided by the owner on 2026-12-25: Écrit does not limit how large anything is 
 | Limit until now | What happens in its place |
 |---|---|
 | A script file of more than 32 MB is refused | A file of any size is opened. Whether it is text is looked at piece by piece from the start, so a film that was picked by mistake is still refused at once, for what it is and not for its size |
-| One edit that goes over the script more than 2,000 times, and over 64 GB in all, is refused | Écrit never refuses a change of its own for its size: replacing everywhere, combining two versions, a paste. Finding the place gets cheap enough, or the change is kept as several edits of one step, all or nothing. The builder measures which |
+| One edit that goes over the script more than 2,000 times, and over 64 GB in all, is refused | Écrit never refuses a change of its own for its size: replacing everywhere, combining two versions, a paste. Finding the place is cheap enough now, whatever the order of the changes is (see below) |
 | When 200,000 edits wait for a disk that hangs, the oldest are dropped from undo | They wait for as long as it takes. Memory is the only end of that |
 
 After damage, undo in a very large project could end earlier than it had to, because looking for more was too much work for one go. That work goes on in the
 background now.
+
+**How an edit of any size works** (`crates/ecrit-core/src/large.rs`). The limit was there because every new paragraph was compared with all others, every one that came
+or went moved all rows below it, and every change in a long paragraph moved the text behind it. With 100,000 paragraphs, a new line behind each took up to 20 s.
+
+- Between two edits a document stays a plain list, because that is what typing, reading and snapshots are quickest with. A letter costs what it did: 350 ns.
+- An edit that has looked at or moved as many rows as going over the script 64 times has the rows in blocks of some 256 from then on, with an index that tells
+  the block of each ID. A paragraph of more than 16 KB that one edit has changed 32 times is in pieces of 8 to 16 KB from then on. Fields work like the rows. At the
+  end of the edit all of it is a plain list again. To change over costs about as much as those 64 times, so nothing has to guess in advance.
+- So the work of an edit grows with its own size and that of the script, and not with one times the other, in whatever order the changes come. That holds for
+  making it, undoing it and reading it back, and for a file from a stranger as well. Therefore there is no limit on either side.
+- **Measured** with 100,000 paragraphs: a new line behind each takes 0.05 to 0.1 s down, up or in any order. 100,000 words replaced in one paragraph of 3.5 MB take
+  0.1 to 0.3 s. `crates/ecrit-core/tests/size.rs` counts the work, and `src/large_tests.rs` compares random edits with the same commands one by one.
+- Looked at first: a gap buffer is the quickest while changes are close together and slow when they are not, and ropes and piece tables are even throughout
+  ([Crowley](https://cs.unm.edu/~crowley/papers/sds.pdf), [a comparison of 2023](https://coredumped.dev/2023/08/09/text-showdown-gap-buffers-vs-ropes/)).
+  A rope for everything would have made typing, snapshots and every reader slower or more complicated, for something that one edit in many thousands needs.
+- A split tells whoever shows the script the ID and kind of the new paragraph, and no longer its text.
 
 **What stays are bounds for files that are damaged or made to do harm.** A few bytes can say that they unpack to a gigabyte, and without a bound such a file would
 take all memory of the computer. These bounds grow with the size of the file, and Écrit writes everything so that it is within them, however large. A test makes
