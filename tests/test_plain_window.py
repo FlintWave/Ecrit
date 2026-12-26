@@ -187,6 +187,11 @@ def in_view(window: Window, own: QWidget) -> bool:
     return own.isVisible() and viewport.rect().contains(place)
 
 
+def is_whole(window: Window, words: QLabel) -> bool:
+    """Whether all of it can be seen, and nothing is cut off."""
+    return in_view(window, words) and words.height() >= words.heightForWidth(words.width())
+
+
 @pytest.mark.parametrize("percent", [100, 200])
 def test_messages_can_be_read_however_many_there_are(
     window: Window, qtbot: QtBot, percent: int
@@ -197,8 +202,7 @@ def test_messages_can_be_read_however_many_there_are(
     QApplication.processEvents()
     [words] = [own for own in window.findChildren(QLabel) if own.text() == LONG]
     # One of them has all the room it needs.
-    qtbot.waitUntil(lambda: in_view(window, words))
-    assert words.height() >= words.heightForWidth(words.width())
+    qtbot.waitUntil(lambda: is_whole(window, words))
     height = window.height()
     for n in range(1, 6):
         window.messages.tell(str(n), f"{n}. {LONG}", [(f"OK {n}", lambda: None)])
@@ -211,7 +215,7 @@ def test_messages_can_be_read_however_many_there_are(
     for n in range(6):
         words = QApplication.focusWidget()
         assert words.text().endswith(LONG) and words.text().startswith(str(n) if n else "The")
-        assert in_view(window, words) and words.height() >= words.heightForWidth(words.width())
+        assert is_whole(window, words)
         press(window, Qt.Key.Key_Tab)
         assert QApplication.focusWidget() is button(window, f"OK {n}")
         assert in_view(window, QApplication.focusWidget())
@@ -222,12 +226,15 @@ def test_messages_can_be_read_however_many_there_are(
     assert not window.messages.isVisible() and window.page.y() < 100
 
 
-def test_a_message_that_is_higher_than_its_room(window: Window) -> None:
+def test_a_message_that_is_higher_than_its_room(window: Window, qtbot: QtBot) -> None:
     """The keys that scroll a page do it, and nothing is out of reach."""
     window.messages.tell("a", LONG * 6, [("Fine", lambda: None)])
     QApplication.processEvents()
     bar = window.messages.verticalScrollBar()
     assert bar.value() == 0 < bar.maximum()  # It is read from its beginning.
+    # What can be done is seen at once.
+    qtbot.waitUntil(lambda: in_view(window, button(window, "Fine")))
+    assert bar.value() == 0
     press(window, ESCAPE)
     for _ in range(20):
         press(window, Qt.Key.Key_PageDown)
@@ -238,15 +245,31 @@ def test_a_message_that_is_higher_than_its_room(window: Window) -> None:
     assert window.height() == 600 and window.page.height() > 200
 
 
-def test_without_a_page_the_messages_have_the_whole_window(window: Window) -> None:
+def test_without_a_page_the_messages_have_the_whole_window(window: Window, qtbot: QtBot) -> None:
     window.show_no_page()
     window.set_text_size(200)
     window.resize(700, 700)
+    text, height = "", 0
+    while height <= 0.4 * window.height():  # Beside a page it would have to be scrolled.
+        text += "The rain has not stopped. "
+        window.messages.tell("a", text)
+        [words] = [own for own in window.findChildren(QLabel) if own.text() == text]
+        qtbot.waitUntil(lambda words=words: is_whole(window, words))
+        height = words.height()
+
+
+def test_a_message_that_has_room_is_not_scrolled(window: Window, qtbot: QtBot) -> None:
+    """With a scroll bar beside it, it may need one more line. That line is no reason for the bar.
+    With every font there are widths where this makes a difference."""
+    window.show_no_page()
+    window.set_text_size(200)
     window.messages.tell("a", LONG)
-    QApplication.processEvents()
     [words] = [own for own in window.findChildren(QLabel) if own.text() == LONG]
-    assert in_view(window, words) and words.height() >= words.heightForWidth(words.width())
-    assert words.height() > 0.4 * window.height()
+    for width in range(700, 1000, 5):
+        window.resize(width, 200)
+        qtbot.waitUntil(lambda: not in_view(window, words))
+        window.resize(width, 900)
+        qtbot.waitUntil(lambda: is_whole(window, words))
 
 
 @pytest.mark.parametrize("percent", [125, 200])

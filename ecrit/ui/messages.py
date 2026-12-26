@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QPen,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -68,6 +69,18 @@ class MessageRow(QScrollArea):
             needed = self._rows.totalHeightForWidth(width - bar)
         self._height = min(needed, most)
         self.updateGeometry()
+        self._choose_bar()
+
+    def _choose_bar(self) -> None:
+        """Whether there is a scroll bar depends only on the room. Left to itself, Qt keeps one that
+        was there for a moment, if the words need more lines beside it."""
+        is_all = self._rows.totalHeightForWidth(self.width()) <= self.height()
+        bar = Qt.ScrollBarPolicy
+        self.setVerticalScrollBarPolicy(bar.ScrollBarAlwaysOff if is_all else bar.ScrollBarAlwaysOn)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._choose_bar()
 
     def sizeHint(self) -> QSize:
         return QSize(super().sizeHint().width(), self._height)
@@ -137,7 +150,8 @@ class _Message(QFrame):
         layout = QHBoxLayout(self)
         layout.addWidget(self.words, 1)
         for name, act in buttons:
-            layout.addWidget(button(name, act))
+            # Beside the beginning of the words, or they are out of view if there are many words.
+            layout.addWidget(button(name, act), 0, Qt.AlignmentFlag.AlignTop)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.Paint:
