@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 
 from ecrit._core import CoreRefusal
 from ecrit.app import sentences
+from ecrit.app.commands import keys_as_text, keys_of
 from ecrit.app.sentences import MOST_SHOWN
 from ecrit.app.start import Program
 from ecrit.ui import scenes as scenes_module
@@ -48,6 +49,11 @@ class Desk:
     def press(self, key: Key, held: Mod = Mod.NoModifier) -> None:
         QTest.keyClick(self.window.windowHandle(), key, held)
         self.catch_up()
+
+    def does(self, command: str) -> None:
+        """Presses the keys that this system has for a command."""
+        keys = keys_of(command)[0][0]
+        self.press(keys.key(), keys.keyboardModifiers())
 
     def type(self, text: str) -> None:
         for letter in text:
@@ -172,7 +178,7 @@ def test_the_list_follows_what_is_typed(desk: Desk) -> None:
     desk.page.undo()
     desk.catch_up()
     assert desk.rows[1] == "Cellar"
-    desk.press(Key.Key_A, Mod.ControlModifier)
+    desk.does("edit.select_all")
     desk.press(Key.Key_Delete)
     assert desk.rows == [] and desk.page.toPlainText() == ""
 
@@ -208,7 +214,7 @@ def test_a_comic_lists_pages_and_panels(opens) -> None:
     assert left[0] == left[3] < left[1] == left[2]
     desk.page.go_to(desk.page.ids[3])
     desk.press(Key.Key_Escape)
-    desk.press(Key.Key_Up, Mod.AltModifier)
+    desk.does("scene.move_up")
     assert desk.rows == ["Page 2", "Page 1", "Panel 1", "Panel 2"]
 
 
@@ -227,7 +233,7 @@ def test_a_script_without_scenes_says_so(opens, text: str) -> None:
     # The last scene goes while the list has the keyboard.
     desk.press(Key.Key_Escape)
     assert desk.view.hasFocus()
-    desk.press(Key.Key_Z, Mod.ControlModifier)
+    desk.does("edit.undo")
     assert nothing.isVisible() and desk.page.hasFocus()
 
 
@@ -299,26 +305,26 @@ HUT_LAST = "EXT. PIER - NIGHT\nWind.\nAct Two\nINT. ARCHIVE - DAY\nDust.\nINT. H
 def test_moving_with_the_keyboard(desk: Desk, said: list[str]) -> None:
     ids = dict(zip(desk.page.toPlainText().split("\n"), desk.page.ids, strict=True))
     desk.press(Key.Key_Escape)
-    desk.press(Key.Key_Down, Mod.AltModifier)
+    desk.does("scene.move_down")
     assert (desk.rows, desk.page.toPlainText()) == ([PIER, HUT, ARCHIVE], PIER_FIRST)
     assert desk.view.hasFocus() and desk.chosen == HUT  # So the same keys move it on.
-    desk.press(Key.Key_Down, Mod.AltModifier)
+    desk.does("scene.move_down")
     assert (desk.rows, desk.page.toPlainText()) == ([PIER, ARCHIVE, HUT], HUT_LAST)
     assert dict(zip(HUT_LAST.split("\n"), desk.page.ids, strict=True)) == ids
     assert said == [f"{HUT}, now 2 of 3", f"{HUT}, now 3 of 3"]
-    desk.press(Key.Key_Down, Mod.AltModifier)  # There is nothing below it.
+    desk.does("scene.move_down")  # There is nothing below it.
     assert desk.page.toPlainText() == HUT_LAST and len(said) == 2
     assert desk.program.live.part().labels()[0] == "Move Scene"
     # Undo and redo work here too, one scene at a time.
-    desk.press(Key.Key_Z, Mod.ControlModifier)
+    desk.does("edit.undo")
     assert (desk.rows, desk.page.toPlainText()) == ([PIER, HUT, ARCHIVE], PIER_FIRST)
-    desk.press(Key.Key_Z, Mod.ControlModifier)
+    desk.does("edit.undo")
     assert (desk.rows, desk.page.toPlainText()) == ([HUT, PIER, ARCHIVE], WHOLE)
-    desk.press(Key.Key_Z, Mod.ControlModifier | Mod.ShiftModifier)
-    desk.press(Key.Key_Y, Mod.ControlModifier)
+    desk.does("edit.redo")
+    desk.does("edit.redo")
     assert (desk.rows, desk.page.toPlainText()) == ([PIER, ARCHIVE, HUT], HUT_LAST)
     assert desk.view.hasFocus()
-    desk.press(Key.Key_Up, Mod.AltModifier)
+    desk.does("scene.move_up")
     assert desk.page.toPlainText() == PIER_FIRST.replace("Act Two\n", "", 1).replace(
         "INT. HUT - DAY\nRain.\n", "Act Two\nINT. HUT - DAY\nRain.\n"
     )
@@ -329,11 +335,11 @@ def test_moving_a_scene_that_nobody_writes_in(desk: Desk) -> None:
     desk.press(Key.Key_Escape)
     desk.press(Key.Key_Down)
     for way, rows in [
-        (Key.Key_Down, [HUT, ARCHIVE, PIER]),
-        (Key.Key_Up, [HUT, PIER, ARCHIVE]),
-        (Key.Key_Up, [PIER, HUT, ARCHIVE]),
+        ("scene.move_down", [HUT, ARCHIVE, PIER]),
+        ("scene.move_up", [HUT, PIER, ARCHIVE]),
+        ("scene.move_up", [PIER, HUT, ARCHIVE]),
     ]:
-        desk.press(way, Mod.AltModifier)
+        desk.does(way)
         assert (desk.rows, desk.chosen, desk.here) == (rows, PIER, HUT)
 
 
@@ -415,13 +421,13 @@ def test_the_list_may_be_behind(desk: Desk) -> None:
 def test_nothing_is_moved_while_the_window_closes(desk: Desk) -> None:
     desk.press(Key.Key_Escape)
     desk.program._hold()
-    desk.press(Key.Key_Down, Mod.AltModifier)
+    desk.does("scene.move_down")
     assert desk.page.toPlainText() == WHOLE and not desk.scenes.down.isEnabled()
     desk.click(2)  # Looking is still possible.
     assert desk.here == ARCHIVE
     desk.program._let_go()
     desk.press(Key.Key_Escape)
-    desk.press(Key.Key_Up, Mod.AltModifier)
+    desk.does("scene.move_up")
     assert desk.rows == [HUT, ARCHIVE, PIER] and desk.scenes.up.isEnabled()
 
 
@@ -433,7 +439,7 @@ def test_the_core_stops_when_a_scene_is_moved(desk: Desk, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(desk.program.part, "move_scene", stopped)
     desk.press(Key.Key_Escape)
-    desk.press(Key.Key_Down, Mod.AltModifier)
+    desk.does("scene.move_down")
     assert desk.program.messages.text("stopped") == sentences.STOPPED
     assert desk.page.isReadOnly() and not desk.scenes.down.isEnabled()
 
@@ -443,7 +449,7 @@ def test_a_list_that_fails_goes_away_and_says_so(
 ) -> None:
     monkeypatch.setattr(desk.scenes.model, "follow", lambda *_: 1 / 0)
     desk.press(Key.Key_Escape)
-    desk.press(Key.Key_Down, Mod.AltModifier)
+    desk.does("scene.move_down")
     assert not desk.scenes.isVisible() and desk.page.hasFocus()
     assert desk.program.messages.text("scenes") == sentences.NO_SCENES
     desk.window.resize(1400, 900)
@@ -460,7 +466,7 @@ def test_a_step_of_another_draft_is_told(desk: Desk, monkeypatch: pytest.MonkeyP
         raise refusal
 
     monkeypatch.setattr(desk.program.part, "undo", other)
-    desk.press(Key.Key_Z, Mod.ControlModifier)
+    desk.does("edit.undo")
     assert desk.program.messages.text("draft") == sentences.OTHER_DRAFT
     assert desk.page.toPlainText() == WHOLE and not desk.page.isReadOnly()
 
@@ -536,23 +542,24 @@ def test_rows_can_be_read_and_told_apart(desk: Desk) -> None:
         assert own.fontInfo().pixelSize() >= 16
 
 
-def ink_in(picture: QImage, row: QRect, ground: QColor) -> list[int]:
+def ink_in(picture: QImage, row: QRect, ground: QColor, left: int) -> list[int]:
     """The lines of a row that have letters in them, counted from its upper edge. The frame and the
-    mark at the left do not count."""
+    mark do not count, which are to the left of the words."""
     return [
         y - row.top()
         for y in range(row.top() + 2, row.bottom() - 1)
         if any(
             contrast(picture.pixelColor(x, y), ground) > 2
-            for x in range(row.left() + 30, row.right() - 3)
+            for x in range(row.left() + left, row.right() - 3)
         )
     ]
 
 
 @pytest.mark.parametrize("pixels", [16, 20, 24, 32])
 def test_a_row_is_as_high_as_what_stands_in_it(opens, pixels: int) -> None:
-    """For headings of every length, so that some just fit and others just do not. The bold letters
-    of the scene with the cursor are wider, and its row stays as it is all the same."""
+    """For headings of every length, so that some just fit and others just do not. In the last line
+    there may be a single letter. The bold letters of the scene with the cursor are wider, and its
+    row stays as it is all the same."""
     words = "I/E GAUGE HUT - NIGHT #6# THE LAMP TURNS OVER THE WATER AGAIN AND AGAIN"
     headings = [f"INT. {words[: n * 2]}Y" for n in range(1, len(words) // 2)]
     desk = opens("\n\n".join(headings))
@@ -575,7 +582,7 @@ def test_a_row_is_as_high_as_what_stands_in_it(opens, pixels: int) -> None:
             picture = viewport.grab(rect).toImage()
             own = QRect(0, 0, rect.width(), rect.height())
             ground = picture.pixelColor(rect.width() - 3, 3)
-            ink = ink_in(picture, own, ground)
+            ink = ink_in(picture, own, ground, desk.view._painter._left(scene))
             # As much room above the letters as below, and none of them is cut off.
             assert line // 8 < ink[0] < line and line // 8 < rect.height() - ink[-1] < line, (
                 scene.text,
@@ -595,7 +602,7 @@ def test_headings_are_in_capitals_as_on_the_page(opens) -> None:
     assert lower.rows == ["Int. hut - day"] and lower.page.toPlainText() == "Int. hut - day\nRain."
     # Nobody has typed this, so it does not look like a heading.
     empty = opens("")
-    empty.press(Key.Key_1, Mod.ControlModifier)
+    empty.does("line.scene_heading")
     [scene] = empty.scenes.model.scenes
     assert scene.shown == "Heading without a name" and not scene.is_in_capitals
     # A panel is no heading in capitals on the page, so it is none in the list.
@@ -610,31 +617,31 @@ def test_the_list_without_room_for_it(opens, pixels: int, width: int) -> None:
     desk.window.resize(width, 900)
     QApplication.processEvents()
     assert not desk.scenes.isVisible() and desk.page.isVisible()
-    desk.press(Key.Key_L, Mod.ControlModifier)
+    desk.does("view.scenes")
     assert desk.view.hasFocus() and not desk.page.isVisible()
     assert desk.view.width() > width - 40  # It has the room of the page.
-    desk.press(Key.Key_L, Mod.ControlModifier)
+    desk.does("view.scenes")
     assert desk.view.hasFocus() and not desk.page.isVisible()
     desk.click(2)
     assert desk.page.hasFocus() and not desk.scenes.isVisible() and desk.here == ARCHIVE
     top = desk.page.cursorRect().top()
     assert 0 <= top < 3 * pixels  # The scene stands at the top.
     # A list that fails takes the keyboard back to the page. The documents are still there.
-    desk.press(Key.Key_L, Mod.ControlModifier)
+    desk.does("view.scenes")
     desk.window.take_away_scenes()
     assert desk.page.isVisible() and desk.page.hasFocus()
-    desk.press(Key.Key_L, Mod.ControlModifier | Mod.ShiftModifier)
+    desk.does("view.documents")
     assert desk.window.documents.view.hasFocus() and not desk.page.isVisible()
     assert not desk.scenes.isVisible()
     desk.press(Key.Key_Escape)
-    desk.press(Key.Key_L, Mod.ControlModifier)
+    desk.does("view.scenes")
     assert desk.page.hasFocus()
 
 
 def test_the_last_scene_goes_while_the_list_stands_alone(opens) -> None:
     desk = opens("INT. HUT - DAY\n\nRain.")
     desk.window.resize(500, 900)
-    desk.press(Key.Key_L, Mod.ControlModifier)
+    desk.does("view.scenes")
     assert not desk.page.isVisible()
     desk.program.live.edit(
         "change_kind", desk.program.part.id, [desk.page.ids[0]], "action", 0, *desk.page.selected
@@ -646,6 +653,7 @@ def test_the_last_scene_goes_while_the_list_stands_alone(opens) -> None:
 def test_what_a_screen_reader_finds(desk: Desk) -> None:
     view = QAccessible.queryAccessibleInterface(desk.view)
     assert view.text(QAccessible.Text.Name) == "Scenes"
-    assert "Alt+Up" in view.text(QAccessible.Text.Description)
+    said = view.text(QAccessible.Text.Description)
+    assert all(keys_as_text(f"scene.move_{way}") in said for way in ("up", "down"))
     rows = [view.child(row).text(QAccessible.Text.Name) for row in range(view.childCount())]
     assert rows == [f"{HUT}, the cursor is here", PIER, ARCHIVE]
