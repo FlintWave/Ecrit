@@ -399,6 +399,7 @@ def seen(window: QWidget) -> dict:
         "copied": QGuiApplication.clipboard().text(),
         "keeping": standing and standing.keeping,
         "waiting": standing and standing.handed_over - standing.committed,
+        "unflushed": standing and standing.handed_over - standing.flushed,
         "mistake": mistake(),
     }
 

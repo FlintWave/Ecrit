@@ -6,13 +6,13 @@ mod common;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
 use common::{Scratch, known, left_behind, left_behind_of, names, times};
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::{Folder, Said};
+use ecrit_store::history::folder::{Folder, Said, Step};
 use ecrit_store::history::keeper::{Chore, Keeping, Pace};
 use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::point::Point;
@@ -1038,12 +1038,19 @@ fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     let mut desk = Desk::either("ending", 88, quick());
     desk.writes(40);
     desk.flush().unwrap();
-    // Everything works but the last thing that is done when the database is closed.
-    desk.disk.flusher(Does::Works);
-    desk.disk.flushes(Does::Hangs);
-    let undone = desk.keeper.close(Duration::ZERO).unwrap();
-    assert!(undone.contains(&Chore::CloseFile), "{undone:?}");
-    desk.disk.is_stuck();
+    // The last thing that is done when the database is closed does not come to an end.
+    let (stuck, is_stuck) = mpsc::channel();
+    let (go, goes) = mpsc::channel::<()>();
+    let mark = desk.folder.mark();
+    desk.disk.before_each(Some(Box::new(move |step| {
+        if *step == Step::Flush(mark.clone()) {
+            stuck.send(()).unwrap();
+            goes.recv().unwrap();
+        }
+    })));
+    let first = desk.keeper.clone();
+    let closing = std::thread::spawn(move || first.close(LONG));
+    is_stuck.recv_timeout(LONG).unwrap();
     desk.kept = None;
     #[cfg(target_os = "linux")]
     assert!(!is_locked(&desk.folder.history(1)).unwrap());
@@ -1055,14 +1062,15 @@ fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     #[cfg(not(unix))]
     let link = desk.scratch.path().join("projects/../projects/salt");
     for path in [desk.folder.path(), &link] {
-        let second = opens(&Folder::new(path), quick(), &desk.bell);
-        assert_eq!(second.err(), Some(Fault::InUse), "{path:?}");
+        let second = opens(&Folder::new(path), hasty(), &desk.bell);
+        assert_eq!(second.err(), Some(Fault::StillClosing), "{path:?}");
     }
     let folder = Folder::new(desk.folder.path());
     let bell = Arc::clone(&desk.bell);
     let opening = std::thread::spawn(move || opens(&folder, quick(), &bell));
     std::thread::sleep(Duration::from_millis(20));
-    desk.disk.does(Does::Works);
+    go.send(()).unwrap();
+    assert_eq!(closing.join().unwrap(), Ok(vec![]));
     desk.keeper = opening.join().unwrap().unwrap();
     desk.resumes();
     desk.writes(20);
@@ -1070,6 +1078,186 @@ fn a_history_is_not_opened_while_the_keeper_before_is_ending() {
     #[cfg(target_os = "linux")]
     assert_locked(&desk, 0);
     desk.close_and_check();
+}
+
+/// Waits hardly at all for somebody who is closing the same history.
+fn hasty() -> Pace {
+    Pace {
+        closing: Duration::from_millis(50),
+        ..quick()
+    }
+}
+
+/// When the time for closing is over, nothing is begun any more that takes long. Whoever opens the history next does not
+/// have to wait until everything is in one file.
+#[test]
+fn closing_begins_nothing_more_when_its_time_is_over() {
+    let mut desk = Desk::either("time-is-over", 90, quick());
+    desk.writes(300);
+    desk.flush().unwrap();
+    // From now on nothing comes back from the disk that has to be on it.
+    desk.disk.flusher(Does::Works);
+    desk.disk.flushes(Does::Hangs);
+    let left = desk.keeper.close(Duration::ZERO).unwrap();
+    assert!(left.contains(&Chore::CloseFile), "{left:?}");
+    desk.kept = None;
+    let folder = Folder::new(desk.folder.path());
+    desk.keeper = opens(&folder, quick(), &desk.bell).unwrap();
+    assert_eq!(desk.keeper.found(), Default::default());
+    desk.resumes();
+    desk.writes(20);
+    desk.flush().unwrap();
+    desk.close_and_check();
+}
+
+/// The disk takes more than a second for the last thing that it was asked for before the time was over.
+#[test]
+fn opening_waits_until_the_keeper_before_has_closed_the_history() {
+    let mut desk = Desk::either("waits", 91, quick());
+    desk.writes(40);
+    desk.flush().unwrap();
+    desk.disk.writes(Does::Hangs);
+    desk.keeper.close(Duration::ZERO).unwrap();
+    desk.disk.is_stuck();
+    desk.kept = None;
+    let folder = Folder::new(desk.folder.path());
+    let bell = Arc::clone(&desk.bell);
+    let opening = std::thread::spawn(move || opens(&folder, quick(), &bell));
+    std::thread::sleep(Duration::from_millis(1_500));
+    desk.disk.does(Does::Works);
+    desk.keeper = opening.join().unwrap().unwrap();
+    desk.resumes();
+    desk.close_and_check();
+}
+
+/// Leaving is not closing. As long as something is not on the disk, closing says so, and when the disk works again, it
+/// all gets there.
+#[test]
+fn a_history_that_was_left_goes_on_trying() {
+    let mut desk = Desk::either("left", 93, quick());
+    desk.writes(40);
+    desk.flush().unwrap();
+    desk.disk.does(Does::Hangs);
+    desk.writes(20);
+    desk.keeper.leave();
+    let soon = Duration::from_millis(50);
+    assert_eq!(desk.keeper.close(soon), Err(Fault::NoAnswer));
+    let second = opens(&Folder::new(desk.folder.path()), hasty(), &desk.bell);
+    assert_eq!(second.err(), Some(Fault::StillClosing));
+    desk.disk.does(Does::Works);
+    assert_eq!(desk.keeper.close(LONG), Ok(vec![]));
+    let path = desk.folder.path().to_owned();
+    assert_eq!(desk.problems(path), Vec::<String>::new());
+}
+
+/// A second process with a history of its own, and how many edits are in it.
+struct Other {
+    process: std::process::Child,
+    folder: PathBuf,
+    edits: u64,
+    /// With everything that the process leaves behind.
+    _scratch: Scratch,
+}
+
+const OTHER: &str = "ECRIT_OTHER_PROCESS";
+
+impl Other {
+    /// `does` is what it does in the end, before it waits to be killed.
+    fn that(does: &str) -> Self {
+        let scratch = Scratch::new(does);
+        let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_process_with_a_history", "--nocapture"])
+            .env(OTHER, does)
+            .env("ECRIT_TEST_DISK", scratch.path())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = std::io::BufReader::new(process.stdout.take().unwrap());
+        let ready = std::io::BufRead::lines(said).find_map(|line| {
+            let line = line.unwrap();
+            let (edits, folder) = line.split_once("ready ")?.1.split_once(' ')?;
+            Some((edits.parse().unwrap(), PathBuf::from(folder)))
+        });
+        let (edits, folder) = ready.unwrap();
+        Self {
+            process,
+            folder,
+            edits,
+            _scratch: scratch,
+        }
+    }
+
+    fn is_killed(&mut self) {
+        self.process.kill().unwrap();
+        self.process.wait().unwrap();
+    }
+}
+
+impl Drop for Other {
+    fn drop(&mut self) {
+        self.is_killed();
+    }
+}
+
+/// Not a test of its own: the second process of the ones below.
+#[test]
+fn a_process_with_a_history() {
+    let Some(does) = std::env::var_os(OTHER) else {
+        return;
+    };
+    let mut desk = Desk::either("other", 92, quick());
+    desk.writes(40);
+    desk.flush().unwrap();
+    desk.disk.writes(Does::Hangs);
+    match does.to_str().unwrap() {
+        "writes" => {}
+        "closes" => drop(desk.keeper.close(Duration::ZERO).unwrap()),
+        "leaves" => {
+            desk.writes(1);
+            let refused = desk.keeper.close(Duration::from_millis(50));
+            assert_eq!(refused, Err(Fault::NoAnswer));
+            desk.keeper.leave();
+        }
+        other => panic!("{other}"),
+    }
+    println!("ready 40 {}", desk.folder.path().display());
+    std::thread::sleep(LONG);
+}
+
+/// Somebody may still write there, so there is nothing to wait for.
+#[test]
+fn a_history_that_another_process_has_open_is_refused_at_once() {
+    let other = Other::that("writes");
+    let began = Instant::now();
+    let refused = opens(&Folder::new(&other.folder), quick(), &Arc::default());
+    let took = began.elapsed();
+    assert_eq!(refused.err(), Some(Fault::InUse));
+    assert!(took < quick().closing / 2, "{took:?}");
+}
+
+/// The writer has closed the window, and the program behind it is still busy with the disk when the script is opened again.
+#[test]
+fn a_history_that_another_process_is_closing_is_waited_for() {
+    for does in ["closes", "leaves"] {
+        let mut other = Other::that(does);
+        let folder = Folder::new(&other.folder);
+        let refused = opens(&folder, hasty(), &Arc::default());
+        assert_eq!(refused.err(), Some(Fault::StillClosing), "{does}");
+
+        let (again, bell) = (folder.clone(), Arc::default());
+        let opening = std::thread::spawn(move || opens(&again, quick(), &bell));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!opening.is_finished(), "{does}");
+        other.is_killed();
+        let keeper = opening.join().unwrap().unwrap();
+        let edits = keeper.standing().handed_over;
+        assert_eq!(edits, other.edits, "{does}");
+        assert!(keeper.found().findings.lost.is_empty(), "{does}");
+        // The control: with somebody who may write, the same folder is refused again.
+        let third = History::open(&folder);
+        assert_eq!(third.err(), Some(Fault::InUse), "{does}");
+        keeper.close(LONG).unwrap();
+    }
 }
 
 /// A mistake in Écrit itself comes back every time. It is tried again now and then, and not all the time.

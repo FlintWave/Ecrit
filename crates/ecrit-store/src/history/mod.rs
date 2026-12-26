@@ -54,6 +54,8 @@ mod writer;
 pub enum Fault {
     /// Another program has this history open.
     InUse,
+    /// Nobody writes in it any more, but whoever has was not done with closing it in time.
+    StillClosing,
     /// It was written by a later version of Écrit, in the format with this number.
     Newer(i64),
     /// What is on the disk is not what was written.
@@ -78,6 +80,7 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InUse => f.write_str("Another program has this history open."),
+            Self::StillClosing => f.write_str("This history is still being closed."),
             Self::Newer(_) => f.write_str("This history was written by a newer version of Écrit."),
             Self::Damaged(what) => write!(f, "The history is damaged. {what}"),
             Self::Full => f.write_str("The disk is full."),

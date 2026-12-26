@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use ecrit_core::{PartId, Past, Project, Record};
 
 use super::Fault;
-use super::claim::Claim;
+use super::claim::{Claim, Sign};
 use super::erase::Erased;
 use super::findings::SPOILED;
 use super::folder::{Folder, Said, now_ms};
@@ -29,6 +29,9 @@ use super::waiting::{At, CLOSED, Erase, HALF, Life, Line, Older, Own, Shared, St
 pub use super::waiting::{Chore, Found, Pace};
 use super::writer::Writer;
 use super::{flushing, watch};
+
+/// So long after a try the next one follows, while another process is closing the history.
+const AGAIN: Duration = Duration::from_millis(50);
 
 /// Whether the history is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +73,7 @@ pub struct Keeper(Arc<Handle>);
 struct Handle {
     shared: Arc<Shared>,
     app: String,
+    sign: Sign,
 }
 
 /// A session that is kept. It is over when this is dropped.
@@ -101,20 +105,21 @@ impl Keeper {
     /// `look_again` is called whenever [`Keeper::standing`], [`Keeper::found`] or [`Session::take_older`]
     /// have something new, from a thread of the keeper.
     ///
-    /// [`Fault::InUse`] says that another program has the history open, or that an earlier keeper of this one is not
-    /// done with it. If that is just ending, this waits for it, but not longer than a second.
+    /// [`Fault::InUse`] says that somebody else may write in the history, in this program or in another one. If it is only
+    /// being closed there, this waits for that, but not longer than [`Pace::closing`]. Then it is [`Fault::StillClosing`].
     pub fn open(
         folder: &Folder,
         app: &str,
         pace: Pace,
         look_again: impl Fn() + Send + 'static,
     ) -> Result<Self, Fault> {
-        let claim = Claim::of(folder.path())?;
+        let by = Instant::now() + pace.closing;
+        let claim = Claim::of(folder.path(), pace.closing)?;
         let marked = match folder.read_mark() {
             Ok(Said::Flushed(_, reach)) => reach.edit,
             _ => 0,
         };
-        let opened = History::open(folder)?;
+        let opened = open_after_others(folder, by)?;
         let is_new = opened.is_none();
         let (history, findings) = match opened {
             Some(opened) => opened,
@@ -123,6 +128,7 @@ impl Keeper {
                 (history, Findings::default())
             }
         };
+        let sign = Sign::put_up(folder, &claim);
         let (history, findings, (has_crashed, has_project)) = first_look(history, findings)?;
         let found = Found {
             is_new,
@@ -150,6 +156,7 @@ impl Keeper {
         let keeper = Self(Arc::new(Handle {
             shared: Arc::clone(&shared),
             app: app.to_owned(),
+            sign,
         }));
         let thread = |name: &str| thread::Builder::new().name(name.to_owned());
         thread("history writer").spawn(move || writer.run())?;
@@ -605,8 +612,9 @@ impl Keeper {
     /// fault says why, nothing is closed, and the keeper goes on. That is so too when edits are gone that
     /// nobody has told the writer about, as [`Keeper::flush`] says.
     ///
-    /// Then the sessions are ended, edits are packed and the second copy is made, as far as there is time.
-    /// What is left of that comes back. None of it is needed: the next opening makes up for it.
+    /// Then the sessions are ended, edits are packed, the second copy is made and everything is brought into one file, as
+    /// far as there is time. What is left of that comes back. None of it is needed: the next opening makes up for it. When
+    /// the time is over, nothing of that is begun any more, so that the history can soon be opened again.
     ///
     /// If the files are deleted only then and cannot be written again, there is a fault too. Nothing can be
     /// handed over any more in that case, but the keeper goes on trying, and this can be called again.
@@ -645,6 +653,9 @@ impl Keeper {
             state.life = Life::Closing(by);
             shared.hurry.store(true, Ordering::Relaxed);
             shared.work.notify_one();
+            drop(state);
+            self.0.sign.take_down();
+            state = shared.lock();
         } else if state.is_gone && state.life != Life::Over {
             state.life = Life::Closing(by);
             state.is_urgent = true;
@@ -653,8 +664,15 @@ impl Keeper {
         let failures = state.failures;
         while state.life != Life::Over {
             let left = by.checked_duration_since(Instant::now());
-            if state.is_gone && (left.is_none() || state.failures > failures) {
-                return Err(state.why_not().unwrap_or(Fault::Gone));
+            // After [`Keeper::leave`] nobody has seen to it that every edit is safe.
+            let is_unsure = state.is_gone || state.life == Life::Dropped;
+            if is_unsure && (left.is_none() || state.failures > failures) {
+                let unknown = if state.is_gone {
+                    Fault::Gone
+                } else {
+                    Fault::NoAnswer
+                };
+                return Err(state.why_not().unwrap_or(unknown));
             }
             let Some(left) = left else {
                 // What takes long ends now, and the rest is done without anybody waiting for it.
@@ -664,6 +682,30 @@ impl Keeper {
             state = wait(&shared.done, state, Some(left));
         }
         Ok(state.undone.clone())
+    }
+
+    /// The app goes away without closing the history, because the disk does not take everything. The threads go on trying
+    /// as long as the process is there, as when nobody has the keeper any more, and whoever opens the history next waits for
+    /// that. Nothing is to be handed over after this. [`Keeper::close`] can still be called, and says whether everything
+    /// has become safe.
+    pub fn leave(&self) {
+        self.0.leave();
+    }
+}
+
+/// Opens the files. If another process is only closing them, it is tried again until then.
+fn open_after_others(folder: &Folder, by: Instant) -> Result<Option<(History, Findings)>, Fault> {
+    loop {
+        let opened = History::open(folder);
+        let is_closing = || Sign::is_up(folder) == Some(false);
+        if !matches!(opened, Err(Fault::InUse)) || !is_closing() {
+            return opened;
+        }
+        if Instant::now() >= by {
+            return Err(Fault::StillClosing);
+        }
+        // SQLite has tried for a moment by itself.
+        thread::sleep(AGAIN);
     }
 }
 
@@ -693,8 +735,8 @@ fn first_look(
     }
 }
 
-impl Drop for Handle {
-    fn drop(&mut self) {
+impl Handle {
+    fn leave(&self) {
         // Where there are no threads, nobody can be told, and the lock may be held for good.
         if self.shared.check_process().is_err() {
             return;
@@ -706,7 +748,14 @@ impl Drop for Handle {
             self.shared.hurry.store(true, Ordering::Relaxed);
         }
         drop(state);
+        self.sign.take_down();
         self.shared.wake_all();
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 

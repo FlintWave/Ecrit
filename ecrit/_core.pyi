@@ -481,6 +481,7 @@ class Project:
 
 type FaultReason = Literal[
     "in_use",
+    "still_closing",
     "newer",
     "damaged",
     "full",
@@ -494,11 +495,12 @@ type FaultReason = Literal[
 class HistoryFault(RuntimeError):
     """The history could not do what was asked. The message is in plain words.
 
-    `reason` is `in_use` when another program has the history open, and `newer` when a later version
-    of Écrit has written it. Neither is touched then. It is `full` when the disk is full, `disk`
-    when it refused something, `no_answer` when it did not answer in time, and `gone` when somebody
-    has deleted or moved the file. It is `misuse` when the app asked for something that cannot be,
-    such as keeping two projects in one history. `__cause__` holds what the system said, if it said
+    `reason` is `in_use` when another program has the history open, `still_closing` when nobody
+    writes in it any more but closing it takes too long, and `newer` when a later version of Écrit
+    has written it. None of these is touched then. It is `full` when the disk is full, `disk` when
+    it refused something, `no_answer` when it did not answer in time, and `gone` when somebody has
+    deleted or moved the file. It is `misuse` when the app asked for something that cannot be, such
+    as keeping two projects in one history. `__cause__` holds what the system said, if it said
     anything.
     """
 
@@ -623,10 +625,12 @@ class History:
         cls,
         folder: str | PathLike[str],
         look_again: Callable[[], object] | None = ...,
+        limit_ms: int = ...,
     ) -> History:
         """Opens the history in a folder, or begins one there. If something in it is damaged, all
         that can be read is saved first, which can take seconds. If it cannot be opened, that is a
-        `HistoryFault`.
+        `HistoryFault`. `limit_ms` is how long to wait for somebody who is only closing the same
+        history, in this program or in another one.
 
         `look_again` is called without anything when `standing()` or `found()` have something new,
         or when undo that was refused with `not_yet` can go on. The call comes from a thread of the
@@ -670,6 +674,11 @@ class History:
         `end_sessions`, `pack`, `second_copy` or `close_file`. The next opening makes up for it. A
         history that is not closed looks like a crash the next time.
         """
+
+    def leave(self) -> None:
+        """The program ends although the history could not be closed. It goes on trying as long as
+        the program is there, and whoever opens the history next waits for that. Edits that are made
+        later may not be kept."""
 
 @final
 class KnownFile:

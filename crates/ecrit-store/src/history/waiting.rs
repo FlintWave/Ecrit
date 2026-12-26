@@ -49,6 +49,8 @@ pub struct Pace {
     pub look: Duration,
     /// So long closing waits for a last look at that, however short its own limit is.
     pub last_look: Duration,
+    /// So long opening waits for a keeper that is only closing the same history.
+    pub closing: Duration,
     /// Long work that nobody waits for begins after nothing was written for so long.
     pub quiet: Duration,
     /// There is a new point after so many edits, with full copies of what has changed.
@@ -69,6 +71,7 @@ impl Default for Pace {
             retry: Duration::from_secs(3),
             look: Duration::from_secs(3),
             last_look: Duration::from_millis(50),
+            closing: Duration::from_secs(10),
             quiet: Duration::from_secs(3),
             copy_every: 10_000,
             copy_work: WORK,

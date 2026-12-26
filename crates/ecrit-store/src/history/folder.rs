@@ -15,6 +15,7 @@ use super::numbers::HIGHEST;
 const HIGHEST_FILE: u32 = 999_999_999;
 const SECOND_COPY: &str = "second-copy.db";
 const MARK: &str = "flushed";
+const SIGN: &str = "open";
 const SET_ASIDE: &str = "set-aside-";
 /// Comes after the time in the name of a file that was set aside when it is not one that was used here.
 const OTHER: &str = "-other-";
@@ -190,6 +191,11 @@ impl Folder {
 
     pub fn mark(&self) -> PathBuf {
         self.path.join(MARK)
+    }
+
+    /// Whoever may write in the history has a lock on this file. There is nothing in it.
+    pub fn sign(&self) -> PathBuf {
+        self.path.join(SIGN)
     }
 
     /// Where something is written before it gets the name that counts.

@@ -36,7 +36,10 @@ fn everything_that_was_handed_over_is_there_afterwards() {
     assert_eq!(desk.standing().troubles, 0);
     assert_eq!(desk.keeper.close(LONG), Ok(vec![]));
     let path = desk.folder.path().to_owned();
-    assert_eq!(names(&path), ["flushed", "history-1.db", "second-copy.db"]);
+    assert_eq!(
+        names(&path),
+        ["flushed", "history-1.db", "open", "second-copy.db"]
+    );
     // The session is packed, and was not a crash.
     let history = History::open(&Folder::new(&path));
     let (history, findings) = history.unwrap().unwrap();
@@ -128,7 +131,7 @@ fn what_a_killed_app_left_is_flushed_before_it_is_called_safe() {
     assert_eq!(keeper.standing().troubles, 1);
     assert_eq!(
         names(left.path()),
-        ["flushed", "history-2.db", "history-2.db-wal"]
+        ["flushed", "history-2.db", "history-2.db-wal", "open"]
     );
     keeper.close(LONG).unwrap();
     assert_eq!(desk.problems(left.path().to_owned()), Vec::<String>::new());
@@ -722,9 +725,9 @@ fn closing_does_not_wait_longer_than_it_may() {
     let copy = left_behind(desk.folder.path());
     assert_eq!(desk.problems(copy.path().to_owned()), Vec::<String>::new());
     desk.disk.writes(Does::Works);
-    // Without time only what is quick is done.
+    // Without time only what is quick is done. To bring everything into one file is not.
     let keeper = desk.keeper.clone();
-    let left = Ok(vec![Chore::Pack, Chore::SecondCopy]);
+    let left = Ok(vec![Chore::Pack, Chore::SecondCopy, Chore::CloseFile]);
     desk.bell
         .until("it is closed", || keeper.close(LONG) == left);
     desk.close_and_check();

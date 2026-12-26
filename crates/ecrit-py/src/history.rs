@@ -31,6 +31,7 @@ pyo3::create_exception!(
 fn words(fault: &Fault) -> (&'static str, &'static str) {
     match fault {
         Fault::InUse => ("in_use", "Another program has this history open."),
+        Fault::StillClosing => ("still_closing", "This history is still being closed."),
         Fault::Newer(_) => (
             "newer",
             "This history was written by a newer version of Écrit.",
@@ -245,15 +246,24 @@ impl History {
 #[pymethods]
 impl History {
     #[new]
-    #[pyo3(signature = (folder, look_again = None))]
-    fn new(py: Python<'_>, folder: PathBuf, look_again: Option<Py<PyAny>>) -> PyResult<Self> {
+    #[pyo3(signature = (folder, look_again = None, limit_ms = 10_000))]
+    fn new(
+        py: Python<'_>,
+        folder: PathBuf,
+        look_again: Option<Py<PyAny>>,
+        limit_ms: u64,
+    ) -> PyResult<Self> {
         let look_again = move || look_again.iter().for_each(call);
         #[cfg(not(feature = "test-disk"))]
         let folder = Folder::new(&folder);
         #[cfg(feature = "test-disk")]
         let folder = Folder::watched(&folder, crate::test_disk::watch());
         let app = ecrit_core::version();
-        let opened = py.detach(|| Keeper::open(&folder, app, Pace::default(), look_again));
+        let pace = Pace {
+            closing: limit(limit_ms),
+            ..Pace::default()
+        };
+        let opened = py.detach(|| Keeper::open(&folder, app, pace, look_again));
         match opened {
             Ok(keeper) => Ok(Self { keeper }),
             Err(fault) => Err(raise(py, &fault)),
@@ -368,5 +378,10 @@ impl History {
             Chore::CloseFile => "close_file",
         });
         PyTuple::new(py, names.collect::<Vec<_>>())
+    }
+
+    /// The program ends although the history could not be closed.
+    fn leave(&self, py: Python<'_>) {
+        py.detach(|| self.keeper.leave());
     }
 }

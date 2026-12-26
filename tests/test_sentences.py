@@ -46,7 +46,7 @@ def fault(reason: str) -> HistoryFault:
 
 
 def test_every_trouble_has_words_of_its_own() -> None:
-    assert len(reasons()) == 9 and set(reasons()) > OF_OUR_OWN
+    assert len(reasons()) == 10 and set(reasons()) > OF_OUR_OWN
     told = {}
     for reason in reasons():
         standing = SimpleNamespace(keeping="not_kept", reason=reason)
@@ -56,7 +56,7 @@ def test_every_trouble_has_words_of_its_own() -> None:
         assert "technical" not in sentences.still_open(fault(reason))
         assert sentences.not_kept_at_all(fault(reason)).endswith("is being kept.")
     # Another program or a newer Écrit cannot come in between while the history is open.
-    never = {"in_use", "newer"}
+    never = {"in_use", "still_closing", "newer"}
     mistaken = {reason for reason, words in told.items() if "made a mistake" in words}
     assert mistaken == OF_OUR_OWN | never
     assert len({told[reason] for reason in told.keys() - mistaken}) == 5

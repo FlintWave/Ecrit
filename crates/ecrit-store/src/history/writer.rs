@@ -1168,8 +1168,10 @@ impl Writer {
             // has to find it by itself.
             let _ = self.on_disk(|history| history.database_mut().set_found(&found));
         }
-        // After a fault the file is left as it is. All edits are on the disk already.
-        let is_good = packed.is_ok();
+        // After a fault the file is left as it is. All edits are on the disk already. So it is when the time is over: to
+        // bring the `-wal` file into the database can take a slow disk as long as all of the rest, and whoever wants to
+        // open the history again would wait for it. The next opening does it.
+        let is_good = packed.is_ok() && Instant::now() < by;
         if self.close_file(is_good)?.is_none() && is_good {
             is_done(Chore::CloseFile, self);
         }
