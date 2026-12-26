@@ -25,6 +25,7 @@ from ecrit._core import (
     is_debug_build,
     write_fountain,
 )
+from ecrit.app.commands import keys_of
 from ecrit.app.live import SLOW_MS, LiveProject
 from ecrit.app.settings import Settings
 from ecrit.app.start import Program
@@ -101,6 +102,12 @@ def send(writer, key: Key, held: Mod = Mod.NoModifier, text: str = "") -> None:
     QApplication.sendEvent(writer.page, QKeyEvent(QKeyEvent.Type.KeyPress, key, held, text))
 
 
+def keys_for(command: str) -> tuple[Key, Mod]:
+    """The keys that this system has for a command."""
+    keys = keys_of(command)[0][0]
+    return keys.key(), keys.keyboardModifiers()
+
+
 def test_typing_in_the_middle_of_a_long_script(long_script) -> None:
     writer = long_script
     words = "The rain has not stopped since morning, and nobody says why. "
@@ -136,7 +143,7 @@ def test_typing_while_the_history_is_kept(kept_script, request) -> None:
     taken = time_keys(writer, 500, lambda n: send(writer, Key(0), text=words[n % 61]))
     disk = request.node.callspec.id
     judge(f"500 letters with a history, on a disk that {disk}", taken, USUAL_MS)
-    undo, redo = (Key.Key_Z, Mod.ControlModifier), (Key.Key_Y, Mod.ControlModifier)
+    undo, redo = keys_for("edit.undo"), keys_for("edit.redo")
     taken = time_keys(writer, 60, alternate(writer, undo, redo))
     judge(f"undo and redo with a history, on a disk that {disk}", taken)
     standing = writer.history.standing()
@@ -163,7 +170,7 @@ KEYS = {
     ),
     "undo and redo": lambda w: (
         [send(w, Key(0), text=letter) for letter in "typed "],
-        alternate(w, (Key.Key_Z, Mod.ControlModifier), (Key.Key_Y, Mod.ControlModifier)),
+        alternate(w, keys_for("edit.undo"), keys_for("edit.redo")),
     )[1],
 }
 
@@ -242,7 +249,7 @@ def test_undoing_and_redoing_a_move_across_the_whole_script(long_script) -> None
     page = writer.page
     start, end = (writer.ids[3], 0), (writer.ids[3], len(writer.texts[3]))
     assert page._ask("move_range", start, end, (writer.ids[4_190], 0), 0, start, end)
-    undo, redo = (Key.Key_Z, Mod.ControlModifier), (Key.Key_Y, Mod.ControlModifier)
+    undo, redo = keys_for("edit.undo"), keys_for("edit.redo")
 
     judge("a move across the script", time_keys(writer, 40, alternate(writer, undo, redo)))
     writer.check()
@@ -417,21 +424,44 @@ def test_typing_in_a_plan_document(whole: Whole, name: str) -> None:
     assert whole.program.part.id == whole.live.plan()[1][0]
 
 
-def test_going_to_another_document(whole: Whole) -> None:
-    """The page draws all of what it goes to, which takes longer than a key may. It happens at a
-    click, and at an undo that reaches a document which is not on the page. The figures are here to
-    be read."""
-    program, document = whole.program, whole.live.plan()[1][0]
-    there, back = [], []
-    for part, taken in ((document, there), (program.script.id, back)) * 10:
+def test_going_back_to_the_script(whole: Whole) -> None:
+    """The page draws all of what it goes to. So going back to a long script takes longer than a key
+    may, and has one tenth of a second: at a click in the list, and at an undo or redo that reaches
+    the script while a plan document is on the page."""
+    program, page = whole.program, whole.page
+    script, document = program.script.id, whole.live.plan()[1][0]
+    rows = program.window.documents.view
+    whole.place(2_100, 5)
+    send(whole, Key(0), text="x")
+    taken: dict[str, list[float]] = {name: [] for name in ("there", "click", "undo", "redo")}
+
+    def goes(name: str, part: str, go: Callable[[], None]) -> None:
+        assert program.part.id != part
         started = time.perf_counter()
-        program.show_part(part)
-        whole.page.viewport().repaint()
-        taken.append((time.perf_counter() - started) * 1_000)
+        go()
+        page.viewport().repaint()
+        taken[name].append((time.perf_counter() - started) * 1_000)
+        assert program.part.id == part
         QApplication.processEvents()
-    for name, taken in (("to a plan document", there), ("back to the script", back)):
-        print(f"\n{name}: median {median(taken):.0f} ms, worst {max(taken):.0f} ms")
-    assert median(there) < WORST_MS and median(back) < 250
+
+    def click(part: str) -> None:
+        where = rows.visualRect(rows.model().index_of(part)).center()
+        QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=where)
+
+    for _ in range(5):
+        for name, back in (
+            ("click", lambda: click(script)),
+            ("undo", lambda: send(whole, *keys_for("edit.undo"))),
+            ("redo", lambda: send(whole, *keys_for("edit.redo"))),
+        ):
+            goes("there", document, lambda: click(document))
+            goes(name, script, back)
+            assert len(page.ids) == 4_200
+    for name, times in taken.items():
+        print(f"\n{name}: median {median(times):.0f} ms, worst {max(times):.0f} ms")
+    assert median(taken.pop("there")) < WORST_MS * (3 if ON_CI else 1)
+    assert max(map(max, taken.values())) < (500 if ON_CI else 100)
+    whole.check()
 
 
 def test_a_job_that_takes_half_a_second_holds_up_no_key(
@@ -457,7 +487,7 @@ def test_a_job_that_takes_half_a_second_holds_up_no_key(
 
 
 def test_moving_a_scene_in_a_long_script(whole: Whole) -> None:
-    """From Alt+Down in the list until the page and the list show it."""
+    """From the keys in the list until the page and the list show it."""
     view = whole.scenes.view
     whole.page.go_to(whole.scenes.model.scenes[150].id)
     QApplication.processEvents()
@@ -468,8 +498,8 @@ def test_moving_a_scene_in_a_long_script(whole: Whole) -> None:
     for n in range(60):
         followed.clear()
         started = time.perf_counter()
-        key = Key.Key_Up if n % 5 == 0 else Key.Key_Down
-        QTest.keyClick(view, key, Mod.AltModifier)
+        way = "scene.move_up" if n % 5 == 0 else "scene.move_down"
+        QTest.keyClick(view, *keys_for(way))
         while not followed:
             QApplication.processEvents()
         view.viewport().repaint()
