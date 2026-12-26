@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The program from its start to its end.
+
+It starts in this order: the arguments and the check that the core is there (`ecrit/__main__.py`),
+the project with its history, the window. It ends in this order: the page finishes what is being
+written and takes no more edits, the history is closed, the window goes away. If the words are not
+safe, the window stays and says why.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
+from PySide6.QtWidgets import QApplication
+
+from ecrit._core import HistoryFault
+from ecrit.app import histories, sentences
+from ecrit.app.live import LivePart
+from ecrit.app.opening import open_script
+from ecrit.ui.window import Window
+
+if TYPE_CHECKING:
+    from ecrit._core import Found
+
+log = logging.getLogger(__name__)
+
+APP_ID = "org.flintwave.Ecrit"
+ATTEMPT_MS = 1_000
+"""So long the window waits for the disk without being painted, and then again."""
+PAUSE_MS = 50
+ATTEMPTS = 10
+"""After so many the disk does not answer, and the writer has to decide."""
+
+
+def data_folder() -> Path:
+    """Where this account has the data of the app. It holds words of the writer, but no script."""
+    place = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
+    return Path(place) / APP_ID
+
+
+def run(script: Path, data: Path | None = None) -> int:
+    """Opens the window on a script and waits until it is closed."""
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setApplicationDisplayName("Écrit")
+    program = Program(script, data or data_folder())
+    program.show()
+    return app.exec()
+
+
+class Program(QObject):
+    """One script that is open in one window, and the history that keeps it."""
+
+    look_again = Signal()
+    """The history has something new to say. It calls from a thread of its own, and this brings it
+    to the thread of the window."""
+
+    def __init__(self, script: Path, data: Path) -> None:
+        super().__init__()
+        opened = open_script(script, data / "histories", self.look_again.emit)
+        self.history, self._place = opened.history, opened.place
+        self.part: LivePart | None = None
+        self.window = Window(sentences.name_of(Path(script.name)), self.may_close)
+        self.page, self.messages = self.window.page, self.window.messages
+        self._opened_at = 0
+        """The version of the draft when the window came."""
+
+        self._told: str | None = None
+        """What was told last about the history, as long as it is not acknowledged."""
+        self._tellings = 0
+        self._found: dict[str, Found] = {}
+        """What the messages with these keys tell, until somebody can have read it."""
+        self._has_told_mistake = self._has_told_unfinished = False
+        self._troubles = 0
+        self._is_in_trouble = False
+        self._is_all_there = True
+        """Nothing has been found to be lost while this window is open."""
+
+        self._attempts = 0
+        self._handed_over: int | None = None
+        """How many edits the history had when it could not be closed."""
+        self._is_cut_off = False
+        """The history takes nothing more, although the window is still open."""
+        self._may_go = False
+
+        self.messages.shown.connect(self._acknowledge)
+        if opened.why_not is not None:
+            self.messages.tell("opening", opened.why_not)
+        if opened.news is not None:
+            self._tell_once("news", opened.news)
+        if opened.project is None:
+            self.window.show_no_page()
+            return
+        self.part = LivePart(opened.project, opened.project.draft)
+        self.page.stopped.connect(self._stopped)
+        self.page.tab_pressed.connect(lambda: self._tell_once("tab", sentences.TAB))
+        self.page.set_part(self.part)
+        self._opened_at = self.part.version
+        if self.history is None:
+            self.window.line.setText(sentences.NEVER_KEPT)
+            return
+        self.look_again.connect(self._look)
+        self.look_again.connect(self.page.look_again)
+        self.page.changed.connect(self._is_it_taken)
+        # Trouble while it was opened is over, and what came of it is in what was found.
+        self._troubles = self.history.standing().troubles
+        self._look(is_older=opened.project.is_older, is_from_file=opened.is_from_file)
+
+    def show(self) -> None:
+        self.window.resize(1000, 900)
+        self.window.show()
+        if self.part is not None:
+            self.page.setFocus()
+
+    # What the history has to say
+
+    def _look(self, *, is_older: bool = False, is_from_file: bool = False) -> None:
+        """Tells the writer what is new. The two are known right after opening."""
+        standing, found = self.history.standing(), self.history.found()
+        self._tell_found(
+            found, sentences.found(found, is_older=is_older, is_from_file=is_from_file)
+        )
+        trouble = sentences.trouble(standing)
+        is_over = trouble is None and (self._is_in_trouble or standing.troubles > self._troubles)
+        self._is_in_trouble, self._troubles = trouble is not None, standing.troubles
+        if trouble is not None:
+            self.messages.tell("keeping", trouble)
+        elif is_over:
+            log.warning("There was trouble with the history: %s", standing.last_trouble)
+            self.messages.take_back("closing")
+            try:
+                histories.look_after(self._place)
+            except OSError as error:  # Closing tries it again, and does not close without it.
+                log.warning("The note of the history could not be written: %s", error)
+            over = sentences.trouble_is_over(is_all_there=self._is_all_there)
+            self._tell_once("keeping", over)
+        if standing.mistake is not None and trouble is None and not self._has_told_mistake:
+            log.error("Écrit made a mistake while keeping the history: %s", standing.mistake)
+            self._has_told_mistake = True
+            self._tell_once("mistake", sentences.MISTAKE)
+        self.window.line.setText(sentences.line(standing))
+
+    def _tell_found(self, found: Found, said: str | None) -> None:
+        if said is not None and said != self._told:
+            self._tellings += 1
+            key = f"found {self._tellings}"
+            self._found[key] = found
+            self._tell_once(key, said)
+            is_less = found.lost or found.older or found.missing or found.is_end_unknown
+            self._is_all_there = self._is_all_there and not is_less
+        self._told = said
+        if found.unfinished is not None and not self._has_told_unfinished:
+            log.warning("Not everything could be taken over: %s", found.unfinished)
+            self._has_told_unfinished = True
+            self._tell_once("unfinished", sentences.UNFINISHED)
+
+    def _acknowledge(self, key: str) -> None:
+        """A message is on the screen. What it says about the history need not be told again."""
+        found = self._found.pop(key, None)
+        if found is not None:
+            try:
+                self.history.acknowledge(found)
+            except HistoryFault as fault:  # It is closed already, and tells it the next time.
+                log.info("What was found could not be acknowledged: %s", fault)
+                return
+            self._told = None
+            self._look()  # More may have come to light since, and may read the same.
+
+    def _stopped(self) -> None:
+        self.messages.tell(
+            "stopped", sentences.STOPPED, [(sentences.COPY_ALL, self._copy_everything)]
+        )
+
+    def _tell_once(self, key: str, text: str) -> None:
+        """A message that has done its work once it was read."""
+        self.messages.tell(key, text, [(sentences.FINE, lambda: self.messages.take_back(key))])
+
+    # The end
+
+    def may_close(self) -> bool:
+        """Whether the window may go. The first attempt to close the history is made right here, so
+        that a computer that is being shut down gets its answer at once."""
+        if self._may_go or self.part is None:
+            return True
+        if self._attempts:
+            return False
+        self.page.hold()
+        if self._is_cut_off:
+            return self._stay(sentences.CUT_OFF)
+        if self.history is None:
+            return self.part.version == self._opened_at or self._stay(sentences.ONLY_HERE)
+        return self._close_history()
+
+    def _close_history(self) -> bool:
+        """Makes one attempt. Between two of them the window is painted and hears the writer."""
+        self._attempts += 1
+        try:
+            left = self.history.close(limit_ms=ATTEMPT_MS)
+            histories.look_after(self._place)
+        except OSError as error:
+            log.warning("The history is closed, but nobody would find it: %s", error)
+            self._is_cut_off = True
+            return self._stay(sentences.CUT_OFF)
+        except HistoryFault as fault:
+            if fault.reason == "no_answer" and self._attempts < ATTEMPTS:
+                self.messages.tell("closing", sentences.STILL_KEEPING)
+                QTimer.singleShot(PAUSE_MS, self, self._try_again)
+                return False
+            log.warning("The history could not be closed: %s", fault)
+            self._handed_over = self.history.standing().handed_over
+            return self._stay(sentences.still_open(fault))
+        if left:
+            log.info("Left for the next start: %s", ", ".join(left))
+        self._may_go = True
+        return True
+
+    def _try_again(self) -> None:
+        if self._close_history():
+            self.window.close()
+
+    def _stay(self, why: str) -> bool:
+        """The window stays open and says why. Always `False`."""
+        self._attempts = 0
+        if not self._is_cut_off:
+            self.page.let_go()
+        self.messages.take_back("closing")  # So that it is read out again.
+        self.messages.tell(
+            "closing",
+            why,
+            [
+                (sentences.COPY_ALL, self._copy_everything),
+                (sentences.CLOSE_ANYWAY, self._close_anyway),
+            ],
+        )
+        return False
+
+    def _is_it_taken(self) -> None:
+        """If the files of the history go away just while it is being closed, it takes no more
+        edits, and does not say so. The first edit after closing has failed shows it."""
+        if self._handed_over is None:
+            return
+        is_taken = self.history.standing().handed_over > self._handed_over
+        self._handed_over = None
+        if not is_taken:
+            self._is_cut_off = True
+            QTimer.singleShot(0, self, self._cut_off)  # The page is still at work.
+
+    def _cut_off(self) -> None:
+        self.page.hold()
+        self._stay(sentences.CUT_OFF)
+
+    def _copy_everything(self) -> None:
+        self.page.selectAll()
+        self.page.copy()
+
+    def _close_anyway(self) -> None:
+        log.warning("The window was closed although not everything was kept.")
+        self._may_go = True
+        self.window.close()

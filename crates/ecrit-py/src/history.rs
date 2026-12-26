@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The history of a project, for Python. The edits do not come through here: a session hands them over by
+//! The history of a project, for Python. The edits do not come through here: a project hands them over by
 //! itself.
 
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ecrit_core::{PartId, Session as Core};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
+use ecrit_store::history::format::pack_frame;
 use ecrit_store::history::keeper::{self, Chore, Keeper, Keeping, Pace, Resumed};
-use ecrit_store::history::open::Findings;
+use ecrit_store::history::open::{Erasing, Findings};
+use ecrit_store::history::rows::{FileState, KnownFile as Row};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyBytes, PyTuple};
+
+use crate::convert::Part;
+use crate::fountain::FountainSource;
 
 pyo3::create_exception!(
     ecrit._core,
@@ -119,6 +124,7 @@ pub struct Standing {
     flushed: u64,
     troubles: u64,
     last_trouble: Option<&'static str>,
+    mistake: Option<String>,
 }
 
 /// What was found when the history was opened, and since.
@@ -129,13 +135,9 @@ pub struct Found {
     #[pyo3(get)]
     has_crashed: bool,
     #[pyo3(get)]
-    missing: u64,
+    older: Py<PyTuple>,
     #[pyo3(get)]
-    missing_files: u64,
-    #[pyo3(get)]
-    missing_copies: u64,
-    #[pyo3(get)]
-    is_end_unknown: bool,
+    missing: Py<PyTuple>,
     #[pyo3(get)]
     left: Py<PyTuple>,
     /// All of it, to know what was shown when this comes back.
@@ -147,6 +149,61 @@ impl Found {
     #[getter]
     fn damaged(&self) -> Option<&str> {
         self.findings.damaged.as_deref()
+    }
+
+    #[getter]
+    fn lost(&self) -> u64 {
+        self.findings.lost.count()
+    }
+
+    #[getter]
+    fn lost_files(&self) -> u64 {
+        self.findings.lost_files.count()
+    }
+
+    #[getter]
+    fn lost_copies(&self) -> u64 {
+        self.findings.lost_copies.count()
+    }
+
+    #[getter]
+    fn is_end_unknown(&self) -> bool {
+        self.findings.is_mark_lost
+    }
+
+    #[getter]
+    fn erasing(&self) -> Option<&'static str> {
+        self.findings.erasing.map(|erasing| match erasing {
+            Erasing::Finished => "finished",
+            Erasing::NotDone => "not_done",
+        })
+    }
+
+    #[getter]
+    fn unfinished(&self) -> Option<&'static str> {
+        self.findings
+            .unfinished
+            .as_ref()
+            .map(|fault| words(fault).1)
+    }
+}
+
+/// A script file that the history knows.
+#[pyclass(frozen, get_all, module = "ecrit._core")]
+pub struct KnownFile {
+    part: Option<String>,
+    sha256: Py<PyBytes>,
+    size: u64,
+    at_ms: i64,
+    state: &'static str,
+}
+
+fn name_of(state: FileState) -> &'static str {
+    match state {
+        FileState::Started => "started",
+        FileState::Finished => "finished",
+        FileState::Read => "read",
+        FileState::Combined => "combined",
     }
 }
 
@@ -170,10 +227,10 @@ impl History {
     pub fn resume(
         &self,
         py: Python<'_>,
-        draft: PartId,
+        draft: Option<PartId>,
         limit_ms: u64,
     ) -> PyResult<Option<Resumed>> {
-        let resumed = py.detach(|| self.keeper.resume(Some(draft), limit(limit_ms)));
+        let resumed = py.detach(|| self.keeper.resume(draft, limit(limit_ms)));
         resumed.map_err(|fault| raise(py, &fault))
     }
 }
@@ -212,40 +269,78 @@ impl History {
             flushed: now.flushed,
             troubles: now.troubles,
             last_trouble: now.last_trouble.map(|fault| words(&fault).1),
+            mistake: now.mistake.map(|fault| fault.to_string()),
         }
     }
 
     fn found(&self, py: Python<'_>) -> PyResult<Found> {
         let found = self.keeper.found();
         let findings = found.findings;
-        let left = findings.left.iter().map(|path| path.as_os_str());
+        let left: Vec<_> = findings.left.iter().map(|path| path.as_os_str()).collect();
+        let older = findings.older.iter().map(PartId::to_string);
+        let missing = findings.missing.iter().map(PartId::to_string);
         Ok(Found {
             is_new: found.is_new,
             has_crashed: found.has_crashed,
-            missing: findings.lost.count(),
-            missing_files: findings.lost_files.count(),
-            missing_copies: findings.lost_copies.count(),
-            is_end_unknown: findings.is_mark_lost,
+            older: PyTuple::new(py, older.collect::<Vec<_>>())?.unbind(),
+            missing: PyTuple::new(py, missing.collect::<Vec<_>>())?.unbind(),
             left: PyTuple::new(py, left)?.unbind(),
             findings,
         })
     }
 
-    /// Nobody calls this yet. The program does when the message is on the screen: see task 3.5 of the change
-    /// `project-backbone`.
+    /// The program calls this when the message is on the screen.
     fn acknowledge(&self, py: Python<'_>, found: &Found) -> PyResult<()> {
         let acknowledged = py.detach(|| self.keeper.acknowledge(&found.findings));
         acknowledged.map_err(|fault| raise(py, &fault))
     }
 
-    #[pyo3(signature = (limit_ms = 10_000))]
-    fn drafts(&self, py: Python<'_>, limit_ms: u64) -> PyResult<Vec<String>> {
-        let asked = py.detach(|| {
-            let drafts = self.keeper.ask(limit(limit_ms), |history| history.drafts());
-            drafts.and_then(|drafts| drafts)
+    /// Remembers a script file that was read, as it was then.
+    fn add_read_file(
+        &self,
+        py: Python<'_>,
+        draft: Part,
+        sha256: [u8; 32],
+        size: u64,
+        source: &FountainSource,
+    ) -> PyResult<()> {
+        let added = py.detach(|| {
+            let frame = pack_frame(&source.source.frame());
+            let frame = frame.map_err(|unreadable| Fault::Damaged(unreadable.to_string()))?;
+            let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            self.keeper.add_file(Row {
+                part: Some(draft.0),
+                sha256,
+                size,
+                at_ms: since.unwrap_or_default().as_millis() as i64,
+                state: FileState::Read,
+                after: self.keeper.standing().handed_over,
+                saves: "{}".to_owned(),
+                script: None,
+                frame: Some(frame),
+            })
         });
-        let drafts = asked.map_err(|fault| raise(py, &fault))?;
-        Ok(drafts.iter().map(PartId::to_string).collect())
+        added.map(drop).map_err(|fault| raise(py, &fault))
+    }
+
+    /// The script file that was read or written last.
+    #[pyo3(signature = (limit_ms = 10_000))]
+    fn last_file(&self, py: Python<'_>, limit_ms: u64) -> PyResult<Option<KnownFile>> {
+        let asked = py.detach(|| {
+            let last = self.keeper.ask(limit(limit_ms), |history| {
+                let database = history.database();
+                database.file(database.newest_file())
+            });
+            last.and_then(|last| last)
+        });
+        let last = asked.map_err(|fault| raise(py, &fault))?;
+        Ok(last.map(|file| KnownFile {
+            part: file.part.map(|part| part.to_string()),
+            sha256: PyBytes::new(py, &file.sha256).unbind(),
+            size: file.size,
+            at_ms: file.at_ms,
+            state: name_of(file.state),
+        }))
     }
 
     #[pyo3(signature = (limit_ms = 10_000))]

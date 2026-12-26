@@ -16,7 +16,7 @@ from typing import NamedTuple
 from PySide6.QtCore import QMimeData
 from PySide6.QtGui import QTextDocumentFragment
 
-from ecrit._core import Session
+from ecrit._core import Project
 from ecrit.ui.page.look import is_kind
 
 FORMAT = "application/x-ecrit-paragraphs"
@@ -50,7 +50,8 @@ class Copied(NamedTuple):
         if any(letter.isprintable() for text in texts for letter in text):
             return True
         # Only the core knows which of the letters that nobody can see it drops.
-        return any(text for _, _, text in Session(self.paras).paragraphs())
+        project = Project(self.paras)
+        return any(text for _, _, text in project.snapshot(project.draft).paragraphs())
 
 
 def pack(copied: Copied) -> bytes:

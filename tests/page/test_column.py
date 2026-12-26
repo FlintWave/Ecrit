@@ -275,13 +275,13 @@ def test_changing_between_the_looks_both_ways(open_page, signals) -> None:
     page = writer.page
     writer.type("x")
     writer.place(2, 4, 2, 12)
-    before = writer.session.version, writer.session.labels(), writer.selection
+    before = writer.part.version, writer.part.labels(), writer.selection
     heard = signals(page, "changed")
 
     for width, narrow in ((500, True), (900, False), (450, True), (1400, False)):
         resize(page, width)
         assert is_narrow(page) == narrow, width
-        assert (writer.session.version, writer.session.labels(), writer.selection) == before
+        assert (writer.part.version, writer.part.labels(), writer.selection) == before
         writer.check()
         writer.check_look()
     assert heard == []
@@ -302,12 +302,12 @@ def test_a_composition_goes_on_when_the_look_changes(open_page, input_method) ->
     writer = open_page(*SCRIPT)
     writer.place(2, 0, 2, 3)
     input_method.compose(writer, "ni hao")
-    version = writer.session.version
+    version = writer.part.version
 
     for width in (500, 900):
         resize(writer.page, width)
         assert writer.composing == "ni hao"
-        assert writer.session.version == version
+        assert writer.part.version == version
         writer.check()
     input_method.commit()
     assert writer.texts[2].startswith("ni hao say")
@@ -347,7 +347,7 @@ def test_a_page_that_is_not_shown_yet_has_the_look_of_its_width(open_page) -> No
     hidden = open_page(*SCRIPT, show=False).page
     assert not is_narrow(hidden)
     hidden.resize(500, 700)
-    hidden.set_session(hidden.session)
+    hidden.set_part(hidden.part)
     assert is_narrow(hidden)
 
 
@@ -544,7 +544,7 @@ class Watching(ScriptPage):
 def test_the_middle_button_beside_the_column_is_at_the_nearest_place(wide) -> None:
     writer = wide()
     page = Watching()
-    page.set_session(writer.session)
+    page.set_part(writer.part)
     page.resize(1400, 700)
     page.show()
     QApplication.processEvents()

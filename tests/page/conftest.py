@@ -16,7 +16,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import Session
+from ecrit._core import Project
+from ecrit.app.live import LivePart
 from ecrit.ui.page import ScriptPage, script_page
 from ecrit.ui.page.look import KIND
 
@@ -48,9 +49,9 @@ class Writer:
     """Someone at the keyboard. Every way of changing the script goes through real events, and the
     page is compared with the core after each."""
 
-    def __init__(self, page: ScriptPage, session: Session) -> None:
+    def __init__(self, page: ScriptPage, part: LivePart) -> None:
         self.page = page
-        self.session = session
+        self.part = part
         self.now = 0
         page.clock = lambda: self.now
 
@@ -58,15 +59,15 @@ class Writer:
 
     @property
     def paras(self) -> list[tuple[str, str]]:
-        return [(kind, text) for _, kind, text in self.session.paragraphs()]
+        return [(kind, text) for _, kind, text in self.part.paragraphs()]
 
     @property
     def texts(self) -> list[str]:
-        return [text for _, _, text in self.session.paragraphs()]
+        return [text for _, _, text in self.part.paragraphs()]
 
     @property
     def ids(self) -> list[str]:
-        return [para for para, _, _ in self.session.paragraphs()]
+        return [para for para, _, _ in self.part.paragraphs()]
 
     @property
     def selection(self) -> tuple[int, int, int, int]:
@@ -91,7 +92,7 @@ class Writer:
 
     def check(self) -> None:
         """The page and the core hold the same script, and the next edit goes to the cursor."""
-        assert self.shown() == self.session.paragraphs()
+        assert self.shown() == self.part.paragraphs()
         cursor, page = self.page.textCursor(), self.page
         told = [page._places.position(place) for place in page._selected]
         assert told == [cursor.anchor(), cursor.position()]
@@ -101,7 +102,7 @@ class Writer:
         fresh = ScriptPage()
         fresh.setFont(self.page.font())
         fresh.resize(self.page.size())  # The width decides which of the two looks it has.
-        fresh.set_session(self.session)
+        fresh.set_part(self.part)
         for row, (old, new) in enumerate(zip(blocks(self.page), blocks(fresh), strict=True)):
             assert formats(old) == formats(new), f"row {row} looks different"
         fresh.deleteLater()
@@ -278,25 +279,38 @@ def mouse() -> Callable[[Writer], _Mouse]:
 
 
 @pytest.fixture
-def open_page(qapp: QApplication) -> Iterator[Callable[..., Writer]]:
+def live_part() -> Callable[..., LivePart]:
+    """The draft of a new project with these paragraphs."""
+
+    def start(paras: Sequence[tuple[str | None, str, str]]) -> LivePart:
+        project = Project(paras)
+        return LivePart(project, project.draft)
+
+    return start
+
+
+@pytest.fixture
+def open_page(
+    qapp: QApplication, live_part: Callable[..., LivePart]
+) -> Iterator[Callable[..., Writer]]:
     """Opens a page. Give it texts, which become action, or pairs of a kind and a text. Or give it a
-    session that is there already."""
+    part of a project that is there already."""
     pages: list[ScriptPage] = []
 
     def start(
-        *paras: str | tuple[str, str], show: bool = True, session: Session | None = None
+        *paras: str | tuple[str, str], show: bool = True, part: LivePart | None = None
     ) -> Writer:
         pairs = [("action", para) if isinstance(para, str) else para for para in paras]
-        session = session or Session([(None, kind, text) for kind, text in pairs])
+        part = part or live_part([(None, kind, text) for kind, text in pairs])
         page = ScriptPage()
         page.resize(900, 700)
-        page.set_session(session)
+        page.set_part(part)
         if show:
             page.show()
             page.setFocus()
             qapp.processEvents()
         pages.append(page)
-        writer = Writer(page, session)
+        writer = Writer(page, part)
         writer.check()
         return writer
 

@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What Écrit says to the writer about files and about keeping their words, in plain language.
+
+All of it is here, so that it can be read in one go and sounds like one voice. Technical words go
+to the log.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ecrit._core import HistoryFault
+
+if TYPE_CHECKING:
+    from ecrit._core import CoreRefusal, Found, Standing
+
+# The line below the page. It is always there, so it says how things are and nothing else.
+KEPT = "Your changes are kept by Écrit. They are not in the file yet."
+BEHIND = "Your latest changes are not kept yet."
+NOT_KEPT = "Your changes are not being kept right now."
+NEVER_KEPT = "Nothing you type here is being kept."
+
+# Buttons
+FINE = "OK"
+COPY_ALL = "Copy Everything"
+CLOSE_ANYWAY = "Close Anyway"
+
+STOPPED = (
+    "Typing has stopped because a part of Écrit failed. Your words are still on the page. To be "
+    "safe, copy everything into another program. Then close Écrit and open the script again."
+)
+MISTAKE = (
+    "Écrit made a mistake while it was keeping your changes. It has put that right and goes on "
+    "keeping them. If you see this often, please tell us."
+)
+TAB = (
+    "The Tab key does nothing on the page yet. To leave the page, press Escape. To come back, "
+    "press Escape again."
+)
+UNFINISHED = (
+    "Écrit could not bring over everything that it had kept before. It tries again the next time "
+    "you open this script."
+)
+STILL_KEEPING = "Écrit is still putting away your last changes, and closes when that is done."
+ONLY_HERE = (
+    "Écrit is staying open because what you typed is only in this window. Copy everything into "
+    "another program first. If you close anyway, it is gone."
+)
+CUT_OFF = (
+    "Écrit cannot keep anything you type from here on. Copy everything into another program, then "
+    "close Écrit and open the script again."
+)
+
+_COMES_BACK = "Keep Écrit open. It tries again by itself."
+_WHY_NOT_KEPT = {
+    "full": "The disk is full, so your changes are not being kept right now. Please free some "
+    f"space. {_COMES_BACK}",
+    "no_answer": "The disk does not answer, so your changes are not being kept right now. "
+    f"{_COMES_BACK}",
+    "disk": "The disk refuses to store your changes, so they are not being kept right now. "
+    f"{_COMES_BACK}",
+    "gone": "The folder where Écrit keeps your changes was deleted or moved, so they are not "
+    f"being kept right now. {_COMES_BACK}",
+    "damaged": "The place where Écrit keeps your changes is damaged, so they are not being kept "
+    f"right now. {_COMES_BACK}",
+    "too_many": "The disk has been too slow for too long, so your changes are not being kept "
+    f"right now. {_COMES_BACK}",
+}
+_MISTAKEN = f"Écrit made a mistake, so your changes are not being kept right now. {_COMES_BACK}"
+
+_WHY_NOT_AT_ALL = {
+    "in_use": "This script is already open in another window of Écrit.",
+    "newer": "A newer version of Écrit was used for this script, and this version cannot read what "
+    "it has kept.",
+    "damaged": "What Écrit has kept of your changes to this script is damaged and cannot be read.",
+    "full": "The disk is full.",
+    "no_answer": "The disk does not answer.",
+}
+_NO_PLACE = "Écrit cannot use the folder where it keeps your changes."
+
+_WHY_STILL_OPEN = {
+    "full": "The disk is full. Free some space, then close the window again.",
+    "no_answer": "The disk does not answer. Wait a little, then close the window again.",
+    "disk": "The disk refuses to store them. Wait a little, then close the window again.",
+    "gone": "The folder where Écrit keeps them was deleted or moved, and cannot be made again.",
+    "too_many": "The disk was too slow for too long, and some changes could not be kept.",
+}
+
+
+def name_of(path: Path) -> str:
+    """A path as text that can be shown, also when its name is none."""
+    return str(path).encode("utf-8", "backslashreplace").decode()
+
+
+def unreadable(script: Path, why: OSError | CoreRefusal, *, is_known: bool = False) -> str:
+    """Why a script file is not opened."""
+    name = name_of(Path(script.name))
+    match why:
+        case FileNotFoundError() if is_known:
+            return (
+                f"{name} is not there any more. Écrit still has the changes you made to it, and "
+                f"shows them again once the file is back at {name_of(script)}."
+            )
+        case FileNotFoundError():
+            return f"{name} cannot be opened, because there is no such file."
+        case PermissionError():
+            return f"{name} cannot be opened, because you are not allowed to read it."
+        case OSError() if script.is_dir():
+            return f"{name} cannot be opened, because it is a folder and not a script."
+        case OSError():
+            return f"{name} cannot be opened. The computer says: {why.strerror}."
+    return f"{name} cannot be opened. {why}"
+
+
+def changed_elsewhere(script: Path) -> str:
+    """The file is not the one that the changes in the history belong to."""
+    said = (
+        f"Another program has changed {name_of(Path(script.name))} since you last opened it here."
+    )
+    return (
+        f"{said} Écrit still has your own changes, but this version cannot combine the two yet. So "
+        "nothing was opened, and nothing was changed. Your changes are back as soon as the file is "
+        "as it was before."
+    )
+
+
+def moved(before: Path) -> str:
+    return (
+        f"This script was at {name_of(before)} before. Écrit goes on with the changes you made to "
+        "it there."
+    )
+
+
+def in_doubt(alike: Sequence[Path], unknown: Sequence[Path]) -> str | None:
+    """Nobody can tell whether changes that were kept belong to this script, so it is shown without
+    them. `alike` is where scripts with the same words were, and `unknown` has what cannot be
+    assigned to any script."""
+    if alike:
+        places = " and ".join(map(name_of, alike))
+        return (
+            "Écrit has kept changes to a script with the same words that is gone. It cannot tell "
+            "whether this is the same script, so you see it as it is in the file. If it is, move "
+            f"it back to where it was, and your changes are there again: {places}"
+        )
+    if unknown:
+        places = " and ".join(map(name_of, unknown))
+        return (
+            "Écrit has kept changes, but cannot tell any more to which script they belong. If you "
+            f"miss something in this one, it may be here: {places}"
+        )
+    return None
+
+
+def not_kept_at_all(fault: OSError | HistoryFault) -> str:
+    """The script is open without a history."""
+    reason = fault.reason if isinstance(fault, HistoryFault) else ""
+    return (
+        f"{_WHY_NOT_AT_ALL.get(reason, _NO_PLACE)} You see the script as it is in the file, "
+        "without changes you made in Écrit. Nothing you type here is being kept."
+    )
+
+
+def trouble(standing: Standing) -> str | None:
+    """Why changes are not kept now, if so."""
+    if standing.keeping == "behind":
+        return f"The disk is slow, so your latest changes are not kept yet. {_COMES_BACK}"
+    if standing.keeping == "not_kept":
+        return _WHY_NOT_KEPT.get(standing.reason or "", _MISTAKEN)
+    return None
+
+
+def trouble_is_over(*, is_all_there: bool) -> str:
+    over = "For a while your changes could not be kept. They are being kept again"
+    return f"{over}, and nothing was lost." if is_all_there else f"{over}."
+
+
+def found(found: Found, *, is_older: bool = False, is_from_file: bool = False) -> str | None:
+    """What came to light about the history. `is_older` is that of the project, and with
+    `is_from_file` nothing was left of it."""
+    said = []
+    was_damaged = found.damaged is not None or bool(found.lost_files or found.lost_copies)
+    is_less = found.lost or found.older or found.missing or found.is_end_unknown
+    if is_from_file and (was_damaged or is_less):
+        return (
+            "What Écrit has kept of your changes to this script was damaged and cannot be read. "
+            "You see the script as it is in the file, without the changes you made in Écrit. What "
+            "you type from now on is kept again."
+        )
+    if was_damaged:
+        said.append("What Écrit has kept of your changes was damaged. It has been repaired.")
+    if found.missing:
+        what = "One document" if len(found.missing) == 1 else f"{len(found.missing)} documents"
+        said.append(f"{what} could not be brought back. The script file itself was not touched.")
+    if is_older or found.older:
+        said.append(
+            "Something that you wrote last may be missing. Please look through your script."
+        )
+    elif found.lost and not found.missing:
+        said.append("Your words are all there, but Undo does not reach back all the way.")
+    if found.is_end_unknown:
+        said.append("Écrit cannot tell whether the last thing you wrote is there.")
+    if was_damaged and len(said) == 1:
+        said.append("Nothing is missing.")
+    if found.erasing == "finished":
+        said.append("Erasing old changes had been interrupted. It is finished now.")
+    elif found.erasing == "not_done":
+        said.append("Erasing old changes was interrupted, and nothing was erased.")
+    if found.left:
+        files = ", ".join(found.left)
+        said.append(f"These files with erased words could not be removed yet: {files}.")
+    return " ".join(said) or None
+
+
+def line(standing: Standing) -> str:
+    """How the history stands, for the line below the page."""
+    return {"kept": KEPT, "behind": BEHIND, "not_kept": NOT_KEPT}[standing.keeping]
+
+
+def still_open(fault: HistoryFault) -> str:
+    """Why the window does not close."""
+    why = _WHY_STILL_OPEN.get(fault.reason, "Écrit made a mistake while it was keeping them.")
+    return (
+        f"Écrit is staying open because your last changes are not safe yet. {why} To be sure, copy "
+        "everything into another program first. If you close anyway, what is not kept is lost."
+    )

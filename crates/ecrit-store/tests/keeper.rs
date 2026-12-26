@@ -228,6 +228,7 @@ fn every_draft_is_kept_in_the_same_history() {
     let session = Session::of_project(desk.first.clone(), drafts_of(&desk.first)[0]).unwrap();
     let mut other = Writer::of(session);
     other.types("a");
+    desk.asks_wrong = true;
     let own = desk.kept.as_ref().unwrap();
     for record in [&other.session.records()[0], &desk.handed.last().unwrap().1] {
         assert!(matches!(own.hand_over(record), Err(Fault::Misuse(_))));
@@ -269,8 +270,13 @@ fn an_edit_that_does_not_follow_is_refused() {
     let records = desk.writer.session.records().to_vec();
     let kept = desk.kept.as_ref().unwrap();
     let refused = Err(Fault::Misuse("An edit does not follow the one before."));
+    assert_eq!((desk.standing().mistake, desk.bell.rang()), (None, 0));
     // The one before it was not handed over.
     assert_eq!(kept.hand_over(&records[records.len() - 1]), refused);
+    // Whoever hands over does not look at the answer, so the app is called.
+    desk.bell.until("it is called", || desk.bell.rang() > 0);
+    assert_eq!(desk.standing().mistake, refused.clone().err());
+    desk.asks_wrong = true;
     // It would follow, but it is of another draft.
     let mut other = Writer::new(small_script());
     other.types("a");
@@ -310,6 +316,7 @@ fn a_part_that_is_added_is_kept() {
         at: place(1, 0),
         text: "a".to_owned(),
     };
+    desk.asks_wrong = true;
     let last = &desk.handed.last().unwrap().1;
     for command in [add_part(&added, None), types] {
         let wrong = Record {

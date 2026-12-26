@@ -508,6 +508,15 @@ fn a_panic_in_a_thread_loses_nothing() {
             assert!(matches!(last, Some(Fault::Panicked(_))), "{last:?}");
             desk.until_kept();
         }
+        // Other trouble comes later, and the mistake is still known.
+        desk.disk.writes(Does::RefusesOnce(FULL));
+        desk.writes(40);
+        desk.until("there was trouble", |now| {
+            now.last_trouble == Some(Fault::Full)
+        });
+        desk.until_kept();
+        let first = desk.standing().mistake;
+        assert!(matches!(first, Some(Fault::Panicked(_))), "{first:?}");
         desk.close_and_check();
     }
     // The app itself makes a mistake when it is called.

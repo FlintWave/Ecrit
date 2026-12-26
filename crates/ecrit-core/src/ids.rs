@@ -24,12 +24,16 @@ fn random_number() -> u128 {
 
 /// Each ID has exactly one text form, so capitals, signs and spaces are refused.
 fn parse(text: &str) -> Result<u128, BadId> {
-    let well_formed =
-        text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    if !well_formed {
-        return Err(BadId);
-    }
-    u128::from_str_radix(text, 16).map_err(|_| BadId)
+    let digits: &[u8; 32] = text.as_bytes().try_into().map_err(|_| BadId)?;
+    // Several come with every letter that is typed. This takes a fraction of the time of `from_str_radix`.
+    digits.iter().try_fold(0, |number, digit| {
+        let value = match digit {
+            b'0'..=b'9' => digit - b'0',
+            b'a'..=b'f' => digit - b'a' + 10,
+            _ => return Err(BadId),
+        };
+        Ok(number << 4 | u128::from(value))
+    })
 }
 
 macro_rules! id_type {
@@ -86,3 +90,23 @@ id_type!(
     /// Names one run of the app on one project.
     SessionId
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_has_one_text_form() {
+        let ids = [0, 1, 0xf << 124, u128::MAX, 0x0123_4567_89ab_cdef << 60];
+        for id in ids.map(PartId::from_u128) {
+            assert_eq!(id.to_string().parse(), Ok(id));
+        }
+        let good = "0123456789abcdef0123456789abcdef";
+        assert_eq!(good.parse::<ParaId>().unwrap().to_string(), good);
+        for bad in ["A", "+", " ", "g", "/", ":", "`", "é", ""] {
+            assert_eq!((good[..31].to_owned() + bad).parse::<ParaId>(), Err(BadId));
+            assert_eq!((bad.to_owned() + &good[1..]).parse::<ParaId>(), Err(BadId));
+        }
+        assert_eq!((good.to_owned() + "0").parse::<ParaId>(), Err(BadId));
+    }
+}

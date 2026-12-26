@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod count;
 mod document;
 pub mod edit;
 mod fields;
@@ -24,6 +25,7 @@ mod text;
 pub mod undo;
 
 pub use command::{Command, Origin, RECORD_FORMAT, Record, Refusal, StepId};
+pub use count::count_words;
 pub use document::{Document, DocumentKind};
 pub use fields::{Field, FieldChange, Fields};
 pub use ids::{BadId, ParaId, PartId, SessionId};

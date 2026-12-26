@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A page whose session is kept. The writer sees nothing of the history, whatever that has to do."""
+"""A page whose project is kept. The writer sees nothing of the history, whatever that has to do."""
 
 import time
 from pathlib import Path
@@ -8,29 +8,30 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import CoreRefusal, History, Session
+from ecrit._core import CoreRefusal, History, Project
+from ecrit.app.live import LivePart
 from ecrit.ui.page import ScriptPage
 
 UNDO = Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier
 
 
 class Reading:
-    """A session whose next steps to undo are still being read from the history."""
+    """A part whose next steps to undo are still being read from the history."""
 
-    def __init__(self, session: Session) -> None:
-        self._session = session
+    def __init__(self, part: LivePart) -> None:
+        self._part = part
         self.is_there = False
 
     def __getattr__(self, name: str):
-        return getattr(self._session, name)
+        return getattr(self._part, name)
 
     def labels(self) -> tuple[str | None, str | None]:
-        undo, redo = self._session.labels()
+        undo, redo = self._part.labels()
         return undo if self.is_there else "", redo
 
     def undo(self, now_ms: int) -> object:
         if self.is_there:
-            return self._session.undo(now_ms)
+            return self._part.undo(now_ms)
         refusal = CoreRefusal("The older steps are still being read.")
         refusal.reason = "not_yet"
         raise refusal
@@ -48,10 +49,10 @@ def reading(script) -> Reading:
     """Three steps have been made, and are still to be read."""
     for letter in "abc":
         script.type(letter)
-        script.page.session.end_step()
-    session = Reading(script.session)
-    script.page._session = session
-    return session
+        script.page.part.end_step()
+    part = Reading(script.part)
+    script.page._part = part
+    return part
 
 
 def arrives(script, reading: Reading) -> None:
@@ -115,15 +116,17 @@ def test_a_page_with_a_history(open_page, tmp_path: Path) -> None:
     """The history calls from a thread of its own, and the page hears of it on its own."""
     page = ScriptPage()
     history = History(tmp_path, page.look_again.emit)
-    session = Session([(None, "action", "one")], history)
-    page.set_session(session)
+    project = Project([(None, "action", "one")])
+    project.keep(history)
+    part = LivePart(project, project.draft)
+    page.set_part(part)
     page.show()
     calls: list[bool] = []
     page.look_again.connect(
         lambda: calls.append(QApplication.instance().thread().isCurrentThread())
     )
-    place = session.paragraphs()[0][0], 3
-    page.apply(session.replace(place, place, "!", "typing", 0, place, place))
+    place = part.paragraphs()[0][0], 3
+    page.apply(part.replace(place, place, "!", "typing", 0, place, place))
     page.undo()
     assert history.flush() == 2
     for file in tmp_path.iterdir():
@@ -140,5 +143,6 @@ def test_a_page_with_a_history(open_page, tmp_path: Path) -> None:
         time.sleep(0.001)
     assert all(calls)
     assert history.close() == ()
-    assert Session.resume(History(tmp_path), session.draft).paragraphs()[0][2] == "one"
+    again = Project.resume(History(tmp_path))
+    assert again.snapshot(project.draft).paragraphs()[0][2] == "one"
     page.deleteLater()

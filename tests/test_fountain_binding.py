@@ -12,7 +12,8 @@ from ecrit._core import (
     CoreRefusal,
     FountainSource,
     OpenedScript,
-    Session,
+    Project,
+    Snapshot,
     read_fountain,
     write_fountain,
 )
@@ -24,60 +25,65 @@ SCRIPT = (
 )
 
 
-def opened(data: bytes) -> tuple[Session, OpenedScript]:
+def opened(data: bytes) -> tuple[Project, OpenedScript]:
     script = read_fountain(data)
-    return Session(script.paragraphs, fields=script.fields), script
+    return Project(script.paragraphs, script.fields), script
+
+
+def draft_of(project: Project) -> Snapshot:
+    return project.snapshot(project.draft)
 
 
 def test_a_file_is_read_and_comes_back() -> None:
-    session, script = opened(SCRIPT)
+    project, script = opened(SCRIPT)
     assert [(kind, text) for _, kind, text in script.paragraphs] == [
         ("scene_heading", "INT. HUT - DAY"),
         ("character", "JUN"),
         ("dialogue", "Hi.\u2028\u2028Ho 😀."),
     ]
     assert script.fields == (("Title", "Low Water"), ("Author", "Ines\nJo"))
-    assert session.paragraphs() == list(script.paragraphs)
-    assert session.fields() == script.fields
+    assert draft_of(project).paragraphs() == list(script.paragraphs)
+    assert draft_of(project).fields() == script.fields
 
-    written = write_fountain(session, script.source)
+    written = write_fountain(draft_of(project), script.source)
     assert written.file == SCRIPT
     assert written.stored_differently == ()
-    assert write_fountain(session, written.source).file == SCRIPT
+    assert write_fountain(draft_of(project), written.source).file == SCRIPT
 
 
 def test_an_edit_changes_its_own_bytes_and_undo_takes_them_back() -> None:
-    session, script = opened(SCRIPT)
+    project, script = opened(SCRIPT)
     name = script.paragraphs[1][0]
     here = (name, 3)
-    session.replace(here, here, "E", "typing", 0, here, here)
-    written = write_fountain(session, script.source)
+    project.replace(project.draft, here, here, "E", "typing", 0, here, here)
+    written = write_fountain(draft_of(project), script.source)
     assert written.file == SCRIPT.replace(b"\t\tJUN", b"JUNE")
-    session.undo(0)
-    assert write_fountain(session, written.source).file == SCRIPT
+    project.undo(0)
+    assert write_fountain(draft_of(project), written.source).file == SCRIPT
 
 
 def test_an_edited_title_page_is_written_and_undone() -> None:
-    session, script = opened(SCRIPT)
-    here = (script.paragraphs[0][0], 0)
-    session.set_field("author", "Ines", 0, here, here)
-    session.add_field("Contact", "a\u2028b", "Title", 0, here, here)
-    written = write_fountain(session, script.source).file
+    project, script = opened(SCRIPT)
+    draft, place = project.draft, (script.paragraphs[0][0], 0)
+    here = draft, place, place
+    project.set_field(draft, "author", "Ines", 0, here)
+    project.add_field(draft, "Contact", "a\u2028b", "Title", 0, here)
+    written = write_fountain(draft_of(project), script.source).file
     assert written == SCRIPT.replace(
         b"Author:\r\n\tInes\r\n\tJo\r\n", b"Contact:\r\n    a\r\n    b\r\nAuthor: Ines\r\n"
     )
-    assert read_fountain(written).fields == session.fields()
-    session.undo(0)
-    session.undo(0)
-    assert write_fountain(session, script.source).file == SCRIPT
+    assert read_fountain(written).fields == draft_of(project).fields()
+    project.undo(0)
+    project.undo(0)
+    assert write_fountain(draft_of(project), script.source).file == SCRIPT
 
 
 def test_what_fountain_cannot_say_is_named() -> None:
-    session = Session(
+    project = Project(
         [(None, "action", "One."), (None, "dialogue", "a\u2028b"), (None, "section_0", "Act")]
     )
-    _, (speech, _, _), (section, _, _) = session.paragraphs()
-    written = write_fountain(session, FountainSource())
+    _, (speech, _, _), (section, _, _) = draft_of(project).paragraphs()
+    written = write_fountain(draft_of(project), FountainSource())
     assert written.file == b"One.\n\na\nb\n\n# Act\n"
     assert written.stored_differently == (
         (speech, "dialogue", "action"),
@@ -86,11 +92,11 @@ def test_what_fountain_cannot_say_is_named() -> None:
 
 
 def test_what_is_hidden_stays_hidden() -> None:
-    session = Session([(None, "note", "a ]] b"), (None, "cut_text", "a */ b")])
-    written = write_fountain(session, FountainSource())
+    project = Project([(None, "note", "a ]] b"), (None, "cut_text", "a */ b")])
+    written = write_fountain(draft_of(project), FountainSource())
     assert written.stored_differently == ()
     again = read_fountain(written.file).paragraphs
-    assert [para[1:] for para in again] == [para[1:] for para in session.paragraphs()]
+    assert [para[1:] for para in again] == [para[1:] for para in draft_of(project).paragraphs()]
 
 
 @pytest.mark.parametrize(
@@ -123,11 +129,11 @@ def test_every_sample_comes_back() -> None:
     for file in files:
         data = file.read_bytes()
         try:
-            session, script = opened(data)
+            project, script = opened(data)
         except CoreRefusal:
             refused.append(file.stem)
             continue
-        assert write_fountain(session, script.source).file == data, file
+        assert write_fountain(draft_of(project), script.source).file == data, file
     assert all("utf16" in name or "1252" in name for name in refused)
 
 
@@ -144,7 +150,7 @@ def no_switching() -> Iterator[None]:
 @pytest.mark.parametrize("name", ["read", "write"])
 def test_other_threads_run_meanwhile(name: str) -> None:
     data = b"INT. HUT\n\nThe lamp turns.\n\n" * 5_000
-    session, script = opened(data)
+    project, script = opened(data)
     start = threading.Event()
     ran = threading.Event()
     other = threading.Thread(target=lambda: (start.wait(), ran.set()))
@@ -153,20 +159,20 @@ def test_other_threads_run_meanwhile(name: str) -> None:
     if name == "read":
         read_fountain(data)
     else:
-        write_fountain(session, script.source)
+        write_fountain(draft_of(project), script.source)
     did_run = ran.is_set()
     other.join()
     assert did_run
 
 
 def test_sources_can_be_shared_by_threads() -> None:
-    session, script = opened(SCRIPT * 50)
+    project, script = opened(SCRIPT * 50)
     files: list[bytes] = []
 
     def write() -> None:
         source = script.source
         for _ in range(20):
-            written = write_fountain(session, source)
+            written = write_fountain(draft_of(project), source)
             source = written.source
             files.append(written.file)
 

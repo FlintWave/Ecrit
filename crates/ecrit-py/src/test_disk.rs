@@ -21,16 +21,21 @@ pub fn watch() -> Watch {
         match does {
             "is slow" => std::thread::sleep(Duration::from_millis(50)),
             "is full" => return Err(io::ErrorKind::StorageFull.into()),
+            // Once, and nobody else waits for it.
+            "makes a mistake" => {
+                *DOES.lock().unwrap_or_else(PoisonError::into_inner) = "works";
+                panic!("a test asked for this");
+            }
             _ => {}
         }
         Ok(())
     })
 }
 
-/// Has every disk work, hang, be slow or be full from now on.
+/// Has every disk work, hang, be slow or be full from now on, or has Écrit make a mistake at the next use of one.
 #[pyfunction]
 pub fn disk_for_test(does: &str) -> PyResult<()> {
-    let known = ["works", "hangs", "is slow", "is full"];
+    let known = ["works", "hangs", "is slow", "is full", "makes a mistake"];
     let does = known.into_iter().find(|known| *known == does);
     let does = does.ok_or_else(|| PyValueError::new_err("A disk does no such thing."))?;
     *DOES.lock().unwrap_or_else(PoisonError::into_inner) = does;

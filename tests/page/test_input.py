@@ -16,8 +16,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication
 
-from ecrit._core import Session
-
 Key = Qt.Key
 Mod = Qt.KeyboardModifier
 Drop = Qt.DropAction
@@ -136,7 +134,7 @@ def test_escape_gives_up_what_is_being_composed_and_does_nothing_more(
     assert writer.composing == ""
     assert input_method.unfinished == ""
     assert writer.texts == ["one"]
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
     assert not writer.press(Key.Key_Escape)  # Now it is for the window.
 
 
@@ -238,7 +236,7 @@ def test_erasing_at_either_end_of_the_script_does_nothing(open_page) -> None:
     writer.press(Key.Key_Delete)
 
     assert writer.texts == ["one"]
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
 
 
 class Pressed(QKeyEvent):
@@ -397,7 +395,7 @@ def test_cut_copy_and_paste(open_page) -> None:
     writer.place(1, 5)
     writer.standard(Standard.Paste)
     assert writer.texts == ["oo", "three", "ne", "tw"]
-    assert writer.session.labels()[0] == "Paste"
+    assert writer.part.labels()[0] == "Paste"
     writer.page.undo()
     writer.page.undo()
     assert writer.texts == ["one", "two", "three"]
@@ -428,7 +426,7 @@ def test_pasting_only_rubbish_erases_nothing(open_page, text: str) -> None:
     writer.paste(text)
 
     assert writer.texts == ["one"]
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
 
 
 def test_half_a_letter_does_not_block_a_paste(open_page) -> None:
@@ -591,7 +589,7 @@ def test_the_menu_goes_through_the_core(open_page) -> None:
     entry(writer, "Delete").trigger()
     writer.check()
     assert writer.texts == [""]
-    assert writer.session.labels()[0] == "Delete"
+    assert writer.part.labels()[0] == "Delete"
 
 
 def test_the_menu_has_nothing_that_acts_on_the_text_by_itself(open_page) -> None:
@@ -615,7 +613,7 @@ def test_dragging_moves_and_keeps_identity(open_page) -> None:
 
     assert writer.paras == [("dialogue", "two"), ("action", "one"), ("action", "three")]
     assert writer.ids == [second, first, third]
-    assert writer.session.labels()[0] == "Drop"
+    assert writer.part.labels()[0] == "Drop"
     writer.page.undo()
     assert writer.ids == [first, second, third]
     assert writer.selection == (1, 0, 1, 3)
@@ -672,7 +670,7 @@ def test_text_only_copied_out_or_not_taken_stays(open_page, ends: Drop) -> None:
     writer.drag(lambda drag: ends)
 
     assert writer.texts == ["one two"]
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
 
 
 def test_text_that_changed_while_it_was_dragged_out_stays(open_page) -> None:
@@ -696,24 +694,24 @@ def speak(writer) -> None:
 
 
 @pytest.mark.parametrize("action", [Drop.MoveAction, Drop.CopyAction])
-@pytest.mark.parametrize("change", ["words", "session"])
+@pytest.mark.parametrize("change", ["words", "part"])
 def test_a_drop_is_refused_if_the_script_changed_on_the_way(
-    open_page, change: str, action: Drop
+    open_page, live_part, change: str, action: Drop
 ) -> None:
     writer = open_page("one two three", "target")
     writer.page.strict = False
-    paras = [(para, kind, text.upper()) for para, kind, text in writer.session.paragraphs()]
+    paras = [(para, kind, text.upper()) for para, kind, text in writer.part.paragraphs()]
     writer.place(0, 4, 0, 7)
 
     def carry(drag) -> Drop:
         if change == "words":
             speak(writer)
         else:
-            writer.session = Session(paras)
-            writer.page.set_session(writer.session)
-        before = writer.session.paragraphs()
+            writer.part = live_part(paras)
+            writer.page.set_part(writer.part)
+        before = writer.part.paragraphs()
         assert writer.drop(1, 3, drag.mimeData(), action) == Drop.IgnoreAction
-        assert writer.session.paragraphs() == before
+        assert writer.part.paragraphs() == before
         return action
 
     writer.drag(carry)
@@ -721,14 +719,14 @@ def test_a_drop_is_refused_if_the_script_changed_on_the_way(
     assert len(writer.texts[0]) == (20 if change == "words" else 13)
 
 
-def test_another_script_shown_during_a_drag_out_loses_nothing(open_page) -> None:
+def test_another_script_shown_during_a_drag_out_loses_nothing(open_page, live_part) -> None:
     writer = open_page("one two three")
-    paras = [(para, kind, text.upper()) for para, kind, text in writer.session.paragraphs()]
+    paras = [(para, kind, text.upper()) for para, kind, text in writer.part.paragraphs()]
     writer.place(0, 4, 0, 7)
 
     def other_program(drag) -> Drop:
-        writer.session = Session(paras)
-        writer.page.set_session(writer.session)
+        writer.part = live_part(paras)
+        writer.page.set_part(writer.part)
         return Drop.MoveAction
 
     writer.drag(other_program)
@@ -754,7 +752,7 @@ def test_a_click_on_the_selection_puts_the_cursor_there(open_page, mouse) -> Non
     mouse(writer).click(writer.point(0, 3))
 
     assert writer.selection == (0, 3, 0, 3)
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
 
 
 def test_double_and_triple_click_still_select(open_page, mouse) -> None:
@@ -772,11 +770,11 @@ def test_double_and_triple_click_still_select(open_page, mouse) -> None:
 def test_unfinished_text_is_shown_and_never_sent(open_page) -> None:
     writer = open_page("one")
     writer.place(0, 3)
-    version = writer.session.version
+    version = writer.part.version
     for letters in ("n", "ni", "ni h"):
         writer.compose(letters)
         assert writer.composing == letters
-        assert writer.session.version == version
+        assert writer.part.version == version
     writer.compose("", "你好")
 
     assert writer.composing == ""
@@ -841,7 +839,7 @@ def test_giving_up_brings_back_the_selection(open_page) -> None:
     assert writer.texts == ["one", "two"]
     assert writer.selection == (1, 2, 0, 1)
     assert writer.page.extraSelections() == []
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
 
 
 @pytest.mark.parametrize(
@@ -958,7 +956,7 @@ def test_an_edit_from_elsewhere_ends_the_composition(open_page, input_method) ->
     writer.place(0, 1, 1, 2)
     input_method.compose(writer, "ni")
     start, end = (writer.ids[0], 0), (writer.ids[2], 0)
-    writer.page.apply(writer.session.replace(start, end, "", "co_writer", 0, start, start))
+    writer.page.apply(writer.part.replace(start, end, "", "co_writer", 0, start, start))
     writer.check()
 
     assert (writer.texts, writer.composing, input_method.unfinished) == (["three"], "", "")
@@ -1030,7 +1028,7 @@ def test_giving_up_does_not_erase_what_the_input_method_marked(open_page, goes_o
     assert writer.texts == ["one two three"]
     assert writer.composing == ""
     assert writer.page.textCursor().selectedText() == "two"
-    assert writer.session.labels() == (None, None)
+    assert writer.part.labels() == (None, None)
 
 
 @pytest.mark.parametrize("length", [3, -3])
@@ -1155,7 +1153,7 @@ def test_moving_paragraphs(open_page) -> None:
     writer.page.move_down()
     writer.check()
     assert writer.texts == ["one", "four", "two", "three"]
-    assert writer.session.labels()[0] == "Move Paragraphs"
+    assert writer.part.labels()[0] == "Move Paragraphs"
 
 
 def test_a_line_selected_down_to_the_next_does_not_include_the_next(open_page) -> None:

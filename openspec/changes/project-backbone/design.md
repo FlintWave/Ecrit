@@ -220,8 +220,37 @@ always stays.
 - **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
   `FORMAT.md` says so at its top.
 
+### D5a. The project in Python
+`ecrit._core.Project` holds the core's session of the whole project. `Session` showed one draft and is gone.
+
+- `Project(paras, fields)` is a new project with one draft. `keep(history)` has a history keep it from its first edit on. The two are apart because the program
+  writes down which file the draft came from in between, so a project in a history always has that row (D10). `Project.resume(history)` goes on with the draft that
+  was open last, or with one that is named.
+- **Reading:** `parts()` lists every part with its kind and version. `snapshot(part)` takes microseconds, however large the part is, and any thread may use it. It has
+  the paragraphs, the fields, the kind and the version. `write_fountain` and `count_words` work on one and let go of Python's lock. So the project itself has
+  nothing for reading paragraphs or fields: there is one way.
+- **Edits name the part first,** because a paragraph has the same ID in a draft and in its copy. Where the writer stands when a field is changed or a part is added
+  can be in another document, so these take a spot, which is a document with two places in it.
+- **An outcome** lists the changes for each part: its version before, its version after, and its notices. A part that was added goes from version 0 to 1 with one
+  notice that holds its snapshot. The selection is a spot or nothing.
+- **`run`** makes one edit of several commands for any parts. Commands are tuples like the notices, with the part behind the name. A place in a command counts from
+  the script as it is once the commands before it are done, like the notices.
+- **Refusals** have a word each. For an undo that would also change another draft, `other_draft`, the exception has the ID of that draft.
+- **After a panic** every part reads as the last good edit left it.
+- **What the history found** has the names that the store uses: lost edits, files and copies, parts that are older than they were (which can also mean that something
+  written last in them has arrived nowhere), parts that are gone, damage, a file that is still being erased, and what the store could not finish.
+- **A mistake of Écrit's own** while keeping is put right in a new file like trouble with the disk. So the standing of a history names the first one for as long as the
+  app runs. The app shows it, and a test that starts the program fails on it.
+- **A word** is a stretch without blank space that has a letter or a digit in it. Each Chinese or Japanese character counts as one, because nothing stands between
+  them. In a draft, notes, cut text, synopses, sections and page breaks do not count, nor does a note or cut text inside a paragraph. In a plan document everything
+  counts.
+
 ### D6. The live project in Python
 `ecrit/app/live.py` has the only object that holds the core's project. Everyone asks it for changes, and nobody else can.
+
+**Built so far (3.1):** `LivePart`, one part of a project with what the page needs of it. The page knows no more of the core than that: notices, places in the part,
+a label, and refusals. Listeners, a second page on the same part and changes of other parts come with 3.2. Until then a change of another part goes past the page, and
+nothing in the program can make one.
 
 - It is used on the thread of the window only. A call from any other thread is refused.
 - The page keeps its methods and gets a live part in place of the session. Two pages on the same part show the same, whoever typed.
@@ -259,6 +288,21 @@ always stays.
 - **Closing:** end a composition, take no more edits, finish what has to be finished, close the history, write the settings. If the words are not safe, the
   window stays open and says why.
 
+**Built so far (3.1),** in `ecrit/app/start.py`. The log file, settings and mistakes in slots are task 3.5.
+
+- **The first attempt to close is made while the window is being asked,** and may take a second. A computer that is shutting down gets its answer at once then. As long
+  as the disk does not answer, up to ten attempts follow, and the window is painted and hears the writer between two of them. All other trouble ends closing at once.
+- **When closing fails** the page takes edits again. The message says what is wrong and has two buttons, Copy Everything and Close Anyway. Without a history the window
+  closes by itself only if nothing was typed.
+- **A history can take nothing more after closing has failed,** if its files went away in that very moment, and it does not say so. So the first edit after that is
+  checked. If it was not taken, the page is held and the writer is told to copy everything.
+- **What the history found is acknowledged when its message has been painted.** The same words are not told twice, but what comes to light later is told, also if it
+  reads the same.
+- **Trouble with keeping** is a message for as long as it lasts. When it is over, a message says so, and says that nothing was lost only if that is so.
+- **A mistake of Écrit's own** while keeping gets a message of its own, once. The driver of `tests/program/` looks for one in every answer, so each test there fails
+  on it.
+- **All sentences for writers** about files and keeping are in `ecrit/app/sentences.py`.
+
 ### D10. Which history belongs to a file
 Until `project-folder`, a project is one script file. Its history is in the app's data folder, in a folder with a random name and a small file that
 holds the place of the script. The hash of the file, which the history knows, decides:
@@ -271,16 +315,38 @@ holds the place of the script. The hash of the file, which the history knows, de
 
 If the history cannot be opened, the script is still opened from the file, and the message row says that nothing is being kept.
 
+- **The folder** is `org.flintwave.Ecrit/histories` in the data folder of the account, for this account only. `--data-folder` names another one instead of
+  `org.flintwave.Ecrit`. The small file is `place.json`: where the script is, and the hash of what was in it when it was last read. If somebody deletes the folder while the
+  script is open, the history makes it again by itself and the program writes the small file again, or nobody would find the history.
+- **The same file under another name** (a link, or other capitals on some systems) has the same history.
+- **A script that was moved or renamed** keeps its history: nothing is at the old place, and the words are the same. The writer is told. If something is still at the old
+  place, this one is a copy and begins its own history. If several scripts with the same words are gone, none is guessed, and the message names them. An empty script
+  is never taken for one that was moved.
+- **Two programs** that open a new script at the same moment share one folder, because one makes it under a lock. The second one is told that the script is open
+  already and keeps nothing.
+- **Without any change of the writer** the last row of the table does not hold, because there is nothing to combine. A new history begins beside the old one, which stays.
+- **If nothing of a history can be read,** its files are set aside, a new one begins with the script from the file, and the message says that the earlier changes cannot
+  be read.
+- **A script file is read whole,** whatever its size.
+
 ### D11. The plain window
 The page in the middle. On the left the scenes of the open draft and the plan documents. Above it the title of the script. Below it the word count and how
 the history stands. A menu from the table. The parts that are shown twice, such as a heading on the page and in the list, are the point of it.
 `--typing-test` opens the same window with a sample and keeps nothing.
+
+**Built so far (3.1):** the page, the message row above it, and one line below it on how the history stands. Escape goes from the page to the first message, or to the
+line if there is none, and back. Tab goes on from there. Whatever has the keyboard has a frame. A message never takes the keyboard from somebody who writes. The title
+in the bar of the window is the name of the file. The typing test has its own window with buttons until the command table (3.4) gives this one the same.
 
 ### D12. One test through everything
 `tests/program/` starts `python -m ecrit FILE` in a process of its own, offscreen, with folders of its own for data and settings. The test puts a driver
 beside it that presses real keys. The app has no code for tests. It types in the script and in a plan document, changes the title, moves a scene in the list,
 undoes across them, and looks at every place that shows the same thing. Then the program is closed, or killed, and started again.
 Every later step makes this test longer.
+
+- **The driver** is a `sitecustomize.py` in a folder that only the tests put on Python's path, so Python loads it before the program. It hears commands on standard
+  input, presses keys and clicks through Qt's test tools, and answers with what the window shows. It waits for events and never for a time.
+- **A disk that is full or hangs** comes from the build of the core with test features, which the driver puts in place of the normal one.
 
 ### D13. No limit that a writer can reach
 Decided by the owner on 2026-12-25: Écrit does not limit how large anything is that a writer makes. Three such limits were built in and go away:

@@ -8,12 +8,13 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
 use crate::convert::{Refused, fields_out, para_out, tuple};
-use crate::session::{Session, said};
+use crate::project::said;
+use crate::snapshot::Snapshot;
 
 /// How a script was spelled in a file.
 #[pyclass(frozen, module = "ecrit._core")]
 pub struct FountainSource {
-    source: Source,
+    pub source: Source,
 }
 
 #[pymethods]
@@ -44,7 +45,7 @@ pub struct WrittenScript {
 
 /// Does something long while Python's other threads run. If the core panics, that is an ordinary
 /// refusal, so that the app goes on.
-fn detached<T: Send>(
+pub fn detached<T: Send>(
     py: Python<'_>,
     work: impl FnOnce() -> Result<T, Unreadable> + Send,
 ) -> PyResult<T> {
@@ -73,16 +74,16 @@ pub fn read_fountain(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Open
 #[pyfunction]
 pub fn write_fountain(
     py: Python<'_>,
-    session: &Session,
+    snapshot: &Snapshot,
     source: &FountainSource,
 ) -> PyResult<WrittenScript> {
-    let script = session.snapshot(py);
+    let script = snapshot.document().map_err(|refused| refused.raise(py))?;
     let source = &source.source;
     let Written {
         file,
         source,
         stored_differently,
-    } = detached(py, || Ok(write(&script, source)))?;
+    } = detached(py, || Ok(write(script, source)))?;
     let differ = stored_differently.iter();
     let differ = tuple(py, differ, |(id, from, to)| {
         (id.to_string(), from.name(), to.name()).into_pyobject(py)

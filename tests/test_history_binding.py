@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Sessions that are kept, as the app uses them, on a disk that works and on one that does not."""
+"""Projects that are kept, as the app uses them, on a disk that works and on one that does not."""
 
 import contextlib
 import gc
 import itertools
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -17,31 +18,43 @@ from types import ModuleType
 import pytest
 
 from ecrit import _core
-from ecrit._core import CoreRefusal, History, HistoryFault, Session
+from ecrit._core import CoreRefusal, FountainSource, History, HistoryFault, Project
 
 LONG = 60  # Seconds. Only a test that fails waits for so long.
 
 
 class Typist:
-    """Someone who types at the end of a script. Every word is a step of its own."""
+    """Someone who types at the end of the open draft. Every word is a step of its own."""
 
-    def __init__(self, session: Session) -> None:
-        self.session = session
+    def __init__(self, project: Project) -> None:
+        self.project = project
         self.now = 0
 
     @property
     def text(self) -> str:
-        return "\n".join(text for _, _, text in self.session.paragraphs())
+        return "\n".join(text for _, _, text in paras_of(self.project))
 
     def types(self, *words: str) -> None:
         for word in words:
             self.now += 10_000
-            para, _, text = self.session.paragraphs()[-1]
+            para, _, text = paras_of(self.project)[-1]
             end = para, len(text)
-            self.session.replace(end, end, word, "typing", self.now, end, end)
+            draft = self.project.draft
+            self.project.replace(draft, end, end, word, "typing", self.now, end, end)
 
     def undo(self) -> str | None:
-        return self.session.undo(self.now).label
+        return self.project.undo(self.now).label
+
+
+def paras_of(project: Project) -> list[tuple[str, str, str]]:
+    return project.snapshot(project.draft).paragraphs()
+
+
+def kept(history: History, paras=(), fields=(), core: ModuleType = _core) -> Project:
+    """A new project that a history keeps."""
+    project = core.Project(paras, fields)
+    project.keep(history)
+    return project
 
 
 def until(what: str, is_so: Callable[[], bool]) -> None:
@@ -69,88 +82,95 @@ def test_a_draft_goes_on_after_closing(tmp_path: Path) -> None:
     folder = tmp_path / "projects" / "salt"
     history = History(folder)
     assert history.found().is_new and not history.found().has_crashed
-    writer = Typist(Session([(None, "action", "One")], history))
+    writer = Typist(kept(history, [(None, "action", "One")]))
     writer.types(" two", " three")
     assert history.flush() == 2
     standing = history.standing()
     assert (standing.keeping, standing.reason, standing.message) == ("kept", None, None)
     assert (standing.handed_over, standing.committed, standing.flushed) == (2, 2, 2)
-    assert (standing.troubles, standing.last_trouble) == (0, None)
-    draft, paras = writer.session.draft, writer.session.paragraphs()
+    assert (standing.troubles, standing.last_trouble, standing.mistake) == (0, None, None)
+    draft, paras = writer.project.draft, paras_of(writer.project)
     assert history.close() == ()
 
     history = History(folder)
     found = history.found()
     assert not found.is_new and not found.has_crashed and found.damaged is None
-    assert (found.missing, found.missing_files, found.left) == (0, 0, ())
-    assert not found.is_end_unknown
-    assert history.drafts() == [draft]
-    assert Session.resume(history, "0" * 32) is None
-    session = Session.resume(history, draft)
-    assert session is not None
-    assert (session.draft, session.paragraphs()) == (draft, paras)
-    writer = Typist(session)
-    assert session.labels() == ("Typing", None)
+    assert (found.lost, found.lost_files, found.lost_copies) == (0, 0, 0)
+    assert (found.older, found.missing, found.left) == ((), (), ())
+    assert not found.is_end_unknown and found.erasing is None and found.unfinished is None
+    assert Project.resume(history, "0" * 32) is None
+    project = Project.resume(history)
+    assert project is not None and not project.is_older
+    assert (project.draft, paras_of(project)) == (draft, paras)
+    assert project.parts() == ((draft, "draft", 2), (writer.project.id, "project", 0))
+    writer = Typist(project)
+    assert project.labels() == ("Typing", None)
     writer.types(" four")
     for text in ("One two three", "One two", "One"):
         writer.undo()
         assert writer.text == text
     with pytest.raises(CoreRefusal) as refused:
         writer.undo()
-    assert refused.value.reason == "nothing" and session.undo_ends is None
-    # A session has the whole project, so there is only one at a time, whichever draft is asked for.
-    for other in (draft, "0" * 32):
-        assert fault(lambda other=other: Session.resume(history, other)).reason == "misuse"
+    assert refused.value.reason == "nothing" and project.undo_ends is None
+    # There is only one project in a history, whichever draft is asked for.
+    for other in (None, draft, "0" * 32):
+        assert fault(lambda other=other: Project.resume(history, other)).reason == "misuse"
     with pytest.raises(CoreRefusal) as refused:
-        Session.resume(history, "salt")
-    assert refused.value.reason == "unknown_draft"
+        Project.resume(history, "salt")
+    assert refused.value.reason == "unknown_part"
     history.close()
 
 
 def test_the_title_page_goes_on_after_closing(tmp_path: Path) -> None:
     history = History(tmp_path / "salt")
-    session = Session([(None, "action", "One")], history, [("Title", "Salt")])
-    here = (session.paragraphs()[0][0], 0)
-    session.set_field("Title", "Salt\nand Water", 1, here, here)
-    session.add_field("Author", "Mara", "Title", 2, here, here)
+    project = kept(history, [(None, "action", "One")], [("Title", "Salt")])
+    draft = project.draft
+    place = (paras_of(project)[0][0], 0)
+    here = draft, place, place
+    project.set_field(draft, "Title", "Salt\nand Water", 1, here)
+    project.add_field(draft, "Author", "Mara", "Title", 2, here)
     assert history.flush() == 2
-    draft = session.draft
     history.close()
 
     history = History(tmp_path / "salt")
-    resumed = Session.resume(history, draft)
+    resumed = Project.resume(history, draft)
     assert resumed is not None
-    assert resumed.fields() == (("Title", "Salt\nand Water"), ("Author", "Mara"))
+    fields = resumed.snapshot(draft).fields()
+    assert fields == (("Title", "Salt\nand Water"), ("Author", "Mara"))
     assert resumed.labels() == ("Change Title Page", None)
     resumed.undo(3)
     resumed.undo(4)
-    assert resumed.fields() == (("Title", "Salt"),)
+    assert resumed.snapshot(draft).fields() == (("Title", "Salt"),)
     history.close()
 
 
-def test_a_session_without_a_history_is_as_before() -> None:
-    writer = Typist(Session())
+def test_a_project_without_a_history_works_the_same() -> None:
+    writer = Typist(Project())
     writer.types("a")
-    assert len(writer.session.draft) == 32
-    assert writer.session.undo_ends is None
+    assert writer.undo() == "Typing"
+    assert writer.project.undo_ends is None
 
 
 def test_what_cannot_be_is_refused_in_plain_words(tmp_path: Path) -> None:
     history = History(tmp_path / "a")
-    writer = Typist(Session([], history))
+    writer = Typist(kept(history))
     in_use = fault(lambda: History(tmp_path / "a"))
     assert (in_use.reason, str(in_use)) == (
         "in_use",
         "Another program has this history open.",
     )
-    twice = fault(lambda: Session.resume(history, writer.session.draft))
-    assert twice.reason == "misuse"
+    for twice in (
+        lambda: Project.resume(history, writer.project.draft),
+        lambda: Project().keep(history),
+        lambda: writer.project.keep(History(tmp_path / "b")),
+    ):
+        assert fault(twice).reason == "misuse"
     history.close()
     writer.types("late")
     assert writer.text == "late"
     standing = history.standing()
     assert (standing.keeping, standing.reason) == ("not_kept", "misuse")
-    for work in (history.flush, history.drafts, lambda: Session([], history)):
+    for work in (history.flush, history.last_file, lambda: Project().keep(history)):
         assert fault(work).reason == "misuse"
     assert history.close() == ()
     (tmp_path / "file").write_text("x")
@@ -163,7 +183,7 @@ def test_a_deleted_history_is_told_and_written_again(tmp_path: Path) -> None:
         return  # There nobody can delete a file that is open.
     rang = threading.Event()
     history = History(tmp_path, rang.set)
-    writer = Typist(Session([], history))
+    writer = Typist(kept(history))
     writer.types("a", "b")
     history.flush()
     for file in tmp_path.iterdir():
@@ -174,10 +194,11 @@ def test_a_deleted_history_is_told_and_written_again(tmp_path: Path) -> None:
     standing = history.standing()
     assert standing.troubles == 1
     assert standing.last_trouble == "The file of the history was deleted or moved."
+    assert standing.mistake is None
     history.close()
     again = History(tmp_path)
-    session = Session.resume(again, writer.session.draft)
-    assert session is not None and Typist(session).text == "abc"
+    project = Project.resume(again)
+    assert project is not None and Typist(project).text == "abc"
     again.close()
 
 
@@ -190,7 +211,7 @@ def test_the_writer_goes_on_while_the_disk_hangs(tmp_path: Path, disk: ModuleTyp
         rang.set()
 
     history = disk.History(tmp_path, look_again)
-    writer = Typist(disk.Session([], history))
+    writer = Typist(kept(history, core=disk))
     writer.types("a")
     history.flush()
     disk.disk_for_test("hangs")
@@ -215,7 +236,7 @@ def test_the_writer_goes_on_while_the_disk_hangs(tmp_path: Path, disk: ModuleTyp
 
 def test_waiting_for_the_disk_does_not_stop_python(tmp_path: Path, disk: ModuleType) -> None:
     history = disk.History(tmp_path)
-    writer = Typist(disk.Session([], history))
+    writer = Typist(kept(history, core=disk))
     disk.disk_for_test("hangs")
     writer.types("a")
     results: list[int] = []
@@ -236,7 +257,7 @@ def test_waiting_for_the_disk_does_not_stop_python(tmp_path: Path, disk: ModuleT
 
 def test_a_full_disk_is_told_and_nothing_is_lost(tmp_path: Path, disk: ModuleType) -> None:
     history = disk.History(tmp_path)
-    writer = Typist(disk.Session([], history))
+    writer = Typist(kept(history, core=disk))
     disk.disk_for_test("is full")
     writer.types("a", "b")
     with pytest.raises(disk.HistoryFault) as caught:
@@ -248,7 +269,7 @@ def test_a_full_disk_is_told_and_nothing_is_lost(tmp_path: Path, disk: ModuleTyp
     assert history.flush() == 3
     history.close()
     again = disk.History(tmp_path)
-    assert Typist(disk.Session.resume(again, writer.session.draft)).text == "abc"
+    assert Typist(disk.Project.resume(again)).text == "abc"
     again.close()
 
 
@@ -259,21 +280,21 @@ def long_ago(core: ModuleType, folder: Path) -> tuple[str, str]:
     """A history so long that not all of it is read at once. Every edit is a step of its own. Gives
     the IDs of the draft and of its only paragraph."""
     history = core.History(folder)
-    session = core.Session([(None, "action", "One")], history)
-    place = session.paragraphs()[0][0], 0
+    project = kept(history, [(None, "action", "One")], core=core)
+    draft, place = project.draft, (paras_of(project)[0][0], 0)
     for n in range(EDITS):
         kind = "action" if n % 2 else "dialogue"
-        session.change_kind([place[0]], kind, 0, place, place)
+        project.change_kind(draft, [place[0]], kind, 0, place, place)
     history.close()
-    return session.draft, place[0]
+    return draft, place[0]
 
 
 def test_undo_waits_for_steps_that_are_still_being_read(tmp_path: Path, disk: ModuleType) -> None:
     draft, para = long_ago(disk, tmp_path)
     rang = threading.Event()
     history = disk.History(tmp_path, rang.set)
-    session = disk.Session.resume(history, draft)
-    writer = Typist(session)
+    project = disk.Project.resume(history, draft)
+    writer = Typist(project)
     disk.disk_for_test("hangs")
     writer.types("x")
     left = EDITS + 1
@@ -283,7 +304,7 @@ def test_undo_waits_for_steps_that_are_still_being_read(tmp_path: Path, disk: Mo
             left -= 1
     assert caught.value.reason == "not_yet"
     assert 0 < left < EDITS - 10_000  # So many can always be undone at once.
-    assert session.labels() == ("", "Change Type")
+    assert project.labels() == ("", "Change Type")
     disk.disk_for_test("works")
     waited = 0
     while left:
@@ -295,8 +316,8 @@ def test_undo_waits_for_steps_that_are_still_being_read(tmp_path: Path, disk: Mo
             waited += 1
             assert rang.wait(LONG)
             rang.clear()
-    assert session.paragraphs() == [(para, "action", "One")]
-    assert session.undo_ends is None
+    assert paras_of(project) == [(para, "action", "One")]
+    assert project.undo_ends is None
     assert waited < 100
     history.close()
 
@@ -309,7 +330,7 @@ def test_undo_ends_where_the_history_is_damaged(tmp_path: Path, disk: ModuleType
         database.commit()
     rang = threading.Event()
     history = disk.History(tmp_path, rang.set)
-    writer = Typist(disk.Session.resume(history, draft))
+    writer = Typist(disk.Project.resume(history, draft))
     undone = 0
     while True:
         try:
@@ -321,15 +342,16 @@ def test_undo_ends_where_the_history_is_damaged(tmp_path: Path, disk: ModuleType
             assert rang.wait(LONG)
             rang.clear()
     assert EDITS - 10_200 < undone < EDITS
-    assert writer.session.undo_ends is not None
-    assert history.found().missing > 0
+    assert writer.project.undo_ends is not None
+    assert history.found().lost > 0
     assert history.standing().keeping == "kept"
     history.close()
 
 
 def test_what_was_found_is_told_until_it_was_shown(tmp_path: Path) -> None:
     history = History(tmp_path)
-    Typist(Session([], history)).types("a", "b", "c")
+    project = kept(history)
+    Typist(project).types("a", "b", "c")
     history.close()
     (tmp_path / "second-copy.db").unlink()
     with contextlib.closing(sqlite3.connect(tmp_path / "history-1.db")) as database:
@@ -340,7 +362,7 @@ def test_what_was_found_is_told_until_it_was_shown(tmp_path: Path) -> None:
         history = History(tmp_path)
         found = history.found()
         assert found.damaged is not None
-        assert (found.missing, found.missing_files, found.missing_copies) == (3, 0, 1)
+        assert (found.lost, found.lost_files, found.lost_copies) == (3, 0, 1)
         assert not found.is_end_unknown
         history.close()
     with pytest.raises(HistoryFault) as refused:
@@ -349,17 +371,17 @@ def test_what_was_found_is_told_until_it_was_shown(tmp_path: Path) -> None:
     history = History(tmp_path)
     history.acknowledge(history.found())
     found = history.found()
-    assert (found.damaged, found.missing, found.missing_copies) == (None, 0, 0)
+    assert (found.damaged, found.lost, found.lost_copies) == (None, 0, 0)
     history.close()
     history = History(tmp_path)
     found = history.found()
-    assert (found.damaged, found.missing, found.missing_copies) == (None, 0, 0)
+    assert (found.damaged, found.lost, found.lost_copies) == (None, 0, 0)
     history.close()
 
 
 def test_a_core_that_stopped_leaves_the_history_whole(tmp_path: Path, disk: ModuleType) -> None:
     history = disk.History(tmp_path)
-    writer = Typist(disk.Session([], history))
+    writer = Typist(kept(history, core=disk))
     writer.types("a", "b")
     disk.panic_after_for_test(1)
     with pytest.raises(disk.CoreRefusal) as caught:
@@ -368,7 +390,7 @@ def test_a_core_that_stopped_leaves_the_history_whole(tmp_path: Path, disk: Modu
     assert (writer.text, history.flush()) == ("ab", 2)
     assert history.close() == ()
     again = disk.History(tmp_path)
-    assert Typist(disk.Session.resume(again, writer.session.draft)).text == "ab"
+    assert Typist(disk.Project.resume(again)).text == "ab"
     again.close()
 
 
@@ -379,11 +401,10 @@ def test_things_can_be_dropped_in_any_order(tmp_path: Path, order: tuple[int, ..
 
     page = Page()
     history = History(tmp_path, page.look_again)
-    session = Session([], history)
-    draft = session.draft
-    Typist(session).types("a", "b")
-    things = [page, history, session]
-    del page, history, session
+    project = kept(history)
+    Typist(project).types("a", "b")
+    things = [page, history, project]
+    del page, history, project
     for n in order:
         things[n] = None
         gc.collect()
@@ -397,8 +418,8 @@ def test_things_can_be_dropped_in_any_order(tmp_path: Path, order: tuple[int, ..
 
     again: list[History] = []
     until("the threads have ended", opens)
-    session = Session.resume(again[0], draft)
-    assert session is not None and Typist(session).text == "ab"
+    project = Project.resume(again[0])
+    assert project is not None and Typist(project).text == "ab"
     assert not again[0].found().has_crashed
     again[0].close()
 
@@ -414,7 +435,7 @@ def test_a_mistake_in_look_again_is_not_the_business_of_the_history(
         raise ValueError("a test asked for this")
 
     history = disk.History(tmp_path, look_again)
-    writer = Typist(disk.Session([], history))
+    writer = Typist(kept(history, core=disk))
     disk.disk_for_test("is full")
     writer.types("a")
     until("it is told", lambda: bool(told))
@@ -436,10 +457,14 @@ def load(file):
     loader.exec_module(module)
     return module
 core, folder = load(sys.argv[1]), sys.argv[2]
-def types(session, text):
-    para, _, there = session.paragraphs()[-1]
+def types(project, text):
+    para, _, there = project.snapshot(project.draft).paragraphs()[-1]
     end = para, len(there)
-    session.replace(end, end, text, "typing", 0, end, end)
+    project.replace(project.draft, end, end, text, "typing", 0, end, end)
+def new_project(history):
+    project = core.Project()
+    project.keep(history)
+    return project
 """
 
 
@@ -448,7 +473,7 @@ def run(core: ModuleType, folder: Path, script: str) -> subprocess.CompletedProc
     return subprocess.run(command, capture_output=True, text=True, timeout=LONG, check=False)
 
 
-@pytest.mark.parametrize("how", ["", "sys.exit(0)", "del history, session"])
+@pytest.mark.parametrize("how", ["", "sys.exit(0)", "del history, project"])
 def test_the_app_ends_while_the_history_calls(tmp_path: Path, disk: ModuleType, how: str) -> None:
     """The call comes just before the end, during it, or when Python is gone. In the last run it is
     still going on when the app ends."""
@@ -458,11 +483,11 @@ def look_again():
     is_called.set()
     time.sleep({lasts})
 history = core.History(folder, look_again)
-session = core.Session([], history)
-types(session, "a")
+project = new_project(history)
+types(project, "a")
 history.flush()
 core.disk_for_test("is full")
-types(session, "a")
+types(project, "a")
 is_called.wait({wait})
 {how}
 """
@@ -476,19 +501,18 @@ is_called.wait({wait})
 def test_the_app_ends_without_closing_anything(tmp_path: Path, disk: ModuleType, does: str) -> None:
     script = f"""
 history = core.History(folder, lambda: None)
-session = core.Session([], history)
-types(session, "a")
+project = new_project(history)
+types(project, "a")
 history.flush()
 core.disk_for_test({does!r})
-types(session, "b")
-print(session.draft)
+types(project, "b")
 """
     ended = run(disk, tmp_path, script)
     assert (ended.returncode, ended.stderr) == (0, "")
     again = History(tmp_path)
-    session = Session.resume(again, ended.stdout.strip())
-    assert session is not None
-    assert Typist(session).text in ("a", "ab")
+    project = Project.resume(again)
+    assert project is not None
+    assert Typist(project).text in ("a", "ab")
     again.close()
 
 
@@ -499,35 +523,152 @@ def test_a_forked_process_leaves_the_history_alone(tmp_path: Path, disk: ModuleT
 import warnings
 warnings.simplefilter("ignore")
 history = core.History(folder)
-session = core.Session([], history)
-types(session, "a")
+project = new_project(history)
+types(project, "a")
 for n in range(20):
-    types(session, "b")
+    types(project, "b")
     child = os.fork()
     if child == 0:
-        types(session, "from the child")
+        types(project, "from the child")
         assert history.standing().keeping == "not_kept"
-        for work in (history.flush, history.close, history.drafts):
+        for work in (history.flush, history.close, history.last_file):
             try:
                 work()
             except core.HistoryFault as fault:
                 assert fault.reason == "misuse"
             else:
                 raise AssertionError
-        del session, history
+        del project, history
         sys.exit(7)
-    types(session, "c")
+    types(project, "c")
     assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 7
-print(session.draft)
 assert history.close() == ()
 """
     ended = run(disk, tmp_path, script)
     assert (ended.returncode, ended.stderr) == (0, "")
     again = History(tmp_path)
-    session = Session.resume(again, ended.stdout.strip())
-    assert session is not None and Typist(session).text == "a" + "bc" * 20
+    project = Project.resume(again)
+    assert project is not None and Typist(project).text == "a" + "bc" * 20
     assert not again.found().has_crashed
     again.close()
+
+
+# What the history knows besides the edits.
+
+
+def test_the_file_that_was_read_last(tmp_path: Path) -> None:
+    history = History(tmp_path)
+    assert history.last_file() is None
+    project = Project()
+    before = time.time_ns() // 1_000_000
+    history.add_read_file(project.draft, b"a" * 32, 5, FountainSource())
+    project.keep(history)
+    Typist(project).types("a")
+    history.add_read_file(project.draft, b"b" * 32, 2**40, FountainSource())
+    history.close()
+    again = History(tmp_path)
+    file = again.last_file()
+    assert file is not None
+    assert (file.part, file.sha256, file.size) == (project.draft, b"b" * 32, 2**40)
+    assert file.state == "read" and before <= file.at_ms <= time.time_ns() // 1_000_000
+    with pytest.raises(ValueError):
+        again.add_read_file(project.draft, b"short", 5, FountainSource())
+    again.close()
+
+
+def test_a_part_that_lost_something_is_named(tmp_path: Path) -> None:
+    """What has been found names it until it was shown, and the project says so itself."""
+    history = History(tmp_path / "a")
+    project = kept(history, [(None, "action", "One")])
+    first, place = project.draft, (paras_of(project)[0][0], 0)
+    here = first, place, place
+    [(second, _, _, _)] = project.add_part("draft", [], [], None, 0, here).changes
+    history.close()
+    history = History(tmp_path / "a")
+    writer = Typist(Project.resume(history))
+    for draft, word in (second, "x"), (second, "y"), (first, " two"):
+        writer.project.open_draft(draft)
+        writer.types(word)
+    history.flush()
+    # As it stands when the computer goes out, and one edit is gone from it.
+    shutil.copytree(tmp_path / "a", tmp_path / "b")
+    history.close()
+    with contextlib.closing(sqlite3.connect(tmp_path / "b" / "history-1.db")) as database:
+        database.execute("DELETE FROM records WHERE id = (SELECT min(id) FROM records)")
+        database.commit()
+
+    history = History(tmp_path / "b")
+    assert history.found().older == ()
+    project = Project.resume(history)
+    assert project is not None and project.is_older
+    assert Typist(project).text == "One two"
+    assert [text for _, _, text in project.snapshot(second).paragraphs()] == [""]
+    found = history.found()
+    assert (found.older, found.missing, found.lost) == ((second,), (), 1)
+    history.acknowledge(found)
+    found = history.found()
+    assert (found.older, found.lost) == ((), 0)
+    history.close()
+
+
+def test_a_part_of_which_nothing_is_left_is_named(tmp_path: Path) -> None:
+    history = History(tmp_path)
+    project = kept(history, [(None, "action", "One")])
+    place = paras_of(project)[0][0], 0
+    here = project.draft, place, place
+    [(second, _, _, _)] = project.add_part("draft", [], [], None, 0, here).changes
+    history.close()
+    history = History(tmp_path)
+    Typist(Project.resume(history)).types(" two")
+    history.close()
+    (tmp_path / "second-copy.db").unlink()
+    with contextlib.closing(sqlite3.connect(tmp_path / "history-1.db")) as database:
+        database.execute("UPDATE copies SET data = x'00' WHERE part = ?", [second])
+        database.execute("DELETE FROM packs WHERE first_id = 1")  # In which it was added.
+        database.commit()
+    history = History(tmp_path)
+    project = Project.resume(history)
+    assert paras_of(project)[0][2] == "One two"
+    found = history.found()
+    assert (found.older, found.missing) == ((), (second,))
+    history.close()
+
+
+def test_what_was_written_before_it_was_kept_is_there_too(tmp_path: Path) -> None:
+    project = Project([(None, "action", "One")])
+    writer = Typist(project)
+    writer.types(" two", " three")
+    history = History(tmp_path)
+    project.keep(history)
+    writer.types(" four")
+    history.flush()
+    standing = history.standing()
+    assert (standing.keeping, standing.troubles, standing.mistake) == ("kept", 0, None)
+    assert standing.handed_over == 1
+    history.close()
+    history = History(tmp_path)
+    writer = Typist(Project.resume(history))
+    assert writer.text == "One two three four"
+    writer.undo()
+    assert writer.text == "One two three"
+    history.close()
+
+
+def test_a_mistake_of_our_own_is_remembered(tmp_path: Path, disk: ModuleType) -> None:
+    """The history puts it right in a new file, so somebody has to be told."""
+    rang = threading.Event()
+    history = disk.History(tmp_path, rang.set)
+    writer = Typist(kept(history, core=disk))
+    writer.types("a")
+    history.flush()
+    disk.disk_for_test("makes a mistake")
+    writer.types("b")
+    assert rang.wait(LONG)
+    until("it is told", lambda: history.standing().mistake is not None)
+    until("it is kept again", lambda: history.standing().keeping == "kept")
+    assert history.flush() == 2
+    assert "a test asked for this" in history.standing().mistake
+    history.close()
 
 
 def test_the_normal_build_has_a_disk_like_any_other() -> None:

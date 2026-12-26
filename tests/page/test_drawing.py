@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
+from ecrit.app.live import Change
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.page.look import KINDS, name_of
 
@@ -19,7 +20,7 @@ ALL = [(kind, f"Words of {kind}") for kind in KINDS]
 def test_shows_the_script_it_is_given(open_page) -> None:
     writer = open_page(*ALL)
 
-    assert writer.shown() == writer.session.paragraphs()
+    assert writer.shown() == writer.part.paragraphs()
     writer.check_look()
 
 
@@ -33,7 +34,7 @@ def test_showing_another_script_replaces_the_first(open_page) -> None:
     writer = open_page("one", "two")
     other = open_page(("dialogue", "three"))
 
-    writer.page.set_session(other.session)
+    writer.page.set_part(other.part)
 
     assert writer.page.ids == other.ids
     assert writer.page.toPlainText() == "three"
@@ -168,11 +169,13 @@ def test_undoing_a_change_of_the_title_page_leaves_the_page_where_it_is(open_pag
     before = bar.value()
     assert before > 0
     here = (writer.ids[200], 3)
-    outcome = writer.session.add_field("Title", "Salt", None, 0, here, here)
-    writer.page.apply(outcome)
+    project, draft = writer.part.project, writer.part.id
+    outcome = project.add_field(draft, "Title", "Salt", None, 0, (draft, here, here))
+    [(_, _, _, notices)] = outcome.changes
+    writer.page.apply(Change(notices, (here, here), None))
     for do, fields in [(writer.page.undo, ()), (writer.page.redo, (("Title", "Salt"),))]:
         do()
-        assert writer.session.fields() == fields
+        assert project.snapshot(draft).fields() == fields
         assert bar.value() == before
         writer.check()
 

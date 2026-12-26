@@ -19,7 +19,8 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QMenu, QPushButto
 import ecrit
 import ecrit.app.typing_test as module
 from ecrit.__main__ import main
-from ecrit._core import CoreRefusal, Session
+from ecrit._core import CoreRefusal
+from ecrit.app.live import LivePart
 from ecrit.app.typing_test import SAVED_NOWHERE, TypingTest, sample_script
 from ecrit.ui.page.look import KINDS
 
@@ -27,11 +28,11 @@ Key = Qt.Key
 
 
 @pytest.fixture
-def open_window(qapp: QApplication) -> Iterator[Callable[..., TypingTest]]:
+def open_window(qapp: QApplication, live_part) -> Iterator[Callable[..., TypingTest]]:
     windows = []
 
-    def start(session: object = None) -> TypingTest:
-        window = TypingTest(session or Session(sample_script(2)))
+    def start(part: object = None) -> TypingTest:
+        window = TypingTest(part or live_part(sample_script(2)))
         window.show()
         window.page.setFocus()
         qapp.processEvents()
@@ -90,8 +91,10 @@ def test_every_control_has_a_name_and_readable_letters(open_window) -> None:
             assert control.accessibleName()
 
 
-def test_the_line_type_box_follows_the_cursor_and_changes_the_line(open_window, qtbot) -> None:
-    window = open_window(Session([(None, "action", "one"), (None, "section_7", "two")]))
+def test_the_line_type_box_follows_the_cursor_and_changes_the_line(
+    open_window, live_part, qtbot
+) -> None:
+    window = open_window(live_part([(None, "action", "one"), (None, "section_7", "two")]))
     assert window.kinds.currentText() == "Action"
     qtbot.keyClick(window.page, Key.Key_Down)
     assert window.kinds.currentText() == "Section 7"
@@ -104,10 +107,10 @@ def test_the_line_type_box_follows_the_cursor_and_changes_the_line(open_window, 
     assert window.kinds.hasFocus()
 
 
-def test_the_line_type_is_that_of_the_first_selected_line(open_window, qtbot) -> None:
+def test_the_line_type_is_that_of_the_first_selected_line(open_window, live_part, qtbot) -> None:
     """A triple click also takes the break, and so leaves the cursor in the line below."""
     script = [(None, "action", "mara"), (None, "dialogue", "It was."), (None, "note", "end")]
-    window = open_window(Session(script))
+    window = open_window(live_part(script))
     page = window.page
     qtbot.keyClick(page, Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
     assert page.textCursor().selectedText() == "mara\u2029"
@@ -116,7 +119,7 @@ def test_the_line_type_is_that_of_the_first_selected_line(open_window, qtbot) ->
 
     window.kinds.setCurrentIndex(window.kinds.findData("character"))
     window.kinds.activated.emit(window.kinds.currentIndex())
-    assert [kind for _, kind, _ in page.session.paragraphs()] == ["character", "dialogue", "note"]
+    assert [kind for _, kind, _ in page.part.paragraphs()] == ["character", "dialogue", "note"]
     assert window.kinds.currentText() == "Character"
     assert "Character" in page.accessibleDescription()
 
@@ -153,7 +156,7 @@ def test_the_mouse_wheel_changes_a_box_only_when_it_has_the_keyboard(open_window
     first = box.currentIndex()
     assert not roll(box)
     assert box.currentIndex() == first
-    assert window.page.session.labels() == (None, None)
+    assert window.page.part.labels() == (None, None)
 
     box.setFocus()
     roll(box)
@@ -175,8 +178,8 @@ def test_undo_and_redo_name_the_step(open_window, qtbot) -> None:
     assert window.redo.text() == "Nothing to Redo"
 
 
-def test_moving_lines(open_window) -> None:
-    window = open_window(Session([(None, "action", text) for text in ("one", "two", "three")]))
+def test_moving_lines(open_window, live_part) -> None:
+    window = open_window(live_part([(None, "action", text) for text in ("one", "two", "three")]))
     window.down.click()
     window.down.click()
     assert window.page.toPlainText() == "two\nthree\none"
@@ -331,11 +334,11 @@ def press(key: Qt.Key) -> QKeyEvent:
 
 
 class Stopped:
-    def __init__(self, session: Session) -> None:
-        self._session = session
+    def __init__(self, part: LivePart) -> None:
+        self._part = part
 
     def __getattr__(self, name: str) -> object:
-        return getattr(self._session, name)
+        return getattr(self._part, name)
 
     def replace(self, *_: object) -> None:
         refusal = CoreRefusal("The script core stopped.")
@@ -343,8 +346,9 @@ class Stopped:
         raise refusal
 
 
-def test_a_core_that_has_stopped(open_window) -> None:
-    window = open_window(Stopped(Session([(None, "action", "kept"), (None, "action", "words")])))
+def test_a_core_that_has_stopped(open_window, live_part) -> None:
+    part = live_part([(None, "action", "kept"), (None, "action", "words")])
+    window = open_window(Stopped(part))
 
     [message] = [line for line in words(window) if "Typing has stopped" in line]
     assert "copy" in message
@@ -444,7 +448,7 @@ def test_a_file_is_opened_in_the_window_and_stays_as_it_is(
 
     def write(window: TypingTest) -> None:
         seen["title"], seen["words"] = window.windowTitle(), words(window)
-        seen["paras"] = [(kind, text) for _, kind, text in window.page.session.paragraphs()]
+        seen["paras"] = [(kind, text) for _, kind, text in window.page.part.paragraphs()]
         window.page.setFocus()
         qtbot.keyClicks(window.page, "typed over it ")
         qtbot.keyClick(window.page, Key.Key_Return)
@@ -469,7 +473,7 @@ def test_an_empty_script_opens_with_one_empty_paragraph(qapp, tmp_path: Path, mo
     seen = []
 
     def look(window: TypingTest) -> None:
-        seen.extend((kind, text) for _, kind, text in window.page.session.paragraphs())
+        seen.extend((kind, text) for _, kind, text in window.page.part.paragraphs())
 
     assert opened_with(monkeypatch, path, look) == 0
     assert seen == [("action", "")]

@@ -9,8 +9,12 @@ import re
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ecrit._core import CoreRefusal, Session, read_fountain, write_fountain
+from ecrit._core import CoreRefusal, Project, read_fountain, write_fountain
+
+if TYPE_CHECKING:
+    from ecrit._core import Snapshot
 
 SUFFIXES = (".fountain", ".txt")
 _LINE_END = re.compile(rb"\r\n|\r|\n")
@@ -78,32 +82,35 @@ def _check(path: Path) -> str | None:
     except CoreRefusal as refusal:
         return str(refusal)
 
-    session = Session(script.paragraphs, fields=script.fields)
-    file = write_fountain(session, script.source).file
+    project = Project(script.paragraphs, script.fields)
+    draft = project.draft
+    file = write_fountain(project.snapshot(draft), script.source).file
     if file != data:
         return f"saved as it is, it differs at line {_first_difference(data, file)}"
 
     # One word at the end of the longest action. A word at the end of another kind can change what
     # it is, a parenthetical for one, and that is no fault of the file.
-    actions = [(para, text) for para, kind, text in session.paragraphs() if kind == "action"]
+    paras = project.snapshot(draft).paragraphs()
+    actions = [(para, text) for para, kind, text in paras if kind == "action"]
     if not actions:
         return None
     para, text = max(actions, key=lambda action: len(action[1]))
     end = para, len(text.encode("utf-16-le")) // 2
-    session.replace(end, end, " word" if text else "word", "typing", 0, end, end)
-    session.undo(0)
-    file = write_fountain(session, script.source).file
+    project.replace(draft, end, end, " word" if text else "word", "typing", 0, end, end)
+    project.undo(0)
+    file = write_fountain(project.snapshot(draft), script.source).file
     if file != data:
         return f"after an edit is undone, it differs at line {_first_difference(data, file)}"
 
-    session.redo(0)
-    file = write_fountain(session, script.source).file
-    return _misread(session, file)
+    project.redo(0)
+    saved = project.snapshot(draft)
+    file = write_fountain(saved, script.source).file
+    return _misread(saved, file)
 
 
-def _misread(session: Session, file: bytes) -> str | None:
+def _misread(saved: Snapshot, file: bytes) -> str | None:
     """Whether what was saved reads as another script than the one that was saved."""
-    ours = [(kind, text) for _, kind, text in session.paragraphs()]
+    ours = [(kind, text) for _, kind, text in saved.paragraphs()]
     theirs = [(kind, text) for _, kind, text in read_fountain(file).paragraphs]
     if ours == theirs:
         return None

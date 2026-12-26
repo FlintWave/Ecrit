@@ -16,6 +16,7 @@ from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence, QTextCurso
 from PySide6.QtWidgets import QApplication
 
 from ecrit._core import is_debug_build
+from ecrit.app.live import LivePart
 from ecrit.app.typing_test import sample_script
 from ecrit.ui.page import script_page
 
@@ -99,10 +100,12 @@ def test_typing_in_the_middle_of_a_long_script(long_script) -> None:
 def kept_script(open_page, core_for_tests, tmp_path, monkeypatch, request):
     """The same script with a history, on a disk that takes 50 ms for everything, or for good."""
     core = core_for_tests
-    # The page has to know the refusals of the module that the session is from.
+    # The page has to know the refusals of the module that the part is from.
     monkeypatch.setattr(script_page, "CoreRefusal", core.CoreRefusal)
     history = core.History(tmp_path)
-    writer = open_page(session=core.Session(sample_script(PAGES), history))
+    project = core.Project(sample_script(PAGES))
+    project.keep(history)
+    writer = open_page(part=LivePart(project, project.draft))
     assert len(writer.page.ids) == 4_200
     writer.place(2_100, 5)
     writer.history = history

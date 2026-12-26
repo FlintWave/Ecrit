@@ -309,6 +309,8 @@ pub(super) struct State {
     pub given_up: Option<Fault>,
     pub last_trouble: Option<Fault>,
     pub troubles: u64,
+    /// The first mistake of Écrit's own, also when all has gone on since.
+    pub mistake: Option<Fault>,
     /// How often it could not be begun again.
     pub failures: u64,
     /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app.
@@ -373,6 +375,7 @@ impl State {
             given_up: None,
             last_trouble: None,
             troubles: 0,
+            mistake: None,
             failures: 0,
             out_of_step: None,
             dropped: Numbers::default(),
@@ -456,6 +459,16 @@ impl State {
         }
     }
 
+    /// Takes note of trouble. A mistake of Écrit's own is put right in a new file like any other trouble, and nobody
+    /// would ever hear of it. So the first one is remembered.
+    pub fn has_trouble(&mut self, fault: &Fault) {
+        self.last_trouble = Some(fault.clone());
+        if self.mistake.is_none() && matches!(fault, Fault::Misuse(_) | Fault::Panicked(_)) {
+            self.mistake = Some(fault.clone());
+            self.news += 1;
+        }
+    }
+
     /// Why nothing is kept at the moment, if so.
     pub fn why_not(&self) -> Option<Fault> {
         let no_answer = self.does_not_answer.then_some(Fault::NoAnswer);
@@ -531,6 +544,7 @@ impl State {
         let own = &mut self.sessions[session];
         if !own.is_followed_by(record) {
             let fault = Fault::Misuse("An edit does not follow the one before.");
+            self.has_trouble(&fault);
             self.out_of_step = Some(fault.clone());
             return Err(fault);
         }
@@ -569,6 +583,7 @@ impl State {
         }
         own.sitting.closed_ms = Some(now_ms());
         if !std::mem::take(&mut own.pieces).is_empty() {
+            self.has_trouble(&HALF);
             self.out_of_step = Some(HALF);
         }
         self.add_note(What::Closed(session));
@@ -788,7 +803,15 @@ impl Shared {
         let mut state = self.lock();
         let is_full = |state: &State| state.edits.len() > self.pace.most;
         let was_full = is_full(&state);
-        let number = state.add(session, at_ms, record)?;
+        let number = match state.add(session, at_ms, record) {
+            Ok(number) => number,
+            Err(fault) => {
+                drop(state);
+                // Nobody looks at what this returns, so the app has to be told.
+                self.watch.notify_one();
+                return Err(fault);
+            }
+        };
         if record.rest > 0 {
             return Ok(number);
         }

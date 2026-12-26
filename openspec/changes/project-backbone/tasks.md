@@ -13,6 +13,7 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 
 - [x] 2.1 Format 1 with parts, fields, the open draft and points (D5), in `FORMAT.md` and in the stored sample. Everything the core has is kept, so nothing is refused any more because there is no place for it.
 - [x] 2.2 Reading back, resuming, older steps, erasing and repairing, for whole projects. All tests of `history-store` pass in the new form.
+- [x] 2.3 The binding: one `Project` with parts, snapshots and the word count. A keystroke through Python costs no more than before.
 - [ ] 2.4 Repairs after the fourth review (`history-findings-4.md`, D5): edits of several parts under damage and a point after each of them; what was found is written
   with the point that makes it permanent; a repair never begins one file after another; copies from before a new beginning do not count; lost copies name their part;
   the project ID tells whose file it is. Each has a test that failed first, and the weak tests that the review names can fail now.
@@ -21,11 +22,10 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 - [ ] 2.5 No limit that a writer can reach (D13): files of any size, no change refused for its size, nothing dropped while the disk hangs, and undo after damage as far
   back as it can be had. `TooLarge` and `TooMuch` are gone for everything that Écrit makes itself. The bounds for damaged files grow with the file, and the memory in
   `tests/hostile.rs` is measured without what the test itself holds.
-- [ ] 2.3 The binding: one `Project` with parts, snapshots and the word count. A keystroke through Python costs no more than before.
 
 ## 3. The program
 
-- [ ] 3.1 `python -m ecrit FILE` opens the plain window with the page, keeps the history (D10), closes in order (D9), and brings everything back. `tests/program/` does this with real keys, once closing it and once killing it (D12).
+- [x] 3.1 `python -m ecrit FILE` opens the plain window with the page, keeps the history (D10), closes in order (D9), and brings everything back. `tests/program/` does this with real keys, once closing it and once killing it (D12).
 - [ ] 3.2 The live project (D6): the page on a live part, two pages on one part, batches after painting, the scene list as the first listener. After 10,000 random edits the list and both pages equal the core.
 - [ ] 3.3 Jobs (D7) with the word count as the first. A job that sleeps for half a second delays no key.
 - [ ] 3.4 The command table (D8), and the menu, buttons and keys of the window made from it.
