@@ -580,8 +580,9 @@ Every later step makes this test longer.
   `test_a_job_that_takes_half_a_second_holds_up_no_key` in `tests/page/test_speed.py`, on a release build with 120 pages.
 - **No key takes too long with everything connected:** `test_no_key_takes_too_long_with_everything_connected` types in the script, a heading, its title, three plan
   documents and their titles, in the running program with 120 pages. The time goes from before the press until the letter is painted, with all else that is done in
-  that turn. `tests/page/test_speed.py` has the same window for every kind of key. Going from a plan document to a script of 120 pages is no key in this sense: the page
-  is drawn anew, in about 50 ms, at a click or at an undo that reaches a document which is not on the page.
+  that turn, without the time in which other programs had all the processors. `tests/page/test_speed.py` has the same window for every kind of key.
+  **One thing takes longer:** going from a plan document to a script of 120 pages takes about 50 ms, because the page has one document of Qt and draws all paragraphs
+  of the script anew. That happens at a click, and at an undo or redo that reaches the script while a plan document is on the page. Whether that may stay is open (4.1).
 - **A kill at any moment costs nothing that was called safe:** `tests/program/test_kills.py`, 32 times in CI, by hand with `ECRIT_KILLS=500`.
 
 ### D13. No limit that a writer can reach
