@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use super::likeness::{ONE_WORD, is_other_version, words};
+use super::likeness::{ONE_WORD, is_other_version, size_of, words};
 use crate::paragraph::{ParaKind, Paragraph};
 
 /// So many words in a row are the same ones wherever they stand, and so many where they stood before.
@@ -31,6 +31,11 @@ pub(super) struct Moved {
 }
 
 impl Moved {
+    /// Which words of the old paragraph they are.
+    pub fn place(&self) -> std::ops::Range<usize> {
+        self.start..self.start + self.words.len()
+    }
+
     pub fn has_some_of(&self, other: &Self) -> bool {
         let end = |moved: &Self| moved.start + moved.words.len();
         self.from == other.from && self.start < end(other) && other.start < end(self)
@@ -102,7 +107,7 @@ fn left_of(was: &[String], now: &[String]) -> Vec<bool> {
     is_left
 }
 
-fn spelled(text: &str) -> Vec<String> {
+pub(super) fn spelled(text: &str) -> Vec<String> {
     words(text).into_iter().map(|(word, _)| word).collect()
 }
 
@@ -114,6 +119,22 @@ pub(super) fn has_words_of(text: &str, other: &str) -> bool {
 
 fn has_row(words: &[String], row: &[String]) -> bool {
     words.windows(row.len().max(1)).any(|words| words == row)
+}
+
+/// How much some words say. See [`ONE_WORD`].
+pub(super) fn size_of_all(spelled: &[String]) -> u32 {
+    spelled.iter().map(|word| size_of(word)).sum()
+}
+
+/// How often some words stand side by side among others.
+pub(super) fn times_in(words: &[String], row: &[String]) -> usize {
+    let (mut at, mut times) = (0, 0);
+    while !row.is_empty() && at + row.len() <= words.len() {
+        let is_there = words[at..].starts_with(row);
+        times += usize::from(is_there);
+        at += if is_there { row.len() } else { 1 };
+    }
+    times
 }
 
 /// A paragraph of the shared version that lost words on a side.

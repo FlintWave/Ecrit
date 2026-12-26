@@ -8,7 +8,7 @@ use common::plain;
 use ecrit_core::ParaKind::{
     Action, Character, Dialogue, Note, Parenthetical, SceneHeading, Transition,
 };
-use ecrit_core::combine::commands;
+use ecrit_core::combine::{By, Finding, commands};
 use ecrit_core::{ParaId, ParaKind, Paragraph, Place, Session};
 use edits::triples::{combined, run};
 
@@ -847,4 +847,623 @@ fn the_cursor_stays_in_a_word_between_two_that_changed() {
     let place = changes.place_after(&session.snapshot(), Place { para, at });
     let wanted = "FROM JO'S BA".len();
     assert_eq!((place.para, place.at), (para, wanted));
+}
+
+/// What one side joined or cut off, while the other wrote the same words there and kept the line, too. Combines both
+/// ways round, with known IDs and by words alone, and once more with each side. `stays` is the row of the line that
+/// one side does not have any more, and `is_whole` whether it has nothing of it.
+#[track_caller]
+fn check_twice(
+    [old, one, other]: [&[Line]; 3],
+    wanted: &[(ParaKind, &str)],
+    (stays, is_whole): (usize, bool),
+) {
+    let [old, one, other] = [old, one, other].map(script);
+    for ids_are_known in [true, false] {
+        let result = combined(Some(&old), &one, &other, ids_are_known);
+        let shape: Vec<(ParaKind, &str)> = result
+            .paras
+            .iter()
+            .map(|para| (para.kind, para.text.as_str()))
+            .collect();
+        assert_eq!(shape, wanted, "known IDs: {ids_are_known}");
+        let swapped = combined(Some(&old), &other, &one, ids_are_known).paras;
+        assert_eq!(swapped, result.paras, "swapped");
+        for side in [&one, &other] {
+            let again = combined(Some(&old), &result.paras, side, ids_are_known).paras;
+            assert_eq!(again.len(), result.paras.len(), "again");
+        }
+        // The writer is told that the line stays, or that not all was done with it.
+        let id = result.paras[stays].id;
+        let is_told = result.findings.iter().any(|found| match found {
+            Finding::Kept { paras, removed_by } => {
+                is_whole && paras.contains(&id) && *removed_by == By::One
+            }
+            Finding::NotCut { para, by } => *para == id && *by == By::One,
+            Finding::TwoVersions { stands, .. } => !is_whole && *stands == id,
+            _ => false,
+        });
+        assert!(is_told, "{:?}", result.findings);
+        let is_wrong = |found: &Finding| match found {
+            Finding::Removed { paras, .. } => paras.contains(&id),
+            Finding::Changed { para, by } => *para == id && *by == By::One,
+            _ => false,
+        };
+        assert!(
+            !result.findings.iter().any(is_wrong),
+            "{:?}",
+            result.findings
+        );
+    }
+}
+
+const ENGINE: &str = "No island borrows a road outside this engine.";
+const LAMP: &str = "That lamp of hers breaks under the letter.";
+const DRIP: &str = "Drip. Drip.";
+const DOOR: Line = (90, Action, "The door falls shut behind the two of them.");
+
+#[test]
+fn a_line_that_one_joined_to_what_is_above_and_the_other_wrote_there_too() {
+    // The smallest case: one side joined three lines, and the other wrote the last one behind the second.
+    let joined = format!("{ENGINE} {LAMP} {DRIP}");
+    let written = format!("{LAMP} {DRIP}");
+    let old = [
+        HALL,
+        (2, Action, ENGINE),
+        (3, Action, LAMP),
+        (4, Action, DRIP),
+        DOOR,
+    ];
+    let one = [HALL, (2, Action, joined.as_str()), DOOR];
+    let other = [HALL, old[1], (3, Action, written.as_str()), old[3], DOOR];
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, joined.as_str()),
+        (Action, DRIP),
+        (Action, DOOR.2),
+    ];
+    check_twice([&old, &one, &other], &wanted, (2, true));
+}
+
+#[test]
+fn a_line_that_one_joined_to_what_is_below_and_the_other_wrote_there_too() {
+    let joined = format!("{DRIP} {LAMP} {ENGINE}");
+    let written = format!("{DRIP} {LAMP}");
+    let old = [
+        HALL,
+        (4, Action, DRIP),
+        (3, Action, LAMP),
+        (2, Action, ENGINE),
+        DOOR,
+    ];
+    let one = [HALL, (2, Action, joined.as_str()), DOOR];
+    let other = [HALL, old[1], (3, Action, written.as_str()), old[3], DOOR];
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, DRIP),
+        (Action, joined.as_str()),
+        (Action, DOOR.2),
+    ];
+    check_twice([&old, &one, &other], &wanted, (1, true));
+}
+
+#[test]
+fn a_sound_that_one_joined_to_a_speech_and_the_other_wrote_there_too() {
+    // As the long runs found it, with a new speech between. The sound keeps the name over it, with its ID.
+    let joined = format!("{ENGINE} {LAMP} {DRIP}");
+    let written = format!("{LAMP} {DRIP}");
+    let old = [
+        HALL,
+        (2, Character, "MARA"),
+        (3, Dialogue, ENGINE),
+        (4, Character, "MARA"),
+        (5, Dialogue, LAMP),
+        (6, Character, "SFX"),
+        (7, Dialogue, DRIP),
+    ];
+    let one = [HALL, old[1], (3, Dialogue, joined.as_str())];
+    let other = [
+        HALL,
+        old[1],
+        old[2],
+        old[3],
+        (5, Dialogue, written.as_str()),
+        (8, Character, "BRAM"),
+        (9, Dialogue, "I don't know."),
+        old[5],
+        old[6],
+    ];
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Character, "MARA"),
+        (Dialogue, joined.as_str()),
+        (Character, "BRAM"),
+        (Dialogue, "I don't know."),
+        (Character, "SFX"),
+        (Dialogue, DRIP),
+    ];
+    check_twice([&old, &one, &other], &wanted, (6, true));
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let paras = combined(Some(&old), &one, &other, true).paras;
+    assert_eq!(paras[5].id, old[5].id);
+    assert_eq!(paras[6].id, old[6].id);
+}
+
+#[test]
+fn a_line_that_one_put_far_away_and_the_other_wrote_there_too() {
+    let there = format!("{LAMP} {DRIP} Then it is quiet.");
+    let between = [
+        (10, Action, "One."),
+        (11, Action, "Somebody coughs in the dark."),
+        (12, Action, "A cat runs over the street."),
+    ];
+    let [first, second, third] = between;
+    let old = [
+        HALL,
+        (4, Action, DRIP),
+        first,
+        second,
+        third,
+        (3, Action, LAMP),
+        DOOR,
+    ];
+    let last = (3, Action, there.as_str());
+    let one = [HALL, first, second, third, last, DOOR];
+    let other = [HALL, old[1], first, second, third, last, DOOR];
+    let wanted = other.map(|(_, kind, text)| (kind, text));
+    check_twice([&old, &one, &other], &wanted, (1, true));
+}
+
+#[test]
+fn words_that_one_cut_off_and_the_other_wrote_there_too() {
+    // One cut the end off and changed the rest, and the other wrote the same line below.
+    let whole = format!("{ENGINE} {DRIP}");
+    let changed = "No island borrows a street outside.";
+    let old = [HALL, (2, Action, whole.as_str()), DOOR];
+    let one = [HALL, (2, Action, changed), (4, Action, DRIP), DOOR];
+    let other = [HALL, old[1], (5, Action, DRIP), DOOR];
+    let note = format!("Other version: {changed}");
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, whole.as_str()),
+        (Note, note.as_str()),
+        (Action, DRIP),
+        (Action, DOOR.2),
+    ];
+    check_twice([&old, &one, &other], &wanted, (1, false));
+
+    // Without another change there is nothing to put into a note. The start is another speech now.
+    let whole = format!("{DRIP} {ENGINE}");
+    let [bram, mara] = [(2, Character, "BRAM"), (3, Character, "MARA")];
+    let old = [HALL, mara, (4, Dialogue, whole.as_str()), DOOR];
+    let rest = (4, Dialogue, ENGINE);
+    let one = [HALL, bram, (5, Dialogue, DRIP), mara, rest, DOOR];
+    let other = [
+        HALL,
+        (6, Character, "BRAM"),
+        (7, Dialogue, DRIP),
+        mara,
+        old[2],
+        DOOR,
+    ];
+    let wanted = other.map(|(_, kind, text)| (kind, text));
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let result = combined(Some(&old), &one, &other, false);
+    let shape = result.paras.iter();
+    let shape: Vec<(ParaKind, &str)> = shape.map(|p| (p.kind, p.text.as_str())).collect();
+    assert_eq!(shape, wanted);
+}
+
+#[test]
+fn the_start_of_a_line_that_one_joined_and_the_other_wrote_there_too() {
+    let joined = format!("{ENGINE} {DRIP}");
+    let whole = format!("{DRIP} Splash. Splash.");
+    let old = [HALL, (2, Action, ENGINE), (4, Action, whole.as_str()), DOOR];
+    let first = (2, Action, joined.as_str());
+    let one = [HALL, first, (4, Action, "Splash. Splash."), DOOR];
+    let other = [HALL, first, old[2], DOOR];
+    let wanted = other.map(|(_, kind, text)| (kind, text));
+    check_twice([&old, &one, &other], &wanted, (2, false));
+
+    // The other side cut the same line in two. Both pieces stand, and once.
+    let whole = format!("{DRIP} {LAMP}");
+    let old = [HALL, (2, Action, ENGINE), (4, Action, whole.as_str()), DOOR];
+    let one = [HALL, first, (4, Action, LAMP), DOOR];
+    let other = [HALL, first, (4, Action, DRIP), (5, Action, LAMP), DOOR];
+    let wanted = other.map(|(_, kind, text)| (kind, text));
+    check_twice([&old, &one, &other], &wanted, (2, false));
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let findings = combined(Some(&old), &one, &other, true).findings;
+    let is_cut = |found: &Finding| matches!(found, Finding::NotCut { by: By::Other, .. });
+    assert!(!findings.iter().any(is_cut), "{findings:?}");
+}
+
+#[test]
+fn a_line_that_stands_there_several_times_and_was_joined_and_written() {
+    let joined = format!("{ENGINE} {LAMP} {DRIP}");
+    let written = format!("{LAMP} {DRIP}");
+    let first = (5, Action, DRIP);
+    let old = [
+        HALL,
+        first,
+        (2, Action, ENGINE),
+        (3, Action, LAMP),
+        (4, Action, DRIP),
+        DOOR,
+    ];
+    let one = [HALL, first, (2, Action, joined.as_str()), DOOR];
+    let other = [
+        HALL,
+        first,
+        old[2],
+        (3, Action, written.as_str()),
+        old[4],
+        DOOR,
+    ];
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, DRIP),
+        (Action, joined.as_str()),
+        (Action, DRIP),
+        (Action, DOOR.2),
+    ];
+    check_twice([&old, &one, &other], &wanted, (3, true));
+
+    // One side joined both of them to the line between, and the other has four now.
+    let both = format!("{DRIP} {ENGINE} {DRIP}");
+    let old = [HALL, first, (2, Action, ENGINE), (4, Action, DRIP), DOOR];
+    let one = [HALL, (2, Action, both.as_str()), DOOR];
+    let other = [HALL, first, (2, Action, both.as_str()), old[3], DOOR];
+    let wanted = other.map(|(_, kind, text)| (kind, text));
+    check(&old, &one, &other, &wanted);
+    // Nobody is told that the one who joined them wrote something else there.
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let findings = combined(Some(&old), &one, &other, true).findings;
+    let is_wrong =
+        |found: &Finding| matches!(found, Finding::Changed { by, .. } if *by != By::Other);
+    assert!(!findings.iter().any(is_wrong), "{findings:?}");
+}
+
+#[test]
+fn a_line_with_a_new_name_that_was_joined_and_written() {
+    // Everywhere the other side calls him by another name, also in the words that it wrote twice.
+    let lines = |name: &str| {
+        [
+            format!("{name} waits."),
+            format!("{ENGINE} {LAMP} {name} waits."),
+            format!("{LAMP} {name} waits."),
+            format!("The dog looks at {name} and sleeps."),
+            format!("Later {name} goes home with a wet coat."),
+        ]
+    };
+    let [waits, joined, _, dog, coat] = lines("Bram");
+    let [new_waits, new_joined, new_written, new_dog, new_coat] = lines("Tobias");
+    let old = [
+        HALL,
+        (2, Action, ENGINE),
+        (3, Action, LAMP),
+        (4, Action, waits.as_str()),
+        (5, Action, dog.as_str()),
+        (6, Action, coat.as_str()),
+    ];
+    let one = [HALL, (2, Action, joined.as_str()), old[4], old[5]];
+    let other = [
+        HALL,
+        old[1],
+        (3, Action, new_written.as_str()),
+        (4, Action, new_waits.as_str()),
+        (5, Action, new_dog.as_str()),
+        (6, Action, new_coat.as_str()),
+    ];
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, new_joined.as_str()),
+        (Action, new_waits.as_str()),
+        (Action, new_dog.as_str()),
+        (Action, new_coat.as_str()),
+    ];
+    check(&old, &one, &other, &wanted);
+    // By words alone the short line counts as another one, but the script is the same.
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let paras = combined(Some(&old), &one, &other, false).paras;
+    let shape: Vec<(ParaKind, &str)> = paras.iter().map(|p| (p.kind, p.text.as_str())).collect();
+    assert_eq!(shape, wanted);
+}
+
+#[test]
+fn a_new_name_of_the_one_who_joined_the_line() {
+    // One side joined the line and gave him another name. The line that comes back has the new name, too.
+    let lines = |name: &str| {
+        let waits = format!("{name} waits in the yard for her.");
+        [
+            format!("{ENGINE} {LAMP} {waits}"),
+            format!("{LAMP} {waits}"),
+            waits,
+            format!("The dog looks at {name} and sleeps."),
+            format!("Later {name} goes home with a wet coat."),
+        ]
+    };
+    let [_, written, waits, dog, coat] = lines("Bram");
+    let [new_joined, _, new_waits, new_dog, new_coat] = lines("Tobias");
+    let old = [
+        HALL,
+        (2, Action, ENGINE),
+        (3, Action, LAMP),
+        (4, Action, waits.as_str()),
+        (5, Action, dog.as_str()),
+        (6, Action, coat.as_str()),
+    ];
+    let one = [
+        HALL,
+        (2, Action, new_joined.as_str()),
+        (5, Action, new_dog.as_str()),
+        (6, Action, new_coat.as_str()),
+    ];
+    let mut other = old;
+    other[2].2 = written.as_str();
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, new_joined.as_str()),
+        (Action, new_waits.as_str()),
+        (Action, new_dog.as_str()),
+        (Action, new_coat.as_str()),
+    ];
+    check_twice([&old, &one, &other], &wanted, (2, true));
+}
+
+#[test]
+fn a_line_that_one_cut_and_the_other_joined_to_its_neighbor() {
+    // Both have the first words in the first paragraph. The other side has them in the line still, and joined that to
+    // the one below it, or to the one above.
+    let first = format!("{ENGINE} {DRIP}");
+    let whole = format!("{DRIP} Splash. Splash.");
+    let [below, above] = [format!("{whole} {LAMP}"), format!("{LAMP} {whole}")];
+    let first = (2, Action, first.as_str());
+    let [line, rest] = [(4, Action, whole.as_str()), (4, Action, "Splash. Splash.")];
+    let (a, lamp) = ((2, Action, ENGINE), (3, Action, LAMP));
+    for (old, one, other) in [
+        (
+            [HALL, a, line, lamp, DOOR],
+            [HALL, first, rest, lamp, DOOR],
+            (4, Action, below.as_str()),
+        ),
+        (
+            [HALL, a, lamp, line, DOOR],
+            [HALL, first, lamp, rest, DOOR],
+            (3, Action, above.as_str()),
+        ),
+    ] {
+        let other = [HALL, first, other, DOOR];
+        let wanted = other.map(|(_, kind, text)| (kind, text));
+        check_twice([&old, &one, &other], &wanted, (2, false));
+    }
+}
+
+#[test]
+fn a_line_that_was_cut_and_made_another_kind_of_paragraph() {
+    let first = format!("{ENGINE} {DRIP}");
+    let whole = format!("{DRIP} Splash. Splash.");
+    let first = (2, Action, first.as_str());
+    let old = [HALL, (2, Action, ENGINE), (4, Action, whole.as_str()), DOOR];
+    let one = [
+        HALL,
+        first,
+        (4, ParaKind::Centered, "Splash. Splash."),
+        DOOR,
+    ];
+    let other = [HALL, first, old[2], DOOR];
+    let mut wanted = other.map(|(_, kind, text)| (kind, text));
+    wanted[2].0 = ParaKind::Centered;
+    check(&old, &one, &other, &wanted);
+}
+
+#[test]
+fn a_line_stays_whole_though_other_words_were_put_into_it() {
+    // One side cut the start off and put words of the next line behind the rest, and the other changed that line. So
+    // both lines are decided once more, and the start has to stay after that, too.
+    let first = format!("{ENGINE} {DRIP}");
+    let whole = format!("{DRIP} The rain falls on the roof all night.");
+    let changed = "The rain falls on the roof all night and looks at the sea.";
+    let first = (2, Action, first.as_str());
+    let old = [
+        HALL,
+        (2, Action, ENGINE),
+        (4, Action, whole.as_str()),
+        (5, Action, "She opens the window and looks at the sea."),
+        DOOR,
+    ];
+    let short = (5, Action, "She opens the window.");
+    let one = [HALL, first, (4, Action, changed), short, DOOR];
+    let longer = "She slowly opens the window and looks at the sea.";
+    let other = [HALL, first, old[2], (5, Action, longer), DOOR];
+    let notes = [changed, short.2].map(|text| format!("Other version: {text}"));
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, first.2),
+        (Action, whole.as_str()),
+        (Note, notes[0].as_str()),
+        (Action, longer),
+        (Note, notes[1].as_str()),
+        (Action, DOOR.2),
+    ];
+    check_twice([&old, &one, &other], &wanted, (2, false));
+}
+
+#[test]
+fn a_line_that_one_joined_to_what_it_changed() {
+    // The paragraph with the words is decided once more, together with the line, because they stand in both. The line
+    // has to stay after that, too, and the writer is told once.
+    let changed = "No island borrows a street outside this engine. Drip. Drip.";
+    let joined = format!("{ENGINE} {DRIP}");
+    let old = [HALL, (2, Action, ENGINE), (4, Action, DRIP), DOOR];
+    let one = [HALL, (2, Action, changed), DOOR];
+    let other = [HALL, (2, Action, joined.as_str()), old[2], DOOR];
+    let note = format!("Other version: {joined}");
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, changed),
+        (Note, note.as_str()),
+        (Action, DRIP),
+        (Action, DOOR.2),
+    ];
+    check_twice([&old, &one, &other], &wanted, (3, true));
+    let [old, one, other] = [&old[..], &one, &other].map(script);
+    let findings = combined(Some(&old), &one, &other, true).findings;
+    let not_cut = findings
+        .iter()
+        .filter(|found| matches!(found, Finding::NotCut { .. }));
+    assert_eq!(not_cut.count(), 1, "{findings:?}");
+}
+
+#[test]
+fn a_line_stays_though_its_words_are_in_a_note() {
+    // Both also changed the paragraph that they wrote the words into. The version in the note has them, but the
+    // script would have them once only, and the other side has them twice.
+    let [changed, stands] = [
+        "An island borrows this road outside. Drip. Drip.",
+        "No island lends a road inside this engine. Drip. Drip.",
+    ];
+    let old = [HALL, (2, Action, ENGINE), (4, Action, DRIP), DOOR];
+    let one = [HALL, (2, Action, changed), DOOR];
+    let other = [HALL, (2, Action, stands), old[2], DOOR];
+    let note = format!("Other version: {changed}");
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, stands),
+        (Note, note.as_str()),
+        (Action, DRIP),
+        (Action, DOOR.2),
+    ];
+    check_twice([&old, &one, &other], &wanted, (3, true));
+}
+
+#[test]
+fn a_line_that_was_taken_out_stays_out_though_others_have_words_of_it() {
+    // With known IDs a new paragraph on both sides was there before the two parted. So this side did not put the
+    // line into it.
+    let there = format!("{DRIP} Then it is quiet in the house.");
+    let old = [HALL, (2, Action, ENGINE), (4, Action, DRIP), DOOR];
+    let new = (6, Action, there.as_str());
+    let one = [HALL, new, old[1], DOOR];
+    let other = [HALL, new, old[1], old[2], DOOR];
+    let wanted = one.map(|(_, kind, text)| (kind, text));
+    check(&old, &one, &other, &wanted);
+
+    // Two words out of a longer line that is gone say nothing.
+    let old = [
+        HALL,
+        (2, Action, ENGINE),
+        (4, Action, "The clock stops. She waits."),
+        DOOR,
+    ];
+    let changed = format!("{ENGINE} She waits.");
+    let new = (2, Action, changed.as_str());
+    let one = [HALL, new, DOOR];
+    let other = [HALL, new, old[2], DOOR];
+    let wanted = one.map(|(_, kind, text)| (kind, text));
+    check(&old, &one, &other, &wanted);
+
+    // The paragraph had the words before. So nobody put them there now.
+    let had = format!("{ENGINE} {DRIP}");
+    let changed = "No island borrows a road outside of this engine. Drip. Drip.";
+    let old = [
+        HALL,
+        (2, Action, had.as_str()),
+        (3, Action, LAMP),
+        (4, Action, DRIP),
+        DOOR,
+    ];
+    let new = (2, Action, changed);
+    let one = [HALL, new, old[2], DOOR];
+    let other = [HALL, new, old[2], old[3], DOOR];
+    let wanted = one.map(|(_, kind, text)| (kind, text));
+    check(&old, &one, &other, &wanted);
+
+    // One of two equal lines was joined, and the other one taken out. The side that wrote the words has as many as
+    // before.
+    let [changed, joined] = [
+        "Drip. Drip. No island borrows a street outside this engine.",
+        "Drip. Drip. No island borrows a road outside this engine.",
+    ];
+    let old = [
+        HALL,
+        (5, Action, DRIP),
+        (2, Action, ENGINE),
+        (4, Action, DRIP),
+        DOOR,
+    ];
+    let one = [HALL, (2, Action, changed), DOOR];
+    let other = [HALL, (2, Action, joined), old[3], DOOR];
+    let wanted = one.map(|(_, kind, text)| (kind, text));
+    check(&old, &one, &other, &wanted);
+
+    // One side joined the line and wrote the words once more. So they stand twice already.
+    let twice = format!("{ENGINE} {DRIP} It is quiet. {DRIP}");
+    let joined = format!("{ENGINE} {DRIP}");
+    let old = [HALL, (2, Action, ENGINE), (4, Action, DRIP), DOOR];
+    let one = [HALL, (2, Action, twice.as_str()), DOOR];
+    let other = [HALL, (2, Action, joined.as_str()), old[2], DOOR];
+    let note = format!("Other version: {joined}");
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, twice.as_str()),
+        (Note, note.as_str()),
+        (Action, DOOR.2),
+    ];
+    check(&old, &one, &other, &wanted);
+}
+
+#[test]
+fn a_line_whose_other_version_has_the_words_already() {
+    // Both changed the line, and the version with the words is in the note below it. That is enough.
+    let first = format!("{ENGINE} {DRIP}");
+    let first = (2, Action, first.as_str());
+    let whole = format!("{DRIP} The lamp falls from the table.");
+    let old = [HALL, (2, Action, ENGINE), (4, Action, whole.as_str()), DOOR];
+    let one = [
+        HALL,
+        first,
+        (4, Action, "The lamp breaks on the floor."),
+        DOOR,
+    ];
+    let changed = format!("{DRIP} Somebody laughs.");
+    let other = [HALL, first, (4, Action, changed.as_str()), DOOR];
+    let note = format!("Other version: {changed}");
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Action, first.2),
+        (Action, one[2].2),
+        (Note, note.as_str()),
+        (Action, DOOR.2),
+    ];
+    check(&old, &one, &other, &wanted);
+}
+
+#[test]
+fn a_line_that_was_joined_to_a_paragraph_whose_other_version_stands() {
+    // One side took out everything from the end of one line to the middle of another, and the other changed the
+    // first of them. The rest of the second is in the note then, and nobody had it twice.
+    let old = [
+        HALL,
+        (2, Dialogue, "Screw retirement."),
+        (3, SceneHeading, "INT. TRAILER HOME - DAY"),
+        (
+            4,
+            Action,
+            "They are drinking beer, and count the take from their last robbery.",
+        ),
+        DOOR,
+    ];
+    let joined = "Screw retirement. and count the take from their last robbery.";
+    let one = [HALL, (2, Dialogue, joined), DOOR];
+    let mut other = old;
+    other[1].2 = "The retirement.";
+    let note = format!("Other version: {joined}");
+    let wanted = [
+        (SceneHeading, HALL.2),
+        (Dialogue, "The retirement."),
+        (Note, note.as_str()),
+        (Action, DOOR.2),
+    ];
+    check(&old, &one, &other, &wanted);
 }

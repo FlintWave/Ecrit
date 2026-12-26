@@ -17,6 +17,10 @@ The combined script SHALL hold every word that either version has and that neith
 - **WHEN** one version removed a scene in which the other changed a line
 - **THEN** the scene stays, with the change
 
+#### Scenario: Joined on one side, written twice on the other
+- **WHEN** one version joined a line to another paragraph, and the other wrote the same words into that paragraph and kept the line
+- **THEN** the line stays where the second version has it, the words stand in the paragraph too, and a finding says so
+
 #### Scenario: Nothing shared is known
 - **WHEN** no shared version is known
 - **THEN** nothing is removed, equal lines stand once, and what is on only one side is marked

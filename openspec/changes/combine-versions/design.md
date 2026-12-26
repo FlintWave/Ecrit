@@ -79,6 +79,13 @@ The long runs of task 4.1 showed that this takes more than deciding line by line
   are decided together: the version of the side that moved them stands, and the other goes into a note. Four words in a row are known
   again anywhere. Two are enough within 24 paragraphs, if they were at an end of the one and are at an end of the other, and a single one
   only directly beside. Fewer would find "in the" everywhere. A name over a speech is never taken for moved words.
+- **Words that both have in another paragraph are counted, too, if one side kept the line that they were in.** One side joins a line to the
+  paragraph above it, and the other writes the same words there and keeps the line. Both paragraphs say the same and stand once, so the line would
+  go though one side has the words twice. If fewer stand than the changes of both add up to, the line stays as the side has it that kept it. A
+  paragraph and its other version in the note below count as one place. A finding says that the line stays: `Kept` if the other side has nothing
+  of it any more, otherwise `NotCut`, or a note with the other version. The scripts do not tell a line that was joined from one that was taken
+  out while the same words were written elsewhere, so a line too many may stand. A single word that is not directly beside the paragraph goes as
+  before, and `Removed` or `Changed` tells of it.
 - **A line that somebody took out and put back in the same words is still that line,** also with known IDs, because another program gives
   it a new one. But one of fewer than four words under another name is not: somebody else says "Yes." there.
 - **If one side changed nothing, the result is the other side as it is.** No rule is asked.
@@ -86,10 +93,8 @@ The long runs of task 4.1 showed that this takes more than deciding line by line
   IDs that is so even if it stands at the same place.
 
 Words can stand twice where both sides put them somewhere else: each joined the same line to a different paragraph, or one took out "I don't
-know." and wrote it again elsewhere. This happens to about 3 of 10,000 heavily edited scripts with known IDs.
-
-**Open:** if one side joins a short line to the paragraph above it, and the other writes the same words there and keeps the line too, both paragraphs
-say the same. They stand once, and the line goes, though one side still had it. The long runs showed it once in 20,000 comics (task 4.1.1).
+know." and wrote it again elsewhere. This happens to about 3 of 10,000 heavily edited scripts with known IDs. A finding names at least one of the
+paragraphs each time, but none says that the words stand twice.
 
 By words alone there is something that no program can know. One person takes out "CUT TO:", and the other takes it out too, writes a new passage and ends
 it with "CUT TO:". The three files are the same as if the second person had left the line alone and written around it, so it goes. This

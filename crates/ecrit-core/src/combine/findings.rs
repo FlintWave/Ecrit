@@ -319,9 +319,12 @@ impl Finder<'_> {
             if self.merging.stands[line].is_none() || self.was_told(line, is_told) {
                 continue;
             }
-            // Of what was cut or joined, a part has other words anyway.
+            // Of what was cut or joined, a part has other words anyway. And what stands is not what a side made
+            // of it if that did not fit.
             let did = [0, 1].map(|side| {
-                if self.is_part[line] {
+                if self.was_told(line, |told| *told == Told::NotCut(side)) {
+                    false
+                } else if self.is_part[line] {
                     self.was_told(line, |told| *told == Told::OtherWords(side))
                 } else {
                     self.is_changed(side, line)

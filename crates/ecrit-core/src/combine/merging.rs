@@ -102,6 +102,10 @@ pub(super) struct Merging<'a> {
     /// Other versions, and the line that each belongs to.
     notes: Vec<(usize, String)>,
     pub told: Vec<(usize, Told)>,
+    /// For each line the first one of those that it is decided with.
+    first_of: Vec<usize>,
+    /// Lines whose words stand in another one, too, because one side wrote them twice.
+    are_twice: HashSet<usize>,
 }
 
 impl<'a> Merging<'a> {
@@ -143,6 +147,8 @@ impl<'a> Merging<'a> {
             stands: vec![None; lines.all.len()],
             notes: vec![],
             told: vec![],
+            first_of: lines.group.clone(),
+            are_twice: HashSet::new(),
         }
     }
 
@@ -267,12 +273,15 @@ impl<'a> Merging<'a> {
             self.decide_group(&group, None);
         }
         self.keep_what_may_be_joined();
+        self.keep_what_was_written_twice();
         for side in [0, 1] {
             for level in [SPOKEN, BLOCK, 1] {
                 self.keep_together(side, level, &order.moved[1 - side]);
             }
         }
         self.keep_moved_words_once();
+        // Lines that were decided once more may have been put back before.
+        self.keep_what_was_written_twice();
         Ok(())
     }
 
@@ -283,8 +292,7 @@ impl<'a> Merging<'a> {
         if self.lines.moved.iter().all(Vec::is_empty) {
             return;
         }
-        // For each line the first one of those that it is decided with.
-        let mut first_of = self.lines.group.clone();
+        let mut first_of = std::mem::take(&mut self.first_of);
         let mut lines_of: HashMap<usize, Vec<usize>> = HashMap::new();
         for (line, first) in first_of.iter().enumerate() {
             lines_of.entry(*first).or_default().push(line);
@@ -332,6 +340,7 @@ impl<'a> Merging<'a> {
                 }
             }
         }
+        self.first_of = first_of;
     }
 
     /// The first lines of the groups that were put together because words stand in both. Both sides may also
@@ -366,7 +375,8 @@ impl<'a> Merging<'a> {
             }
             let what_is_left = standing(&lines_of[&from]).join(" ");
             let was = &self.old[moved.from].text;
-            if from != to && moved.are_left_in(was, &what_is_left) {
+            let is_twice = self.are_twice.contains(&moved.from);
+            if from != to && !is_twice && moved.are_left_in(was, &what_is_left) {
                 put_together(first_of, lines_of, from, to);
             }
             let before = by_first.entry(moved.from).or_default();
@@ -379,6 +389,178 @@ impl<'a> Merging<'a> {
             before.push(moved);
         }
         changed
+    }
+
+    /// One side may have joined a line to another one, while the other wrote the same words there and kept the
+    /// line, too. Then both have them in that paragraph, and they stand there once, although one side has them
+    /// twice. So the line that they were in stays as that side has it. Perhaps the other did not join it, but took
+    /// it out and wrote the words for another reason. The scripts do not tell, and a line too many is better
+    /// than a lost one.
+    fn keep_what_was_written_twice(&mut self) {
+        let mut groups = vec![vec![]; self.first_of.len()];
+        for (line, first) in self.first_of.iter().enumerate() {
+            groups[*first].push(line);
+        }
+        let lines = self.lines;
+        let mut said: HashMap<usize, [Vec<Vec<String>>; 4]> = HashMap::new();
+        for side in [0, 1] {
+            let other = 1 - side;
+            let moved = lines.moved[side].iter();
+            for moved in moved.chain(&lines.moved_on_both[side]) {
+                let was = self.words_with_names([self.old[moved.from].text.as_str()]);
+                let Some(words) = was.get(moved.place()) else {
+                    continue;
+                };
+                let first = self.first_of[moved.to];
+                let to = &groups[first][..];
+                // If the other side joined the line to one as well, it has the words there.
+                let mut line = moved.from;
+                if lines.is_joined[other][line] {
+                    let group = &groups[self.first_of[line]];
+                    let there = group.iter().find(|line| self.para(other, **line).is_some());
+                    line = there.copied().unwrap_or(line);
+                }
+                let from = self.with_pieces(line, &groups);
+                // What stands and its other version are at one place.
+                let count = |versions: &Vec<Vec<String>>| -> usize {
+                    let times = versions.iter().map(|said| moved::times_in(said, words));
+                    times.max().unwrap_or(0)
+                };
+                let in_line = self.said_in(from).each_ref().map(count);
+                let is_left = in_line[1 + other] > 0 && in_line[3] == 0;
+                // Where the whole line is gone, a few words out of it say nothing.
+                let is_enough = words.len() == was.len()
+                    || moved::size_of_all(words) >= ENOUGH_TO_KNOW_AGAIN
+                    || self.para(side, moved.from).is_some();
+                if !is_left || !is_enough || !self.have_both_changed(to) {
+                    continue;
+                }
+                let there = said.entry(first).or_insert_with(|| self.said_in(to));
+                let mut times = there.each_ref().map(count);
+                if !to.contains(&line) {
+                    (0..4).for_each(|n| times[n] += in_line[n]);
+                }
+                let [before, one, two, now] = times;
+                if now < least_of(before, one, two) {
+                    self.put_back(side, from, words);
+                    self.are_twice.insert(moved.from);
+                    said.clear();
+                }
+            }
+        }
+    }
+
+    /// Lets a line stand with its pieces as the other side has it, which this one took out, or took some words out
+    /// of.
+    fn put_back(&mut self, side: usize, lines: &[usize], words: &[String]) {
+        let (line, other) = (lines[0], 1 - side);
+        let before = self.words_that_stand(lines);
+        let now = self.stands[line].take();
+        for piece in lines {
+            if let Some(para) = self.para(other, *piece) {
+                let text = self.names[side].put_into(&para.text).into_owned();
+                match &now {
+                    Some(Standing { kind, .. }) if *piece == line => {
+                        self.stands[line] = Some(Standing { kind: *kind, text });
+                    }
+                    _ => self.stand_from(other, *piece, text),
+                }
+            }
+        }
+        self.told
+            .retain(|(at, told)| *at != line || !matches!(told, Told::NotCut(_)));
+        // This side may have changed something else in it.
+        let mut there = self.words_that_stand(lines);
+        if let Some(at) = there.windows(words.len()).position(|row| row == words) {
+            there.drain(at..at + words.len());
+        }
+        match now {
+            Some(now) if there != before => {
+                self.notes.push((line, now.text));
+                self.told.push((line, Told::TwoVersions));
+            }
+            None if !self.lines.is_joined[side][line] => {}
+            _ => self.told.push((line, Told::NotCut(side))),
+        }
+    }
+
+    /// A line of the shared version and what was cut from it. If others were joined to it, it is alone.
+    fn with_pieces<'g>(&self, line: usize, groups: &'g [Vec<usize>]) -> &'g [usize] {
+        let group = &groups[self.first_of[line]];
+        let is_only_old_one =
+            group[0] == line && group.get(1).is_none_or(|new| *new >= self.old.len());
+        if is_only_old_one {
+            return group;
+        }
+        let at = group.iter().position(|other| *other == line).unwrap_or(0);
+        &group[at..=at]
+    }
+
+    /// Whether both sides have something in these lines, and neither has what the shared version had.
+    fn have_both_changed(&self, group: &[usize]) -> bool {
+        let is_there = |side: usize| {
+            let mut at = group.iter().map(|line| self.lines.all[*line].at[side]);
+            at.any(|at| at.is_some())
+        };
+        let is_same = |line: &usize, side: usize| {
+            let old = self.old_para(*line).map(|para| &para.text);
+            old == self.para(side, *line).map(|para| &para.text)
+        };
+        // With known IDs, a new paragraph that both have was there before the two parted.
+        let is_from_before = |line: &usize| {
+            let ids = [0, 1].map(|side| self.para(side, *line).map(|para| para.id));
+            self.how.ids_are_known && self.old_para(*line).is_none() && ids[0] == ids[1]
+        };
+        !group.iter().all(is_from_before)
+            && [0, 1]
+                .into_iter()
+                .all(|side| is_there(side) && !group.iter().all(|line| is_same(line, side)))
+    }
+
+    /// The words of some texts one after the other, with all new names.
+    fn words_with_names<'t>(&self, texts: impl IntoIterator<Item = &'t str>) -> Vec<String> {
+        let text = texts.into_iter().collect::<Vec<_>>().join(" ");
+        let text = self.names[0].put_into(&text);
+        moved::spelled(&self.names[1].put_into(&text))
+    }
+
+    fn words_on(&self, side: usize, lines: &[usize]) -> Vec<String> {
+        let rows = lines
+            .iter()
+            .filter_map(|line| self.lines.all[*line].at[side]);
+        let rows: BTreeSet<usize> = rows.collect();
+        self.words_with_names(rows.iter().map(|row| self.sides[side][*row].text.as_str()))
+    }
+
+    /// Lines that were cut or joined stand as one of the sides has them.
+    fn words_that_stand(&self, lines: &[usize]) -> Vec<String> {
+        let standing = lines
+            .iter()
+            .filter_map(|line| Some((*line, self.stands[*line].as_ref()?)));
+        let mut standing: Vec<(usize, &Standing)> = standing.collect();
+        let row = |line: usize, side: usize| self.lines.all[line].at[side];
+        let has_all = |side: &usize| standing.iter().all(|(line, _)| row(*line, *side).is_some());
+        if let Some(side) = [0, 1].into_iter().find(has_all) {
+            standing.sort_unstable_by_key(|(line, _)| row(*line, side));
+        }
+        let texts = standing.iter().map(|(_, standing)| standing.text.as_str());
+        self.words_with_names(texts)
+    }
+
+    /// The words of some lines in the shared version, on each side, and as they stand now, with each note.
+    fn said_in(&self, lines: &[usize]) -> [Vec<Vec<String>>; 4] {
+        let olds = lines.iter().filter_map(|line| self.old_para(*line));
+        let notes = self.notes.iter().filter(|(line, _)| lines.contains(line));
+        let notes = notes.map(|(_, text)| self.words_with_names([text.as_str()]));
+        [
+            vec![self.words_with_names(olds.map(|para| para.text.as_str()))],
+            vec![self.words_on(0, lines)],
+            vec![self.words_on(1, lines)],
+            [self.words_that_stand(lines)]
+                .into_iter()
+                .chain(notes)
+                .collect(),
+        ]
     }
 
     pub fn para(&self, side: usize, line: usize) -> Option<&'a Paragraph> {
@@ -984,11 +1166,7 @@ impl<'a> Merging<'a> {
         };
         for (line, old, text, _) in &gone {
             let (before, one, other) = (get(&before, old), get(&on[0], old), get(&on[1], old));
-            let least = if one.min(other) >= before {
-                one.max(other)
-            } else {
-                one.min(other).max((one + other).saturating_sub(before))
-            };
+            let least = least_of(before, one, other);
             if get(&there, old) < least {
                 *there.entry(old.clone()).or_default() += 1;
                 self.stand(*line, text.clone());
@@ -1273,6 +1451,15 @@ impl<'a> Merging<'a> {
         }
         done.append(&mut waiting);
         done
+    }
+}
+
+/// How often something has to stand that was there so often before, and is there so often on each side.
+fn least_of(before: usize, one: usize, other: usize) -> usize {
+    if one.min(other) >= before {
+        one.max(other)
+    } else {
+        one.min(other).max((one + other).saturating_sub(before))
     }
 }
 

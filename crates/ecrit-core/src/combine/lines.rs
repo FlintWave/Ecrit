@@ -38,6 +38,8 @@ pub(super) struct Lines {
     pub may_be_joined: [Vec<(usize, usize)>; 2],
     /// For each side, words that it has in another line than the shared version, by the numbers of the lines.
     pub moved: [Vec<Moved>; 2],
+    /// The same, where the other side has that line in the same words.
+    pub moved_on_both: [Vec<Moved>; 2],
 }
 
 /// How far apart two equal lines may stand that are taken for each other.
@@ -79,6 +81,7 @@ impl Lines {
         }
         // If one side changed nothing, there is nothing that the other could have put elsewhere in vain.
         let mut moved = [vec![], vec![]];
+        let mut moved_on_both = [vec![], vec![]];
         if !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
             moved = [0, 1].map(|side| moved::find(old, sides[side], &found[side].pairs));
             // A paragraph that both have has its words from neither of them.
@@ -91,8 +94,9 @@ impl Lines {
                 texts.filter(|text| put_there.contains(text)).collect()
             });
             for side in [0, 1] {
-                moved[side]
-                    .retain(|moved| !texts[1 - side].contains(&plain(&sides[side][moved.to].text)));
+                let is_on_both =
+                    |moved: &Moved| texts[1 - side].contains(&plain(&sides[side][moved.to].text));
+                (moved_on_both[side], moved[side]) = moved[side].drain(..).partition(is_on_both);
             }
         }
         if ids_are_known {
@@ -110,6 +114,7 @@ impl Lines {
             is_joined: [vec![false; old.len()], vec![false; old.len()]],
             may_be_joined: [vec![], vec![]],
             moved: [vec![], vec![]],
+            moved_on_both: [vec![], vec![]],
         };
         let mut line_of = [0, 1].map(|side| found[side].pairs.clone());
         if !ids_are_known {
@@ -164,11 +169,14 @@ impl Lines {
         for line in 0..lines.all.len() {
             lines.group[line] = lines.first_of_group(line);
         }
-        for (side, moved) in moved.iter_mut().enumerate() {
-            let of = &lines.of[side];
-            moved.iter_mut().for_each(|moved| moved.to = of[moved.to]);
+        for moved in [&mut moved, &mut moved_on_both] {
+            for (side, moved) in moved.iter_mut().enumerate() {
+                let of = &lines.of[side];
+                moved.iter_mut().for_each(|moved| moved.to = of[moved.to]);
+            }
         }
         lines.moved = moved;
+        lines.moved_on_both = moved_on_both;
         // If one side changed nothing, everything is as the other one has it.
         if sides.into_iter().any(is_unchanged) {
             return Ok(lines);
@@ -495,6 +503,7 @@ impl Lines {
         self.is_joined.swap(0, 1);
         self.may_be_joined.swap(0, 1);
         self.moved.swap(0, 1);
+        self.moved_on_both.swap(0, 1);
     }
 }
 
