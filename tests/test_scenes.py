@@ -554,7 +554,7 @@ def test_a_row_is_as_high_as_what_stands_in_it(opens, pixels: int) -> None:
     headings = [f"INT. {words[: n * 2]}Y" for n in range(1, len(words) // 2)]
     desk = opens("\n\n".join(headings))
     desk.window.resize(2_400, 1_200)
-    desk.window._set_text_size(pixels)
+    desk.window.set_text_size(pixels * 100 // 16)
     QApplication.processEvents()
     assert desk.scenes.isVisible() and len(desk.rows) == len(headings)
     line = desk.view.fontMetrics().height()
@@ -603,7 +603,7 @@ def test_headings_are_in_capitals_as_on_the_page(opens) -> None:
 @pytest.mark.parametrize(("pixels", "width"), [(16, 500), (32, 1_600)])
 def test_the_list_without_room_for_it(opens, pixels: int, width: int) -> None:
     desk = opens(f"{FILM}\n{'Dust falls.\n\n' * 60}")
-    desk.window._set_text_size(pixels)
+    desk.window.set_text_size(pixels * 100 // 16)
     desk.window.resize(width, 900)
     QApplication.processEvents()
     assert not desk.scenes.isVisible() and desk.page.isVisible()

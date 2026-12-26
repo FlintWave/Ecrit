@@ -4,6 +4,7 @@
 
 mod commands;
 mod convert;
+mod failures;
 mod fountain;
 mod history;
 mod outcome;
@@ -36,6 +37,7 @@ mod _core {
 
     #[pymodule_init]
     fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
+        crate::failures::begin();
         crate::history::close_gate_at_exit(module)
     }
 
@@ -47,6 +49,11 @@ mod _core {
     #[pyfunction]
     fn is_debug_build() -> bool {
         cfg!(debug_assertions)
+    }
+
+    #[pyfunction]
+    fn take_failures() -> Vec<String> {
+        crate::failures::take()
     }
 
     /// The next edit panics when this many of its commands have changed the script.

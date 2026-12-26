@@ -12,8 +12,10 @@ from types import ModuleType
 
 import pytest
 
-# A test must never open a window on somebody's desktop.
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
+# A test must never open a window on somebody's desktop. The screen that Qt pretends to have without
+# one is smaller than the window. A path from here has no colon, which would end it for Qt.
+SCREEN = os.path.relpath(Path(__file__).with_name("screen.json"))
+os.environ["QT_QPA_PLATFORM"] = f"offscreen:configfile={SCREEN}"
 # A change to the page that did not come from the core is an error here.
 os.environ["ECRIT_STRICT"] = "1"
 # Without a window, Qt on Windows does not ask the system for fonts. It only reads this folder, and

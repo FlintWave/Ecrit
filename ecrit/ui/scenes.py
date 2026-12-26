@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 
 from ecrit._core import CoreRefusal, starts_scene
 from ecrit.app.commands import keys_as_text
+from ecrit.ui.guard import guarded
 from ecrit.ui.kinds import CAPITALS, name_of
 from ecrit.ui.messages import Words, button
 from ecrit.ui.page.places import row_of
@@ -106,6 +107,7 @@ class Scene:
         return self.kind in CAPITALS and bool(self.text.strip())
 
 
+@guarded
 class SceneModel(QAbstractListModel):
     """The scenes in the order of the script."""
 
@@ -296,6 +298,7 @@ class SceneModel(QAbstractListModel):
         return Qt.DropAction.MoveAction
 
 
+@guarded
 class _Rows(QStyledItemDelegate):
     """Draws the rows. The scene with the cursor in it is tinted, has a line all around it, is bold
     and has a mark in front, so nobody has to see a color. The row that has the keyboard has a
@@ -395,6 +398,7 @@ def _mixed(color: QColor, ground: QColor) -> QColor:
     return QColor(*(round(0.2 * one + 0.8 * other) for one, other in pairs))
 
 
+@guarded
 class View(QListView):
     asked = Signal(str, object)
     """This scene is to be moved there."""

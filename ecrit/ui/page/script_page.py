@@ -53,7 +53,9 @@ from PySide6.QtWidgets import QApplication, QTextEdit, QWidget
 
 from ecrit._core import CoreRefusal
 from ecrit.app.commands import is_pressed
+from ecrit.app.trouble import TOLD
 from ecrit.fonts import script_font
+from ecrit.ui.guard import guarded
 from ecrit.ui.kinds import name_of
 from ecrit.ui.page.clipboard import FORMAT, Copied, clean, pack, plain_text, unpack
 from ecrit.ui.page.drawing import Drawing
@@ -124,6 +126,7 @@ class _Dragged(NamedTuple):
     version: int
 
 
+@guarded
 class ScriptPage(QTextEdit):
     changed = Signal()
     """The core made an edit, and it has been drawn."""
@@ -556,7 +559,7 @@ class ScriptPage(QTextEdit):
             self.other_draft.emit()
             return
         if refusal.reason == "stopped":
-            log.error("The script core stopped: %s", refusal.__cause__)
+            log.error("The core has stopped.", exc_info=refusal, extra=TOLD)
             self._drop_composing()
             self.setTextInteractionFlags(_READING)
             self._describe()
@@ -564,7 +567,7 @@ class ScriptPage(QTextEdit):
             return
         if self.strict:
             raise PageDrift("The core refused what the page asked for.") from refusal
-        log.error("The core refused an edit: %s. The page is drawn anew.", refusal)
+        log.error("The core refused an edit. The page is drawn anew.", exc_info=refusal)
         self._start_over(*self._selected)
         self._remember()
 
@@ -1249,15 +1252,16 @@ class ScriptPage(QTextEdit):
     # The window around the page
 
     def changeEvent(self, event: QEvent) -> None:
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.FontChange:
+        if event.type() != QEvent.Type.FontChange:
+            super().changeEvent(event)
+            return
+        with self._holding_the_place():
+            super().changeEvent(event)
             look = Look(self.font())
             if self._is_too_narrow(look, was_narrow=False):
                 look = Look(self.font(), narrow=True)
             self._dress_in(look)
             self._set_column()
-            if self._part is not None:
-                self._lay_out()
 
     def event(self, event: QEvent) -> bool:
         kind = event.type()

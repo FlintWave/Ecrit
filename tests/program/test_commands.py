@@ -87,6 +87,13 @@ def test_every_command_does_something(film, core_for_tests: ModuleType) -> None:
     does("view.scenes", "Scenes", lambda now: now["focus"] == "Scenes", "Ctrl+L")
     writer.presses("Escape")
 
+    # The size of the text. The second one shows that both keys do it.
+    assert writer.sees["text_size"] == 16
+    does("view.larger", "Larger Text", lambda now: now["text_size"] == 20, "Ctrl+=")
+    assert writer.presses("Ctrl++")["text_size"] == 24
+    does("view.smaller", "Smaller Text", lambda now: now["text_size"] == 20, "Ctrl+-")
+    does("view.usual_size", "Usual Text Size", lambda now: now["text_size"] == 16, "Ctrl+0")
+
     # What stands only on a button.
     writer.presses("Tab")
     assert writer.sees["buttons"] == ["OK"]

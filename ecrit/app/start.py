@@ -2,26 +2,31 @@
 """The program from its start to its end.
 
 It starts in this order: the arguments and the check that the core is there (`ecrit/__main__.py`),
-the project with its history, the window. It ends in this order: the page finishes what is being
-written and takes no more edits, the history is closed, no job reaches the window any more, the
-window goes away, the last job ends. If the words are not safe, the window stays and says why.
+the log, the settings, the font for scripts, the project with its history, the window. It ends in
+this order: the page finishes what is being written and takes no more edits, the history is closed,
+no job reaches the window any more, the settings are written, the window goes away, the last job
+ends. If the words are not safe, the window stays and says why.
 """
 
 from __future__ import annotations
 
 import logging
+import platform
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QTimer, Signal, qVersion
+from PySide6.QtWidgets import QApplication, QMessageBox
 
+from ecrit import __version__, fonts
 from ecrit._core import CoreRefusal, HistoryFault
 from ecrit.app import histories, sentences
 from ecrit.app.jobs import Jobs
 from ecrit.app.live import LivePart, LiveProject
 from ecrit.app.opening import Opened, open_script
+from ecrit.app.settings import FILE, SIZES, Settings
+from ecrit.app.trouble import TOLD, Ours, Trouble
 from ecrit.ui.controls import Controls
 from ecrit.ui.scenes import NAME as SCENES
 from ecrit.ui.window import Window
@@ -35,6 +40,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 APP_ID = "org.flintwave.Ecrit"
+LOG = "ecrit.log"
 ATTEMPT_MS = 1_000
 """So long the window waits for the disk without being painted, and then again."""
 PAUSE_MS = 50
@@ -42,22 +48,60 @@ ATTEMPTS = 10
 """After so many the disk does not answer, and the writer has to decide."""
 
 
-def data_folder() -> Path:
-    """Where this account has the data of the app. It holds words of the writer, but no script."""
-    place = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
-    return Path(place) / APP_ID
+class Folders(NamedTuple):
+    """Where the app puts what it keeps for itself."""
+
+    data: Path
+    """With the histories. It holds words of the writer, but no script."""
+    settings: Path
+    log: Path
+
+    @classmethod
+    def of_this_account(cls) -> Folders:
+        """Each system has places for these."""
+        place = QStandardPaths.StandardLocation
+        return cls(
+            *(
+                Path(QStandardPaths.writableLocation(own)) / APP_ID
+                for own in (
+                    place.GenericDataLocation,
+                    place.GenericConfigLocation,
+                    place.GenericStateLocation,
+                )
+            )
+        )
 
 
-def run(script: Path, data: Path | None = None, trial: Trial | None = None) -> int:
-    """Opens the window on a script and waits until it is closed."""
-    app = QApplication.instance() or QApplication(sys.argv[:1])
-    app.setApplicationDisplayName("Écrit")
-    program = Program(script, data or data_folder(), trial)
-    program.show()
+def run(script: Path, folder: Path | None = None, trial: Trial | None = None) -> int:
+    """Opens the window on a script and waits until it is closed. If there is a folder, everything
+    that the app keeps for itself is in there, and nothing of this account is touched."""
+    folders = Folders(folder, folder, folder) if folder else Folders.of_this_account()
+    trouble = Trouble(folders.log / LOG)
+    trouble.begin()
+    try:
+        versions = __version__, platform.python_version(), qVersion(), platform.platform()
+        log.info("Écrit %s starts, with Python %s and Qt %s on %s.", *map(Ours, versions))
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        app.setApplicationDisplayName("Écrit")
+        settings = Settings(folders.settings / FILE)
+        fonts.script_font()
+        program = Program(script, folders.data, trial, settings, trouble)
+        program.show()
+    except Exception:
+        log.exception("Écrit could not start.", extra=TOLD)
+        QMessageBox.critical(None, "Écrit", sentences.NOT_STARTED + _noted(trouble))
+        trouble.end()
+        return 1
     code = app.exec()
     if program.jobs is not None:
         program.jobs.wait()
+    log.info("Écrit ends.")
+    trouble.end()
     return code
+
+
+def _noted(trouble: Trouble) -> str:
+    return f" {sentences.noted(trouble.file)}" if trouble.is_written else ""
 
 
 class Trial(NamedTuple):
@@ -75,8 +119,16 @@ class Program(QObject):
     """The history has something new to say. It calls from a thread of its own, and this brings it
     to the thread of the window."""
 
-    def __init__(self, script: Path, data: Path, trial: Trial | None = None) -> None:
+    def __init__(
+        self,
+        script: Path,
+        data: Path,
+        trial: Trial | None = None,
+        settings: Settings | None = None,
+        trouble: Trouble | None = None,
+    ) -> None:
         super().__init__()
+        self.settings, self._trouble = settings or Settings(), trouble
         if trial is None:
             opened = open_script(script, data / "histories", self.look_again.emit)
         else:
@@ -88,6 +140,7 @@ class Program(QObject):
         self.window = Window(sentences.name_of(Path(script.name)), self.may_close, self._controls)
         self.page, self.messages = self.window.page, self.window.messages
         self.scenes = self.window.scenes
+        self.window.set_text_size(self.text_size)
         self._opened_at = 0
         """The version of the draft when the window came."""
 
@@ -111,10 +164,17 @@ class Program(QObject):
         self._may_go = trial is not None
 
         self.messages.shown.connect(self._acknowledge)
+        if trouble is not None:
+            # Not at once, because that may be in the middle of painting.
+            trouble.happened.connect(self._tell_trouble, Qt.ConnectionType.QueuedConnection)
+            if trouble.has_happened:
+                self._tell_trouble()
         if opened.why_not is not None:
             self.messages.tell("opening", opened.why_not)
         if opened.news is not None:
             self._tell_once("news", opened.news)
+        if self.settings.is_unreadable:
+            self._tell_once("settings", sentences.no_settings(self.settings.set_aside))
         if opened.project is None:
             self.window.show_no_page()
             return
@@ -142,7 +202,7 @@ class Program(QObject):
         self._look(is_older=opened.project.is_older, is_from_file=opened.is_from_file)
 
     def show(self) -> None:
-        self.window.resize(1000, 900)
+        self.window.come_back(self.settings.window_size, self.settings.window_stood_at)
         self.window.show()
         if self.part is not None:
             self.page.setFocus()
@@ -151,6 +211,25 @@ class Program(QObject):
     def place(self) -> ScriptPage | Words:
         """Where Cut, Copy and Paste do something."""
         return self.window.place
+
+    def _tell_trouble(self) -> None:
+        self._tell_once("trouble", sentences.WENT_WRONG + _noted(self._trouble))
+
+    # The size of the text
+
+    @property
+    def text_size(self) -> int:
+        """In percent."""
+        return self.settings.text_size
+
+    def set_text_size(self, percent: int) -> None:
+        self.settings.text_size = percent
+        self.window.set_text_size(percent)
+
+    def change_text_size(self, way: int) -> None:
+        """To the next larger one or, with -1, to the next smaller one, as long as there is one."""
+        further = [size for size in SIZES[::way] if (size - self.text_size) * way > 0]
+        self.set_text_size(further[0] if further else self.text_size)
 
     def _show_step(self, outcome: Outcome) -> None:
         """Whoever undoes something sees what that did. The list shows only where scenes stand."""
@@ -213,9 +292,10 @@ class Program(QObject):
         is_over = trouble is None and (self._is_in_trouble or standing.troubles > self._troubles)
         self._is_in_trouble, self._troubles = trouble is not None, standing.troubles
         if trouble is not None:
+            log.warning("Changes are not kept now: %s", Ours(standing.reason or standing.keeping))
             self.messages.tell("keeping", trouble)
         elif is_over:
-            log.warning("There was trouble with the history: %s", standing.last_trouble)
+            log.warning("The trouble with the history is over.")
             self.messages.take_back("closing")
             try:
                 histories.look_after(self._place)
@@ -224,7 +304,7 @@ class Program(QObject):
             over = sentences.trouble_is_over(is_all_there=self._is_all_there)
             self._tell_once("keeping", over)
         if standing.mistake is not None and trouble is None and not self._has_told_mistake:
-            log.error("Écrit made a mistake while keeping the history: %s", standing.mistake)
+            log.error("Écrit made a mistake while keeping the history.", extra=TOLD)
             self._has_told_mistake = True
             self._tell_once("mistake", sentences.MISTAKE)
         self.window.line.setText(sentences.line(standing))
@@ -239,7 +319,7 @@ class Program(QObject):
             self._is_all_there = self._is_all_there and not is_less
         self._told = said
         if found.unfinished is not None and not self._has_told_unfinished:
-            log.warning("Not everything could be taken over: %s", found.unfinished)
+            log.warning("Not everything could be taken over.")
             self._has_told_unfinished = True
             self._tell_once("unfinished", sentences.UNFINISHED)
 
@@ -269,11 +349,25 @@ class Program(QObject):
     def may_close(self) -> bool:
         """Whether the window may go. The first attempt to close the history is made right here, so
         that a computer that is being shut down gets its answer at once."""
-        if not self._is_everything_safe():
-            return False
+        try:
+            if not self._is_everything_safe():
+                return False
+        except BaseException:  # A panic in the core is no `Exception`.
+            log.exception("Closing has failed.", extra=TOLD)
+            return self._stay(sentences.NOT_CLOSED)
         if self.jobs is not None:
             self.jobs.close()
+        self._keep_settings()
         return True
+
+    def _keep_settings(self) -> None:
+        """The words are safe, so whatever happens here, the window goes."""
+        try:
+            self.settings.window_size = self.window.usual_size
+            self.settings.window_stood_at = self.window.stands_at
+            self.settings.save()
+        except Exception:
+            log.warning("The settings could not be written.", exc_info=True)
 
     def _is_everything_safe(self) -> bool:
         if self._may_go or self.part is None:
@@ -306,7 +400,7 @@ class Program(QObject):
             self._handed_over = self.history.standing().handed_over
             return self._stay(sentences.still_open(fault))
         if left:
-            log.info("Left for the next start: %s", ", ".join(left))
+            log.info("Files that are left for the next start: %d", len(left))
         self._may_go = True
         return True
 

@@ -174,6 +174,7 @@ class Nothing(SimpleNamespace):
     """A program in which nothing is open."""
 
     part = None
+    text_size = 125
 
 
 @pytest.fixture
@@ -181,6 +182,8 @@ def window(qapp: QApplication):
     program = Nothing()
     program.window = window = Window("salt.fountain", lambda: True, Controls(program))
     program.page, program.scenes = window.page, window.scenes
+    program.set_text_size = window.set_text_size
+    program.change_text_size = lambda way: window.set_text_size(125 + 25 * way)
     type(program).place = property(lambda self: self.window.place)
     window.show_no_page()
     window.show()
@@ -200,7 +203,8 @@ def test_without_a_script_the_menus_still_open(window: Window) -> None:
         menu.aboutToHide.emit()
         assert all(own.isEnabled() for own in menu.actions())
     del reasons[""]  # The lines between the groups.
-    assert [name for name, is_on in reasons.items() if is_on] == ["Close", "Select All"]
+    sizes = ["Larger Text", "Smaller Text", "Usual Text Size"]
+    assert [name for name, is_on in reasons.items() if is_on] == ["Close", "Select All", *sizes]
     assert reasons["Undo (no script is open)"] is False
     assert reasons["Scenes (there is no list)"] is False
     for own in COMMANDS:

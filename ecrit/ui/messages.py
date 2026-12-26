@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
@@ -20,29 +20,57 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from ecrit.ui.guard import guarded
+
 type Button = tuple[str, Callable[[], object]]
 
 
-class MessageRow(QWidget):
+@guarded
+class MessageRow(QScrollArea):
     """Messages below each other, the newest at the end. Each stays until it is taken back or the
-    writer has dealt with it, and is read out by screen readers when it comes."""
+    writer has dealt with it, and is read out by screen readers when it comes. If there is no room
+    for all of them, they can be scrolled, and the newest is in view."""
 
     shown = Signal(str)
     """The message with this key has been painted, so somebody can read it now."""
+    changed = Signal()
+    """There are more or fewer of them, so they need another height."""
     focus_left = Signal()
     """The message that had the keyboard is gone, so something else has to take it."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._messages: dict[str, _Message] = {}
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidgetResizable(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # What is in it can have the keyboard.
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self._height = 0
+        inside = QWidget()
+        self._rows = QVBoxLayout(inside)
+        self._rows.setContentsMargins(0, 0, 0, 0)
+        self._rows.setSpacing(8)
+        self.setWidget(inside)
         self.hide()
+
+    def fit(self, width: int, most: int) -> None:
+        """Takes the height that the messages need, but not more than `most`."""
+        needed = max(0, self._rows.totalHeightForWidth(width))
+        if needed > most:
+            bar = self.verticalScrollBar().sizeHint().width()
+            needed = self._rows.totalHeightForWidth(width - bar)
+        self._height = min(needed, most)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(super().sizeHint().width(), self._height)
 
     def tell(self, key: str, text: str, buttons: Sequence[Button] = ()) -> None:
         """Shows a message, in place of the one with the same key. One that is there already with
@@ -54,8 +82,11 @@ class MessageRow(QWidget):
         message = _Message(text, buttons, self)
         message.painted.connect(lambda: self.shown.emit(key))
         self._messages[key] = message
-        self.layout().addWidget(message)
+        self._rows.addWidget(message)
+        message.show()  # Qt would do that later, and until then it needs no room.
         self.show()
+        self.changed.emit()
+        QTimer.singleShot(0, message, lambda: self._show_newest(message))
         QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, text))
 
     def take_back(self, key: str) -> None:
@@ -63,22 +94,36 @@ class MessageRow(QWidget):
         if message is None:
             return
         had_focus = message.isAncestorOf(QApplication.focusWidget())
-        self.layout().removeWidget(message)
+        self._rows.removeWidget(message)
         message.hide()
         message.deleteLater()
         self.setVisible(bool(self._messages))
+        self.changed.emit()
         if had_focus:
             self.focus_left.emit()
 
     def focus_first(self, reason: Qt.FocusReason) -> None:
         """Gives the keyboard to the first message. Tab goes on from there."""
-        next(iter(self._messages.values())).words.setFocus(reason)
+        first = next(iter(self._messages.values()))
+        first.words.setFocus(reason)
+        self._scroll_to(first)
+
+    def _show_newest(self, message: QWidget) -> None:
+        """Unless somebody is reading the others with the keyboard."""
+        if not self.isAncestorOf(QApplication.focusWidget()):
+            self._scroll_to(message)
+
+    def _scroll_to(self, message: QWidget) -> None:
+        # Otherwise Qt measures what is inside at the next turn of the event loop.
+        QApplication.sendEvent(self.widget(), QEvent(QEvent.Type.LayoutRequest))
+        self.verticalScrollBar().setValue(message.y())
 
     def text(self, key: str) -> str | None:
         message = self._messages.get(key)
         return None if message is None else message.text
 
 
+@guarded
 class _Message(QFrame):
     painted = Signal()
     """For the first time."""
@@ -102,6 +147,7 @@ class _Message(QFrame):
         return super().eventFilter(watched, event)
 
 
+@guarded
 class Words(QLabel):
     """Text that can be reached from the keyboard, so that it can be read again and copied. There is
     a frame around it then."""

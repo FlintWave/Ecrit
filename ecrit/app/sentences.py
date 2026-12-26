@@ -34,6 +34,16 @@ MISTAKE = (
     "Écrit made a mistake while it was keeping your changes. It has put that right and goes on "
     "keeping them. If you see this often, please tell us."
 )
+WENT_WRONG = (
+    "Écrit made a mistake, so what you did last may not have worked. Please look at the page, and "
+    "do it again if you need to. If this keeps happening, please tell us."
+)
+NOT_CLOSED = (
+    "Écrit made a mistake while closing, and cannot say whether your last changes are safe. To be "
+    "sure, copy everything into another program first. If you close anyway, what is not kept is "
+    "lost."
+)
+NOT_STARTED = "Écrit made a mistake and cannot start. Your script file was not changed."
 TAB = (
     "The Tab key does nothing on the page yet. To leave the page, press Escape. To come back, "
     "press Escape again."
@@ -88,6 +98,18 @@ _WHY_STILL_OPEN = {
 def name_of(path: Path) -> str:
     """A path as text that can be shown, also when its name is none."""
     return str(path).encode("utf-8", "backslashreplace").decode()
+
+
+def noted(log: Path) -> str:
+    """Behind a message about a mistake, if the log could be written."""
+    return f"What went wrong is noted in {name_of(log)}, and none of your words are in there."
+
+
+def no_settings(set_aside: Path | None) -> str:
+    said = "Écrit could not read its settings, so it starts with the usual ones."
+    if set_aside is None:
+        return said
+    return f"{said} The old ones are in {name_of(set_aside)}."
 
 
 def unreadable(script: Path, why: OSError | CoreRefusal, *, is_known: bool = False) -> str:

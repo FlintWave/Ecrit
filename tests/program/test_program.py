@@ -234,7 +234,7 @@ def test_a_file_that_cannot_be_read_is_explained(desk, content: bytes | None) ->
     assert why.startswith("Low Water.fountain cannot be opened")
     assert writer.sees["page"] is None
     writer.closes()
-    assert not desk.data.exists()
+    assert not (desk.data / "histories").exists()
 
 
 def test_a_script_that_is_gone_still_has_its_changes(desk) -> None:
@@ -271,7 +271,8 @@ def test_where_the_changes_are_kept_without_an_option(desk) -> None:
 def test_a_history_that_cannot_be_opened(desk) -> None:
     desk.data.write_text("This is no folder.")
     writer = desk.starts()
-    [why, line] = writer.sees["words"]
+    [why, settings, line] = writer.sees["words"]
+    assert settings == "Écrit could not read its settings, so it starts with the usual ones."
     assert why.endswith("Nothing you type here is being kept.")
     assert (writer.sees["page"], line) == (AS_IN_THE_FILE, NEVER_KEPT)
     writer.closes()  # Nothing was typed, so there is nothing to ask.
@@ -279,8 +280,8 @@ def test_a_history_that_cannot_be_opened(desk) -> None:
     writer = desk.starts()
     writer.types("a")
     writer.stays_open()
-    assert "Écrit is staying open because what you typed is only in" in writer.sees["words"][1]
-    assert writer.sees["buttons"] == ["Copy Everything", "Close Anyway"]
+    assert "Écrit is staying open because what you typed is only in" in writer.sees["words"][2]
+    assert writer.sees["buttons"] == ["OK", "Copy Everything", "Close Anyway"]
     assert writer.types("b")["page"] == ["abINT. HUT - DAY", "Rain."]
     copied = writer.clicks("Copy Everything")["copied"]
     assert copied.split() == ["abINT.", "HUT", "-", "DAY", "Rain."]
@@ -513,7 +514,7 @@ def test_the_typing_test_keeps_nothing(desk) -> None:
     writer = desk.starts(options=("--data-folder", str(desk.data), "--typing-test"))
     assert writer.types("a")["page"] == ["aINT. HUT - DAY", "Rain."]
     writer.closes()
-    assert not desk.data.exists()
+    assert not (desk.data / "histories").exists()
     writer = desk.starts()
     assert writer.sees["page"] == AS_IN_THE_FILE
     writer.closes()

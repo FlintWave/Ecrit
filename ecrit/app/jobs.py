@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from PySide6.QtCore import QObject, Qt, QThreadPool, Signal
 
+from ecrit.app.trouble import TOLD, Ours
+
 if TYPE_CHECKING:
     from ecrit._core import Snapshot
     from ecrit.app.live import LiveProject
@@ -106,7 +108,7 @@ class Jobs(QObject):
         part = self._live.part(job.snapshot.part)
         is_old = newer is not None or part.version != job.snapshot.version
         if mistake is not None:
-            log.error("%s has failed.", job.name, exc_info=mistake)
+            log.error("%s has failed.", Ours(job.name), exc_info=mistake, extra=TOLD)
         if is_old:
             return
         if mistake is None:

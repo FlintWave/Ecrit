@@ -744,5 +744,9 @@ def count_words(snapshot: Snapshot) -> int:
     meanwhile."""
 
 def core_version() -> str: ...
+def take_failures() -> list[str]:
+    """Where the core has failed since this was asked last, as files and lines of its source code.
+    What it said is left out here and on standard error, because it can quote the script."""
+
 def is_debug_build() -> bool:
     """Whether the core was built for finding bugs. Such a core is many times slower."""

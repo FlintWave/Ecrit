@@ -98,6 +98,9 @@ class Program:
     def resizes(self, width: int, height: int) -> dict:
         return self._ask("resize", width=width, height=height)
 
+    def moves(self, x: int, y: int) -> dict:
+        return self._ask("move", x=x, y=y)
+
     def clicks_scene(self, row: int) -> dict:
         return self._ask("click_scene", row=row)
 
@@ -111,6 +114,11 @@ class Program:
     def core_breaks(self) -> dict:
         """At the next edit."""
         return self._ask("break")
+
+    def mistake_in(self, where: str) -> dict:
+        """From now on that part of the program fails, with words of the script in the mistake."""
+        self.may_err = True
+        return self._ask("plant", where=where)
 
     def counting_takes(self, seconds: float) -> dict:
         return self._ask("slow_count", seconds=seconds)
@@ -161,10 +169,11 @@ class Desk:
             "USERPROFILE": str(self.home),
             "XDG_DATA_HOME": str(self.home / "data"),
             "XDG_CONFIG_HOME": str(self.home / "config"),
+            "XDG_STATE_HOME": str(self.home / "state"),
             "XDG_CACHE_HOME": str(cache),
             "PYTHONPATH": str(DRIVER),
             "PYTHONIOENCODING": "utf-8",
-            "QT_QPA_PLATFORM": "offscreen",
+            "QT_QPA_PLATFORM": os.environ["QT_QPA_PLATFORM"],
             "ECRIT_STRICT": "1",
         }
 
@@ -174,8 +183,12 @@ class Desk:
         *,
         options: Sequence[str] | None = None,
         core: ModuleType | None = None,
+        screens: Sequence[tuple[int, int, int, int]] = (),
     ) -> Program:
+        """The screens are given as x, y, width and height."""
         env = self.env | ({"ECRIT_CORE_FOR_TESTS": str(core.__file__)} if core else {})
+        if screens:
+            env["QT_QPA_PLATFORM"] = f"offscreen:configfile={self._written_down(screens)}"
         if options is None:
             options = ("--data-folder", str(self.data))
         command = [sys.executable, "-m", "ecrit", *options, str(script or self.script)]
@@ -183,6 +196,17 @@ class Desk:
         program = Program(command, env, errors)
         self.programs.append(program)
         return program
+
+    def _written_down(self, screens: Sequence[tuple[int, int, int, int]]) -> str:
+        names = ("x", "y", "width", "height")
+        as_usual = {"logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}
+        file = self.home / "screens.json"
+        all_ = [
+            {"name": f"screen {n}"} | dict(zip(names, own, strict=True)) | as_usual
+            for n, own in enumerate(screens)
+        ]
+        file.write_text(json.dumps({"screens": all_}))
+        return os.path.relpath(file)  # A colon would end it for Qt.
 
 
 @pytest.fixture(scope="session")

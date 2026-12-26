@@ -408,7 +408,7 @@ Settled while building 3.3:
 - **Closing:** end a composition, take no more edits, finish what has to be finished, close the history, write the settings. If the words are not safe, the
   window stays open and says why.
 
-**Built so far (3.1),** in `ecrit/app/start.py`. The log file, settings and mistakes in slots are task 3.5.
+**Closing, built with 3.1,** in `ecrit/app/start.py`.
 
 - **The first attempt to close is made while the window is being asked,** and may take a second. A computer that is shutting down gets its answer at once then. As long
   as the disk does not answer, up to ten attempts follow, and the window is painted and hears the writer between two of them. All other trouble ends closing at once.
@@ -425,6 +425,40 @@ Settled while building 3.3:
 
 **With jobs (3.3)** closing goes on like this: once the history is closed and the window may go, the jobs are closed (D7), the window goes, and the program waits for the
 job that still runs. If the window stays open because something is not safe, counting goes on.
+
+**Settings (3.5),** in `ecrit/app/settings.py`.
+
+- **Where:** `settings.json` in the settings folder of the system, and with `--data-folder` in that folder, next to the histories and the log.
+- **Before it is written it is read again,** and only what was changed in this window is replaced. So two windows do not take each other's settings back.
+- **An entry that makes no sense** counts as if it were missing, and stays until the writer changes that very setting. A file that makes no sense is renamed to
+  `settings-unreadable.json`, and a message says where it is. A file that the computer refuses to read is left alone and never replaced.
+- **They are written when the window closes,** once the words are safe. After a crash those from the time before count. If they cannot be written, the log says so and the
+  window closes.
+- **Text size:** 100, 125, 150, 175 and 200 percent, for everything in the window and on the page. The line with the cursor stays where it is on the screen. At 120 pages
+  this takes less than 0.2 s.
+- **The window** gets its size and place back from Qt, which moves it to where a screen is
+  ([Qt](https://doc.qt.io/qt-6/restoring-geometry.html)). If the screen is of quite another size, Qt declines. It did in a trial
+  that went from 1920 to 2560 pixels. So the size is kept beside it, and fitted to the screen. On Wayland no program can place its own window, so there only the size comes back.
+
+**Mistakes (3.5),** in `ecrit/app/trouble.py` and `ecrit/ui/guard.py`.
+
+- **One rule:** whatever is logged as an error is also told to the writer. A place that tells it in better words, such as "Écrit made a mistake while counting the
+  words", says so in the log message.
+- **Slots, timers and threads:** PySide hands such mistakes to `sys.excepthook`, and Python those of threads to `threading.excepthook`
+  ([PYSIDE-2900](https://bugreports.qt.io/browse/PYSIDE-2900), [fman](https://fman.io/blog/pyqt-excepthook)). Both lead to the log and the message row.
+- **Methods that Qt calls,** such as `keyPressEvent`, are different. PySide keeps the mistake until Python is asked for something again, and raises it there
+  ([pytest-qt](https://pytest-qt.readthedocs.io/en/latest/virtual_methods.html)). In a trial with the real window it went on through handlers that had done nothing wrong, and three of six
+  trials ended in a crash. So every class with such methods is marked `@guarded`: the mistake is caught in the method itself, and Qt gets an answer that does no
+  harm. A test looks through all classes for one without it.
+- **The log has fixed words, numbers and lines of code.** Of a mistake it has the type and the lines that it went through. The text of a mistake is left out, because Python,
+  Qt and the core quote what they could not deal with. All other text is left out too, unless the code marks it as Écrit's own. Standard error gets the same, since many
+  systems keep it. A panic in the core says only where it was, for the same reason.
+- **What repeats itself** is told once, and written the first, tenth, hundredth time and so on.
+- **The file** is `ecrit.log` in the folder for the state of programs ([Qt](https://doc.qt.io/qt-6/qstandardpaths.html)). It is 500 KB at most, with one older file beside it, and
+  only this account can read it. Python's own `RotatingFileHandler` does that.
+- **If the app cannot start** because of a mistake, a dialog says so. If closing makes one, the window stays and offers Copy Everything and Close Anyway.
+- **Messages have at most 40 percent of the height of the window** and can be scrolled, with the newest in view. At 200 percent their words were cut off before.
+- **Not done:** a crash of the whole process leaves nothing in the log. If a file of the app is missing, the check at the start says so only in the terminal.
 
 ### D10. Which history belongs to a file
 Until `project-folder`, a project is one script file. Its history is in the app's data folder, in a folder with a random name and a small file that

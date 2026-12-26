@@ -27,7 +27,7 @@ def _use(file: str) -> None:
 if file := os.environ.get("ECRIT_CORE_FOR_TESTS"):
     _use(file)
 
-from PySide6.QtCore import QObject, QPoint, Qt, Signal  # noqa: E402
+from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
@@ -44,7 +44,8 @@ from ecrit import _core as core  # noqa: E402
 from ecrit.app import commands  # noqa: E402
 from ecrit.ui import word_count  # noqa: E402
 from ecrit.ui.page.look import kind_of  # noqa: E402
-from ecrit.ui.scenes import SceneList  # noqa: E402
+from ecrit.ui.scenes import SceneList, SceneModel  # noqa: E402
+from ecrit.ui.window import Window  # noqa: E402
 
 histories = []
 _History = core.History
@@ -118,6 +119,8 @@ class Driver(QObject):
                 choose(window, command["menu"], command["entry"])
             case "resize":
                 window.resize(command["width"], command["height"])
+            case "move":
+                window.move(command["x"], command["y"])
             case "click_scene":
                 view = window.findChild(SceneList).view
                 row = view.visualRect(view.model().index(command["row"]))
@@ -131,6 +134,8 @@ class Driver(QObject):
                 sys.modules["ecrit.app.start"].ATTEMPTS = command["count"]
             case "break":
                 core.panic_after_for_test(1)
+            case "plant":
+                plant(command["where"])
             case "slow_count":
                 slow["seconds"] = command["seconds"]
             case "time_keys":
@@ -139,6 +144,28 @@ class Driver(QObject):
         if window.isVisible():
             QApplication.processEvents()  # What was added to the window is shown only then.
         tell(seen(window))
+
+
+def plant(where: str) -> None:
+    """Has a part of the program fail in the way that Python does, which quotes what it had."""
+
+    def fails(*_: object, **__: object) -> None:
+        page = shown_window().findChild(QTextEdit)
+        int(f"{page.toPlainText()} {shown_window().windowTitle()} {sys.argv}")
+
+    match where:
+        case "a button":
+            SceneList.move = fails
+        case "an event handler":
+            Window._switch = fails
+        case "a timer":
+            QTimer.singleShot(0, fails)
+        case "a thread":
+            threading.Thread(target=fails).start()
+        case "a listener":
+            SceneModel.follow = fails
+        case "a job":
+            word_count.count_words = fails
 
 
 def time_keys(window: QWidget, text: str) -> dict:
@@ -262,6 +289,10 @@ def seen(window: QWidget) -> dict:
         "selected": pages[0].textCursor().selectedText() if pages else None,
         "cursor": pages[0].textCursor().position() if pages else None,
         "can_write": bool(pages) and not pages[0].isReadOnly(),
+        "size": window.size().toTuple(),
+        "at": window.pos().toTuple(),
+        "is_maximized": window.isMaximized(),
+        "text_size": window.font().pixelSize(),
         "words": [own.text() for own in others if isinstance(own, QLabel)],
         "buttons": [own.text() for own in others if isinstance(own, QPushButton)],
         "scenes": list_of_scenes(scenes),

@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 from PySide6.QtCore import QObject, QTimer, Signal
 from shiboken6 import isValid
 
+from ecrit.app.trouble import TOLD, Ours
+
 if TYPE_CHECKING:
     from ecrit._core import (
         Kind,
@@ -194,14 +196,15 @@ class LiveProject(QObject):
         started = time.perf_counter()
         try:
             hear(what)
-        except Exception:
-            log.exception("%s has failed and hears of no more changes.", listening.name)
+        except BaseException:  # A panic in the core is no `Exception`.
+            name = Ours(listening.name)
+            log.exception("%s has failed and hears of no more changes.", name, extra=TOLD)
             self.stop_listening(listening.listener)
             self.removed.emit(listening.name)
             return
         taken = (time.perf_counter() - started) * 1_000
         if taken > SLOW_MS:
-            log.warning("%s took %.0f ms for a change.", listening.name, taken)
+            log.warning("%s took %.0f ms for a change.", Ours(listening.name), taken)
 
 
 class LivePart:

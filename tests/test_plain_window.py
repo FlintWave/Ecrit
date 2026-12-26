@@ -5,10 +5,10 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 from pytestqt.qtbot import QtBot
 
 from ecrit._core import Project
@@ -175,6 +175,91 @@ def test_a_long_message_does_not_make_the_window_wider(window: Window) -> None:
     QApplication.processEvents()
     assert window.width() == 800
     assert window.minimumSizeHint().width() < 400
+
+
+LONG = "The rain has not stopped since morning, and nobody knows when it will. " * 4
+
+
+def in_view(window: Window, own: QWidget) -> bool:
+    """Whether all of it can be seen."""
+    viewport = window.messages.viewport()
+    place = QRect(own.mapTo(viewport, QPoint()), own.size())
+    return own.isVisible() and viewport.rect().contains(place)
+
+
+@pytest.mark.parametrize("percent", [100, 200])
+def test_messages_can_be_read_however_many_there_are(
+    window: Window, qtbot: QtBot, percent: int
+) -> None:
+    window.set_text_size(percent)
+    window.resize(1000, 900)
+    window.messages.tell("0", LONG, [("OK 0", lambda: None)])
+    QApplication.processEvents()
+    [words] = [own for own in window.findChildren(QLabel) if own.text() == LONG]
+    # One of them has all the room it needs.
+    qtbot.waitUntil(lambda: in_view(window, words))
+    assert words.height() >= words.heightForWidth(words.width())
+    height = window.height()
+    for n in range(1, 6):
+        window.messages.tell(str(n), f"{n}. {LONG}", [(f"OK {n}", lambda: None)])
+        newest = button(window, f"OK {n}")
+        qtbot.waitUntil(lambda newest=newest: in_view(window, newest))
+    assert window.height() == height and window.page.height() > height / 4
+    assert window.minimumSizeHint().height() < 500
+    # All others are reached with the keyboard, and their words are not cut off.
+    press(window, ESCAPE)
+    for n in range(6):
+        words = QApplication.focusWidget()
+        assert words.text().endswith(LONG) and words.text().startswith(str(n) if n else "The")
+        assert in_view(window, words) and words.height() >= words.heightForWidth(words.width())
+        press(window, Qt.Key.Key_Tab)
+        assert QApplication.focusWidget() is button(window, f"OK {n}")
+        assert in_view(window, QApplication.focusWidget())
+        press(window, Qt.Key.Key_Tab)
+    for n in range(6):
+        window.messages.take_back(str(n))
+    QApplication.processEvents()
+    assert not window.messages.isVisible() and window.page.y() < 100
+
+
+def test_a_message_that_is_higher_than_its_room(window: Window) -> None:
+    """The keys that scroll a page do it, and nothing is out of reach."""
+    window.messages.tell("a", LONG * 6, [("Fine", lambda: None)])
+    QApplication.processEvents()
+    bar = window.messages.verticalScrollBar()
+    assert bar.value() == 0 < bar.maximum()  # It is read from its beginning.
+    press(window, ESCAPE)
+    for _ in range(20):
+        press(window, Qt.Key.Key_PageDown)
+    assert bar.value() == bar.maximum()
+    for _ in range(20):
+        press(window, Qt.Key.Key_PageUp)
+    assert bar.value() == 0
+    assert window.height() == 600 and window.page.height() > 200
+
+
+def test_without_a_page_the_messages_have_the_whole_window(window: Window) -> None:
+    window.show_no_page()
+    window.set_text_size(200)
+    window.resize(700, 700)
+    window.messages.tell("a", LONG)
+    QApplication.processEvents()
+    [words] = [own for own in window.findChildren(QLabel) if own.text() == LONG]
+    assert in_view(window, words) and words.height() >= words.heightForWidth(words.width())
+    assert words.height() > 0.4 * window.height()
+
+
+@pytest.mark.parametrize("percent", [125, 200])
+def test_another_size_for_all_text(window: Window, percent: int) -> None:
+    window.messages.tell("a", "One", [("Fine", lambda: None)])
+    window.set_text_size(percent)
+    window.messages.tell("b", "Two", [("Good", lambda: None)])
+    QApplication.processEvents()
+    shown = [own for own in window.findChildren(QWidget) if isinstance(own, QLabel | QPushButton)]
+    menus = [own.menu() for own in window.menu_bar.actions()]
+    everything = [window.page, window.scenes.view, window.menu_bar, *menus, *shown]
+    assert len(shown) > 6
+    assert {own.fontInfo().pixelSize() for own in everything} == {16 * percent // 100}
 
 
 def test_whoever_may_not_close_stays(qapp: QApplication) -> None:

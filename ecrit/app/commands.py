@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent, QKeySequence
 
+from ecrit.app.settings import SIZES
 from ecrit.ui.kinds import KINDS, name_of
 
 if TYPE_CHECKING:
@@ -100,6 +101,14 @@ def _no_scene_up(program: Program) -> str | None:
 
 def _no_scene_down(program: Program) -> str | None:
     return _no_writing(program) or program.scenes.why_not_move("down")
+
+
+def _no_larger(program: Program) -> str | None:
+    return None if program.text_size < SIZES[-1] else "this is the largest"
+
+
+def _no_smaller(program: Program) -> str | None:
+    return None if program.text_size > SIZES[0] else "this is the smallest"
 
 
 def _no_list(program: Program) -> str | None:
@@ -251,6 +260,32 @@ COMMANDS = (
         menu="&View",
         keys=("Ctrl+L",),
         why_not=_no_list,
+    ),
+    Command(
+        "view.larger",
+        "&Larger Text",
+        lambda program: program.change_text_size(+1),
+        menu="&View",
+        # On many keyboards the plus needs Shift, and nobody holds it down for this.
+        keys=(_Key.ZoomIn, "Ctrl+="),
+        why_not=_no_larger,
+        begins_group=True,
+    ),
+    Command(
+        "view.smaller",
+        "S&maller Text",
+        lambda program: program.change_text_size(-1),
+        menu="&View",
+        keys=(_Key.ZoomOut,),
+        why_not=_no_smaller,
+    ),
+    Command(
+        "view.usual_size",
+        "&Usual Text Size",
+        lambda program: program.set_text_size(SIZES[0]),
+        menu="&View",
+        keys=("Ctrl+0",),
+        why_not=lambda program: None if program.text_size != SIZES[0] else "it is that already",
     ),
     Command("message.done", "OK", lambda program, key: program.messages.take_back(key)),
     Command(

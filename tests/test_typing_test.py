@@ -47,6 +47,10 @@ def use(qapp: QApplication, tmp_path: Path, monkeypatch) -> Callable[..., int]:
             [program] = programs
             assert QTest.qWaitForWindowActive(program.window)
             act(program)
+            while (
+                program.part and program.live._waiting
+            ):  # Nobody hears of it once the window is gone.
+                qapp.processEvents()
             assert program.window.close()  # Nobody is asked, because nothing was to be kept.
             program.window.deleteLater()
             qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -67,7 +71,7 @@ def test_the_sample_in_the_window_of_the_app(use, tmp_path: Path) -> None:
         assert program.page.toPlainText().startswith("typed ")
 
     assert use("1", act=write) == 0
-    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "data" / "histories").exists()
 
 
 def test_a_file_stays_as_it_is(use, tmp_path: Path) -> None:
@@ -86,7 +90,10 @@ def test_a_file_stays_as_it_is(use, tmp_path: Path) -> None:
 
     assert use(str(path), act=write) == 0
     assert path.read_bytes() == SCRIPT and path.stat().st_mtime_ns == before.st_mtime_ns
-    assert list(tmp_path.iterdir()) == [path]
+    kept = {own.name for own in (tmp_path / "data").iterdir()}
+    assert kept == {"settings.json", "ecrit.log"} and "typed" not in "".join(
+        own.read_text("utf-8") for own in (tmp_path / "data").iterdir()
+    )
 
 
 @pytest.mark.parametrize("data", [None, b"Caf\xe9.\n"])

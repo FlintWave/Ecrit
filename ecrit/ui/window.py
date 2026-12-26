@@ -7,11 +7,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt
+from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QSize, Qt
 from PySide6.QtGui import QCloseEvent, QContextMenuEvent, QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMenu, QMenuBar, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
+from ecrit.ui.guard import guarded
 from ecrit.ui.messages import MessageRow, Words
 from ecrit.ui.page import ScriptPage
 from ecrit.ui.scenes import SceneList
@@ -21,9 +22,15 @@ if TYPE_CHECKING:
     from ecrit.ui.controls import Controls
 
 TEXT_SIZE = 16
+"""In pixels, at 100 percent."""
+SIZE = 1000, 900
+"""For the first time, if the screen has room for it."""
 SPACE = 12
+MESSAGES = 0.4
+"""They get at most so much of the height of the window."""
 
 
+@guarded
 class Window(QWidget):
     def __init__(self, title: str, may_close: Callable[[], bool], controls: Controls) -> None:
         """`may_close` is asked whenever the window is about to close, whoever wants that. If it
@@ -47,10 +54,9 @@ class Window(QWidget):
         self._place: ScriptPage | Words = self.page
         QApplication.instance().focusChanged.connect(self._focus_changed)
         self.messages.focus_left.connect(self._focus_left)
+        self.messages.changed.connect(self._make_room)
         self.scenes.focus_left.connect(self.show_page)
         self.page.menu_asked.connect(self._show_menu)
-        self._set_text_size(TEXT_SIZE)
-
         middle = QHBoxLayout()
         middle.setSpacing(SPACE)
         middle.addWidget(self.scenes)
@@ -65,6 +71,7 @@ class Window(QWidget):
         below.addWidget(self.line, 1)
         below.addWidget(self.count)
         layout.addLayout(below)
+        self.set_text_size(100)
 
     def show_no_page(self) -> None:
         """There is no script to show, only what the messages say."""
@@ -75,13 +82,36 @@ class Window(QWidget):
         self.count.hide()
         self.layout().addStretch(1)
 
-    def _set_text_size(self, pixels: int) -> None:
+    # How it looks and where it stands
+
+    def come_back(self, size: tuple[int, int] | None, stood_at: str | None) -> None:
+        """Gives the window the size and place that it had. If there is no such screen any more, or
+        a smaller one, Qt puts it where it can be seen. If the screen is quite another one, Qt says
+        no, and then only the size counts."""
+        if self.restoreGeometry(QByteArray.fromBase64((stood_at or "").encode("ascii", "replace"))):
+            return
+        self.resize(QSize(*(size or SIZE)).boundedTo(self.screen().availableSize()))
+
+    @property
+    def usual_size(self) -> tuple[int, int]:
+        """The one that it goes back to if it fills the screen now."""
+        return self.normalGeometry().size().toTuple()
+
+    @property
+    def stands_at(self) -> str:
+        """Where it stands and whether it fills the screen, in the words of Qt."""
+        return self.saveGeometry().toBase64().toStdString()
+
+    def set_text_size(self, percent: int) -> None:
+        """Of everything in the window, also of the script."""
+        pixels = round(TEXT_SIZE * percent / 100)
         menus = self.menu_bar.findChildren(QMenu)
         for widget in (self, self.menu_bar, *menus, self.page):
             font = widget.font()
             font.setPixelSize(pixels)
             widget.setFont(font)
         self.scenes.set_font(self.font())
+        self._make_room()
 
     # The page and the list beside it
 
@@ -104,9 +134,11 @@ class Window(QWidget):
 
     def _make_room(self) -> None:
         """The page comes first. If its column does not have its whole width beside the list, there
-        is only one of them."""
+        is only one of them. Messages get a part of the height, and all of it without a page."""
         sides = self.layout().contentsMargins()
-        room = self.width() - sides.left() - sides.right() - SPACE - self.scenes.width_beside
+        width = self.width() - sides.left() - sides.right()
+        self.messages.fit(width, int(self.height() * (MESSAGES if self._has_page else 1)))
+        room = width - SPACE - self.scenes.width_beside
         is_room = self.has_scenes and room >= self.page.whole_width()
         self.is_list_alone = self.is_list_alone and self.has_scenes and not is_room
         self.scenes.fill(self.is_list_alone)
@@ -159,10 +191,9 @@ class Window(QWidget):
         menu.popup(at)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        event.ignore()  # Should there be a mistake now, the window stays.
         if self._may_close():
             event.accept()
-        else:
-            event.ignore()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         """Escape comes here once the page has no use for it. A menu that is open takes it first.

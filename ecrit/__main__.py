@@ -24,7 +24,8 @@ def main(argv: list[str] | None = None) -> int:
         "--data-folder",
         type=Path,
         metavar="FOLDER",
-        help="keep the changes in this folder, and not where this account has them",
+        help="keep the changes, the settings and the log in this folder, and not where this "
+        "account has them",
     )
     parser.add_argument("--self-check", action="store_true", help="check that the app is complete")
     parser.add_argument(

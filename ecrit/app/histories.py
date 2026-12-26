@@ -134,7 +134,7 @@ def look_after(place: Place) -> None:
     """Writes the note again if it is gone. If somebody deletes the folder while the script is open,
     the history makes a new one by itself, but without the note nobody would find it."""
     if not (place.folder / NOTE).exists():
-        log.warning("The note in %s was gone.", place.folder)
+        log.warning("The note of a history was gone.")
         write_down(place)
 
 
@@ -150,7 +150,7 @@ def _all(root: Path) -> tuple[list[Place], list[Path]]:
             places.append(_read(folder))
         except (OSError, ValueError) as error:
             if any(folder.glob(f"{HISTORY}*")):
-                log.warning("The note in %s cannot be read: %s", folder, error)
+                log.warning("The note of a history cannot be read: %s", error)
                 unreadable.append(folder)
             # Otherwise the app ended while it made the folder, and nothing is in it.
     return places, unreadable
