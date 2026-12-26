@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::desk::{Desk, Does, LONG, opens, quick};
 use common::{Scratch, check, known, left_behind, left_behind_of, names, seal};
@@ -422,6 +422,37 @@ fn a_history_that_has_used_all_numbers_is_read_and_says_so() {
             );
         }
     }
+}
+
+/// A repair begins with a new file. When the disk refuses that, it is told at once, and nothing of it is an answer for whoever
+/// asks later.
+#[test]
+fn a_repair_that_the_disk_refuses_is_told_and_begun_again() {
+    let mut desk = closed("refused", true);
+    let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+    let change = "UPDATE copies SET data = x'00' WHERE part = ?1";
+    let draft = desk.writer.session.draft().to_string();
+    assert!(conn.execute(change, [draft]).unwrap() > 0);
+    drop(conn);
+    // Nothing is tried or found by itself.
+    let later = LONG * 10;
+    let pace = Pace {
+        retry: later,
+        look: later,
+        quiet: later,
+        ..quick()
+    };
+    desk.keeper = opens(&desk.folder, pace, &desk.bell).unwrap();
+    desk.disk.writes(Does::Refuses(ErrorKind::Other));
+    let began = Instant::now();
+    let refused = desk.keeper.resume(None, LONG).map(drop);
+    assert!(matches!(refused, Err(Fault::Disk(_))), "{refused:?}");
+    // It would say the same when its time is over.
+    assert!(began.elapsed() < LONG / 2);
+    // The attempt that this leads to is refused as well, and then there is one more for the question.
+    desk.disk.writes(Does::RefusesOnce(ErrorKind::Other));
+    assert!(desk.keeper.resume(None, LONG).unwrap().is_some());
+    desk.keeper.close(LONG).unwrap();
 }
 
 /// Something that Écrit cannot do with a file will not work the second time either. Then it stops there and says so. All

@@ -13,7 +13,7 @@ use common::desk::{Desk, Disk, Does, LONG, impatient, opens, quick};
 use common::{Scratch, known, left_behind, left_behind_of, names, times};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Said, Step};
-use ecrit_store::history::keeper::{Chore, Keeping, Pace};
+use ecrit_store::history::keeper::{Chore, Keeper, Keeping, Pace};
 use ecrit_store::history::open::{Beginning, Findings, History};
 use ecrit_store::history::point::Point;
 use ecrit_store::history::rows::FileState;
@@ -1510,6 +1510,211 @@ fn everyone_who_waits_for_a_flush_hears_when_all_is_there() {
         asks.into_iter().map(|ask| ask.join().unwrap()).collect()
     });
     assert_eq!(answers, vec![Ok(desk.standing().handed_over); 3]);
+    desk.close_and_check();
+}
+
+/// Nothing is tried again by itself while a test runs, only because somebody asks.
+fn tries_only_when_asked() -> Pace {
+    Pace {
+        retry: LONG * 10,
+        ..quick()
+    }
+}
+
+/// The disk has refused to begin a new file, and works again. The thread that writes is still removing what is left of that
+/// file, and takes note of the refusal only after it was sent on. The other end hears whenever a file is begun after this.
+fn refused_but_not_noted(desk: &mut Desk) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
+    let (held, is_held) = mpsc::channel();
+    let (go, goes) = mpsc::channel();
+    let (begins, begun) = mpsc::channel();
+    let disk = Arc::downgrade(&desk.disk);
+    let (mut is_refused, mut is_first) = (false, true);
+    desk.disk.before_each(Some(Box::new(move |step| {
+        let (Step::Commit(path) | Step::Remove(path)) = step else {
+            return;
+        };
+        if path.extension().is_none_or(|end| end != "new") {
+            return;
+        }
+        match step {
+            Step::Commit(_) if is_first => {
+                (is_first, is_refused) = (false, true);
+                disk.upgrade().unwrap().writes(Does::RefusesOnce(BROKEN));
+            }
+            Step::Remove(_) if is_refused => {
+                is_refused = false;
+                held.send(()).unwrap();
+                goes.recv().unwrap();
+            }
+            // What was left of an earlier attempt goes first of all.
+            Step::Remove(_) if !is_first => drop(begins.send(())),
+            _ => {}
+        }
+    })));
+    desk.disk.in_use(Does::RefusesOnce(BROKEN));
+    desk.writes(1);
+    is_held.recv_timeout(LONG).unwrap();
+    (go, begun)
+}
+
+/// Asks for something on another thread, and gives that enough time to be waiting for the answer.
+fn is_asked<T: Send + 'static>(
+    desk: &Desk,
+    asks: impl FnOnce(&Keeper) -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    let keeper = desk.keeper.clone();
+    let (begins, began) = mpsc::channel();
+    let asking = std::thread::spawn(move || {
+        begins.send(()).unwrap();
+        asks(&keeper)
+    });
+    began.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!asking.is_finished());
+    asking
+}
+
+/// Somebody asks while an attempt is going on that the disk has refused already. That says nothing about the disk as it is
+/// now. So another attempt follows at once, and only that is the answer.
+#[test]
+fn an_attempt_from_before_is_no_answer() {
+    type First = fn(&mut Desk);
+    type Asks = fn(&Keeper) -> Result<(), Fault>;
+    let ways: [(&str, First, Asks); 5] = [
+        ("flush", |_| {}, |keeper| keeper.flush(LONG).map(drop)),
+        (
+            "erase",
+            |_| {},
+            |keeper| keeper.erase(0, &[], LONG).map(drop),
+        ),
+        (
+            "resume",
+            |desk| desk.kept = None,
+            |keeper| keeper.resume(None, LONG).map(drop),
+        ),
+        ("close", |_| {}, |keeper| keeper.close(LONG).map(drop)),
+        (
+            "close-left",
+            |desk| desk.keeper.leave(),
+            |keeper| keeper.close(LONG).map(drop),
+        ),
+    ];
+    let answers = ways.map(|(what, first, asks)| {
+        let mut desk = Desk::either(what, 94, tries_only_when_asked());
+        desk.writes(20);
+        desk.flush().unwrap();
+        let (go, _begun) = refused_but_not_noted(&mut desk);
+        first(&mut desk);
+        let asking = is_asked(&desk, asks);
+        go.send(()).unwrap();
+        let answer = asking.join().unwrap();
+        if answer.is_ok() {
+            desk.keeper.close(LONG).unwrap();
+            let problems = desk.problems(desk.folder.path().to_owned());
+            assert_eq!(problems, Vec::<String>::new(), "{what}");
+        }
+        (what, answer)
+    });
+    assert_eq!(answers, ways.map(|(what, ..)| (what, Ok(()))));
+}
+
+/// The same when the file was begun only just now, and what was going on is a flush of it, or a write into it.
+#[test]
+fn a_flush_from_before_is_no_answer() {
+    type Sets = fn(&Disk, Does);
+    let refuses = Does::RefusesOnce(BROKEN);
+    let ways: [(&str, Sets, Does); 3] = [
+        ("flush-before", Disk::flusher, refuses),
+        ("write-before", Disk::in_use, refuses),
+        ("mistake-before", Disk::flusher, Does::PanicsOnce),
+    ];
+    let answers = ways.map(|(what, sets, then)| {
+        let mut desk = Desk::either(what, 95, tries_only_when_asked());
+        desk.writes(20);
+        desk.flush().unwrap();
+        desk.disk.in_use(Does::RefusesOnce(BROKEN));
+        desk.writes(1);
+        desk.flush().unwrap();
+        assert_eq!(number(&desk), 2, "{what}");
+        sets(&desk.disk, Does::Hangs);
+        desk.writes(5);
+        desk.disk.is_stuck();
+        let asking = is_asked(&desk, |keeper| keeper.flush(LONG));
+        sets(&desk.disk, then);
+        let answer = asking.join().unwrap();
+        if answer.is_ok() {
+            assert_eq!(number(&desk), 3, "{what}");
+            desk.close_and_check();
+        }
+        (what, answer.map(drop))
+    });
+    assert_eq!(answers, ways.map(|(what, ..)| (what, Ok(()))));
+}
+
+/// A new file is begun because somebody asks, and is given up for something that is older than the question: the thread that
+/// flushes was still busy with the file before, and makes a mistake there. Then they need not wait until it would be time for
+/// the next attempt.
+#[test]
+fn a_new_file_that_is_given_up_for_an_old_mistake_is_followed_by_another() {
+    let mut desk = Desk::either("old-mistake", 97, tries_only_when_asked());
+    desk.writes(20);
+    desk.flush().unwrap();
+    desk.disk.in_use(Does::RefusesOnce(BROKEN));
+    desk.writes(1);
+    desk.flush().unwrap();
+    desk.disk.flusher(Does::Hangs);
+    desk.writes(5);
+    desk.disk.is_stuck();
+    desk.disk.in_use(Does::RefusesOnce(BROKEN));
+    desk.writes(1);
+    desk.until("the second file is given up", |now| {
+        matches!(now.keeping, Keeping::NotKept(_))
+    });
+    // All edits are flushed with a new file, but not what is known about other files.
+    let file = known(desk.writer.session.draft(), 1, FileState::Read, 1, "Salt");
+    desk.keeper.add_file(file).unwrap();
+    let asking = is_asked(&desk, |keeper| keeper.flush(LONG));
+    desk.until("there is a third file", |now| {
+        !matches!(now.keeping, Keeping::NotKept(_))
+    });
+    desk.disk.flusher(Does::PanicsThenHangs);
+    desk.until("the third file is given up", |now| now.mistake.is_some());
+    desk.until("there is a fourth file", |now| {
+        !matches!(now.keeping, Keeping::NotKept(_))
+    });
+    desk.disk.flusher(Does::Works);
+    assert_eq!(asking.join().unwrap().map(drop), Ok(()));
+    assert_eq!(number(&desk), 4);
+    desk.close_and_check();
+}
+
+/// While the disk refuses, whoever asks hears that after one new attempt, and never waits longer than they said.
+#[test]
+fn one_more_attempt_is_enough_for_an_answer() {
+    let mut desk = Desk::either("one-more", 96, tries_only_when_asked());
+    desk.writes(20);
+    desk.flush().unwrap();
+    let (go, begun) = refused_but_not_noted(&mut desk);
+    // The attempt does not end.
+    let began = Instant::now();
+    let refused = desk.keeper.flush(Duration::from_millis(50));
+    assert!(matches!(refused, Err(Fault::Disk(_))), "{refused:?}");
+    assert!(began.elapsed() < LONG / 2);
+    assert!(begun.try_recv().is_err());
+
+    let asking = is_asked(&desk, |keeper| keeper.flush(LONG));
+    desk.disk.does(Does::Refuses(BROKEN));
+    let began = Instant::now();
+    go.send(()).unwrap();
+    let refused = asking.join().unwrap();
+    assert!(matches!(refused, Err(Fault::Disk(_))), "{refused:?}");
+    // It would say the same when its time is over.
+    assert!(began.elapsed() < LONG / 2);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(begun.try_iter().count(), 1);
+    desk.disk.before_each(None);
+    desk.disk.does(Does::Works);
+    desk.flush().unwrap();
     desk.close_and_check();
 }
 

@@ -229,7 +229,7 @@ fn hand_on(shared: &Shared, going: Going) {
     if is_damaged {
         shared
             .lock()
-            .add_fault(epoch, Fault::Damaged(SPOILED.to_owned()));
+            .add_damage(epoch, Fault::Damaged(SPOILED.to_owned()));
         shared.work.notify_one();
     }
 }
@@ -243,7 +243,7 @@ mod tests {
     use crate::history::point::Point;
     use crate::history::rows::Sitting;
     use crate::history::stretch::Stretch;
-    use crate::history::waiting::{Found, Own, Pace};
+    use crate::history::waiting::{FileFault, Found, Own, Pace};
 
     const SLOW: Duration = Duration::from_secs(1);
     const TICK: Duration = Duration::from_millis(250);
@@ -343,15 +343,17 @@ mod tests {
         let state = shared.lock();
         assert!(!matches!(state.sessions[0].older, Older::Arrived(_)));
         assert_eq!(state.sessions[0].start, 5);
-        assert!(matches!(state.fault, Some((_, Fault::Damaged(_)))));
+        let found = state.fault.as_ref().map(|found| &found.fault);
+        assert!(matches!(found, Some(Fault::Damaged(_))));
     }
 
     /// A failed flush means that edits may be missing on the disk. Damage in what was read before must not
-    /// hide that, and least of all damage in another file.
+    /// hide that, and least of all damage in another file. It counts for the attempt in which the file was begun.
     #[test]
     fn what_was_found_first_is_not_hidden_by_a_damaged_stretch() {
-        let failed = |epoch| Some((epoch, Fault::Disk(String::new())));
-        let damaged = Some((3, Fault::Damaged(SPOILED.to_owned())));
+        let found = |epoch, work, fault| Some(FileFault { epoch, work, fault });
+        let failed = |epoch| found(epoch, 7, Fault::Disk(String::new()));
+        let damaged = found(3, 5, Fault::Damaged(SPOILED.to_owned()));
         for (of, before, after) in [
             (2, failed(3), failed(3)),
             (3, failed(3), failed(3)),
@@ -365,7 +367,7 @@ mod tests {
             );
             {
                 let mut state = shared.lock();
-                (state.epoch, state.fault) = (3, before);
+                (state.epoch, state.tried, state.fault) = (3, 5, before);
             }
             let session = ecrit_core::Session::new(vec![]);
             shared.lock().sessions.push(own(&session));

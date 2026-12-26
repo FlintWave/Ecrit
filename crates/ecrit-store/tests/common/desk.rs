@@ -34,6 +34,8 @@ pub enum Does {
     /// refuses in the middle of something that is done in several steps.
     RefusesSomeNames(ErrorKind),
     PanicsOnce,
+    /// Once, and after that it never answers.
+    PanicsThenHangs,
     /// Every time.
     Panics,
     /// It answers once and then never again.
@@ -212,6 +214,10 @@ impl Disk {
                 Does::Panics => panic!("a test asked for this"),
                 Does::PanicsOnce => {
                     *does = Does::Works;
+                    panic!("a test asked for this");
+                }
+                Does::PanicsThenHangs => {
+                    *does = Does::Hangs;
                     panic!("a test asked for this");
                 }
                 Does::Hangs => {
