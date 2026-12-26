@@ -42,7 +42,7 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: linux-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
       - name: Qt system libraries
         run: |
@@ -211,7 +211,7 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
       # cargo test downloads only what this system needs, but the boundary test
       # reads the full dependency list offline.
@@ -229,7 +229,7 @@ jobs:
           # Whatever fails, the rest runs too, so that one failure does not hide the next.
           failed=0
           cargo test --workspace --locked --no-fail-fast -- --skip "$LONGEST" || failed=1
-          cargo test --locked -p ecrit-store --test model "$LONGEST" -- --test-threads "$THREADS" || failed=1
+          cargo test --workspace --locked --test model "$LONGEST" -- --test-threads "$THREADS" || failed=1
           exit "$failed"
 
       - name: Build and test the package
