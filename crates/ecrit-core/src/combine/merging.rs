@@ -871,26 +871,20 @@ impl<'a> Merging<'a> {
     /// as many as both sides have, and what one side added comes on top of what the other left. A line that
     /// got a new name, was joined to another or was cut into pieces still counts.
     pub fn put_back_equal_lines(&mut self) {
-        // A line with a new name in it is still equal to the others.
-        let named = |sides: &[usize], paras: &[Paragraph]| -> Vec<Paragraph> {
+        // A line with a new name in it is still equal to the others, also to those in which the new name was
+        // forgotten.
+        let named = |paras: &[Paragraph]| -> Vec<Paragraph> {
             let named = paras.iter().map(|para| {
                 let mut para = para.clone();
-                for side in sides {
-                    para.text = self.names[*side].put_into(&para.text).into_owned();
+                for names in &self.names {
+                    para.text = names.put_into(&para.text).into_owned();
                 }
                 para
             });
             named.collect()
         };
         let has_new_names = self.names.iter().any(|names| !names.is_empty());
-        let named = has_new_names.then(|| {
-            let [one, other] = self.sides;
-            [
-                named(&[0, 1], self.old),
-                named(&[1], one),
-                named(&[0], other),
-            ]
-        });
+        let named = has_new_names.then(|| [self.old, self.sides[0], self.sides[1]].map(named));
         let [old, first, second] = named
             .as_ref()
             .map_or([self.old, self.sides[0], self.sides[1]], |named| {
@@ -912,22 +906,26 @@ impl<'a> Merging<'a> {
         let gone = old.iter().enumerate().filter_map(|(line, old)| {
             let is_joined = self.lines.is_joined.iter().any(|joined| joined[line]);
             let at = self.lines.all[line].at;
-            let on = [at[0].map(|row| &first[row]), at[1].map(|row| &second[row])];
+            let on = [
+                at[0].map(|row| (0, &first[row])),
+                at[1].map(|row| (1, &second[row])),
+            ];
             let is_there = on.iter().any(Option::is_some) && !is_joined;
             if self.stands[line].is_some() || !is_there || is_blank(old) {
                 return None;
             }
             let equal = EqualLines::of(old);
             let mut whole = on.into_iter().flatten();
-            let whole = whole.find(|para| EqualLines::of(para) == equal);
+            let whole = whole.find(|(_, para)| EqualLines::of(para) == equal);
+            let whole = whole.and_then(|(side, _)| {
+                let text = &self.para(side, line)?.text;
+                Some(self.names[1 - side].put_into(text).into_owned())
+            });
             let may_be_another = !self.how.ids_are_known || pasted.contains(&equal);
             may_be_another.then(|| {
-                (
-                    line,
-                    equal,
-                    whole.unwrap_or(old).text.clone(),
-                    whole.is_some(),
-                )
+                let is_whole = whole.is_some();
+                let text = whole.unwrap_or_else(|| old.text.clone());
+                (line, equal, text, is_whole)
             })
         });
         let mut gone: Vec<(usize, EqualLines, String, bool)> = gone.collect();

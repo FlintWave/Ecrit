@@ -13,8 +13,8 @@ use common::{Random, plain};
 use ecrit_core::combine::commands;
 use ecrit_core::{ParaId, ParaKind, Paragraph, Place, Session};
 use edits::Script;
+use edits::check::is_page_or_panel;
 use edits::many::{for_many, judge, rarely};
-use edits::number;
 use edits::traced::*;
 use edits::triples::{Library, combined, for_length, run};
 
@@ -124,6 +124,12 @@ fn too_few(case: &Case, versions: [&[Paragraph]; 4]) -> Vec<String> {
     // Both have the same words that are not there only if the shared version is the wrong one.
     let before = numbered(&case.shared);
     let [on_one, on_other] = case.sides.each_ref().map(|side| numbered(side));
+    let places = places([&case.shared, &case.sides[0], &case.sides[1]].map(|script| &script[..]));
+    let numbered = [&before, &on_one, &on_other].into_iter().flatten();
+    let page_numbers: HashSet<&String> = numbered
+        .filter(|(number, _)| places.contains(number))
+        .map(|(_, word)| &word.text)
+        .collect();
     let mut had_before: HashMap<String, i32> = HashMap::new();
     for (number, word) in &on_one {
         if on_other.contains_key(number) && !before.contains_key(number) {
@@ -141,7 +147,8 @@ fn too_few(case: &Case, versions: [&[Paragraph]; 4]) -> Vec<String> {
             let both_added = (one - was).min(other - was).max(get(&on_both, word));
             let least = one + other - was - both_added;
             // The number of a scene brings no scene back.
-            !names.contains(*word) && *word != "12a" && get(&now, word) < least
+            let is_number_of_scene = *word == "12a" || page_numbers.contains(word);
+            !names.contains(*word) && !is_number_of_scene && get(&now, word) < least
         })
         .cloned()
         .collect();
@@ -594,10 +601,11 @@ fn check_bare(case: &Case, ids_are_known: bool) -> Vec<&'static str> {
     let sides = seen.each_ref().map(|side| &side[..]);
     let needed = without_equal_news(needed(&case.shared, sides), &case.shared, sides);
     let lost = missing(&needed, &case.names, &result);
-    let name = if ids_are_known {
-        "lost (bare)"
-    } else {
-        "lost by words"
+    let name = match () {
+        () if ids_are_known => "lost (bare)",
+        // By words alone all empty panels are the same.
+        () if lost.iter().all(|word| is_page_or_panel(word)) => "panel",
+        () => "lost by words",
     };
     if !lost.is_empty() {
         // Of equal words nobody can say which one it is.
@@ -867,7 +875,7 @@ fn a_wrong_shared_version_loses_nothing() {
         }
         // Where words stand twice or in which place is for the other test. Here nobody could know better.
         let is_loss = |name: &&str| {
-            let losses = ["lost", "lost (bare)", "lost by words", "too few"];
+            let losses = ["lost", "lost (bare)", "lost by words", "panel", "too few"];
             losses.contains(name) || ["swapped", "commands", "refused"].contains(name)
         };
         let failed = check_all(&case)
@@ -880,7 +888,7 @@ fn a_wrong_shared_version_loses_nothing() {
     // By words alone, a short line or a heading that the wrong version has once too often is the one that
     // was changed or joined on a side.
     let seldom = ["lost by words", "too few"].map(|name| (name, rarely()));
-    judge(&failures, 100, &seldom);
+    judge(&failures, 100, &[seldom[0], seldom[1], ("panel", 1.0)]);
 }
 
 #[test]
@@ -913,10 +921,8 @@ fn every_word_of_a_comic_is_there() {
         print_smallest(&case, &failed);
         failed
     });
-    let count = 100 * number("ECRIT_ROUNDS", 1);
     let seldom = [
-        // By words alone all empty panels are the same.
-        ("lost by words", if count < 10_000 { 0.0 } else { 0.5 }),
+        ("panel", 3.0),
         ("doubled, moved", 5.0),
         ("back", 1.0),
         ("speaker", 4.0),

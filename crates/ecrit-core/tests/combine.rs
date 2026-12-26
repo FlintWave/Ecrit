@@ -2112,6 +2112,42 @@ fn a_scene_written_anew_is_another_one_if_its_id_is() {
     }
 }
 
+/// Each side took out one of two equal lines. One gave Tobias a new name, and forgot "Tobias's".
+#[test]
+fn equal_lines_are_counted_even_if_a_new_name_was_forgotten_in_one() {
+    let twice = "The telephone rings in Tobias's coat, and nobody answers.";
+    let above = "(to Tobias)\nWhat indeed. Tobias looks at the painting on the wall.";
+    let below = "Tobias pulls the curtain and dust falls on the painting.";
+    let end = "# Tobias Visits the Gallery\nINT. CAR";
+    let old = format!("{above}\n{twice}\n{twice}\n{below}\n{end}");
+    let one = format!("{above}\n{below}\n{end}").replace("Tobias", "Marcus");
+    let one = one.replace("the wall.\n", &format!("the wall.\n{twice}\n"));
+    let other = format!("{above}\n{twice}\n{below}");
+    let [old, one, other] = [&old, &one, &other].map(|script| file_version(script));
+    assert_eq!(times(&old, &one, &other, "The telephone rings"), 1);
+}
+
+/// The shared version is not the newest one that both contain. Since then somebody has put a speech in another
+/// place, where it got a new ID, which both know. One has written another "Great." in it.
+#[test]
+fn an_id_that_both_know_tells_which_of_two_equal_lines_is_the_old_one() {
+    let baker = (4, "BAKER");
+    let old = known(&[
+        (1, "They need me here, all of them."),
+        (2, "VELVEL"),
+        (3, "Great."),
+        baker,
+    ]);
+    let speech = [
+        baker,
+        (11, "They need me here, all of them."),
+        (12, "VELVEL"),
+    ];
+    let one = known(&[&speech[..], &[(13, "Great.")]].concat());
+    let other = known(&[&speech[..], &[(14, "Great."), (13, "Great.")]].concat());
+    assert_eq!(times(&old, &one, &other, "Great."), 2);
+}
+
 /// "PANEL 1" is the heading of every page, so with known IDs a new one is never taken for one that is gone.
 #[test]
 fn a_new_page_of_a_comic_is_not_the_one_that_was_taken_out() {

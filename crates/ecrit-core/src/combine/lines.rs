@@ -78,6 +78,9 @@ impl Lines {
             }
         };
         let mut found = [find(sides[0])?, find(sides[1])?];
+        if ids_are_known {
+            prefer_what_both_have(old, sides, &mut found);
+        }
         // If one side changed nothing, there is nothing that the other could have put elsewhere in vain.
         let mut moved = [vec![], vec![]];
         if !is_unchanged(sides[0]) && !is_unchanged(sides[1]) {
@@ -586,6 +589,36 @@ fn forget_what_both_may_have_removed(
                 found.splits.retain(|(_, whole)| *whole != line);
                 found.joins.retain(|(_, whole)| *whole != row);
             }
+        }
+    }
+}
+
+/// Where the shared version is not the newest one that both contain, both may have a paragraph that it does not
+/// know. If that is an old line on one side, it is the same line on the other, and not an equal one beside it.
+fn prefer_what_both_have(old: &[Paragraph], sides: [&[Paragraph]; 2], found: &mut [Matches; 2]) {
+    let mut row_of = found.each_ref().map(|found| {
+        let mut row_of = vec![None; old.len()];
+        for (row, line) in found.pairs.iter().enumerate() {
+            if let Some(line) = line {
+                row_of[*line] = Some(row);
+            }
+        }
+        row_of
+    });
+    for (first, second) in pairs_by_id(sides[0], sides[1]) {
+        let rows = [first, second];
+        let (side, line) = match [found[0].pairs[first], found[1].pairs[second]] {
+            [Some(line), None] => (1, line),
+            [None, Some(line)] => (0, line),
+            _ => continue,
+        };
+        let Some(taken) = row_of[side][line] else {
+            continue;
+        };
+        let [both, taken_for_it] = [rows[side], taken].map(|row| &sides[side][row]);
+        if taken_for_it.id != old[line].id && EqualLines::of(both) == EqualLines::of(taken_for_it) {
+            found[side].pairs.swap(rows[side], taken);
+            row_of[side][line] = Some(rows[side]);
         }
     }
 }

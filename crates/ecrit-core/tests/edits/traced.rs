@@ -36,7 +36,13 @@ pub fn is_letter(letter: char) -> bool {
 
 /// The words of a text in small letters, each with its number if it has one.
 pub fn words(text: &str) -> Vec<(String, Option<char>)> {
+    words_and_places(text).0
+}
+
+/// The numbers that a program gave to the page numbers of a text are the second.
+fn words_and_places(text: &str) -> (Vec<(String, Option<char>)>, Vec<char>) {
     let mut words: Vec<(String, Option<char>)> = vec![];
+    let mut places = vec![];
     let mut word = String::new();
     let mut before = None;
     for (at, letter) in text.char_indices().chain([(text.len(), ' ')]) {
@@ -46,13 +52,24 @@ pub fn words(text: &str) -> Vec<(String, Option<char>)> {
             let number = is_number(letter).then_some(letter);
             let word = std::mem::take(&mut word).replace('’', "'");
             let is_last = !text[at..].contains(is_letter);
-            if !is_place(before.as_deref(), &word, is_last) {
+            if is_place(before.as_deref(), &word, is_last) {
+                places.extend(number);
+            } else {
                 words.push((word.clone(), number));
             }
             before = Some(word);
         }
     }
-    words
+    (words, places)
+}
+
+/// The numbers of all words that say in one of the scripts only which page or panel it is. If somebody writes
+/// something else over "PAGE", the "1" behind it is still no word that anybody wrote.
+pub fn places<'a>(scripts: impl IntoIterator<Item = &'a [Paragraph]>) -> HashSet<char> {
+    let paras = scripts.into_iter().flatten();
+    paras
+        .flat_map(|para| words_and_places(&para.text).1)
+        .collect()
 }
 
 /// Marks that programs put in by themselves have no numbers.
@@ -662,6 +679,7 @@ pub fn numbered(script: &[Paragraph]) -> HashMap<char, Word> {
 pub fn needed(shared: &[Paragraph], sides: [&[Paragraph]; 2]) -> HashMap<char, String> {
     let was = numbered(shared);
     let on = sides.map(numbered);
+    let places = places([shared, sides[0], sides[1]]);
     let mut needed = HashMap::new();
     for side in [0, 1] {
         for (number, word) in &on[side] {
@@ -670,7 +688,8 @@ pub fn needed(shared: &[Paragraph], sides: [&[Paragraph]; 2]) -> HashMap<char, S
                 word.is_some_and(|word| sides[side][word.row].kind == ParaKind::Character)
             });
             let is_new = !was.contains_key(number);
-            if !is_name && (is_new || on[1 - side].contains_key(number)) {
+            let is_needed = is_new || on[1 - side].contains_key(number);
+            if is_needed && !is_name && !places.contains(number) {
                 needed.insert(*number, word.text.clone());
             }
         }
