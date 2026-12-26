@@ -1,7 +1,8 @@
 # Design
 
 Rules: "Saving", "On opening" and "Changes made outside Écrit" in section 5 of the design in `first-working-version`. Measured faults of
-disks and methods: S2 to S8 of `openspec/research/2026-12-23-safe-to-use-gate.md` and its reviewer's list.
+disks and methods: S2 to S8 of `openspec/research/2026-12-23-safe-to-use-gate.md` and its reviewer's list. How a file is replaced on the
+three systems, with sources: `openspec/research/2026-12-26-replacing-a-file.md`.
 
 ## Parts
 
@@ -9,6 +10,8 @@ disks and methods: S2 to S8 of `openspec/research/2026-12-23-safe-to-use-gate.md
 |---|---|
 | `ecrit-core`, `fountain/again.rs` | Reading a file again with the IDs that are already known |
 | `ecrit-store/src/files/place.rs` | A folder that was opened once, and files in it, without following links |
+| `.../files/names.rs` | What the files beside a script are called, and what that says about them |
+| `.../files/system/` | What Linux, macOS and Windows each do in their own way |
 | `.../files/swap.rs` | Writing a whole file so that the old or the new one is there at every moment |
 | `.../script.rs` | One open script: session, history, file, and what to do in which order |
 | `ecrit-py`, `ecrit/app/live.py` | Opening, saving now, closing and how things stand, on the live project. Saves are jobs that have to finish, and outside changes come in as edits like any other |
@@ -20,22 +23,37 @@ disks and methods: S2 to S8 of `openspec/research/2026-12-23-safe-to-use-gate.md
 2. Read the file on the disk and compare its hash with the last known one. If it differs, take the change in first (D6).
 3. Refuse a file that may not be written (its own permission, not only the folder's).
 4. Record in the history: a save has started, with size and hash. Flush the history.
-5. Write a new file beside it, flush it, give it the permissions, owner and attributes of the old one where the system allows it,
-   swap it in, flush the new file again and then the folder.
+5. Look once more whether the file is still the one from point 2. Write a new file beside it, give it the permissions, owner and attributes
+   of the old one, flush it, swap it in, flush the new file again and then the folder. Read the script by its name and compare: some
+   systems say that they have swapped and have not.
 6. Look at the file that was swapped out. If it is not the one from point 2, another program saved in that instant: keep it and take
-   it in.
+   it in. It is removed only after both flushes have worked. After a flush that failed, nothing old is removed.
 7. Record that the save finished. Only now the state is "Saved", if nothing was typed since.
 If nothing changed since the last save, nothing is written.
 
 ### D2. Where swapping does not work
-On FAT and exFAT, on folders where a swap fails, and for a file with several hard links: a complete spare is written and flushed beside
-the script, then the script is written in place and flushed, then the spare is removed. Its name does not end in `.fountain`. A
-folder that a Flatpak user picked is a FUSE folder over an ordinary disk, and swapping works there.
+On FAT and exFAT, on folders where a swap fails, for a file with several hard links, and for one whose owner, permissions or attributes a new
+file cannot get: a complete spare with the new script is written and flushed beside the script, then the script is written in place and
+flushed, then the spare is removed. Its name does not end in `.fountain`. A folder that a Flatpak user picked is a FUSE folder over an
+ordinary disk, and swapping works there.
+- **FAT is recognized, not tried.** Linux does swap on FAT, and a power cut then destroys the script. Behind the portal FAT is told by the length
+  of name that it allows, and by the permissions of a new file, which do not hold there.
+- **What is longer than before is written first,** behind the old end. A full disk shows there, before anything old is overwritten. After an
+  error the old script is written back.
+- **The spare is not renamed** on its way, because FAT can keep both names for one file. Its name says how long it has to be, with a
+  checksum, so a spare that was cut off is told from a whole one without the history.
+- **A single file that a Flatpak user picked** is replaced by a plain rename. A swap works there once, but the portal loses sight of the other
+  file and leaves one more on the disk with every save. Nothing can be looked at afterwards, so the look before is all there is. On FAT it is
+  written in place, and after a power cut the portal does not show the spare any more. The words are in the history then.
+- **A folder that takes no new files** gives an error, and the script is not touched. The words are in the history.
 
 ### D3. Names and links
 The script that the writer picked may be a link. It is followed once and the file behind it is saved. Nothing else is ever written
-through a link. Temporary files start with a dot, are named after the script, and are removed at the next opening if they are ours
-and older than the last finished save.
+through a link. On Linux and macOS every name is looked up in the folder that was opened. Windows has only paths, so the folder is held
+open there in a way that nobody can rename or remove it.
+Temporary files are called `.~Name.fountain.….tmp`: cloud programs leave out names that start or end like that. Each belongs to one script and is
+in one of two states. It was being written, and then the script had not been touched yet and nobody needs it. Or it is whole: the new script before
+the swap, and after it what stood there. They are removed at the next opening if they are ours and older than the last finished save.
 
 ### D4. When
 Two seconds after the last edit, at the latest 30 seconds after the first unsaved one, on losing focus, on Ctrl+S and on closing. One
@@ -79,5 +97,12 @@ There is no size that would not be written or could not be opened again (D13 of 
 
 - **An error in the order of steps shows only in a power cut.** The harness from the history work cuts the power during real saves, on
   ext4, btrfs and FAT, with a drive that loses what was not flushed. The old way of saving has to fail in the same run.
-- **Windows and macOS** are only tested by CI, without power cuts.
+- **Windows and macOS** are only tested by CI, without power cuts. Microsoft promises nothing about `ReplaceFileW` and power cuts, and does not
+  say whether a folder that is flushed keeps its names. The swap can also fail half way: the script's name is then missing and the old script
+  stands under the name of the one that was swapped out. It is put back at once, or at the next opening.
+- **FAT after a power cut.** The script is whole, or its spare is. But what was being written can be broken in the tables of FAT, and as soon as
+  that file is looked at or removed, Linux lets nobody write to the disk until it is repaired. The state "not saved" has to say that.
+- **In place there is a gap.** Another program that saves between the last look and the writing is overwritten on Linux and macOS. That is
+  about as long as the script takes to be written once. Windows keeps others out for that time.
+- **A program that holds the old file open** and writes into it after the look at what was swapped out writes into a file that is gone.
 - **Other programs hold the file open** (Windows virus scanners). A swap that is refused is tried again for some seconds.
