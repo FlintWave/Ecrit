@@ -610,6 +610,13 @@ Every later step makes this test longer.
   like a key, with a limit of its own: 100 ms at 120 pages, held by `test_going_back_to_the_script` (decided in 4.1). Below 100 ms it feels immediate
   ([Nielsen](https://www.nngroup.com/articles/response-times-3-important-limits/)), and a second way for the page to follow the project would be a risk for the words without
   anybody seeing the gain.
+- **The tests hold on every system (4.3).** They take the keys of a command from the table in `commands.py`. They depend on no font: what is said about the height or place
+  of words is worked out from the font in use. On a Mac the driver opens a menu with the mouse. Opened by a call to Qt, a menu took the keyboard with it for good, because
+  Qt's `offscreen` platform gives the keyboard to every window that appears and never back
+  ([Qt](https://github.com/qt/qtbase/blob/dev/src/plugins/platforms/offscreen/qoffscreenwindow.cpp)). With the mouse the menu bar gives it back itself, as it does for a writer.
+- **A test that fails is quick about it and says why.** Waiting ends as soon as the window has shown the same for 20 seconds. A program that does not answer writes down where
+  each of its threads is, and so does pytest with a test that takes too long
+  ([pytest](https://docs.pytest.org/en/stable/how-to/failures.html)).
 - **A kill at any moment costs nothing that was called safe:** `tests/program/test_kills.py`, 32 times in CI, by hand with `ECRIT_KILLS=500`.
 
 ### D13. No limit that a writer can reach
