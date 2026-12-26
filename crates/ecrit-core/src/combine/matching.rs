@@ -107,6 +107,7 @@ pub(super) struct Pairing<'a> {
     /// The new paragraphs whose old one was known from the start. No rule changes those.
     given: Vec<bool>,
     some_are_given: bool,
+    ids_are_known: bool,
     /// Headings that turned out to stand over different scenes, however alike they are.
     parted: BTreeSet<(usize, usize)>,
     /// Gaps in which nothing was found: where each starts and ends in the old and in the new script.
@@ -163,6 +164,7 @@ impl<'a> Pairing<'a> {
             to_old: vec![None; new.len()],
             given: vec![false; new.len()],
             some_are_given: false,
+            ids_are_known: matches!(how, Strictness::WithIds | Strictness::OnlyEqual),
             parted: BTreeSet::new(),
             unlike: BTreeSet::new(),
             names: [HashSet::new(), HashSet::new()],
@@ -170,7 +172,7 @@ impl<'a> Pairing<'a> {
             joined_to: vec![None; old.len()],
             least_alike: match how {
                 Strictness::Usual => LEAST_ALIKE,
-                Strictness::Strict => LEAST_ALIKE_ELSEWHERE,
+                Strictness::Strict | Strictness::WithIds => LEAST_ALIKE_ELSEWHERE,
                 Strictness::OnlyEqual => 100,
             },
             old,
@@ -265,6 +267,7 @@ impl<'a> Pairing<'a> {
     fn pair_runs_that_stand_once(&mut self) -> Result<(), Stopped> {
         let weight = |pairing: &Self, new: Range<usize>| -> u32 {
             let says = pairing.new.says[new].iter();
+            let says = says.filter(|says| !says.is_only_a_number());
             says.map(|says| pairing.dictionary.weight(says) + 20).sum()
         };
         // The weightiest run first. Of two that weigh the same, the one that comes first in the new script.
@@ -514,6 +517,10 @@ impl<'a> Pairing<'a> {
     /// How good it is to take two paragraphs for the same one. 0 if they are not.
     fn gain(&self, old: &Saying, new: &Saying) -> i32 {
         let size = |says: &Saying| (says.size.min(12 * ONE_WORD) * 1_000 / (12 * ONE_WORD)) as i32;
+        // A panel with a new ID is another one, unless it has the lines of the old one.
+        if self.ids_are_known && (old.is_only_a_number() || new.is_only_a_number()) {
+            return 0;
+        }
         if old.same == new.same {
             return match (old.is_empty(), old.kind == new.kind) {
                 (true, _) => 50,
@@ -803,7 +810,8 @@ impl<'a> Pairing<'a> {
             // Under the same heading and between the same scenes it is the old one, written anew.
             let is_same_place = self.old.says[old].same == self.new.says[new].same
                 && self.is_between_same_headings(depth, old, new);
-            let is_another = both_say_something && !is_same_place;
+            let is_another = both_say_something && !is_same_place
+                || self.ids_are_known && self.new.says[new].is_only_a_number();
             if (is_another || is_elsewhere) && !self.given[new] {
                 self.unpair(new);
                 self.parted.insert((old, new));

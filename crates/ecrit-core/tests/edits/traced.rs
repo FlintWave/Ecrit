@@ -10,8 +10,9 @@ use std::collections::{HashMap, HashSet};
 
 use ecrit_core::{ParaId, ParaKind, Paragraph};
 
+use super::check::{is_page_or_panel, is_place};
 use super::triples::Library;
-use super::{Edit, Editor, NEW_NAMES, Script, blocks, scenes};
+use super::{Edit, Editor, NEW_NAMES, Script, blocks, scenes, starts_scene};
 use crate::common::Random;
 
 const FIRST: u32 = 0xf_0000;
@@ -37,13 +38,18 @@ pub fn is_letter(letter: char) -> bool {
 pub fn words(text: &str) -> Vec<(String, Option<char>)> {
     let mut words: Vec<(String, Option<char>)> = vec![];
     let mut word = String::new();
-    for letter in text.chars().chain([' ']) {
+    let mut before = None;
+    for (at, letter) in text.char_indices().chain([(text.len(), ' ')]) {
         if is_letter(letter) {
             word.extend(letter.to_lowercase());
         } else if !word.is_empty() {
             let number = is_number(letter).then_some(letter);
             let word = std::mem::take(&mut word).replace('’', "'");
-            words.push((word, number));
+            let is_last = !text[at..].contains(is_letter);
+            if !is_place(before.as_deref(), &word, is_last) {
+                words.push((word.clone(), number));
+            }
+            before = Some(word);
         }
     }
     words
@@ -212,7 +218,7 @@ impl<'a> Writer<'a> {
                 self.editor.script.remove(row);
             }
             1 => {
-                let row = self.rows(|para| para.kind == ParaKind::SceneHeading)?;
+                let row = self.rows(|para| starts_scene(para.kind))?;
                 self.editor.script.remove(row);
             }
             2..=5 => {
@@ -360,7 +366,8 @@ impl<'a> Writer<'a> {
         let row = self.rows(|para| para.kind == ParaKind::Character)?;
         let name = bare(&self.editor.script[row..=row])[0].text.clone();
         let old = name.split(|c: char| !is_letter(c)).next()?.to_owned();
-        if old.chars().count() < 3 || old.to_uppercase() != old || old.to_lowercase() == old {
+        let is_name = old.to_uppercase() == old && old.to_lowercase() != old;
+        if old.chars().count() < 3 || !is_name || is_page_or_panel(&old) {
             return None;
         }
         // No two people think of the same name, and nobody of one twice.
@@ -675,7 +682,7 @@ pub fn needed(shared: &[Paragraph], sides: [&[Paragraph]; 2]) -> HashMap<char, S
 pub fn headings(script: &[Paragraph]) -> Vec<Option<ParaId>> {
     let mut heading = None;
     let over = script.iter().map(|para| {
-        if para.kind == ParaKind::SceneHeading {
+        if starts_scene(para.kind) {
             heading = Some(para.id);
         }
         heading

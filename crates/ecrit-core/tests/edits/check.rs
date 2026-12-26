@@ -6,23 +6,47 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ecrit_core::{ParaId, ParaKind, Paragraph};
 
-use super::{Kinship, is_new_name, is_spoken};
+use super::{Kinship, is_new_name, is_spoken, starts_scene};
 
 pub const OTHER_VERSION: &str = "Other version:";
 
 type Count = BTreeMap<String, i32>;
+
+/// Whether this is the number of a page or panel. It says only where that stands, and goes with the heading.
+/// Somebody may have cut it off, so that it is alone.
+pub fn is_place(before: Option<&str>, word: &str, is_last: bool) -> bool {
+    let is_there = match before {
+        Some(before) => is_page_or_panel(before),
+        None => is_last,
+    };
+    is_there && word.chars().all(char::is_numeric)
+}
+
+pub fn is_page_or_panel(word: &str) -> bool {
+    matches!(word.to_lowercase().as_str(), "page" | "panel")
+}
 
 /// The words of a text as people see them, in small letters. "Anna's" is the word "anna".
 pub fn words(text: &str) -> Vec<String> {
     let text = text.replace(['’', '‘'], "'").to_lowercase();
     // The number of a scene goes with the scene, and brings none back.
     let text = text.replace("#12a#", "");
+    // In capitals, "Straße" is "STRASSE".
+    let text = text.replace('ß', "ss");
     let words = text.split(|letter: char| !letter.is_alphanumeric() && letter != '\'');
     let words = words.map(|word| {
         let word = word.trim_matches('\'');
         word.strip_suffix("'s").unwrap_or(word).to_owned()
     });
-    words.filter(|word| !word.is_empty()).collect()
+    let words: Vec<String> = words.filter(|word| !word.is_empty()).collect();
+    let is_word = |n: &usize| {
+        let before = n.checked_sub(1).map(|n| words[n].as_str());
+        !is_place(before, &words[*n], n + 1 == words.len())
+    };
+    (0..words.len())
+        .filter(is_word)
+        .map(|n| words[n].clone())
+        .collect()
 }
 
 fn count<'a>(paras: impl IntoIterator<Item = &'a Paragraph>) -> Count {
@@ -161,6 +185,12 @@ impl Bounds {
     }
 
     /// Words that are not there often enough.
+    /// Whether nothing is lost but a heading of a page or panel, which has no words of its own.
+    pub fn is_only_a_heading(lost: &[String]) -> bool {
+        lost.iter()
+            .all(|lost| lost.split(' ').next().is_some_and(is_page_or_panel))
+    }
+
     pub fn lost(&self, script: &[Paragraph]) -> Vec<String> {
         let there = count(script);
         let lost = self
@@ -244,7 +274,7 @@ pub fn under_other_headings(script: &[Paragraph], sides: [&[Paragraph]; 2]) -> V
         let mut heading = None;
         let mut under = HashMap::new();
         for para in paras {
-            if para.kind == ParaKind::SceneHeading {
+            if starts_scene(para.kind) {
                 heading = Some(para.id);
             } else if para.text.split(' ').count() > 3 {
                 under.insert(para.id, heading);
@@ -253,7 +283,7 @@ pub fn under_other_headings(script: &[Paragraph], sides: [&[Paragraph]; 2]) -> V
         under
     };
     let headings = |paras: &[Paragraph]| -> HashSet<ParaId> {
-        let headings = paras.iter().filter(|p| p.kind == ParaKind::SceneHeading);
+        let headings = paras.iter().filter(|para| starts_scene(para.kind));
         headings.map(|para| para.id).collect()
     };
     let everywhere: Vec<_> = [script, sides[0], sides[1]].map(headings).into();

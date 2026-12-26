@@ -63,7 +63,8 @@ fn check_triple(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'stat
     let bounds = Bounds::new(shared, &[one, other], &triple.kinship);
     let lost = bounds.lost(&result);
     if !lost.is_empty() {
-        fail("lost", &|| {
+        let is_heading = !ids_are_known && Bounds::is_only_a_heading(&lost);
+        fail(if is_heading { "panel" } else { "lost" }, &|| {
             println!("{lost:?}");
             show_all();
         });
@@ -228,4 +229,37 @@ fn triples_by_words_alone() {
         ("newer", if count < 10_000 { 0.0 } else { 0.1 }),
     ];
     judge(&failures, 500, &seldom);
+}
+
+/// All panels of a comic have the same heading but for the number, and there is little else to tell them by.
+#[test]
+fn comics_with_ids() {
+    let library = Library::of_comics();
+    let failures = for_many(400, |seed| check_triple(&library, seed, true));
+    let seldom = [
+        ("name", 0.05),
+        ("again", 6.0),
+        ("again-moved", 16.0),
+        ("doubled", 2.0),
+        ("heading", 22.0),
+    ];
+    judge(&failures, 400, &seldom);
+}
+
+#[test]
+fn comics_by_words_alone() {
+    let library = Library::of_comics();
+    let failures = for_many(400, |seed| check_triple(&library, seed, false));
+    let count = 400 * number("ECRIT_ROUNDS", 1);
+    let seldom = [
+        // One took out an empty panel, and the other put one there.
+        ("panel", 3.0),
+        ("lost", if count < 10_000 { 0.0 } else { 0.2 }),
+        ("again", 140.0),
+        ("again-moved", 30.0),
+        ("doubled", 48.0),
+        ("name", 2.0),
+        ("newer", if count < 10_000 { 0.0 } else { 0.1 }),
+    ];
+    judge(&failures, 400, &seldom);
 }

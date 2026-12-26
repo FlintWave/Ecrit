@@ -105,6 +105,34 @@ pub fn made_script(scenes: usize, random: &mut Random) -> Vec<(ParaKind, String)
     script
 }
 
+/// A comic with this many pages. Its headings are all alike but for the numbers, and a page has few words.
+pub fn made_comic(pages: usize, random: &mut Random) -> Vec<(ParaKind, String)> {
+    let words = [THINGS, DEEDS, QUALITIES, WAYS, SMALL].map(Words::new);
+    let mut script = vec![];
+    for page in 1..=pages {
+        let splash = if random.percent(15) { " - SPLASH" } else { "" };
+        script.push((ParaKind::ComicPage, format!("PAGE {page}{splash}")));
+        for panel in 1..=random.between(1, 6) {
+            script.push((ParaKind::ComicPanel, format!("PANEL {panel}")));
+            if random.percent(85) {
+                let count = random.between(1, 2);
+                script.push((ParaKind::Action, sentences(count, &words, random)));
+            }
+            for _ in 0..random.below(4) {
+                let name = *random.pick(&["CAPTION", "SFX", NAMES[0], NAMES[4], NAMES[5]]);
+                script.push((ParaKind::Character, name.to_owned()));
+                let speech = match name {
+                    "SFX" => random.pick(&["KRAK", "BOOM", "Drip. Drip."]).to_string(),
+                    _ if random.percent(40) => random.pick(&REPLIES).to_string(),
+                    _ => sentences(1, &words, random),
+                };
+                script.push((ParaKind::Dialogue, speech));
+            }
+        }
+    }
+    script
+}
+
 fn sentences(count: usize, words: &[Words; 5], random: &mut Random) -> String {
     let mut text = String::new();
     for _ in 0..count {

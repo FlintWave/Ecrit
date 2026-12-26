@@ -75,6 +75,11 @@ pub fn is_spoken(kind: ParaKind) -> bool {
     matches!(kind, ParaKind::Dialogue | ParaKind::Parenthetical)
 }
 
+/// Whether a scene or the page of a comic starts here.
+pub fn starts_scene(kind: ParaKind) -> bool {
+    matches!(kind, ParaKind::SceneHeading | ParaKind::ComicPage)
+}
+
 /// The end of the speech or the single paragraph that starts here.
 pub fn block_end(script: &[Paragraph], start: usize) -> usize {
     let mut end = start + 1;
@@ -99,7 +104,7 @@ pub fn blocks(script: &[Paragraph]) -> Vec<Range<usize>> {
 }
 
 pub fn scenes(script: &[Paragraph]) -> Vec<Range<usize>> {
-    let is_heading = |n: &usize| script[*n].kind == ParaKind::SceneHeading;
+    let is_heading = |n: &usize| starts_scene(script[*n].kind);
     let headings: Vec<usize> = (0..script.len()).filter(is_heading).collect();
     let ends = headings.iter().skip(1).copied().chain([script.len()]);
     headings
@@ -508,7 +513,8 @@ impl<'a> Editor<'a> {
             .trim()
             .to_owned();
         let has_capitals = old.to_lowercase() != old;
-        if old.chars().count() < 2 || !has_capitals {
+        let is_heading = old.split(' ').any(check::is_page_or_panel);
+        if old.chars().count() < 2 || !has_capitals || is_heading {
             return None;
         }
         let new = NEW_NAMES.map(|parts| *self.random.pick(&parts)).concat();
@@ -602,7 +608,7 @@ impl<'a> Editor<'a> {
         let first = self.random.below(all.len());
         let last = (first + self.random.below(4)).min(all.len() - 1);
         let range = all[first].start..all[last].end;
-        let has_heading = |para: &Paragraph| para.kind == ParaKind::SceneHeading;
+        let has_heading = |para: &Paragraph| starts_scene(para.kind);
         if self.script[range.clone()].iter().any(has_heading) || range.len() == self.script.len() {
             return None;
         }
@@ -663,7 +669,9 @@ impl<'a> Editor<'a> {
         };
         let shape = self.random.pick(&self.material.scenes);
         let mut scene = script(shape, &mut self.random);
-        scene[0].text = heading;
+        if scene[0].kind == ParaKind::SceneHeading {
+            scene[0].text = heading;
+        }
         self.script.splice(to..to, scene);
         Some(())
     }

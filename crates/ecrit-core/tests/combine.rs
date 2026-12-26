@@ -2044,3 +2044,40 @@ fn a_single_word_was_not_put_there_from_somewhere_else() {
         ],
     );
 }
+
+/// "PANEL 1" is the heading of every page, so with known IDs a new one is never taken for one that is gone.
+#[test]
+fn a_new_page_of_a_comic_is_not_the_one_that_was_taken_out() {
+    let page = |start: u128, number: u128, what: &str, sound: &str| {
+        let lines = [
+            (ParaKind::ComicPage, format!("PAGE {number}")),
+            (ParaKind::ComicPanel, "PANEL 1".to_owned()),
+            (ParaKind::Action, what.to_owned()),
+            (ParaKind::Character, "SFX".to_owned()),
+            (ParaKind::Dialogue, sound.to_owned()),
+        ];
+        let lines = (start..).zip(lines);
+        lines.map(|(id, (kind, text))| Paragraph {
+            id: ParaId::from_u128(id),
+            kind,
+            text,
+        })
+    };
+    let version = |pages: Vec<Paragraph>| Version {
+        paras: pages,
+        ids_are_known: true,
+        ..Version::default()
+    };
+    let lamp = "The lamp swings over the empty stairs.";
+    let old = version(page(1, 1, lamp, "BOOM").collect());
+    let one = version(page(1, 1, lamp, "Drip.").collect());
+    let door = "Somebody opens the door without a sound.";
+    let other = version(page(11, 1, door, "BOOM").collect());
+    for text in ["Drip.", "BOOM"] {
+        assert_eq!(times(&old, &one, &other, text), 1, "{text}");
+    }
+    let both = go(Some(&old), &one, &other).paras;
+    for side in [&one, &other] {
+        assert_eq!(go(Some(&old), &version(both.clone()), side).paras, both);
+    }
+}

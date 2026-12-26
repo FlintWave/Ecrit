@@ -14,6 +14,7 @@ use ecrit_core::combine::commands;
 use ecrit_core::{ParaId, ParaKind, Paragraph, Place, Session};
 use edits::Script;
 use edits::many::{for_many, judge, rarely};
+use edits::number;
 use edits::traced::*;
 use edits::triples::{Library, combined, run};
 
@@ -895,6 +896,27 @@ fn every_word_is_there() {
     // took a line apart in different ways; one of two equal lines went, and nobody knows which; several lines
     // were moved, or taken out and written again. For all of them hundreds were looked at.
     let seldom = [
+        ("doubled, moved", 5.0),
+        ("back", 1.0),
+        ("speaker", 4.0),
+        ("written again", 20.0),
+    ];
+    judge(&failures, 100, &seldom);
+}
+
+#[test]
+fn every_word_of_a_comic_is_there() {
+    let library = Library::of_comics();
+    let failures = for_many(100, |seed| {
+        let case = Case::random(&library, seed);
+        let failed = check_all(&case);
+        print_smallest(&case, &failed);
+        failed
+    });
+    let count = 100 * number("ECRIT_ROUNDS", 1);
+    let seldom = [
+        // By words alone all empty panels are the same.
+        ("lost by words", if count < 10_000 { 0.0 } else { 0.5 }),
         ("doubled, moved", 5.0),
         ("back", 1.0),
         ("speaker", 4.0),

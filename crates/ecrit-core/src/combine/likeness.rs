@@ -33,6 +33,8 @@ pub(super) enum Strictness {
     /// For lines that are new on both sides, where nothing says that there is anything to find.
     Strict,
     /// Where IDs tell what is what, and only a paragraph that was put in again has another one.
+    WithIds,
+    /// The same for lines that are new on both sides.
     OnlyEqual,
 }
 
@@ -54,6 +56,11 @@ pub(super) struct Saying {
 impl Saying {
     pub fn is_empty(&self) -> bool {
         self.same == 0
+    }
+
+    /// "PANEL 2" says only where it stands, unless there is a title behind it.
+    pub fn is_only_a_number(&self) -> bool {
+        matches!(self.kind, ParaKind::ComicPage | ParaKind::ComicPanel) && self.words.len() < 2
     }
 
     pub fn is_name(&self) -> bool {

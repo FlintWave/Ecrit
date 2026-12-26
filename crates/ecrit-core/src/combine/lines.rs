@@ -70,7 +70,7 @@ impl Lines {
                 Ok(Matches::of_the_same(side.len()))
             } else {
                 let strictness = if ids_are_known {
-                    Strictness::Strict
+                    Strictness::WithIds
                 } else {
                     Strictness::Usual
                 };

@@ -5,8 +5,10 @@ use ecrit_core::combine::{Combined, Version, combine};
 use ecrit_core::{Command, Origin, ParaKind, Paragraph, Place, Selection, Session};
 use std::sync::atomic::AtomicBool;
 
-use super::made::made_script;
-use super::{Edit, Editor, Kinship, Material, Script, is_spoken, real_scripts, script};
+use super::made::{made_comic, made_script};
+use super::{
+    Edit, Editor, Kinship, Material, Script, is_spoken, real_scripts, script, starts_scene,
+};
 use crate::common::Random;
 
 /// Scripts to take pieces from, and new lines for three different people.
@@ -16,8 +18,12 @@ pub struct Library {
 }
 
 impl Library {
-    /// The real scripts if there are any, and otherwise made up ones.
+    /// The real scripts if there are any, and otherwise made up ones. With "comics" in place of a folder they
+    /// are comics.
     pub fn new() -> Self {
+        if std::env::var("ECRIT_SCRIPTS").is_ok_and(|folder| folder == "comics") {
+            return Self::of_comics();
+        }
         let real = real_scripts();
         let find = |name: &str| {
             let script = real.iter().find(|(other, _)| other == name);
@@ -49,12 +55,21 @@ impl Library {
         Self { scripts, materials }
     }
 
+    pub fn of_comics() -> Self {
+        let mut random = Random(43);
+        let mut made = |pages| made_comic(pages, &mut random);
+        Self {
+            scripts: (0..3).map(|_| made(20)).collect(),
+            materials: [(); 3].map(|()| Material::new(&made(20))),
+        }
+    }
+
     /// A few scenes, small enough that two people often meet in them.
     pub fn piece(&self, random: &mut Random, least: usize) -> Script {
         let from = random.pick(&self.scripts);
         let length = random.between(least, 90).min(from.len() - 2);
         let start = random.below(from.len() - length);
-        let is_heading = |row: &usize| from[*row].0 == ParaKind::SceneHeading;
+        let is_heading = |row: &usize| starts_scene(from[*row].0);
         let start = (start..from.len() - length).find(is_heading).unwrap_or(0);
         let mut end = start + length;
         while from.get(end).is_some_and(|(kind, _)| is_spoken(*kind)) {
