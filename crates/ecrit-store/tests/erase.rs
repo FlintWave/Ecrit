@@ -15,9 +15,13 @@ use common::{
     Life, Scratch, Story, acknowledge, assert_is, assert_script, calm, check, flush, known,
     left_behind, names, number_of_copy, put_points, read, times, undo_all, undo_known,
 };
-use ecrit_core::{Document, ParaKind, Paragraph, PartId, Project, Session, SessionId};
+use ecrit_core::{
+    Command, Document, DocumentKind, FieldChange, ParaId, ParaKind, Paragraph, PartId, Project,
+    Session, SessionId,
+};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::Database;
+use ecrit_store::history::erase::Stays;
 use ecrit_store::history::folder::{Folder, Reach, Step};
 use ecrit_store::history::format::pack_copy;
 use ecrit_store::history::numbers::Numbers;
@@ -28,7 +32,7 @@ use ecrit_store::history::rows::FileState;
 /// All that is known of the words in a history.
 struct Words {
     life: Life,
-    /// Every word that was pasted, with the number of the edit.
+    /// Every word that was pasted or written somewhere else, with the number of the edit.
     pasted: Vec<(u64, String)>,
     /// The words in the frames and in the full copies of files, with the last edit in the file.
     in_files: Vec<(u64, String)>,
@@ -65,6 +69,8 @@ fn words(seed: u64) -> (Words, History) {
             words.life.writes_all(&mut history);
             words.adds_files(&mut history, draft, round, n);
         }
+        words.writes_elsewhere(round);
+        words.life.writes_all(&mut history);
         if round == 2 {
             break;
         }
@@ -92,6 +98,44 @@ impl Words {
         self.points.push(story.len());
     }
 
+    /// A word each in a field of the project, on a title page and in the plan, in the place of the one that was there before.
+    fn writes_elsewhere(&mut self, round: usize) {
+        let story = &mut self.life.story;
+        let (project, draft) = (story.project(0).part(), story.drafts[round % 2]);
+        for (part, name) in [(project, "Genre"), (draft, "Title")] {
+            let word = format!("{name}{round}xfieldx");
+            let now = story.project(story.len());
+            let fields = now.document(part).map_or(now.fields(), Document::fields);
+            let is_there = fields.as_slice().iter().any(|field| field.name == name);
+            let text = word.clone();
+            let change = match is_there {
+                true => FieldChange::Set(text),
+                false => FieldChange::Add { text, after: None },
+            };
+            let name = name.to_owned();
+            story.runs(vec![Command::SetField { part, name, change }]);
+            self.pasted.push((story.len(), word));
+        }
+        let now = story.project(story.len());
+        let is_plan = |own: &&Document| own.kind() == DocumentKind::Plan;
+        let plan = now.documents().find(is_plan).unwrap().part();
+        let card = |round: usize| ParaId::from_u128(9_000 + round as u128);
+        let word = format!("Card{round}x");
+        let mut commands = vec![Command::InsertParas {
+            part: plan,
+            after: None,
+            paras: vec![para(9_000 + round as u128, ParaKind::Action, &word)],
+        }];
+        let before = round.checked_sub(1).map(card);
+        let is_there = |id: &ParaId| now.document(plan).unwrap().row(*id).is_ok();
+        if let Some(before) = before.filter(is_there) {
+            let ids = vec![before];
+            commands.push(Command::DeleteParas { part: plan, ids });
+        }
+        story.runs(commands);
+        self.pasted.push((story.len(), word));
+    }
+
     fn adds_files(&mut self, history: &mut History, draft: usize, round: usize, n: usize) {
         let newest = self.life.story.len();
         let title = format!("Title{round}x{n}x");
@@ -115,11 +159,15 @@ impl Words {
         let mut left = String::new();
         // A word that a line break cuts in two is whole again when that goes, so the project after every edit counts.
         for after in [until].into_iter().chain(story.edits_from(until + 1)) {
-            for own in story.project(after).documents() {
-                for para in own.paragraphs() {
-                    left.push_str(&para.text);
-                    left.push('\n');
-                }
+            let project = story.project(after);
+            let paras = project.documents().flat_map(Document::paragraphs);
+            let fields = project.documents().map(Document::fields);
+            let fields = fields.chain([project.fields()]);
+            let fields = fields.flat_map(|fields| fields.as_slice());
+            let texts = paras.map(|para| &para.text);
+            for text in texts.chain(fields.map(|field| &field.text)) {
+                left.push_str(text);
+                left.push('\n');
             }
         }
         for stored in &story.records[until as usize..] {
@@ -730,6 +778,82 @@ fn a_copy_that_was_lost_is_not_found_missing_again_after_erasing() {
     assert_eq!(older(&history), [draft]);
 }
 
+/// An edit is known to be lost, and that is no reason to refuse. Another one has gone since and nobody knows that yet. The
+/// second copy may still have it, so it is repaired first.
+#[test]
+fn new_damage_behind_an_edit_that_is_known_to_be_lost_is_repaired_first() {
+    let mut life = Life::new("behind-lost", Story::new(54, 1));
+    life.story.goes_on(29);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let mut lost = Numbers::default();
+    lost.add(life.story.len() + 1, life.story.len() + 1);
+    life.story.pastes(0, "Lost", false);
+    history.database_mut().add_lost(&lost).unwrap();
+    life.story.goes_on(40);
+    life.writes_all(&mut history);
+    history.second_copy(&calm()).unwrap();
+    history.close().unwrap();
+    let gone = lost.last().unwrap() + 15;
+    let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    let change = "DELETE FROM records WHERE id = ?1";
+    assert_eq!(conn.execute(change, [gone as i64]), Ok(1));
+    drop(conn);
+    let (mut history, findings) = life.opens();
+    assert_eq!(findings, Findings::default());
+    let refused = erase(&mut history, gone + 5, 1_000);
+    assert!(matches!(refused, Err(Fault::Damaged(_))), "{refused:?}");
+    let (mut history, findings) = history.repair().unwrap();
+    assert!(findings.lost.is_empty() && !history.database().lost().holds(gone));
+    assert_eq!(erase(&mut history, gone + 5, 1_000), Ok(vec![]));
+}
+
+/// An edit says that so many records of it are still to come, and that is made up. A later point says what the project
+/// was, so nothing else would notice it, and everything would be erased.
+#[test]
+fn an_edit_that_never_ends_does_not_take_the_others_with_it() {
+    for names_parts in [false, true] {
+        let life = Life::new("no-end", Story::of(55, 1, 200));
+        let mut history = life.begin();
+        life.writes_all(&mut history);
+        put_points(history.database_mut(), &life.story, &[150]);
+        history.close().unwrap();
+        let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+        let until = life.story.whole(100);
+        let mut stored = life.story.records[until as usize - 1].clone();
+        let mut edit = stored.to_row().unwrap().edit;
+        if names_parts {
+            stored.parts = vec![stored.record.part().unwrap()];
+            stored.parts.extend((0..90).map(|_| PartId::random()));
+            let mut record = ecrit_core::Record::clone(&stored.record);
+            record.rest = 90;
+            stored.record = Arc::new(record);
+            edit = stored.to_row().unwrap().edit;
+        }
+        let change = "UPDATE records SET rest = 90, edit = ?2 WHERE id = ?1";
+        assert_eq!(conn.execute(change, (until as i64, edit)), Ok(1));
+        common::seal(&conn, "records");
+        drop(conn);
+        let (mut history, _) = life.opens();
+        let refused = erase(&mut history, until, 1_000);
+        assert!(matches!(refused, Err(Fault::Damaged(_))), "{refused:?}");
+        // Afterwards only the edit itself is gone. If it could be one, it stays, and only what is after a later point can
+        // still be told from what is before.
+        let (mut history, _) = history.repair().unwrap();
+        let until = if names_parts {
+            assert!(history.database().lost().is_empty());
+            assert!(erase(&mut history, until, 1_000).is_err());
+            life.story.whole(150)
+        } else {
+            assert_eq!(history.database().lost().runs(), [(until, until)]);
+            until
+        };
+        assert_eq!(erase(&mut history, until, 1_000), Ok(vec![]));
+        let rows = history.database().all_rows().unwrap();
+        assert_eq!(rows.len() as u64, life.story.len() - until);
+    }
+}
+
 /// The writer goes on writing while it is erased, and goes on with the session afterwards.
 #[test]
 fn edits_arrive_while_older_ones_are_erased() {
@@ -833,6 +957,9 @@ fn a_draft_can_be_left_out() {
         while history.erase_some(&mut erasure, 30).unwrap() {}
         let erased = history.finish_erasing(erasure, &[]).unwrap();
         assert_eq!(erased.versions.contains_key(&other), until < newest);
+        let stays = [(other, Stays::IsNeeded)].into_iter();
+        let stays = stays.filter(|_| until < newest).collect();
+        assert_eq!(erased.stay, stays);
         if until < newest {
             assert_erased(&words, left.path(), &mut history, until);
             continue;
@@ -923,6 +1050,7 @@ fn a_draft_that_is_needed_later_is_not_left_out() {
         let erasure = history.start_erasing(until, &[forget]).unwrap();
         let erased = history.finish_erasing(erasure, &[]).unwrap();
         assert_eq!(erased.versions, story.project(until).versions());
+        assert_eq!(erased.stay, [(forget, Stays::IsNeeded)].into());
         assert_script(history.database(), story, newest);
         assert_eq!(check(&mut history), Ok(()));
     }
@@ -939,6 +1067,33 @@ fn a_draft_that_is_needed_later_is_not_left_out() {
         (history.drafts().unwrap(), left),
         (vec![third], vec![third])
     );
+    assert_eq!(erased.stay, [(third, Stays::IsLast)].into());
+    assert_eq!(check(&mut history), Ok(()));
+}
+
+/// If one of the drafts is needed later, there is a draft in any case, and the one that was open can go.
+#[test]
+fn the_open_draft_goes_if_another_one_stays() {
+    let mut story = Story::new(30, 2);
+    story.pastes(1, "before ", false);
+    story.pastes(0, "open ", false);
+    let until = story.len();
+    story.pastes(1, "after ", false);
+    let life = Life::new("open-goes", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let [open, other] = life.story.drafts[..] else {
+        panic!("there are two");
+    };
+    assert_eq!(life.story.open(until), open);
+    let erasure = history.start_erasing(until, &[open, other]).unwrap();
+    let erased = history.finish_erasing(erasure, &[]).unwrap();
+    assert_eq!(erased.stay, [(other, Stays::IsNeeded)].into());
+    assert_eq!(history.drafts().unwrap(), [other]);
+    let (past, bad) = read(history.database(), life.story.len());
+    assert_eq!(bad, None);
+    let expected = without(life.story.project(life.story.len()), open);
+    assert_is(past.project(), &expected, "without the open one");
     assert_eq!(check(&mut history), Ok(()));
 }
 

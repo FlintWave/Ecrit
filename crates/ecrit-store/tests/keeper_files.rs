@@ -296,6 +296,76 @@ fn another_history_that_is_there_on_opening_is_only_set_aside() {
     }
 }
 
+/// Everything up to an edit was erased, so the two histories have no number in common, and no edit says which file is
+/// whose. The ID of the project does. It is in every point too, in case the row that says it is damaged.
+#[test]
+fn another_project_is_known_by_its_id() {
+    const NO_ID: &str = "UPDATE meta SET value = 'x' WHERE key = 'project'";
+    const NO_PACK: &str = "UPDATE packs SET data = zeroblob(9)";
+    for (name, ours, theirs) in [
+        ("history-1.db", vec![], vec![]),
+        ("history-1.db", vec![NO_PACK], vec![]),
+        ("history-1.db", vec![NO_PACK, NO_ID], vec![]),
+        ("history-1.db", vec![NO_PACK], vec![NO_ID]),
+        ("second-copy.db", vec![], vec![]),
+        ("second-copy.db", vec![NO_PACK], vec![]),
+    ] {
+        let what = format!("{name}, {ours:?}, {theirs:?}");
+        let life = written("own", Story::of(75, 1, 200));
+        let (mut history, _) = life.opens();
+        let point = life.story.point(150, Some(0));
+        history.database_mut().put(&point).unwrap();
+        let mut erasure = history.start_erasing(100, &[]).unwrap();
+        while history.erase_some(&mut erasure, 1_000).unwrap() {}
+        history.finish_erasing(erasure, &[]).unwrap();
+        while history.database_mut().pack_some(&[], 20).unwrap() {}
+        let kept = history.database().all_rows().unwrap();
+        assert_eq!((kept.len(), kept[0].id), (100, 101));
+        history.close().unwrap();
+        assert!(!life.folder.second_copy().exists());
+
+        let other = written("other", Story::of(76, 1, 60));
+        let theirs_at = life.folder.path().join(name);
+        std::fs::copy(other.folder.history(1), &theirs_at).unwrap();
+        for (path, changes) in [(life.folder.history(2), &ours), (theirs_at, &theirs)] {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            for change in changes {
+                assert!(conn.execute(change, []).unwrap() > 0, "{change}");
+            }
+        }
+        for times in 1..3 {
+            let (mut history, found) = life.opens();
+            let is_told = found.damaged.is_some() || found.is_mark_lost;
+            assert!(times > 1 || is_told, "{what}: {found:?}");
+            let database = history.database();
+            assert_eq!(database.project().unwrap(), life.project(), "{what}");
+            let lost = database.lost();
+            assert!(!lost.holds_any(1, 100), "{what}: {lost:?}");
+            let rows = database.all_rows().unwrap();
+            let is_ours = |row: &Row| row.id > 100 && kept[row.id as usize - 101] == *row;
+            assert!(rows.iter().all(is_ours), "{what}");
+            assert_eq!(rows.len() as u64 + lost.count(), 100, "{what}");
+            assert_eq!(lost.is_empty(), ours.is_empty(), "{what}");
+            acknowledge(&mut history);
+            history.second_copy(&calm()).unwrap();
+            history.close().unwrap();
+            let is_theirs = |file: &PathBuf| {
+                file.to_string_lossy().contains("other-history-1") && {
+                    let (_scratch, history) = alone(file);
+                    assert_holds(history.database(), &other.story);
+                    true
+                }
+            };
+            let aside = aside(life.folder.path());
+            assert_eq!(
+                aside.iter().filter(|file| is_theirs(file)).count(),
+                1,
+                "{what}: {aside:?}"
+            );
+        }
+    }
+}
+
 /// Edits are missing in our own file. A copy that somebody has made of the whole history brings them back. One in
 /// which somebody has gone on writing has other edits under the same numbers, and none of those is taken.
 #[test]

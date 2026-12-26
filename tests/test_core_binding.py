@@ -132,10 +132,10 @@ class Page:
             case "text_deleted", para, start, end:
                 para, kind, text = self.copy[row := self.row(para)]
                 self.copy[row] = (para, kind, cut(text, 0, start) + cut(text, end))
-            case "split", para, at, new:
+            case "split", para, at, (new, new_kind):
                 para, kind, text = self.copy[row := self.row(para)]
-                assert new[2] == cut(text, at)
-                self.copy[row : row + 1] = [(para, kind, cut(text, 0, at)), new]
+                below = (new, new_kind, cut(text, at))
+                self.copy[row : row + 1] = [(para, kind, cut(text, 0, at)), below]
             case "joined", first, at, second:
                 para, kind, text = self.copy[row := self.row(first)]
                 assert (length(text), self.copy[row + 1][0]) == (at, second)
@@ -244,7 +244,8 @@ def test_line_breaks_inside_a_paragraph_are_those_of_qt() -> None:
     outcome = page.put("d\u2028e\vf")
     assert outcome.notices[0][3] == "d\u2028e\u2028f"
     page.anchor = page.cursor = (page.cursor[0], 1)
-    assert page.put("\n").notices[0][3][2] == "\u2028b\u2028cd\u2028e\u2028f"
+    page.put("\n")
+    assert page.texts == ["a", "\u2028b\u2028cd\u2028e\u2028f"]
 
 
 # Edits.
@@ -286,7 +287,7 @@ def test_split_change_kind_and_move() -> None:
     first, second = page.copy[0][0], page.copy[1][0]
     outcome = page.do("split", (first, 9), "action")
     [(name, para, at, new)] = outcome.notices
-    assert (name, para, at, new[1:]) == ("split", first, 9, ("action", ""))
+    assert (name, para, at, new[1:]) == ("split", first, 9, ("action",))
     assert outcome.cursor == (new[0], 0)
 
     outcome = page.do("change_kind", [second, new[0]], "section_3")

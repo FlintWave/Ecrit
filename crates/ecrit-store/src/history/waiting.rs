@@ -18,7 +18,7 @@ use super::Fault;
 use super::erase::Erased;
 use super::folder::{Reach, now_ms};
 use super::format::Stored;
-use super::numbers::Numbers;
+use super::numbers::HIGHEST;
 use super::open::{Findings, Flusher, History};
 use super::point::{Point, Versions};
 use super::rows::{KnownFile, Sitting};
@@ -57,8 +57,6 @@ pub struct Pace {
     pub copy_work: u64,
     /// So many edits go into one pack.
     pub pack: u64,
-    /// So many edits may wait in memory.
-    pub most: usize,
     /// So many can be undone at once when a project is opened. The others are read when undo comes close.
     pub known: usize,
 }
@@ -75,7 +73,6 @@ impl Default for Pace {
             copy_every: 10_000,
             copy_work: WORK,
             pack: 1_000,
-            most: 200_000,
             known: 10_000,
         }
     }
@@ -118,8 +115,6 @@ pub(super) struct Note {
 pub(super) enum Job {
     Edits(Vec<Stored>),
     Note(Note),
-    /// Edits before the next one had to make room.
-    Gap,
     Nothing,
 }
 
@@ -254,7 +249,8 @@ pub struct Found {
 
 pub(super) struct State {
     /// The edits that are not known to be on the disk, without a gap. Not only those that are not written:
-    /// after a failed flush nobody knows what became of the last ones that were.
+    /// after a failed flush nobody knows what became of the last ones that were. They wait for as long as it takes. The
+    /// open session has the same records for undo, so one that waits takes no more than its place in this list.
     pub edits: VecDeque<Stored>,
     /// The number of the edit before the first of them.
     pub before: u64,
@@ -313,11 +309,9 @@ pub(super) struct State {
     pub mistake: Option<Fault>,
     /// How often it could not be begun again.
     pub failures: u64,
-    /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app.
+    /// A session has left out an edit, so none that it makes can be kept. That is a mistake in the app. Or there is no
+    /// number left for one.
     pub out_of_step: Option<Fault>,
-    /// The edits that had to make room before they were flushed, when the file was given up after that. As soon
-    /// as everything has come over, only those are left of them that are gone and were not shown yet.
-    pub dropped: Numbers,
     /// Somebody waits, so it is tried again at once.
     pub is_urgent: bool,
     pub does_not_answer: bool,
@@ -378,7 +372,6 @@ impl State {
             mistake: None,
             failures: 0,
             out_of_step: None,
-            dropped: Numbers::default(),
             is_urgent: false,
             does_not_answer: false,
             is_behind: false,
@@ -414,30 +407,12 @@ impl State {
                 Ok(false)
             };
         }
-        let is_all_flushed = self.was_flushed.is_none();
-        if self.has_dropped(goal) && (is_all_flushed || self.takes_over_later) {
-            return Err(Fault::TooMany);
-        }
-        Ok(is_all_flushed)
+        Ok(self.was_flushed.is_none())
     }
 
     /// Whether the files were there after somebody has last asked for that.
     pub fn is_seen(&self) -> bool {
         self.seen >= self.sought
-    }
-
-    /// Whether an edit up to a point had to make room, and is not known to be on the disk.
-    pub fn has_dropped(&self, goal: At) -> bool {
-        let mut dropped = self.dropped.runs().iter();
-        dropped.next().is_some_and(|(first, _)| *first <= goal.edit)
-    }
-
-    /// Everything that was in the files before has come over and is flushed. So whatever had to make room and
-    /// is not lost is on the disk.
-    pub fn is_all_flushed(&mut self) {
-        self.was_flushed = None;
-        let is_here = self.dropped.without(&self.found.findings.lost);
-        self.dropped = self.dropped.without(&is_here);
     }
 
     /// Everything has come over that could be read. If nothing is lost, or the writer knows it, there is no reason
@@ -516,9 +491,6 @@ impl State {
         let done = (self.committed.notes - self.flushed.notes) as usize;
         let note = self.notes.get(done);
         let until = note.map_or(self.handed.edit, |note| note.after);
-        if from < self.before {
-            return Job::Gap;
-        }
         if until <= from {
             return note.map_or(Job::Nothing, |note| Job::Note(note.clone()));
         }
@@ -552,6 +524,14 @@ impl State {
             record.commands[0].part(),
             record.base + record.commands.len() as u64,
         );
+        let last = self.handed.edit + own.pieces.len() as u64 + 1 + u64::from(record.rest);
+        if last.max(version) > HIGHEST {
+            // Only a file that somebody has made up can say that so many were used.
+            let fault = Fault::Damaged("There is no number left for another edit.".to_owned());
+            self.has_trouble(&fault);
+            self.out_of_step = Some(fault.clone());
+            return Err(fault);
+        }
         own.versions.insert(part, version);
         own.next += 1;
         if record.rest == 0 && own.pieces.is_empty() {
@@ -687,7 +667,7 @@ impl Line {
 pub(super) struct Scripts(pub Vec<Line>);
 
 impl Scripts {
-    /// The one that says what the project was after an edit, as long as nothing after that has made room.
+    /// The one that says what the project was after an edit that is still in memory, or after the last one that is not.
     pub fn of(&self, edit: u64) -> Option<&Line> {
         self.0.iter().rev().find(|line| line.from <= edit)
     }
@@ -801,8 +781,6 @@ impl Shared {
         self.check_process()?;
         let at_ms = now_ms();
         let mut state = self.lock();
-        let is_full = |state: &State| state.edits.len() > self.pace.most;
-        let was_full = is_full(&state);
         let number = match state.add(session, at_ms, record) {
             Ok(number) => number,
             Err(fault) => {
@@ -816,21 +794,19 @@ impl Shared {
             return Ok(number);
         }
         self.hurry.store(true, Ordering::Relaxed);
-        if is_full(&state) && !was_full {
-            self.watch.notify_one();
-        }
         self.wake_writer(state);
         Ok(number)
     }
 
-    /// The edits in memory up to one with this number. The lock of the scripts says that none of them goes
+    /// The edits in memory after one with a number, up to another. The lock of the scripts says that none of them goes
     /// away meanwhile.
-    pub fn edits_until(&self, _: &MutexGuard<'_, Scripts>, last: u64) -> Vec<Stored> {
+    pub fn edits_between(&self, _: &MutexGuard<'_, Scripts>, from: u64, last: u64) -> Vec<Stored> {
         let mut edits: Vec<Stored> = vec![];
         loop {
             let state = self.lock();
-            let left = (last - state.before) as usize - edits.len();
-            let next = state.edits.range(edits.len()..).take(left.min(HANDFUL));
+            let left = (last - from) as usize - edits.len();
+            let first = (from - state.before) as usize + edits.len();
+            let next = state.edits.range(first..).take(left.min(HANDFUL));
             let before = edits.len();
             // Room for all of them is made without the lock.
             if edits.capacity() < before + left {
@@ -845,8 +821,8 @@ impl Shared {
         }
     }
 
-    /// Lets go of the edits up to one with this number, because they are on the disk or because there are
-    /// too many of them. The projects take them in. No edit is left with only some of its records.
+    /// Lets go of the edits up to one with this number, because they are on the disk. The projects take them in. No edit is
+    /// left with only some of its records.
     pub fn let_go(&self, last: u64) {
         let mut scripts = self.scripts();
         let last = {

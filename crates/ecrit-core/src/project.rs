@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::command::{Command, Record, Refusal};
-use crate::document::{Document, DocumentKind, ROW};
-use crate::fields::Fields;
+use crate::document::{Document, DocumentKind};
+use crate::fields::{Fields, LiveFields};
 use crate::ids::PartId;
 use crate::notice::{Notice, PartNotice};
 use crate::paragraph::{Selection, Spot};
@@ -16,14 +16,13 @@ use crate::steps::Misfit;
 ///
 /// The project itself is a part too, with an ID, a version and fields. There is exactly one, and it has no
 /// paragraphs, so it is no [`Document`].
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Project {
     part: PartId,
     version: u64,
-    fields: Fields,
+    fields: LiveFields,
     /// By ID, so that their order is the same whatever order they were added in.
     documents: BTreeMap<PartId, Document>,
-    most: Limit,
 }
 
 /// Which steps an edit has to do with. The plan documents and the project itself are always in reach of undo, so
@@ -35,35 +34,7 @@ pub struct Touched {
     pub draft: Option<PartId>,
 }
 
-/// How much work one edit can be, counted as [`Document::work`] does. What goes beyond that is refused both where
-/// an edit is made and where it is read back, so that nothing gets into a history that cannot be read.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Limit {
-    /// So often an edit goes over the parts that it changes.
-    passes: u64,
-    /// So much is never too much, however short the script is.
-    work: u64,
-}
-
-impl Limit {
-    /// The most that a writer does at once is to take back a step of typing: 200 changes, and each moves what
-    /// comes after it. The window would have stood still for some seconds when an edit of this much work was
-    /// made. An edit from somebody else could keep the computer busy for days.
-    const MOST: Self = Self {
-        passes: 2_000,
-        work: 64_000_000_000,
-    };
-
-    /// Taking an edit back can be more work than the edit was. It gets twice as much, so that whatever could be
-    /// done can be undone.
-    fn twice(self) -> Self {
-        Self {
-            passes: 2 * self.passes,
-            work: 2 * self.work,
-        }
-    }
-}
-
+/// Why an edit was not applied.
 /// Why an edit was not applied.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Unfit {
@@ -89,15 +60,15 @@ struct Versions {
 }
 
 impl Versions {
-    /// Says whether the part is a new one here.
-    fn note(&mut self, part: PartId, version: Option<u64>) -> bool {
+    /// Only the first time counts.
+    fn note(&mut self, part: PartId, version: Option<u64>) {
         match self.first {
             None => self.first = Some((part, version)),
-            Some((first, _)) if first == part => return false,
-            Some(_) if self.others.contains_key(&part) => return false,
-            Some(_) => drop(self.others.insert(part, version)),
+            Some((first, _)) if first == part => {}
+            Some(_) => {
+                self.others.entry(part).or_insert(version);
+            }
         }
-        true
     }
 
     fn all(&self) -> impl Iterator<Item = (PartId, Option<u64>)> {
@@ -112,16 +83,9 @@ impl Project {
         Self {
             part,
             version: 0,
-            fields,
+            fields: fields.into(),
             documents: BTreeMap::new(),
-            most: Limit::MOST,
         }
-    }
-
-    /// Allows less work than usual, because an edit that goes beyond the usual takes a test too long.
-    #[cfg(test)]
-    pub(crate) fn set_most(&mut self, passes: u64, work: u64) {
-        self.most = Limit { passes, work };
     }
 
     /// A project of one script and nothing else. Its own ID follows from that of the script, so that it is the same
@@ -149,10 +113,19 @@ impl Project {
         is_sound.then_some(Self {
             part,
             version,
-            fields,
+            fields: fields.into(),
             documents,
-            most: Limit::MOST,
         })
+    }
+
+    /// Puts a document exactly as it was stored in the place of the one that has its ID, or adds it. That is quick however
+    /// many others there are. It is refused if it has the ID of the project itself.
+    pub fn restore_document(&mut self, document: Document) -> Result<(), Refusal> {
+        if document.part() == self.part {
+            return Err(Refusal::DuplicatePart);
+        }
+        self.documents.insert(document.part(), document);
+        Ok(())
     }
 
     /// The ID of the project itself.
@@ -167,7 +140,7 @@ impl Project {
 
     /// What is known about the project as a whole.
     pub fn fields(&self) -> &Fields {
-        &self.fields
+        self.fields.as_fields()
     }
 
     pub fn document(&self, part: PartId) -> Option<&Document> {
@@ -255,12 +228,14 @@ impl Project {
     /// Applies one command, or refuses it and changes nothing. Returns what changed, and the commands that
     /// take it back exactly. For a part that was added there are none.
     pub fn apply(&mut self, command: &Command) -> Result<(Vec<PartNotice>, Vec<Command>), Refusal> {
-        let (notice, back, _) = self.change(command)?;
+        let changed = self.change(command);
+        self.settle(command.part());
+        let (notice, back) = changed?;
         Ok((vec![notice], back.into_iter().collect()))
     }
 
-    /// As [`Project::apply`], and says how much work it was.
-    fn change(&mut self, command: &Command) -> Result<(PartNotice, Option<Command>, u64), Refusal> {
+    /// As [`Project::apply`]. After the last command of an edit comes [`Project::settle`] for each part of it.
+    fn change(&mut self, command: &Command) -> Result<(PartNotice, Option<Command>), Refusal> {
         let part = command.part();
         if let Command::AddPart {
             kind,
@@ -282,21 +257,25 @@ impl Project {
                 part: added.snapshot(),
                 copied_from: *copied_from,
             };
-            let work = added.size();
             self.documents.insert(part, added);
-            return Ok((told, None, work));
+            return Ok((told, None));
         }
-        let ((notice, back), work) = if part == self.part {
-            let before = self.fields.size();
-            let changed = self.change_itself(command)?;
-            (changed, (ROW + before.max(self.fields.size())) as u64)
+        let (notice, back) = if part == self.part {
+            self.change_itself(command)?
         } else {
             let document = self.documents.get_mut(&part);
-            let document = document.ok_or(Refusal::UnknownPart)?;
-            let begun = document.work();
-            (document.change(command)?, document.work() - begun)
+            document.ok_or(Refusal::UnknownPart)?.change(command)?
         };
-        Ok((PartNotice::Changed { part, notice }, Some(back), work))
+        Ok((PartNotice::Changed { part, notice }, Some(back)))
+    }
+
+    /// Ends the changes of an edit in one part.
+    fn settle(&mut self, part: PartId) {
+        if part == self.part {
+            self.fields.settle();
+        } else if let Some(document) = self.documents.get_mut(&part) {
+            document.settle();
+        }
     }
 
     fn change_itself(&mut self, command: &Command) -> Result<(Notice, Command), Refusal> {
@@ -316,12 +295,8 @@ impl Project {
     ) -> Result<(Vec<PartNotice>, Vec<Command>), Refusal> {
         let mut notices = Vec::with_capacity(commands.len());
         let mut versions = Versions::default();
-        let reverse = self.go_through(commands.iter(), &mut versions, |_, step| {
-            if let Watched::Took(notice, _) = step {
-                notices.push(notice);
-            }
-            Ok(())
-        })?;
+        let tell = |notice| notices.push(notice);
+        let reverse = self.go_through(commands.iter(), &mut versions, tell)?;
         Ok((notices, reverse))
     }
 
@@ -329,57 +304,31 @@ impl Project {
     /// to exist, the first before it and the second after it. `tell` hears of every change, also when the edit is
     /// refused after all.
     ///
-    /// Whoever makes an edit and whoever reads it back come through here, and count the same work.
+    /// Whoever makes an edit and whoever reads it back come through here. An edit of any size is taken. How long that
+    /// takes grows with its size and with that of the parts, and hardly with the order of its commands. So nobody can make a
+    /// small edit that keeps the computer busy for very long.
     pub(crate) fn edit<'a>(
         &mut self,
-        commands: impl Iterator<Item = &'a Command> + Clone,
+        commands: impl Iterator<Item = &'a Command>,
         before: Spot,
         after: Spot,
         tell: impl FnMut(PartNotice),
     ) -> Result<Vec<Command>, Unfit> {
-        self.edit_within(self.most, commands, Some(before), Some(after), tell)
+        self.edit_at(commands, Some(before), Some(after), tell)
     }
 
-    /// The same with a limit, and with `None` for a selection that nobody asks for.
-    fn edit_within<'a>(
+    /// The same with `None` for a selection that nobody asks for.
+    fn edit_at<'a>(
         &mut self,
-        limit: Limit,
-        commands: impl Iterator<Item = &'a Command> + Clone,
+        commands: impl Iterator<Item = &'a Command>,
         before: Option<Spot>,
         after: Option<Spot>,
-        mut tell: impl FnMut(PartNotice),
+        tell: impl FnMut(PartNotice),
     ) -> Result<Vec<Command>, Unfit> {
-        // This is also where the search for the first place begins. In all other parts it begins at the top,
-        // because nobody who reads the edit back knows what was looked at last.
-        let looked_at = before.map(|spot| spot.part);
         let checked = before.map_or(Ok(()), |spot| self.check(spot));
         checked.map_err(Unfit::Selection)?;
-        let (mut spent, mut most) = (0, limit.work);
-        // All that the edit names count from the start, because the way back goes through them in the other order.
-        let named = commands.clone().map(Command::part);
-        let mut parts = None;
         let mut versions = Versions::default();
-        let watch = |project: &mut Self, step: Watched| match step {
-            Watched::Begins(part) => {
-                if looked_at != Some(part)
-                    && let Some(document) = project.documents.get_mut(&part)
-                {
-                    document.forget_places();
-                }
-                Ok(())
-            }
-            Watched::Took(notice, work) => {
-                tell(notice);
-                spent += work;
-                if spent > most {
-                    let parts = parts.get_or_insert_with(|| named.clone().collect::<BTreeSet<_>>());
-                    let sizes = parts.iter().map(|part| project.size_of(*part));
-                    most = limit.work.max(limit.passes * sizes.sum::<u64>());
-                }
-                (spent <= most).then_some(()).ok_or(Refusal::TooMuch)
-            }
-        };
-        let reverse = self.go_through(commands, &mut versions, watch);
+        let reverse = self.go_through(commands, &mut versions, tell);
         let reverse = reverse.map_err(Unfit::Refused)?;
         let checked = after.map_or(Ok(()), |spot| self.check(spot));
         if let Err(refusal) = checked {
@@ -389,10 +338,9 @@ impl Project {
         Ok(reverse)
     }
 
-    /// Applies the records of one edit that was made before, all of them or none. This is for whoever does not ask what
-    /// was selected and which step it was, as when others are missing that it goes back to. It may be as much work as
-    /// an undo.
-    pub fn take_in(&mut self, edit: &[Arc<Record>]) -> Result<(), Misfit> {
+    /// Applies the records of one edit that was made before, all of them or none, and gives what takes them back. This is
+    /// for whoever does not ask what was selected and which step it was, as when others are missing that it goes back to.
+    pub fn take_in(&mut self, edit: &[Arc<Record>]) -> Result<Vec<Command>, Misfit> {
         let mut parts = BTreeSet::new();
         for record in edit {
             let part = record.part().ok_or(Misfit::Empty)?;
@@ -405,15 +353,15 @@ impl Project {
             }
         }
         let commands = edit.iter().flat_map(|record| &record.commands);
-        let taken = self.edit_within(self.most.twice(), commands, None, None, |_| {});
-        taken.map(|_| ()).map_err(|unfit| unfit.refusal().into())
+        let taken = self.edit_at(commands, None, None, |_| {});
+        taken.map_err(|unfit| unfit.refusal().into())
     }
 
     /// Applies the commands that take a step back or repeat it. Its selections have to exist where the step has
     /// changed something, because everything done there since was taken back before. Elsewhere they may be gone.
     pub(crate) fn replay<'a>(
         &mut self,
-        commands: impl Iterator<Item = &'a Command> + Clone,
+        commands: impl Iterator<Item = &'a Command>,
         touched: Touched,
         before: Spot,
         after: Spot,
@@ -430,45 +378,36 @@ impl Project {
             Some(before).filter(has_changed),
             Some(after).filter(has_changed),
         );
-        self.edit_within(self.most.twice(), commands, before, after, tell)
+        self.edit_at(commands, before, after, tell)
     }
 
-    /// Applies commands in order, or none of them. `watch` is told when a part comes up for the first time and how
-    /// much work each command was, and can refuse to go on.
+    /// Applies commands in order, or none of them, and notes which version each part had before.
     fn go_through<'a>(
         &mut self,
         commands: impl Iterator<Item = &'a Command>,
         versions: &mut Versions,
-        mut watch: impl FnMut(&mut Self, Watched) -> Result<(), Refusal>,
+        mut tell: impl FnMut(PartNotice),
     ) -> Result<Vec<Command>, Refusal> {
         let mut reverse = Vec::with_capacity(commands.size_hint().0);
         for command in commands {
             let part = command.part();
-            let begins = if versions.note(part, self.version_of(part)) {
-                watch(self, Watched::Begins(part))
-            } else {
-                Ok(())
-            };
-            let changed = begins.and_then(|()| self.change(command));
-            let watched = changed.and_then(|(notice, back, work)| {
-                reverse.extend(back);
-                watch(self, Watched::Took(notice, work))
-            });
-            if let Err(refusal) = watched {
-                self.roll_back(reverse.iter().rev(), versions);
-                return Err(refusal);
+            versions.note(part, self.version_of(part));
+            match self.change(command) {
+                Ok((notice, back)) => {
+                    reverse.extend(back);
+                    tell(notice);
+                }
+                Err(refusal) => {
+                    self.roll_back(reverse.iter().rev(), versions);
+                    return Err(refusal);
+                }
             }
+        }
+        for (part, _) in versions.all() {
+            self.settle(part);
         }
         reverse.reverse();
         Ok(reverse)
-    }
-
-    /// How much work it is to go through a part once. Nothing for one that is not there yet.
-    fn size_of(&self, part: PartId) -> u64 {
-        if part == self.part {
-            return (ROW + self.fields.size()) as u64;
-        }
-        self.document(part).map_or(0, Document::size)
     }
 
     /// The version of a part. `None` if there is no such part.
@@ -486,6 +425,7 @@ impl Project {
                 .expect("the reverse of a command that was just applied always fits");
         }
         for (part, version) in versions.all() {
+            self.settle(part);
             match (version, self.documents.get_mut(&part)) {
                 (Some(version), Some(document)) => document.set_version(version),
                 (Some(version), None) => self.version = version,
@@ -497,18 +437,23 @@ impl Project {
     }
 }
 
-/// What is told while the commands of an edit are applied.
-enum Watched {
-    /// This part comes up for the first time.
-    Begins(PartId),
-    /// A command has changed this and was so much work.
-    Took(PartNotice, u64),
+impl Clone for Project {
+    fn clone(&self) -> Self {
+        Self {
+            part: self.part,
+            version: self.version,
+            fields: self.fields().clone().into(),
+            documents: self.documents.clone(),
+        }
+    }
 }
 
-/// Two projects are equal when all of their parts are, whatever their versions.
+/// Two projects are equal when all of their parts are/// Two projects are equal when all of their parts are, whatever their versions.
 impl PartialEq for Project {
     fn eq(&self, other: &Self) -> bool {
-        self.part == other.part && self.fields == other.fields && self.documents == other.documents
+        self.part == other.part
+            && self.fields() == other.fields()
+            && self.documents == other.documents
     }
 }
 

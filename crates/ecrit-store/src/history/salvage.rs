@@ -3,28 +3,31 @@
 //! order, and each part of the project is brought as far as it can be had. What is wrong with one of them never keeps
 //! the others back, and every part that is not as it was in the end is named.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::iter::Peekable;
 use std::sync::Arc;
 use std::vec::IntoIter;
 
 use ecrit_core::{
-    Command, Document, DocumentKind, Fields, Paragraph, PartId, Past, Project, Record,
+    Command, Document, DocumentKind, FieldChange, Fields, Misfit, Paragraph, PartId, Past, Project,
+    Record,
 };
 
 use super::Fault;
 use super::database::Database;
 use super::format::{Row, Stored, Unreadable};
+use super::point::POINTS;
 use super::rows::{Copy, Kept, Pack, PointRow};
 use super::stretch::{BadEdit, Room, WORK, work_in, work_of_noting};
 
-/// Undo steps are kept for at most about so many edits behind the last place where something was put right. They take
-/// far more room than the project.
+/// Undo steps take far more room than the project. When there are so many, they are forgotten if they can be read again,
+/// as in a history without damage.
 const STEPS: u64 = 10_000;
 
-/// So much work at most is to note where they begin, once up to the last point and once behind it. Only in a file that
-/// someone has made to do harm, or in a very large and old project, are there so many places where something has to be
-/// put right. Then the project is brought to the last point, or to its end, without steps.
+/// The steps begin anew wherever something was put right, and what the project was there is noted for as long as all of
+/// that is no more work than this. In a very large and old project, or in a file that someone has made to do harm, there
+/// can be so many of these places that it would take for ever. Then everything is gone through once more, up to the last
+/// of them.
 const NOTING: u64 = WORK / 4;
 
 /// The project as far as it can be read back.
@@ -51,6 +54,8 @@ enum Item {
     Row,
     /// With the key of its row.
     Copy(u64),
+    /// A copy of this document is known to be gone.
+    LostCopy(PartId),
     Point,
 }
 
@@ -61,20 +66,104 @@ enum Now {
     Past(Box<Past>),
 }
 
+impl Now {
+    /// Something else than an edit that fits has made this of the project. `draft` may be one in it.
+    fn of(project: Project, draft: Option<PartId>) -> Self {
+        let Some(draft) = draft else {
+            return Self::Bare(project);
+        };
+        match Past::of_draft(project, draft) {
+            Ok(past) => Self::Past(Box::new(past)),
+            Err(project) => Self::Bare(*project),
+        }
+    }
+
+    fn project(&self) -> &Project {
+        match self {
+            Self::Bare(project) => project,
+            Self::Past(past) => past.project(),
+        }
+    }
+
+    /// Leaves an empty project in its place.
+    fn take(&mut self) -> Project {
+        let nothing = Project::new(self.project().part(), Fields::default());
+        match std::mem::replace(self, Self::Bare(nothing)) {
+            Self::Bare(project) => project,
+            Self::Past(past) => past.into_project(),
+        }
+    }
+
+    /// Looks whether a part that has just changed is the first draft.
+    fn look_at(&mut self, part: PartId) {
+        if matches!(self, Self::Bare(_)) {
+            *self = Self::of(self.take(), Some(part));
+        }
+    }
+
+    /// Applies what one record says, whatever was selected and whichever step it was. The steps begin anew behind it. That
+    /// takes no longer because of anything else that is in the project.
+    fn take_in(&mut self, part: PartId, record: &Arc<Record>) -> Result<Vec<Command>, Misfit> {
+        let edit = std::slice::from_ref(record);
+        let way_back = match self {
+            Self::Bare(project) => project.take_in(edit),
+            Self::Past(past) => past.take_in(edit),
+        }?;
+        self.look_at(part);
+        Ok(way_back)
+    }
+
+    /// The same for a document that was copied. None of them has the ID of the project itself.
+    fn restore_document(&mut self, document: Document) {
+        let part = document.part();
+        let _ = match self {
+            Self::Bare(project) => project.restore_document(document),
+            Self::Past(past) => past.restore_document(document),
+        };
+        self.look_at(part);
+    }
+}
+
+/// An edit of several parts that not all of them have.
+#[derive(Debug)]
+struct Torn {
+    /// The number of its first record.
+    id: u64,
+    /// The parts that it took text from, or may have, when that text is not in another part of it.
+    gave: Vec<PartId>,
+    /// The parts that did not get it.
+    missed: BTreeSet<PartId>,
+}
+
 struct Salvage<'a> {
     database: &'a Database,
     goes_on: &'a dyn Fn() -> bool,
     room: &'a mut Room,
     now: Now,
+    /// Where the steps begin, as in [`Salvaged`]. What the project was there is not known if that was too much work.
     start: u64,
-    first: Project,
+    first: Option<Project>,
     is_first_right: bool,
-    /// How much work it was to note what the project was where its steps begin.
+    /// How often they have begun, and the time that everything is gone through for once more.
+    begun_times: u64,
+    wanted: Option<u64>,
+    /// How much work it was to note what the project was where they begin.
     noted: u64,
-    last_point: Option<u64>,
+    /// How many edits and points there were since, and whether nobody could read the steps again from there.
+    edits: u64,
+    points: usize,
+    is_only_here: bool,
     /// The parts that something is missing of. Later edits of them are of no use, also when the version fits again by
     /// accident.
     behind: BTreeSet<PartId>,
+    /// The history began anew behind this edit, and the point there cannot be read. What was not put right since may be
+    /// something else than the edits before have made of it. What was written in it since counts for as long as the versions
+    /// fit, but nobody knows whether something is missing.
+    begun: Option<u64>,
+    /// What was moved by one of these may be nowhere.
+    torn: Vec<Torn>,
+    /// Up to where a part has everything after all, because a point or a copy said what it was.
+    put_right: BTreeMap<PartId, u64>,
     /// The version that a point lists of a draft that cannot be read.
     lost_drafts: BTreeMap<PartId, u64>,
     bad: Option<BadEdit>,
@@ -83,13 +172,15 @@ struct Salvage<'a> {
     to: u64,
     /// What is left of the pack that was opened last.
     pack: Peekable<IntoIter<Row>>,
-    /// The records of an edit of several parts whose last one has not come yet.
+    /// The records of an edit of several parts that can be read, for as long as more of them may come.
     pieces: Vec<Stored>,
     /// The drafts that were open, from the first to the last by these numbers.
     open: BTreeMap<PartId, u64>,
     opened: u64,
     /// The full copies that were made where it stands now, until the point there is read.
     copies: Vec<Copy>,
+    /// The point where it stands now cannot be read, and the history begins anew there.
+    begins_anew: bool,
     /// What the index says of every copy: its document, also if the row cannot be read.
     indexed: HashMap<u64, (String, u64)>,
     /// No point was read that says what the project itself was, with its fields.
@@ -106,74 +197,50 @@ pub(super) fn salvage(
     room: &mut Room,
     goes_on: &dyn Fn() -> bool,
 ) -> Result<Option<Salvaged>, Fault> {
-    let start = from.as_ref().map(|(start, ..)| *start);
-    let first_edit = match start {
-        Some(start) => start + 1,
-        None => database.first().unwrap_or(1),
-    };
-    let (project, open) = match from {
-        Some((_, project, open)) => (project, Some(open)),
-        None => {
-            let part = database.project().ok().and_then(|part| part.parse().ok());
-            let part = part.unwrap_or_else(PartId::random);
-            (Project::new(part, Fields::default()), None)
-        }
-    };
-    let mut salvage = Salvage {
-        database,
-        goes_on,
-        room,
-        now: Now::Bare(project.clone()),
-        start: 0,
-        first: project,
-        is_first_right: false,
-        noted: 0,
-        last_point: None,
-        behind: BTreeSet::new(),
-        lost_drafts: BTreeMap::new(),
-        bad: None,
-        next: first_edit,
-        to,
-        pack: vec![].into_iter().peekable(),
-        pieces: vec![],
-        open: BTreeMap::new(),
-        opened: 0,
-        copies: vec![],
-        indexed: database.indexed_copies()?,
-        is_project_unknown: start.is_none(),
-        has_anything: start.is_some(),
-    };
-    open.into_iter().for_each(|open| salvage.opens(open));
-    salvage.begin_steps(start.unwrap_or(0), start.is_some());
-    let items = items_between(database, start.map_or(0, |start| start + 1), to)?;
-    let last_point = items.iter().rfind(|(_, item)| *item == Item::Point);
-    salvage.last_point = last_point.map(|(number, _)| *number);
-    let mut items = items.into_iter().peekable();
-    while let Some((number, item)) = items.next() {
-        salvage.take(number, item)?;
-        if items.peek().is_none_or(|(next, _)| *next != number) {
-            salvage.take_loose_copies(number)?;
-        }
+    let mut salvage = Salvage::new(database, from.clone(), to, room, goes_on)?;
+    salvage.goes_through_all()?;
+    // Without a draft there are no steps either.
+    let mut first = salvage.first.take().filter(|_| salvage.has_steps());
+    if first.is_none() && salvage.has_steps() {
+        let mut room = Room::default();
+        let mut again = Salvage::new(database, from, to, &mut room, goes_on)?;
+        again.wanted = Some(salvage.begun_times);
+        again.goes_through_all()?;
+        first = again.first;
+        salvage.room.work += room.work;
     }
-    salvage.catch_up(to)?;
-    salvage.pass(to + 1);
-    // The last edit there may be one that nobody knows the end of.
-    salvage.drop_pieces();
-    Ok(salvage.end())
+    Ok(salvage.end(first))
 }
 
 /// All that stands in the file between two numbers, in order. What a row says of itself may be damaged, so it is looked
-/// at again when it is read.
-fn items_between(database: &Database, after: u64, to: u64) -> Result<Vec<(u64, Item)>, Fault> {
+/// at again when it is read. A copy also stands where the index says that it was made, because then it is still known of
+/// which document it was.
+fn items_between(
+    database: &Database,
+    after: u64,
+    to: u64,
+    indexed: &HashMap<u64, (String, u64)>,
+) -> Result<Vec<(u64, Item)>, Fault> {
     let mut items = vec![];
     let numbered = |(number, _), item| (number, item);
     let (rows, _) = database.keys::<Row>(Row::KEY)?;
     items.extend(rows.into_iter().map(|row| numbered(row, Item::Row)));
     let (points, _) = database.keys::<PointRow>(PointRow::KEY)?;
     items.extend(points.into_iter().map(|row| numbered(row, Item::Point)));
+    // Of points that are gone one after the other, the last one says as much as all of them.
+    let gone = database.lost_copies().starts.runs().iter();
+    items.extend(gone.map(|(first, last)| ((*last).min(to.max(*first)), Item::Point)));
     let (copies, _) = database.keys::<Copy>("after_id")?;
     let copies = copies.into_iter();
     items.extend(copies.map(|(key, after)| (after, Item::Copy(key))));
+    // Of a run of them the last one says as much as all.
+    for (part, lost) in &database.lost_copies().copies {
+        let runs = lost.runs().iter();
+        items
+            .extend(runs.map(|(first, last)| ((*last).min(to.max(*first)), Item::LostCopy(*part))));
+    }
+    let indexed = indexed.iter();
+    items.extend(indexed.map(|(key, (_, after))| (*after, Item::Copy(*key))));
     items.retain(|(number, _)| *number >= after);
     // One that began before may reach into it.
     let (packs, _) = database.keys::<Pack>("last_id")?;
@@ -182,15 +249,100 @@ fn items_between(database: &Database, after: u64, to: u64) -> Result<Vec<(u64, I
     items.extend(packs.map(|pack| numbered(pack, Item::Pack)));
     items.retain(|(number, _)| *number <= to);
     items.sort_unstable();
+    items.dedup();
     Ok(items)
 }
 
-impl Salvage<'_> {
-    fn project(&self) -> &Project {
-        match &self.now {
-            Now::Bare(project) => project,
-            Now::Past(past) => past.project(),
+impl<'a> Salvage<'a> {
+    fn new(
+        database: &'a Database,
+        from: Option<(u64, Project, PartId)>,
+        to: u64,
+        room: &'a mut Room,
+        goes_on: &'a dyn Fn() -> bool,
+    ) -> Result<Self, Fault> {
+        let start = from.as_ref().map(|(start, ..)| *start);
+        let first_edit = match start {
+            Some(start) => start + 1,
+            None => database.first().unwrap_or(1),
+        };
+        let (project, open) = match from {
+            Some((_, project, open)) => (project, Some(open)),
+            None => {
+                let part = database.project().ok().and_then(|part| part.parse().ok());
+                let part = part.unwrap_or_else(PartId::random);
+                (Project::new(part, Fields::default()), None)
+            }
+        };
+        let mut salvage = Self {
+            database,
+            goes_on,
+            room,
+            now: Now::of(project, open),
+            start: start.unwrap_or(0),
+            first: None,
+            is_first_right: start.is_some(),
+            begun_times: 0,
+            wanted: None,
+            noted: 0,
+            edits: 0,
+            points: 0,
+            is_only_here: false,
+            behind: BTreeSet::new(),
+            begun: None,
+            torn: vec![],
+            put_right: BTreeMap::new(),
+            lost_drafts: BTreeMap::new(),
+            bad: None,
+            next: first_edit,
+            to,
+            pack: vec![].into_iter().peekable(),
+            pieces: vec![],
+            open: BTreeMap::new(),
+            opened: 0,
+            copies: vec![],
+            begins_anew: false,
+            indexed: database.indexed_copies()?,
+            is_project_unknown: start.is_none(),
+            has_anything: start.is_some(),
+        };
+        open.into_iter().for_each(|open| salvage.opens(open));
+        Ok(salvage)
+    }
+
+    /// Goes through everything, or up to what is wanted.
+    fn goes_through_all(&mut self) -> Result<(), Fault> {
+        let is_from_a_point = self.has_anything;
+        self.begin_steps(self.start, is_from_a_point);
+        let after = if is_from_a_point { self.start + 1 } else { 0 };
+        let items = items_between(self.database, after, self.to, &self.indexed)?;
+        let mut items = items.into_iter().peekable();
+        while let Some((number, item)) = items.next() {
+            if self.has_what_is_wanted() {
+                return Ok(());
+            }
+            self.take(number, item)?;
+            if items.peek().is_none_or(|(next, _)| *next != number) {
+                self.take_loose_copies(number)?;
+            }
         }
+        self.catch_up(self.to)?;
+        // The last edit there may be one that nobody knows the end of.
+        self.end_edit();
+        self.pass(self.to + 1);
+        Ok(())
+    }
+
+    fn has_what_is_wanted(&self) -> bool {
+        self.wanted.is_some() && self.first.is_some()
+    }
+
+    fn has_steps(&self) -> bool {
+        matches!(self.now, Now::Past(_))
+    }
+
+    fn project(&self) -> &Project {
+        self.now.project()
     }
 
     /// Takes note of the draft that is open from here on.
@@ -210,31 +362,47 @@ impl Salvage<'_> {
             .map(|(part, _)| *part)
     }
 
-    /// Goes on from the project as it is now, with no steps before that. `is_right` says that nothing is missing in it.
+    /// The steps begin with the project as it is now. `is_right` says that nothing is missing in it.
     fn begin_steps(&mut self, start: u64, is_right: bool) {
-        self.noted += work_of_noting(self.project());
-        if self.noted <= NOTING {
-            self.note_steps(start, is_right);
-        } else if let Now::Past(past) = &self.now {
-            self.now = Now::Bare(past.project().clone());
+        (self.start, self.is_first_right) = (start, is_right);
+        (self.edits, self.points, self.is_only_here) = (0, 0, false);
+        self.begun_times += 1;
+        // Afterwards it is not even looked at how much it would be, because that takes a while too.
+        if self.wanted.is_none() && self.noted <= NOTING {
+            self.noted += work_of_noting(self.project());
         }
+        let is_noted = match self.wanted {
+            Some(wanted) => self.begun_times == wanted,
+            None => self.noted <= NOTING,
+        };
+        self.first = is_noted.then(|| self.project().clone());
     }
 
-    fn note_steps(&mut self, start: u64, is_right: bool) {
-        let first = self.project().clone();
-        let mut drafts = first
-            .documents()
-            .filter(|own| own.kind() == DocumentKind::Draft);
-        let draft = self
-            .last_open(true)
-            .or_else(|| drafts.next().map(Document::part));
-        drop(drafts);
-        let past = draft.and_then(|draft| Past::of_project(first.clone(), draft, false).ok());
-        self.now = match past {
-            Some(past) => Now::Past(Box::new(past)),
-            None => Now::Bare(first.clone()),
+    /// Whether the steps can be forgotten up to a point, because there are very many, and older ones are read again when
+    /// they are needed. They can if nothing had to be put right since they began, and if all that the project was there
+    /// can be read or is what it is now. Then whoever looks for a point to begin from finds that one, if no other.
+    fn can_be_read_again(&mut self) -> Result<bool, Fault> {
+        let are_many = self.edits >= STEPS || self.points + 1 >= POINTS;
+        if !are_many || !self.is_first_right || self.is_only_here {
+            return Ok(false);
+        }
+        let can_be =
+            self.points < POINTS && self.database.is_whole_at(self.start, self.project())?;
+        // Whatever is not the same now will never be again.
+        self.is_only_here = !can_be;
+        Ok(can_be)
+    }
+
+    /// The draft that was open last, or any other.
+    fn any_draft(&self) -> Option<PartId> {
+        let is_draft = |own: &&Document| own.kind() == DocumentKind::Draft;
+        let first = || {
+            self.project()
+                .documents()
+                .find(is_draft)
+                .map(Document::part)
         };
-        (self.start, self.first, self.is_first_right) = (start, first, is_right);
+        self.last_open(true).or_else(first)
     }
 
     /// Puts the project together anew: these documents take the place of what they were, and of the others only those
@@ -245,17 +413,15 @@ impl Salvage<'_> {
         changed: BTreeMap<PartId, Document>,
         stays: impl Fn(PartId) -> bool,
     ) {
-        let own = match &mut self.now {
-            Now::Bare(own) => std::mem::replace(own, Project::new(part, Fields::default())),
-            Now::Past(past) => past.project().clone(),
-        };
-        let own = own.into_documents();
+        let own = self.now.take().into_documents();
         let own = own.filter(|own| stays(own.part()) && !changed.contains_key(&own.part()));
         let documents = own.collect::<Vec<_>>().into_iter();
         let documents = documents.chain(changed.into_values()).collect();
         // None of them has the ID of the project itself, and no version in a file is too high for it.
         let now = Project::restore(part, version, fields, documents);
         self.now = Now::Bare(now.unwrap_or_else(|| Project::new(part, Fields::default())));
+        let draft = self.any_draft();
+        self.now = Now::of(self.now.take(), draft);
     }
 
     /// These parts are not what they were after this edit.
@@ -296,28 +462,34 @@ impl Salvage<'_> {
                 self.catch_up(number)?;
                 match self.database.readable::<Copy>(key)? {
                     Some(copy) => self.copies.extend(Some(copy).filter(|c| c.after == number)),
-                    None => self.names_lost_copy(key),
+                    None => {
+                        let part = self.indexed.get(&key);
+                        let part = part.and_then(|(part, _)| part.parse().ok());
+                        part.into_iter().for_each(|part| self.was_there(part));
+                    }
                 }
+            }
+            Item::LostCopy(part) => {
+                self.catch_up(number)?;
+                self.was_there(part);
             }
             Item::Point => {
                 self.catch_up(number)?;
-                if self.last_point == Some(number) {
-                    self.noted = 0;
-                }
-                if let Some(point) = self.database.readable::<PointRow>(number)? {
-                    self.take_point(&point)?;
+                self.points += 1;
+                match self.database.readable::<PointRow>(number)? {
+                    Some(point) => self.take_point(&point)?,
+                    None => self.begins_anew = self.database.begins(number)? == number,
                 }
             }
         }
         Ok(())
     }
 
-    /// A copy cannot be read. If nothing else is known of its document either, that is missing.
-    fn names_lost_copy(&mut self, key: u64) {
-        let part = self.indexed.get(&key);
-        let part = part.and_then(|(part, _)| part.parse::<PartId>().ok());
-        let is_unknown = |part: &PartId| self.project().version_of(*part).is_none();
-        if let Some(part) = part.filter(is_unknown) {
+    /// A copy of a document cannot be read. If nothing else is known of it here, it is missing.
+    fn was_there(&mut self, part: PartId) {
+        // The edit before may be the one that has added it.
+        self.end_edit();
+        if self.project().version_of(part).is_none() {
             self.behind.insert(part);
         }
     }
@@ -330,26 +502,34 @@ impl Salvage<'_> {
         Ok(())
     }
 
+    /// These parts are what a point or a copy after this edit says.
+    fn are_right(&mut self, parts: impl IntoIterator<Item = PartId>, after: u64) {
+        let right = parts.into_iter().map(|part| (part, after));
+        self.put_right.extend(right);
+    }
+
+    /// Whether nothing says what a part of the project is since the history began anew.
+    fn is_unsure(&self, part: &PartId) -> bool {
+        self.begun.is_some() && self.put_right.get(part).copied() < self.begun
+    }
+
     /// Goes on to a record. Those before it that were not seen are missing, and nobody knows of which parts they were.
     fn pass(&mut self, to: u64) {
         if to > self.next {
-            let id = self.pieces.first().map_or(self.next, |piece| piece.id);
+            let id = self
+                .pieces
+                .first()
+                .map_or(self.next, |piece| piece.edit().0);
             self.bad.get_or_insert(BadEdit { id, misfit: None });
-            self.drop_pieces();
             self.next = to;
         }
     }
 
-    /// The last record of an edit is missing, so nothing of the edit has happened.
-    fn drop_pieces(&mut self) {
-        if let Some(first) = self.pieces.first() {
-            let bad = BadEdit {
-                id: first.id,
-                misfit: None,
-            };
-            let parts = first.changes();
-            self.pieces.clear();
-            self.falls_behind(&parts, bad);
+    /// No more records of an edit of several parts can come. What there is of it counts.
+    fn end_edit(&mut self) {
+        if !self.pieces.is_empty() {
+            let edit = std::mem::take(&mut self.pieces);
+            self.apply(edit);
         }
     }
 
@@ -370,8 +550,6 @@ impl Salvage<'_> {
             return Ok(());
         }
         self.has_anything = true;
-        self.pass(row.id);
-        self.next = row.id + 1;
         let (first, last) = stored.edit();
         let follows = self.pieces.last().is_some_and(|piece| {
             let session = piece.record.session;
@@ -379,81 +557,116 @@ impl Salvage<'_> {
                 && (&piece.parts, session) == (&stored.parts, stored.record.session)
         });
         if !follows {
-            self.drop_pieces();
+            self.end_edit();
         }
-        if !follows && first != row.id {
-            // Its first records are missing.
-            let bad = BadEdit {
-                id: first,
-                misfit: None,
-            };
-            self.falls_behind(&stored.changes(), bad);
-            return Ok(());
-        }
+        self.pass(row.id);
+        self.next = row.id + 1;
         self.pieces.push(stored);
         if last == row.id {
-            let edit = std::mem::take(&mut self.pieces);
-            self.apply(edit);
+            self.end_edit();
         }
         Ok(())
     }
 
-    /// Applies an edit of which everything is there. A part that is not what it was before this edit stays as it is. The
-    /// others lose nothing by that: whoever wrote in them has nothing to do with what is wrong with this one.
+    /// Applies all that there is of an edit. A part stays as it is when its record is missing, or when it is not what it
+    /// was before this edit. The others lose nothing by that: whoever wrote in them has nothing to do with what is wrong
+    /// with this one.
     fn apply(&mut self, edit: Vec<Stored>) {
-        let (id, last) = edit[0].edit();
+        let id = edit[0].edit().0;
         let parts = edit[0].changes();
         self.opens(edit[0].record.open);
-        let records: Vec<Arc<Record>> = edit.into_iter().map(|stored| stored.record).collect();
+        let records = edit.into_iter().map(|stored| stored.record);
+        let records = records.filter_map(|record| Some((record.part()?, record)));
+        let records: BTreeMap<PartId, Arc<Record>> = records.collect();
+        let is_whole = parts.iter().all(|part| records.contains_key(part));
         let before = work_in(self.project(), &parts);
-        let mut are_behind = parts.iter().map(|part| self.behind.contains(part));
-        if are_behind.clone().all(|is_behind| is_behind) {
-            return self.falls_behind(&parts, BadEdit { id, misfit: None });
-        }
-        if !are_behind.any(|is_behind| is_behind)
+        // What comes new after a new beginning is nothing from before it.
+        let new = parts
+            .iter()
+            .filter(|part| self.project().version_of(**part).is_none());
+        let new: Vec<PartId> = new.copied().collect();
+        let are_behind = parts.iter().any(|part| self.behind.contains(part));
+        if is_whole
+            && !are_behind
             && let Now::Past(past) = &mut self.now
         {
-            let mut records = records.iter();
-            if records
+            let mut in_order = parts.iter().map(|part| &records[part]);
+            if in_order
                 .try_for_each(|record| past.add(Record::clone(record)))
                 .is_ok()
             {
                 self.room.work += work_in(self.project(), &parts) - before;
+                self.edits += 1;
+                self.are_right(new, id);
                 return;
             }
             past.drop_waiting();
         }
-        // It may go back to a step that is missing, or something was selected in a part that is behind. Neither keeps
-        // it from being done, but there are no steps before it then.
-        let itself = self.project().part();
-        let mut project = match &mut self.now {
-            Now::Bare(own) => std::mem::replace(own, Project::new(itself, Fields::default())),
-            Now::Past(past) => past.project().clone(),
-        };
-        let (mut is_changed, mut behind, mut misfit) = (false, vec![], None);
-        for (part, record) in parts.iter().zip(records) {
-            if self.behind.contains(part) {
-                behind.push(*part);
-                continue;
-            }
-            match project.take_in(&[without_origin(record, &project)]) {
-                Ok(()) => is_changed = true,
-                Err(why) => {
-                    behind.push(*part);
-                    misfit.get_or_insert(why);
-                }
+        let is_one = |part: &&PartId| records.contains_key(part) && !self.behind.contains(part);
+        let fit: Vec<PartId> = parts.iter().filter(is_one).copied().collect();
+        let (mut taken, mut misfit) = (BTreeMap::new(), None);
+        // It may go back to a step that is missing, or something was selected in a part that is behind. Neither keeps it
+        // from being done, but there are no steps before it then.
+        for part in fit {
+            let record = without_origin(Arc::clone(&records[&part]), self.project());
+            match self.now.take_in(part, &record) {
+                Ok(way_back) => drop(taken.insert(part, way_back)),
+                Err(why) => misfit = misfit.or(Some(why)),
             }
         }
-        if is_changed {
-            self.now = Now::Bare(project);
-            self.begin_steps(last, false);
-        } else if let Now::Bare(own) = &mut self.now {
-            *own = project;
+        if !taken.is_empty() {
+            self.are_right(new.into_iter().filter(|part| taken.contains_key(part)), id);
+            // Where its last records are missing, this is the last one that was gone through.
+            self.begin_steps(self.next - 1, false);
         }
-        if !behind.is_empty() {
-            self.falls_behind(&behind, BadEdit { id, misfit });
+        let missed = parts.iter().filter(|part| !taken.contains_key(part));
+        let missed: Vec<PartId> = missed.copied().collect();
+        if !missed.is_empty() {
+            if parts.len() > 1 {
+                self.notes_torn(id, &parts, &records, &taken);
+            }
+            self.falls_behind(&missed, BadEdit { id, misfit });
         }
         self.room.work += work_in(self.project(), &parts).saturating_sub(before);
+    }
+
+    /// Takes note of an edit that some of its parts did not get. What a part has given away then may be in none of them,
+    /// unless it is seen to be in another one that got the edit.
+    fn notes_torn(
+        &mut self,
+        id: u64,
+        parts: &[PartId],
+        records: &BTreeMap<PartId, Arc<Record>>,
+        taken: &BTreeMap<PartId, Vec<Command>>,
+    ) {
+        let arrived = taken
+            .keys()
+            .flat_map(|part| texts_in(&records[part].commands));
+        let arrived: HashSet<&str> = arrived.collect();
+        let may_have_given = |part: &PartId| match (taken.get(part), records.get(part)) {
+            // To take it back puts in what it has taken out.
+            (Some(back), _) => texts_in(back).any(|text| !arrived.contains(text)),
+            (None, Some(record)) => record.commands.iter().any(takes_text),
+            (None, None) => true,
+        };
+        let gave = parts.iter().copied().filter(may_have_given).collect();
+        let missed = parts.iter().filter(|part| !taken.contains_key(part));
+        let missed = missed.copied().collect();
+        self.torn.push(Torn { id, gave, missed });
+    }
+
+    /// The parts that are what they were, but for words that have gone to a part that did not get them.
+    fn have_given(&self) -> BTreeSet<PartId> {
+        let mut named = BTreeSet::new();
+        for torn in &self.torn {
+            let is_right = |part: &PartId| self.put_right.get(part) >= Some(&torn.id);
+            if torn.missed.iter().all(is_right) {
+                continue;
+            }
+            let has = |part: &&PartId| !torn.missed.contains(part) || is_right(part);
+            named.extend(torn.gave.iter().filter(has));
+        }
+        named
     }
 
     /// A point says what the project was, and has what has changed since the one before.
@@ -463,9 +676,12 @@ impl Salvage<'_> {
             overview => overview?,
         };
         self.has_anything = true;
+        self.end_edit();
         self.pass(point.after + 1);
-        self.drop_pieces();
         self.opens(point.open);
+        // What it does not list was gone before, and was told then.
+        let listed: BTreeSet<PartId> = overview.documents.iter().map(|own| own.part).collect();
+        self.open.retain(|part, _| listed.contains(part));
         let copies = std::mem::take(&mut self.copies).into_iter();
         let mut copies: BTreeMap<PartId, Copy> = copies.map(|copy| (copy.part, copy)).collect();
         let (mut changed, mut behind) = (BTreeMap::new(), BTreeSet::new());
@@ -490,59 +706,82 @@ impl Salvage<'_> {
             || (own.part(), own.version(), own.fields())
                 != (overview.part, overview.version, &overview.fields)
             || own.documents().count() != there;
+        let is_unsure = |part: &PartId| {
+            self.is_unsure(part) && !changed.contains_key(part) && !behind.contains(part)
+        };
+        let are_unsure = self.begun.is_some() && listed.iter().any(is_unsure);
         let lost = overview.documents.iter();
         let lost = lost.filter(|own| own.kind == DocumentKind::Draft && behind.contains(&own.part));
         self.lost_drafts = lost.map(|own| (own.part, own.version)).collect();
-        let is_right = behind.is_empty();
-        self.behind = behind;
+        let is_right = behind.is_empty() && !are_unsure;
+        let mut were_behind = std::mem::replace(&mut self.behind, behind);
+        were_behind.retain(|part| !self.behind.contains(part));
+        self.are_right(were_behind, point.after);
+        self.are_right(changed.keys().copied(), point.after);
+        self.begun = self.begun.filter(|_| are_unsure);
         self.is_project_unknown = false;
-        let is_first_right = self.is_first_right;
         if is_changed {
-            let listed: BTreeSet<PartId> = overview.documents.iter().map(|own| own.part).collect();
             let itself = (overview.part, overview.version, overview.fields);
             self.restore(itself, changed, |part| listed.contains(&part));
         }
         if is_right {
             self.bad = None;
+            self.torn.clear();
         }
-        // Older steps are read again when they are needed, if they lead here.
-        let is_bare = matches!(self.now, Now::Bare(_));
-        let is_far = point.after - self.start > STEPS;
-        if is_changed || is_bare || (is_right && !is_first_right) || is_far {
+        if is_changed || !self.has_steps() {
             self.begin_steps(point.after, is_right);
+        } else if is_right && self.can_be_read_again()? {
+            if let Now::Past(past) = &mut self.now {
+                past.begin_anew();
+            }
+            self.begin_steps(point.after, true);
         }
         Ok(())
     }
 
     /// The point where these copies were made cannot be read. Each of them says all the same what its document was.
     fn take_loose_copies(&mut self, after: u64) -> Result<(), Fault> {
-        if self.copies.is_empty() {
+        let mut begins_anew = std::mem::take(&mut self.begins_anew);
+        if self.copies.is_empty() && !begins_anew {
             return Ok(());
         }
-        let mut documents: BTreeMap<PartId, Document> = BTreeMap::new();
+        self.end_edit();
+        self.pass(after + 1);
+        let (mut documents, mut right) = (vec![], vec![]);
         let itself = self.project().part();
         let copies = std::mem::take(&mut self.copies).into_iter();
         for copy in copies.filter(|copy| copy.part != itself) {
-            let own = self.project().document(copy.part);
-            let is_known = own.is_some_and(|own| own.version() == copy.version);
-            if is_known && !self.behind.contains(&copy.part) {
-                continue;
-            }
-            match copy.document() {
-                Err(Unreadable::Damaged(_)) => {}
-                document => drop(documents.insert(copy.part, document?)),
+            let document = match copy.document() {
+                Err(Unreadable::Damaged(_)) => continue,
+                document => document?,
+            };
+            let known = self.project().document(copy.part);
+            let same_version = known.filter(|own| own.version() == copy.version);
+            let is_known = same_version.is_some_and(|own| *own == document);
+            let is_behind = self.behind.contains(&copy.part);
+            // The edits have led to something else, and none is missing that would explain it.
+            let is_explained = same_version.is_none() && self.bad.is_some();
+            begins_anew |= known.is_some() && !is_known && !is_behind && !is_explained;
+            right.push(copy.part);
+            if !is_known || is_behind {
+                documents.push(document);
             }
         }
-        self.pass(after + 1);
-        self.drop_pieces();
+        self.are_right(right, after);
+        if begins_anew {
+            // Everything had a copy there. What has none may be something else than the edits have made of it.
+            self.begun = Some(after);
+            self.is_project_unknown = true;
+        }
         if documents.is_empty() {
             return Ok(());
         }
         self.has_anything = true;
-        self.behind.retain(|part| !documents.contains_key(part));
-        let own = self.project();
-        let itself = (own.part(), own.version(), own.fields().clone());
-        self.restore(itself, documents, |_| true);
+        // Only these are touched. There can be very many others, and very many places like this one.
+        for document in documents {
+            self.behind.remove(&document.part());
+            self.now.restore_document(document);
+        }
         self.begin_steps(after, false);
         Ok(())
     }
@@ -569,13 +808,20 @@ impl Salvage<'_> {
         part
     }
 
-    fn end(mut self) -> Option<Salvaged> {
+    /// `first` is what the project was where the steps begin, if there are any.
+    fn end(mut self, first: Option<Project>) -> Option<Salvaged> {
         if !self.has_anything {
             return None;
         }
+        let own = self.project().documents().map(Document::part);
+        let unsure: Vec<PartId> = own.filter(|part| self.is_unsure(part)).collect();
         let behind = std::mem::take(&mut self.behind).into_iter();
         let (mut missing, mut older): (Vec<_>, Vec<_>) =
             behind.partition(|part| self.project().version_of(*part).is_none());
+        let given = self.have_given().into_iter();
+        let given = given.filter(|part| self.project().version_of(*part).is_some());
+        older.extend(given.collect::<Vec<_>>());
+        older.extend(unsure);
         let project = self.project().part();
         if self.is_project_unknown && !older.contains(&project) {
             older.push(project);
@@ -588,12 +834,11 @@ impl Salvage<'_> {
         if !self.project().documents().any(is_draft) {
             missing.push(self.put_empty_draft());
         }
-        if matches!(self.now, Now::Bare(_)) {
-            self.note_steps(self.next - 1, false);
+        for parts in [&mut missing, &mut older] {
+            parts.sort_unstable();
+            parts.dedup();
         }
-        missing.sort_unstable();
-        missing.dedup();
-        let last_there = self.last_open(true);
+        let last_there = self.any_draft();
         let Now::Past(mut past) = self.now else {
             return None;
         };
@@ -601,11 +846,19 @@ impl Salvage<'_> {
             // It is one, so this is never refused.
             let _ = past.open_draft(draft);
         }
+        let first = match first {
+            Some(first) => first,
+            None => {
+                past.begin_anew();
+                (self.start, self.is_first_right) = (self.next - 1, false);
+                past.project().clone()
+            }
+        };
         let open = self.open.into_iter().max_by_key(|(_, opened)| *opened);
         Some(Salvaged {
             past: *past,
             start: self.start,
-            first: self.first,
+            first,
             is_first_right: self.is_first_right,
             open: open.map(|(part, _)| part),
             bad: self.bad,
@@ -627,4 +880,37 @@ fn without_origin(mut record: Arc<Record>, project: &Project) -> Arc<Record> {
         }
     }
     record
+}
+
+/// The texts that commands put in. Blank ones are no loss to anybody.
+fn texts_in(commands: &[Command]) -> impl Iterator<Item = &str> {
+    let texts = commands.iter().flat_map(|command| {
+        let (one, paras, fields): (_, &[Paragraph], _) = match command {
+            Command::InsertText { text, .. } => (Some(text), &[], None),
+            Command::SetField { change, .. } => match change {
+                FieldChange::Set(text) | FieldChange::Add { text, .. } => (Some(text), &[], None),
+                FieldChange::Remove => (None, &[], None),
+            },
+            Command::InsertParas { paras, .. } => (None, paras, None),
+            Command::AddPart { paras, fields, .. } => (None, paras, Some(fields)),
+            _ => (None, &[], None),
+        };
+        let fields = fields.into_iter().flat_map(|fields| fields.as_slice());
+        let paras = paras.iter().map(|para| &para.text);
+        one.into_iter()
+            .chain(paras)
+            .chain(fields.map(|field| &field.text))
+    });
+    texts
+        .map(String::as_str)
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// Whether a command can take text out of a part.
+fn takes_text(command: &Command) -> bool {
+    match command {
+        Command::DeleteText { .. } | Command::DeleteParas { .. } => true,
+        Command::SetField { change, .. } => !matches!(change, FieldChange::Add { .. }),
+        _ => false,
+    }
 }

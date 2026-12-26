@@ -28,8 +28,9 @@ The one living list. Update it whenever work finishes, plans change or problems 
 
 From the desktop check of 2026-12-24 (`research/2026-12-24-desktop-check.md`) and from building step 2:
 
-- **Step 3:** files over 32 MB are not opened. So a script that grew that large, by a paste gone wrong, must not be saved
-  without a word about it. A file of 32 MB with millions of tiny paragraphs needs up to 7 GB of memory.
+- **Very large scripts:** there is no limit on size any more (task 2.5 of `project-backbone`). The page is what is slow with
+  them: with 10 MB, which is some 60 films, Qt takes 2 s to lay it out and 70 ms for a letter. In Python 100 MB of tiny
+  paragraphs take more than 4 GB of memory.
 - **Step 6:** follow the system's dark style and its large text setting. At 200% in half a screen, no box may cut off its text.
 - **Step 7:** a screen reader says nothing after Move Up, Move Down, Undo, Redo, Enter and Tab. It has to say what was
   undone, where a paragraph went, and the type of a new line. Arrow keys in the closed line type box change the script at
@@ -51,8 +52,17 @@ From the CI of `page-width-and-escape`:
 
 In rough order: Final Draft files and spell check, podcast and audio play formats, stage plays, git and cloud
 sync, sharing, voice read-back through Vocalist, dictation through Hex, alternates, a map of drafts
-(`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion, plugins,
+(`ideas/visual-version-history.md`), production features, series, live collaboration, phone companion (see below), plugins,
 game scripts with branching dialogue, more languages.
+
+**Android and iOS** (the owner, 2026-12-25: wanted later, not to be planned yet). They get apps of their own, in Kotlin and in Swift, on the same Rust crates. So
+whatever a phone would need too belongs in Rust: the project, undo, the history, files, combining versions, pages and PDF. Python has the windows and what holds
+them together, and no rule about scripts. Apple's store needs more rights than the GPL gives, so the
+terms for contributors have to cover that.
+What goes through a store costs a few dollars there. The code stays open source, and the same app stays free to download from the project itself.
+
+**Before the repository is public:** the owner reviews the wording on paid builds and the terms for contributors, and only then do they go into the README and
+CONTRIBUTING.md. The draft is in `ideas/contribution-terms.md`. No code from anybody else is accepted before that.
 
 Before a Windows version: measure typing speed on a real PC, above all emoji. On GitHub's Windows machines one emoji
 took 12.6 ms, against 16 ms for a whole frame.

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use common::core::Random;
 use common::desk::{Bell, LONG, opens, quick};
 use common::{Life, Story, calm, check, flush, known, left_behind, times};
+use ecrit_core::{Document, PartId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
 use ecrit_store::history::numbers::Numbers;
@@ -92,6 +93,17 @@ fn is_told(life: &Life, name: &str, at: usize, harm: Harm) {
     let resumed = resumed.unwrap_or_else(|fault| panic!("{what}: {fault:?}"));
     let found = keeper.found().findings;
     let is_told = found.is_mark_lost || !found.lost.is_empty();
+    let newest = keeper.ask(LONG, |history| history.database().newest());
+    let newest = newest.unwrap();
+    // Of an edit that is gone nobody can say in which part it was made. But a later one of the same part shows it.
+    let is_lost_from = |part: PartId, version: u64| {
+        let own = story
+            .records
+            .iter()
+            .filter(|stored| stored.record.part() == Some(part) && stored.record.base >= version);
+        let is_told = |id: u64| found.lost.holds(id) || (found.is_mark_lost && id > newest);
+        own.clone().count() > 0 && own.clone().all(|stored| is_told(stored.id))
+    };
     let last = story.project(story.len());
     if let Some(resumed) = resumed {
         let project = resumed.session.project();
@@ -101,16 +113,23 @@ fn is_told(life: &Life, name: &str, at: usize, harm: Harm) {
                 && project.document(part) == last.document(part)
                 && (part != last.part() || project.fields() == last.fields());
             let is_missing = found.missing.contains(&part);
-            // Of an edit that is gone nobody can say in which part it was made.
             let is_named = is_missing || found.older.contains(&part);
             assert!(
-                is_there || is_told || is_named,
+                is_there || is_named || own.is_some_and(|own| is_lost_from(part, own)),
                 "{what}: nobody says that {part} is older"
             );
             assert!(is_there || resumed.is_older || is_told, "{what}");
             let then = own.and_then(|own| story.when(part, own));
-            let was = then.is_some_and(|then| project.document(part) == then.document(part));
-            assert!(was || is_missing, "{what}: {part} never was like that");
+            let mut was = then.is_some_and(|then| project.document(part) == then.document(part));
+            if is_missing {
+                // An empty draft takes the place of one that is gone, if there is no other.
+                let empty = |own: &Document| {
+                    let words = own.paragraphs().iter().map(|para| para.text.len());
+                    words.sum::<usize>() == 0 && own.fields().as_slice().is_empty()
+                };
+                was = project.document(part).is_none_or(empty);
+            }
+            assert!(was, "{what}: {part} never was like that");
         }
     } else {
         assert!(is_told, "{what}: nobody says that the project is gone");

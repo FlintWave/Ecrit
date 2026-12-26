@@ -8,12 +8,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ecrit_core::Project;
+use ecrit_core::{Document, Project};
 
 use super::Fault;
 use super::database::{Database, about};
-use super::findings::{Findings, OTHERS, SPOILED};
-use super::folder::{Folder, Listing, Reach, SetAside, is_plain};
+use super::findings::{Findings, LostCopies, OTHERS, SPOILED};
+use super::folder::{Folder, Listing, Reach, SetAside, Step, is_plain};
 use super::format::{Row, Stored, Unreadable};
 use super::numbers::{HIGHEST, Numbers};
 use super::open::{History, is_same_project};
@@ -41,6 +41,8 @@ pub(super) struct TakingOver {
     /// The files that stay because one of them, or a table in it, cannot be read at all. It might have said
     /// that earlier ones have to stay, so all of those do.
     unusable: Numbers,
+    /// The ID of our project, if anything says it.
+    project: Option<String>,
     /// The number of the first edit that has to be somewhere. Earlier ones were erased.
     first: u64,
     /// The first file since something was erased. What is in older ones must not come back.
@@ -68,11 +70,48 @@ struct LastLook {
     next_point: Option<u64>,
     /// The points of which it has to be found out whether the edits before them lead to them.
     doubtful: Option<Vec<u64>>,
-    /// How much work it was so far to read what the project was at those, and to write it down.
-    work: u64,
+    effort: Effort,
 }
 
-/// To read a whole project from its copies, and to make them anew, is so many times the work of noting what it is.
+/// What may still be done to find out which points the edits lead to. It grows with the size of the file, because in one
+/// that someone has made to do harm a hundred bytes are a point, and a project of any size may be read for it and get a
+/// copy.
+#[derive(Debug)]
+struct Effort {
+    /// See [`Document::work`](ecrit_core::Document::work).
+    work: u64,
+    /// The bytes of the copies that may still be written.
+    copies: u64,
+}
+
+impl Effort {
+    /// A point where the history begins anew has a copy of everything, of 16 bytes for each paragraph at the least, because
+    /// so much of its ID cannot be packed. Reading it back is some 10,000 for each of them. So for every such point that
+    /// Écrit has written there is far more than it takes.
+    fn for_file(size: u64) -> Self {
+        Self {
+            work: WORK + size.saturating_mul(20_000),
+            copies: (64 << 20) + size.saturating_mul(8),
+        }
+    }
+
+    fn takes(&mut self, work: u64) {
+        self.work = self.work.saturating_sub(work);
+    }
+
+    /// What it takes to read a project from its copies, and to make them anew. That goes by its text too.
+    fn copies(&mut self, project: &Project) {
+        let paras = project.documents().flat_map(Document::paragraphs);
+        let text = paras.map(|para| para.text.len()).sum::<usize>();
+        self.takes(COPYING * (work_of_noting(project) + text as u64));
+    }
+
+    fn reads(&mut self, room: &Room) {
+        self.takes(room.work + COPYING * room.taken);
+    }
+}
+
+/// To read a byte from the file, or a paragraph, is so many times the work of moving it.
 const COPYING: u64 = 50;
 
 /// A point of which it is being found out whether the edits before it lead to it.
@@ -92,7 +131,7 @@ const A_WHILE: Duration = Duration::from_millis(100);
 struct Known {
     lost: Numbers,
     lost_files: Numbers,
-    lost_copies: Numbers,
+    lost_copies: LostCopies,
     keeps: Numbers,
 }
 
@@ -309,7 +348,21 @@ impl TakingOver {
         // Those that somebody has put there come last, so that everything is taken from our own if it can be.
         // One that was written once more has its place before the one that it was written for.
         old.sort_by_key(|(is_other, number, _)| (*is_other, Reverse(*number)));
+        let ids = old.iter().filter(|(is_other, ..)| !is_other);
+        let mut ids: Vec<_> = ids
+            .map(|(_, number, path)| (path.clone(), *number))
+            .collect();
+        if listing.has_second_copy {
+            // It is a copy of the newest one, and says more than an older one.
+            ids.insert(ids.len().min(1), (folder.second_copy(), 0));
+        }
+        let mut ids = ids.iter().filter_map(|(path, number)| {
+            Database::look_at_remains(path, *number)
+                .ok()?
+                .known_project()
+        });
         let mut taking = Self {
+            project: to.and_then(Database::known_project).or_else(|| ids.next()),
             remains: vec![],
             has_others: false,
             others: vec![],
@@ -380,6 +433,10 @@ impl TakingOver {
                 Some((_, false)) => return Ok(self.leaves_out(&remains)),
                 None => {}
             }
+        }
+        // One that has an edit of ours is ours, whatever else it says.
+        if same_to.is_none() && is_of_another_project(self.project.as_deref(), &remains.database) {
+            return Ok(self.leaves_out(&remains));
         }
         let last = remains.edits.last().unwrap_or(0);
         // Without anything else it is all that there is.
@@ -472,7 +529,9 @@ impl TakingOver {
             let copied = copied.chain(remains.points.iter().copied()).max();
             let packed = remains.last_packed()?.max(copied.unwrap_or(0));
             let (row, damaged) = remains.database.last_whole::<Row>()?;
-            let edit = packed.max(row.unwrap_or(packed) + damaged);
+            // Those that are known to be lost had their numbers too.
+            let lost = remains.numbers_in(about::LOST)?.last().unwrap_or(0);
+            let edit = packed.max(row.unwrap_or(packed) + damaged).max(lost);
             let (row, damaged) = remains.database.last_whole::<FileRow>()?;
             reach.edit = reach.edit.max(edit.min(HIGHEST));
             reach.file = reach.file.max((row.unwrap_or(0) + damaged).min(HIGHEST));
@@ -481,12 +540,7 @@ impl TakingOver {
     }
 
     pub fn project(&self) -> String {
-        let projects = self
-            .remains
-            .iter()
-            .map(|remains| remains.database.project());
-        let mut known = projects.flatten().filter(|project| !project.is_empty());
-        known.next().unwrap_or_default()
+        self.project.clone().unwrap_or_default()
     }
 
     /// What the app has not shown yet. The newest file that can still say so knows all of it. If one cannot,
@@ -500,7 +554,7 @@ impl TakingOver {
                     let known = |key| remains.numbers_in(key);
                     found.lost.add_all(&known(about::LOST)?);
                     found.lost_files.add_all(&known(about::LOST_FILES)?);
-                    found.lost_copies.add_all(&known(about::LOST_COPIES)?);
+                    found.lost_copies.add_all(&remains.lost_copies()?);
                 }
                 untold => {
                     found.add(untold?);
@@ -520,11 +574,11 @@ impl TakingOver {
             for (key, known) in [
                 (about::LOST, &mut known.lost),
                 (about::LOST_FILES, &mut known.lost_files),
-                (about::LOST_COPIES, &mut known.lost_copies),
                 (about::KEEPS, &mut known.keeps),
             ] {
                 known.add_all(&remains.numbers_in(key)?);
             }
+            known.lost_copies.add_all(&remains.lost_copies()?);
             // That was another second copy.
             known.keeps = known.keeps.without(&second_copy());
             let is_whole = from.walk_rest::<Meta>(0, u64::MAX, |_, _| {})?;
@@ -556,7 +610,7 @@ impl TakingOver {
             to.set_meta(about::FIRST, &self.first.to_string())?;
         }
         to.add_lost(&self.known.lost)?;
-        to.add_numbers(about::LOST_COPIES, &self.known.lost_copies)?;
+        to.add_lost_copies(&self.known.lost_copies)?;
         self.take_files(to, found)
     }
 
@@ -631,7 +685,7 @@ impl TakingOver {
                 let point = point.filter(is_overview);
                 remains.notes(point.is_some());
                 match point {
-                    Some(point) if !to.has_point(after)? => to.insert(&point)?,
+                    Some(point) if !to.has_point(after)? => to.insert_point(&point)?,
                     Some(_) => {}
                     None => unreadable.push((after, None)),
                 }
@@ -639,18 +693,21 @@ impl TakingOver {
         }
         // Another file may have had it.
         for (after, copied) in unreadable {
-            let is_here = match copied {
-                Some(Some(part)) => to.has_copy(&part, after)?,
-                Some(None) => false,
-                None => to.has_point(after)?,
-            };
-            if !is_here {
-                found.lost_copies.add(after, after);
+            let lost = &mut found.lost_copies;
+            match copied {
+                Some(Some(part)) if to.has_copy(&part, after)? => {}
+                Some(part) => lost.add_copy(part.and_then(|part| part.parse().ok()), after),
+                None if to.has_point(after)? => {}
+                None => {
+                    lost.points.add(after, after);
+                    if self.remains.iter().any(|remains| remains.began_anew(after)) {
+                        lost.starts.add(after, after);
+                    }
+                }
             }
         }
-        let known = to.numbers_in(about::LOST_COPIES)?;
-        found.lost_copies = found.lost_copies.without(&known);
-        to.add_numbers(about::LOST_COPIES, &found.lost_copies)
+        found.lost_copies = found.lost_copies.without(to.lost_copies());
+        to.add_lost_copies(&found.lost_copies)
     }
 
     /// Takes the edits of a range, and finds out which are nowhere. Takes note of whether there were any.
@@ -838,6 +895,23 @@ impl Remains {
         }
     }
 
+    /// The same for points and full copies.
+    fn lost_copies(&self) -> Result<LostCopies, Fault> {
+        match self.database.read_lost_copies() {
+            Err(Fault::Damaged(_)) => {
+                self.notes(false);
+                Ok(LostCopies::default())
+            }
+            lost => lost,
+        }
+    }
+
+    /// Whether the history began anew at a point that cannot be read. What it says of that may be wrong too, and then more is
+    /// told than is gone.
+    fn began_anew(&self, after: u64) -> bool {
+        self.database.begins(after) == Ok(after)
+    }
+
     /// Looks at the edits from which nothing is taken: those before the first, where only damaged ones can be,
     /// and those behind the last, which are still in memory.
     fn look_around(&self, first: u64) -> Result<(), Fault> {
@@ -942,23 +1016,32 @@ fn is_edit(row: &Row) -> bool {
 }
 
 /// Puts in those edits that are not there yet.
-fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
+pub(super) fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
     let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
         return Ok(());
     };
     let present = to.present(first.id, last.id)?;
     let missing = rows.iter().filter(|row| !present.holds(row.id));
     let mut missing = missing.filter(|row| is_edit(row));
-    missing.try_for_each(|row| to.insert(row))
+    missing.try_for_each(|row| to.insert_edit(row))
 }
 
-/// Whether a file has edits that a history would have too if it had come from that.
+/// Whether a file says that it is of another project than one with this ID. If one of them does not say it, nobody knows.
+fn is_of_another_project(project: Option<&str>, other: &Database) -> bool {
+    project.is_some_and(|own| other.known_project().is_some_and(|other| own != other))
+}
+
+/// Whether a file has edits that a history would have too if it had come from that, or says that it is of another project.
 pub(super) fn is_of_another(history: &Database, path: &Path) -> Result<bool, Fault> {
     let Some(remains) = Remains::of(path, None, HIGHEST)? else {
         return Ok(false);
     };
     let compared = compare(&remains, &Here::of(history)?)?;
-    Ok(compared.map_or(!remains.edits.is_empty(), |(_, is_same)| !is_same))
+    let is_another = || {
+        let project = history.known_project();
+        !remains.edits.is_empty() || is_of_another_project(project.as_deref(), &remains.database)
+    };
+    Ok(compared.map_or_else(is_another, |(_, is_same)| !is_same))
 }
 
 /// What the second copy is to the history beside it.
@@ -982,16 +1065,19 @@ impl History {
             let packed = copy.last::<Pack>("first_id")?;
             let packed = packed.map_or(Ok(vec![]), |pack| pack.rows())?;
             let row = copy.last::<Row>("id")?.into_iter().chain(packed);
-            Ok((row.max_by_key(|row| row.id), copy.number_in(about::NUMBER)?))
+            let newest = row.max_by_key(|row| row.id);
+            let project = self.database.known_project();
+            let is_other = is_of_another_project(project.as_deref(), &copy);
+            Ok((newest, copy.number_in(about::NUMBER)?, is_other))
         });
-        let Ok((Some(newest), number)) = newest else {
+        let Ok((Some(newest), number, is_other)) = newest else {
             return Ok(SecondCopy::Fine);
         };
-        if newest.id > self.database.newest() {
+        if newest.id > self.database.newest() && !is_other {
             return Ok(SecondCopy::HasMore);
         }
         let own = self.database.edit(newest.id)?;
-        let is_own = own.is_none_or(|own| is_same_edit(&own, &newest));
+        let is_own = own.map_or(!is_other, |own| is_same_edit(&own, &newest));
         let number = number.and_then(|number| u32::try_from(number).ok());
         Ok(if is_own {
             SecondCopy::Fine
@@ -1057,12 +1143,46 @@ impl History {
         let Some(mut taking) = self.taking_over.take() else {
             return Ok(None);
         };
+        let path = || Step::TakeOver(self.database.path().to_owned());
+        self.folder.about_to(path)?;
         let done = self.take_portion(&mut taking, before, most);
         // After a fault the files are looked at again from the start. What came over is not taken twice.
         if matches!(done, Ok(Some(_))) {
             self.taking_over = Some(taking);
         }
         done
+    }
+
+    /// Leaves out what cannot be taken over, because nothing can be made of it a second time either. What is not here of the
+    /// last `most` edits that were to come next counts as lost. All earlier files stay, because it may still be in them.
+    /// When the edits are here already, that was all.
+    pub(super) fn pass_over(&mut self, most: u64) -> Result<Findings, Fault> {
+        self.taking_over = None;
+        let Some(before) = self.database.takes_over()? else {
+            return Ok(Findings::default());
+        };
+        let mut keeps = second_copy();
+        keeps.add(1, u64::from(self.database.number()).saturating_sub(1));
+        self.database.at_once(|database| {
+            let mut found = told(SPOILED);
+            let lowest = database.first()?;
+            let first = before.saturating_sub(most).max(lowest);
+            if let Some(last) = before.checked_sub(1).filter(|last| *last >= first) {
+                let missing = database.present(first, last)?.missing(first, last);
+                found.lost = missing.without(database.lost());
+            }
+            database.add_lost(&found.lost)?;
+            database.add_numbers(about::KEEPS, &keeps)?;
+            match before {
+                0 => database.remove_meta(about::TAKES_OVER)?,
+                _ => {
+                    let next = if first == lowest { 0 } else { first };
+                    database.set_meta(about::TAKES_OVER, &next.to_string())?;
+                }
+            }
+            database.add_found(&found)?;
+            Ok(found)
+        })
     }
 
     /// Opens the files that something is still to come over from, unless they are open. From then on it does
@@ -1111,8 +1231,8 @@ impl History {
             taking.has_begun = true;
             return Ok(Some(found));
         }
-        if let Some(mut settling) = taking.settling.take() {
-            if settling.go_on(&mut self.database)? {
+        if let (Some(mut settling), Some(look)) = (taking.settling.take(), &mut taking.last_look) {
+            if settling.go_on(&mut self.database, &mut look.effort)? {
                 taking.settling = Some(settling);
             }
             return Ok(Some(Findings::default()));
@@ -1134,7 +1254,7 @@ impl History {
             gaps: database.lost().runs().to_vec(),
             next_point: Some(0),
             doubtful: None,
-            work: 0,
+            effort: Effort::for_file(database.size()),
         });
         if !look.gaps.is_empty() || look.next_point.is_some() {
             let mut found = Findings::default();
@@ -1157,15 +1277,14 @@ impl History {
         if look.doubtful.is_none() {
             look.doubtful = Some(doubtful_points(database)?);
         }
-        // There are only ever a few. In a file that someone has made to do harm it could be every one of very many, and
-        // each would get a copy of everything. Without that, undo ends there.
+        // The last one comes first, because undo comes through it first.
         let next = look.doubtful.as_mut().and_then(Vec::pop);
-        let next = next.filter(|_| look.work <= WORK);
+        let next = next.filter(|_| look.effort.work > 0);
         if let Some(after) = next
             && let Some((row, project)) = whole_point(database, after)?
         {
-            look.work += COPYING * work_of_noting(&project);
-            taking.settling = Settling::begin(database, row, project)?;
+            look.effort.copies(&project);
+            taking.settling = Settling::begin(database, row, project, &mut look.effort)?;
         }
         taking.last_look = Some(look);
         Ok(next.map(|_| Findings::default()))
@@ -1188,7 +1307,11 @@ impl History {
         self.flusher()?.finish(self.database.reach())?;
         // The next one would take its place.
         if let Some(number) = taking.second_copy.filter(|_| keeps.holds(SECOND_COPY)) {
-            self.folder.set_second_copy_aside(number)?;
+            if taking.is_other(&self.folder.second_copy()) {
+                self.folder.set_other_second_copy_aside(number)?;
+            } else {
+                self.folder.set_second_copy_aside(number)?;
+            }
         }
         let old = taking.old.iter();
         for (_, path) in old.filter(|(number, _)| !keeps.holds(u64::from(*number))) {
@@ -1219,7 +1342,8 @@ fn torn_at(database: &Database, number: u64) -> Result<Numbers, Fault> {
     Ok(torn)
 }
 
-/// What is left of an edit of several parts when other records of it are in a gap. Nothing can be done with that.
+/// What is left of an edit of several parts when other records of it are in a gap. That is no whole edit any more, but it
+/// still counts for the parts that it changes.
 fn torn_beside(database: &Database, (first, last): (u64, u64)) -> Result<Numbers, Fault> {
     let mut torn = Numbers::default();
     let edit = |number: u64| -> Result<Option<(u64, u64)>, Fault> {
@@ -1243,15 +1367,17 @@ fn torn_beside(database: &Database, (first, last): (u64, u64)) -> Result<Numbers
 }
 
 /// The points of which it has to be found out whether the edits before them lead to them: where a history began anew
-/// because of the trouble, behind every gap, and where the one before is lost or has lost a copy.
+/// because of the trouble, behind every gap, and where one before them is lost or has lost a copy.
 fn doubtful_points(database: &Database) -> Result<Vec<u64>, Fault> {
     let lost = database.lost();
-    let lost_copies = database.numbers_in(about::LOST_COPIES)?;
+    let lost_copies = database.lost_copies();
     let mut doubtful = vec![];
     let mut before = None;
     for (after, starts) in database.points()? {
         let is_doubtful = match before.replace(after) {
-            Some(older) => starts || lost.holds_any(older + 1, after) || lost_copies.holds(older),
+            Some(older) => {
+                starts || lost.holds_any(older + 1, after) || lost_copies.holds_any(older, after)
+            }
             None => !starts,
         };
         if is_doubtful {
@@ -1267,6 +1393,7 @@ impl Settling {
         database: &mut Database,
         row: PointRow,
         project: Project,
+        effort: &mut Effort,
     ) -> Result<Option<Self>, Fault> {
         let mut room = Room::default();
         let reading = stretch_before(database, row.after, &project).and_then(|stretch| {
@@ -1280,13 +1407,19 @@ impl Settling {
                 reading,
                 room,
             })),
-            Ok(None) => settle_point(database, &row, &project, Ok(false)).map(|()| None),
-            Err(fault) => settle_point(database, &row, &project, Err(fault)).map(|()| None),
+            Ok(None) => {
+                settle_point(database, &row, &project, Ok(false), effort)?;
+                Ok(None)
+            }
+            Err(fault) => {
+                settle_point(database, &row, &project, Err(fault), effort)?;
+                Ok(None)
+            }
         }
     }
 
     /// Goes through some more of the edits, and says whether there are any left.
-    fn go_on(&mut self, database: &mut Database) -> Result<bool, Fault> {
+    fn go_on(&mut self, database: &mut Database, effort: &mut Effort) -> Result<bool, Fault> {
         let until = Instant::now() + A_WHILE;
         let is_early = || Instant::now() < until;
         let is_more = self.reading.go_on(&mut self.room, &is_early);
@@ -1297,7 +1430,9 @@ impl Settling {
         // are.
         let leads_to_it = is_more.map(|_| is_same_project(self.reading.project(), &self.project));
         let leads_to_it = leads_to_it.map_err(Fault::from);
-        settle_point(database, &self.row, &self.project, leads_to_it).map(|()| false)
+        effort.reads(&self.room);
+        settle_point(database, &self.row, &self.project, leads_to_it, effort)?;
+        Ok(false)
     }
 }
 
@@ -1321,6 +1456,7 @@ fn settle_point(
     row: &PointRow,
     project: &Project,
     leads_to_it: Result<bool, Fault>,
+    effort: &mut Effort,
 ) -> Result<(), Fault> {
     let leads_to_it = match leads_to_it {
         Err(Fault::Newer(_)) => return Ok(()),
@@ -1340,6 +1476,13 @@ fn settle_point(
     }
     // It has a copy of everything, because nobody may look for one before it.
     let point = Point::of(project, row.open, row.after, row.at_ms, None)?;
+    let size = point.copies.iter().map(|copy| copy.data.len() as u64);
+    // Without that nothing is told to be there that is not. Whoever comes to it only has to find out once more that no
+    // edits lead there.
+    let Some(left) = effort.copies.checked_sub(size.sum()) else {
+        return Ok(());
+    };
+    effort.copies = left;
     database.put(&point)
 }
 

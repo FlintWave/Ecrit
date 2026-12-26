@@ -187,14 +187,18 @@ impl Mirror {
                 at,
                 wide_before,
                 new,
+                kind,
             } => {
                 let row = self.row(*para);
                 let letters: Vec<char> = self.0[row].text.chars().collect();
                 assert_eq!(*wide_before, wide(&letters[..*at]));
-                let tail: String = letters[*at..].iter().collect();
-                assert_eq!(new.text, tail, "the notice must carry the text that moved");
                 self.0[row].text = letters[..*at].iter().collect();
-                self.0.insert(row + 1, new.clone());
+                let new = Paragraph {
+                    id: *new,
+                    kind: *kind,
+                    text: letters[*at..].iter().collect(),
+                };
+                self.0.insert(row + 1, new);
             }
             Notice::Joined {
                 first,

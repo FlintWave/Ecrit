@@ -14,7 +14,7 @@ Starts when `history-store`, `project-backbone` and `combine-versions` are merge
 - [ ] 2.2 Saving in the order of D1, with a kill between any two steps.
 - [ ] 2.3 When it saves (D4), and one save at a time.
 - [ ] 2.4 Outside changes (D6), questions, and an open composition.
-- [ ] 2.5 Closing (D7), states (D8), and files that are too large (D9).
+- [ ] 2.5 Closing (D7), states (D8), and a test with a very large script (D9).
 
 ## 3. The app
 

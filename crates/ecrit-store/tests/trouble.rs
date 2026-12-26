@@ -9,12 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use common::core::Random;
+use common::core::{Random, add_part, para};
 use common::{
-    Life, Scratch, Story, acknowledge, assert_holds, assert_script, assert_undone, calm, check,
-    flush, known, left_behind, names, number_of_copy, read, times, undo_all, write_later_row,
+    Life, Scratch, Story, acknowledge, assert_holds, assert_is, assert_script, assert_undone, calm,
+    check, flush, known, left_behind, names, number_of_copy, put_points, read, times, undo_all,
+    write_later_row,
 };
-use ecrit_core::{Fields, Project, SessionId};
+use ecrit_core::{Document, Fields, ParaKind, PartId, Project, Session, SessionId};
 use ecrit_store::history::Fault;
 use ecrit_store::history::database::{Database, Made};
 use ecrit_store::history::folder::{Folder, Reach, Step};
@@ -128,6 +129,44 @@ fn a_new_file_goes_on_at_once_and_the_rest_comes_over() {
     }
 }
 
+/// The `-wal` file has its new name, and then the disk refuses to rename the database, and to take the first back too. When
+/// the next trouble comes, the two must not get different names: without its `-wal` file a database looks whole, and nobody
+/// would know why so many edits are missing.
+#[test]
+fn a_database_never_stays_without_its_wal_file() {
+    let (mut life, history) = long_life("apart", 71);
+    history.abandon();
+    let path = life.folder.path().to_owned();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    let watch = move |step: &Step| match step {
+        Step::Rename(from, to)
+            if [from, to].iter().any(|path| path.ends_with("history-1.db"))
+                || [from, to]
+                    .iter()
+                    .any(|path| path.ends_with("history-1.db-wal")) =>
+        {
+            match counted.fetch_add(1, Ordering::Relaxed) {
+                1 | 2 => Err(io::ErrorKind::StorageFull.into()),
+                _ => Ok(()),
+            }
+        }
+        _ => Ok(()),
+    };
+    life.folder = Folder::watched(&path, Arc::new(watch));
+    let history = life.begins_again(life.story.len()).unwrap();
+    assert_eq!(asked.load(Ordering::Relaxed), 3);
+    let there = names(&path);
+    assert!(there.contains(&"history-1.db".to_owned()), "{there:?}");
+    assert!(!there.contains(&"history-1.db-wal".to_owned()), "{there:?}");
+    // The next trouble, before anything has come over.
+    history.abandon();
+    let mut history = life.begins_again(life.story.len()).unwrap();
+    assert_eq!(take_all(&mut history, 1_000), Findings::default());
+    assert_holds(history.database(), &life.story);
+    assert_undone(&undo_all(&history), &life.story, 0);
+}
+
 /// SQLite would take a `-wal` file for one of a new history that has the same name.
 #[test]
 fn a_new_file_never_gets_a_number_that_was_used() {
@@ -239,6 +278,78 @@ fn a_refused_step_is_tried_again() {
             return;
         }
     }
+}
+
+/// At every trouble the history begins anew, until it is known that the edits lead there. However often that was, and
+/// however large the project is, nothing of that is left in the end, and undo goes through all of these places.
+#[test]
+fn undo_goes_through_every_place_that_the_edits_lead_to() {
+    let mut project = Session::new(vec![]).project().clone();
+    let long = (1..=130_000).map(|n| para(n, ParaKind::Action, ""));
+    let long = Document::new_plan(PartId::from_u128(0xf1), long.collect());
+    project.apply(&add_part(&long, None)).unwrap();
+    let mut story = Story::of_project(3, project);
+    story.goes_on(20);
+    let life = Life::new("many-troubles", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    for after in life.story.edits_from(1) {
+        let point = life.story.point(after, None);
+        history.database_mut().put(&point).unwrap();
+    }
+    let begins_anew = |history: &History| {
+        let points = history.database().points().unwrap();
+        let starts = points.iter().filter(|(_, starts)| *starts);
+        starts.map(|(after, _)| *after).collect::<Vec<u64>>()
+    };
+    assert!(begins_anew(&history).len() > 15);
+    let (mut history, findings) = history.repair().unwrap();
+    assert!(findings.lost.is_empty());
+    take_all(&mut history, 1_000);
+    assert_eq!(begins_anew(&history), [0]);
+    assert_undone(&undo_all(&history), &life.story, 0);
+}
+
+/// A point behind a gap gets a copy of everything, which is far more than the point. A small file does not fill the disk
+/// with that, however many gaps it has.
+#[test]
+fn a_file_with_many_gaps_grows_only_as_far_as_its_size_allows() {
+    let mut random = Random(5);
+    let letters = (0..1 << 20).map(|_| char::from(b'0' + random.below(64) as u8));
+    let mut project = Session::new(vec![]).project().clone();
+    let long = vec![para(1, ParaKind::Action, &letters.collect::<String>())];
+    let long = Document::new_plan(PartId::from_u128(0xf1), long);
+    project.apply(&add_part(&long, None)).unwrap();
+    let mut story = Story::of_project(3, project);
+    story.goes_on(300);
+    let life = Life::new("many-gaps", story);
+    let mut history = life.begin();
+    life.writes_all(&mut history);
+    let ends: Vec<u64> = life.story.edits_from(1).collect();
+    put_points(history.database_mut(), &life.story, &ends);
+    let path = history.database().path().to_owned();
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let gone = conn.execute("DELETE FROM records WHERE id % 2 = 1", []);
+    assert!(gone.unwrap() >= 150);
+    drop(conn);
+    let size = |path: &Path| std::fs::metadata(path).unwrap().len();
+    let before = size(&path);
+    assert!(before < 5 << 20, "{before}");
+
+    let (mut history, findings) = life.opens().0.repair().unwrap();
+    assert!(findings.lost.count() >= 150);
+    take_all(&mut history, 1_000);
+    let points = history.database().points().unwrap();
+    let begin_anew = points.iter().filter(|(_, starts)| *starts).count();
+    assert!((50..120).contains(&begin_anew), "{begin_anew}");
+    // The last ones come first, because undo comes through them first.
+    let starts = |points: &[(u64, bool)]| points.iter().any(|(_, starts)| *starts);
+    assert!(starts(&points[points.len() - 5..]) && !starts(&points[1..20]));
+    let path = history.database().path().to_owned();
+    history.close().unwrap();
+    let after = size(&path);
+    assert!(after < (70 << 20) + 9 * before, "{after} from {before}");
 }
 
 /// Edits that were erased are not lost ones, also when the app is killed after the old file is gone.
@@ -444,7 +555,17 @@ fn an_edit_at_the_end_that_should_go_on_is_lost() {
     let mut history = life.begin();
     life.writes_all(&mut history);
     drop(history);
+    let edit = &life.story.records[first as usize - 1..];
     for left in first..life.story.len() {
+        // What is left of it counts for the parts that it is about, and the others are named.
+        let (there, gone) = edit.split_at((left - first) as usize + 1);
+        let mut then = life.story.project(first - 1).clone();
+        for stored in there {
+            then.apply_all(&stored.record.commands).unwrap();
+        }
+        let older = gone.iter().map(|stored| stored.record.part().unwrap());
+        let mut older: Vec<_> = older.collect();
+        older.sort_unstable();
         let copy = left_behind(life.folder.path());
         let folder = Folder::new(copy.path());
         let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
@@ -455,9 +576,9 @@ fn an_edit_at_the_end_that_should_go_on_is_lost() {
         let (history, findings) = History::open(&folder).unwrap().unwrap();
         assert_eq!(findings, Findings::default());
         let recalled = history.recall(None, 10).unwrap().unwrap();
-        assert_eq!(recalled.past.project(), life.story.project(first - 1));
+        assert_is(recalled.past.project(), &then, "before the repair");
         assert_eq!(recalled.bad.map(|bad| bad.id), Some(first));
-        assert_eq!(recalled.older, parts, "whatever it would have changed");
+        assert_eq!(recalled.older, older);
         assert!(recalled.is_damaged && recalled.is_older());
 
         let (mut history, findings) = history.repair().unwrap();
@@ -466,8 +587,8 @@ fn an_edit_at_the_end_that_should_go_on_is_lost() {
         assert_eq!(history.database().newest(), left);
         assert_eq!(check(&mut history), Ok(()));
         let recalled = history.recall(None, 10).unwrap().unwrap();
-        assert_eq!(recalled.past.project(), life.story.project(first - 1));
-        assert_eq!(recalled.older, parts);
+        assert_is(recalled.past.project(), &then, "after the repair");
+        assert_eq!(recalled.older, older);
     }
 }
 
@@ -996,7 +1117,9 @@ fn a_full_copy_that_is_lost_is_told_and_its_file_stays() {
     let (mut history, findings) = history.repair().unwrap();
     assert!(is_empty(&history));
     assert!(findings.damaged.is_some() && findings.lost.is_empty());
-    assert_eq!(findings.lost_copies.runs(), [(0, 0)]);
+    let copies = &findings.lost_copies.copies;
+    assert_eq!(copies[&life.story.drafts[0]].runs(), [(0, 0)]);
+    assert_eq!(findings.lost_copies.count(), 1);
     let kept = set_aside(&life.folder);
     assert_eq!(kept.len(), 1);
     // It is not told again when there is trouble later.
@@ -1066,6 +1189,7 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
     history.close().unwrap();
     std::fs::remove_file(life.folder.second_copy()).unwrap();
     let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    let mut copies = 0;
     for change in [
         "UPDATE packs SET data = zeroblob(9)
          WHERE first_id = (SELECT first_id FROM packs ORDER BY last_id - first_id DESC LIMIT 1)",
@@ -1074,7 +1198,8 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
         "UPDATE copies SET at_ms = 1
          WHERE after_id = (SELECT min(after_id) FROM copies WHERE after_id > 0)",
     ] {
-        assert!(conn.execute(change, []).unwrap() > 0, "{change}");
+        copies = conn.execute(change, []).unwrap();
+        assert!(copies > 0, "{change}");
     }
     drop(conn);
     let mut history = life.begins_again(life.story.len()).unwrap();
@@ -1096,7 +1221,8 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
         "{found:?}"
     );
     assert_eq!(found.lost_files.runs(), [(3, 3)]);
-    assert_eq!(found.lost_copies.count(), 1);
+    assert_eq!(found.lost_copies.count(), copies as u64);
+    assert_eq!(found.lost_copies.copies.len(), copies);
     assert!(found.damaged.is_some());
     for (n, (scratch, before)) in left.iter().enumerate() {
         let folder = Folder::new(scratch.path());
@@ -1127,6 +1253,17 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
         }
         assert!(folder.history(2).exists());
     }
+    // Nobody can read any more what was not shown yet. Then all is told that is known to be lost.
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(life.folder.history(2)).unwrap();
+    let change = "UPDATE meta SET value = 'x' WHERE key = 'found'";
+    assert_eq!(conn.execute(change, []), Ok(1));
+    drop(conn);
+    let (history, again) = life.opens();
+    assert_eq!(history.database().number(), 3);
+    assert_eq!(again.lost, found.lost);
+    assert_eq!(again.lost_files, found.lost_files);
+    assert_eq!(again.lost_copies, found.lost_copies);
 }
 
 /// The history is gone, and the second copy is all that there is of it. When something in that cannot be read,
@@ -1308,7 +1445,8 @@ fn a_repair_that_is_killed_is_told_all_the_same() {
         let (mut history, findings) = History::open(&folder).unwrap().unwrap();
         assert!(findings.damaged.is_some(), "killed at step {step}");
         assert_eq!(findings.lost.runs(), [(101, 200)], "killed at step {step}");
-        assert_eq!(findings.lost_copies.runs(), [(300, 300)]);
+        assert_eq!(findings.lost_copies.points.runs(), [(300, 300)]);
+        assert_eq!(findings.lost_copies.count(), 1);
         assert_eq!(history.database().lost(), &findings.lost);
         let rows = history.database().all_rows().unwrap();
         let numbers: Vec<u64> = rows.iter().map(|row| row.id).collect();

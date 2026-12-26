@@ -43,7 +43,7 @@ def fault(reason: str) -> HistoryFault:
 
 
 def test_every_trouble_has_words_of_its_own() -> None:
-    assert len(reasons()) == 10 and set(reasons()) > OF_OUR_OWN
+    assert len(reasons()) == 9 and set(reasons()) > OF_OUR_OWN
     told = {}
     for reason in reasons():
         standing = SimpleNamespace(keeping="not_kept", reason=reason)
@@ -56,7 +56,7 @@ def test_every_trouble_has_words_of_its_own() -> None:
     never = {"in_use", "newer"}
     mistaken = {reason for reason, words in told.items() if "made a mistake" in words}
     assert mistaken == OF_OUR_OWN | never
-    assert len({told[reason] for reason in told.keys() - mistaken}) == 6
+    assert len({told[reason] for reason in told.keys() - mistaken}) == 5
 
 
 def test_the_line_never_says_that_the_file_was_saved() -> None:

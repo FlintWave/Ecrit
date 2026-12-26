@@ -13,13 +13,16 @@ are ignored.
 2. Open it with any SQLite. In `points`, find the row with the highest `after_id` that is not above the edit you want. Its `data`,
    unpacked with `zstd -d`, has the fields of the project itself and a list of all documents with their versions at that point.
 3. For each of them, find the row in `copies` with its `part` and the highest `after_id` that is not above that of the point. Its
-   `version` has to be the one in the list, and if the point has 1 in `starts`, its `after_id` has to be that of the point. Its `data`,
-   unpacked in the same way, is the document at that point. If a copy is missing or damaged, take an earlier point, and compare what
-   comes of it with the list of the later one: a document that is at another version there is not what it was.
+   `version` has to be the one in the list. Its `data`, unpacked in the same way, is the document at that point. Two things have to hold.
+   No point with 1 in `starts` may lie between the copy and the point: the history began anew there, and what was before it can have the same
+   version and other words. And `lost_copies` in `meta` must not say that a later copy of this document is gone. If a copy is missing or
+   damaged, take an earlier point back to the last one with 1 in `starts`, and compare what comes of it with the list of the later
+   one: a document that is at another version there is not what it was.
 4. Apply the edits with higher numbers in the order of their numbers, each to the part that it names. They are in `records`, and older
    ones in `packs`. The `base` of each has to be the version that this part has reached so far. If it is not, an edit of this part is
-   missing before it. The other parts are not touched by that. An edit that changes several parts consists of several records. If one
-   of them is missing, leave out the others too.
+   missing before it, and all later ones of the same part are to be left out as well. The other parts are not touched by that. An edit
+   that changes several parts consists of several records. If one of them is missing or cannot be applied, the others count all the same.
+   What such an edit has taken out of one part may then be in none of them. So compare: `parts` in the edit says who else it was about.
 
 ## The folder
 
@@ -44,7 +47,8 @@ history 3 edit 48210 file 96 crc32 935d8646
 
 That is the number of the history file, the number of the last edit and of the last row in `files` that were flushed, and the CRC-32
 of the text before ` crc32 ` in hexadecimal. If the history ends before that edit, something was lost. The line itself is not
-always flushed, so after a power cut it may name an older edit or be missing.
+always flushed, so after a power cut it may name an older edit or be missing. A line that is more than 2^40 edits or rows ahead of the
+history is damaged: a thousand edits a second take 35 years for that many.
 
 ## The tables
 
@@ -88,7 +92,7 @@ CREATE INDEX files_by_hash ON files(sha256);
 
 Rows of a later format can stand in a file of format 1. In `records` and in the lines of a pack `format` tells, and in packed JSON the
 field `format`. All columns but `edit` keep their meaning. An app that does not know the format reads everything that does
-not need those rows, and refuses the rest. When a later version of Écrit writes something that an older one must not overlook, it raises
+not need those rows, and refuses the rest. While repairing it passes over them, and the file with them stays. When a later version of Écrit writes something that an older one must not overlook, it raises
 `user_version` and the `format` in `meta`. An older one then refuses the whole file and changes nothing about it. If only
 `user_version` is higher, it is damaged, and the file is repaired. If `meta` cannot be read at all, `user_version` alone decides.
 
@@ -125,7 +129,8 @@ no writer reaches, however large the script is:
 
 - **Numbers** of edits, versions, rows and sessions' edits are at most 9007199254740991 (2^53 - 1), and numbers of files at most
   999999999. *Why nobody gets there:* a thousand edits a second, day and night, take 285,000 years. A new file is begun only after
-  trouble and after erasing. One every second would take 31 years.
+  trouble and after erasing. One every second would take 31 years. If somebody has made a file that has used the highest number, everything
+  in it can be read, and nothing more can be written into it. Écrit says so and begins no other file because of that.
 - **Packed data** unpacks to at most 16 MB (16 × 2^20 bytes), or to 16 times its own size if that is more. Data that would unpack to
   more than that gets an empty frame behind it that makes it large enough: `50 2a 4d 18`, the length of the rest in four bytes with the
   lowest first, and zeros. Every zstd passes over it. No frame needs a window of more than 8 MB (2^23 bytes). *Why nobody gets there:*
@@ -137,25 +142,27 @@ no writer reaches, however large the script is:
   Each counts for 170 bytes and its text in `edit`. *Why nobody gets there:* its line in a pack is never shorter than that, because
   the names of the columns, two IDs and the punctuation take that much. A pack is at least a 32nd of its lines, and an edit
   outside of a pack takes as much on the disk as it counts for. So the sum over any number of edits stays within 32 times their size.
-- **One edit** goes over the whole script at most 2,000 times. That is counted in bytes: text that is moved or passed over to find a
-  place, and 16 for every paragraph that is looked at. Up to 64,000,000,000 bytes are always allowed. An undo or a redo may be twice as
-  much of both, so that whatever was done can be taken back. An edit that is more is refused already when it is made. *Why nobody gets there:* one step
-  holds at most 200 changes, each of them moves the text behind it once and passes over it at most once to find its place, and undo and
-  redo repeat them once. The most that a test has found is 199 times. 64,000,000,000 bytes would have kept the window busy for several
-  seconds when the edit was made.
-- **A point** is looked up in at most 100 steps back, and at most 100,000 documents are looked up on the way. After that everything is gone
-  through in one go. *Why nobody gets there:* the last point is good unless the file is damaged, and no project has so many documents. If
-  one had, only the way it is read would change, and nothing of it would be refused.
+- **One edit** has no bound, neither for how many commands it has nor for how much work they are. Whoever reads it back should take care
+  that the time for it grows with the size of the edit and of the script, and not with one times the other: a hundred thousand
+  new paragraphs at a hundred thousand places are one edit that a writer can make.
+- **A point** is looked up in at most 100 steps back, and behind the first of them at most 100,000 documents are looked up on the way. After that
+  everything is gone through in one go. *Why nobody gets there:* the last point is good unless the file is damaged. And if it is, only the way
+  changes in which the project is read, and nothing of it is refused.
 - **Very many points** are no bound either, but they are only gone through when the file is damaged. Then each document that a point lists is
   looked up once each time. That takes at least two bytes in the packed list and half a microsecond on a good computer, so it grows with
-  the size of the file and not faster. To note the whole project at every point would grow faster, so that is done until it was as much work as
-  moving 2,000,000,000 bytes, where each paragraph and each document counts for 100, and as often once more behind the last point. After that everything
-  is read all the same, but undo ends at the last point. *Why nobody gets there:* it is done where something had to be put right, and once in 10,000 edits.
-  A project with 30 drafts of 4,500 paragraphs (120 pages) can have 150 such places, and one with a single draft 4,000. For the same reason, points
-  behind a gap get a copy of everything only until that was as much work as 8,000,000,000 bytes, where each paragraph counts for 5,000. Undo ends at the others.
+  the size of the file and not faster. Whoever puts something right at a point should take care that this costs as much as what was
+  wrong there, and not as much as the whole project each time.
+- **Where the history begins anew** after trouble, and behind every gap, it is looked whether the edits before a point lead to it. Everything
+  that the project was there is read for that, and if they do not, the point gets a copy of all of it. A few bytes can be a point, so this is
+  done, from the last point to the first, until it was as much work as moving 8,000,000,000 bytes and 20,000 more for each byte of the file.
+  Each paragraph counts for 5,000, each document for 50,000, each byte of text for 50, and the edits for what they are. The copies may
+  take 64 MB (64 × 2^20 bytes) and 8 times the size of the file. *Why nobody gets there:* a point where the history begins anew has a copy of
+  everything. The IDs in it are random, so each paragraph takes 16 bytes at the least, and they are worth 320,000. Behind a gap edits are
+  missing, and undo ends at the last one of those, which comes first. If the others are not looked at, nobody misses anything.
 - **One query** may take SQLite 20,000,000 steps, and 2 more for each byte of the file. *Why nobody gets there:* a query looks at every
   row a few times at most. For the shortest rows there are, looking through the whole structure takes less than a fifth of what the size
-  of the file alone allows.
+  of the file alone allows. The query for one row of `meta` may take 50,000 steps. It looks at every row there, and there
+  are never more than some twenty, at a few steps each. How long a value is makes no difference to that.
 
 How much work it is to go through many edits is no bound. In a paragraph as long as a novel every edit may move all of it. A point is
 therefore made after 10,000 edits, in whichever parts, where one counts once more for every 800 bytes in it, or already after 500 when
@@ -172,25 +179,26 @@ portions, and ends when nobody waits for it any more.
 |---|---|
 | `format` | `1` |
 | `number` | The number in the name of the file. In the second copy that is the file it was made from |
-| `project` | The ID of the project itself as a part, or nothing while there is no project |
+| `project` | The ID of the project itself as a part, or nothing while there is no project. A file in the folder with another ID is of another project, unless both have an edit with the same number, session and time |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
 | `follows` | The number of the file whose place it took, or nothing. Another history that stands in the folder with a number that none of the files names is not part of this one |
-| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed |
+| `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed. This may be one more than the highest number of an edit |
 | `clears` | Only after erasing, and only until it is done: the number of the file that was begun then. All files with lower numbers, and a second copy of one, still hold what was erased. They are to be removed, and nothing is taken from them any more |
 | `clears_told` | Only together with `clears`, and with the same number, when an opening has told the writer that this erasing was finished. As long as a file cannot be removed, that is not said again |
 | `first` | Only after erasing: the number of the first edit that has to be there. Those before it were erased. In a history from which nothing was ever erased, it is 1 |
-| `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage |
+| `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage. A number in here can still have a row: what is left of an edit of several parts of which other records are gone. That is no whole edit, but it still counts for the part it changes |
 | `lost_files` | The same for rows in `files` |
-| `lost_copies` | The same for points and full copies: the numbers of the edits after which there was one that is gone. If nobody knows when a copy was made, it is the number of the point that lists it. The project is still there if an earlier point and the edits since are |
-| `keeps` | Only after trouble: the numbers of the files that stay although everything has been taken over from them, written as in `lost`. Something in them could not be read, or something is missing and one of them may have it. They go when the history is erased. `0` means that the second copy of that time stays too |
+| `lost_copies` | The same for points and full copies, as a JSON object (see below). The numbers are those of the edits after which there was one that is gone. If nobody knows when a copy was made, it is the number of the point that lists it. The project is still there if an earlier point and the edits since are |
+| `keeps` | Only after trouble: the numbers of the files that stay although everything has been taken over from them, written as in `lost`. Something in them could not be read, or something is missing and one of them may have it. They go when the history is erased. `0` means that the second copy of that time stays too. If taking over fails twice because of what is in the files, what it failed on is left out, and all of them stay |
 | `found` | What has come to light about the history and was not shown to the writer yet, as a JSON object |
 
 An object in `found` with everything that can be in it. What was not found is left out:
 
-`{"damaged":"A row is damaged.","lost":"12-15 700-700","lost_files":"4-4","lost_copies":"0-0 7-7","older":["00000000000000000000000000000003","00000000000000000000000000000005"],"missing":["00000000000000000000000000000004"],"is_end_unknown":true,"erasing":"not_done"}`
+`{"damaged":"A row is damaged.","lost":"12-15 700-700","lost_files":"4-4","lost_copies":{"points":"0-0 7-7","starts":"0-0","copies":{"00000000000000000000000000000003":"0-0 7-7"},"unknown":"9-9"},"older":["00000000000000000000000000000003","00000000000000000000000000000005"],"missing":["00000000000000000000000000000004"],"is_end_unknown":true,"erasing":"not_done"}`
 
 `damaged` says what was wrong, in at most 500 characters. `lost`, `lost_files` and `lost_copies` are the part of the keys above that is
-new. `older` are the parts that are known to be older than they were, and `missing` those of which nothing could be read. `is_end_unknown` means that `flushed` was missing or damaged, so nobody knows whether something is missing at the end. `erasing`
+new. In `lost_copies`, `points` are points, `starts` are those of them where the history began anew, `copies` are the full copies of each
+document, and `unknown` are copies of which nobody knows the document. `older` are the parts that are known to be older than they were, and `missing` those of which nothing could be read. `is_end_unknown` means that `flushed` was missing or damaged, so nobody knows whether something is missing at the end. `erasing`
 says what became of erasing that was interrupted: `finished` or `not_done`.
 
 ## `sessions`: when the project was open
@@ -205,7 +213,8 @@ says what became of erasing that was interrupted: `finished` or `not_done`.
 ## `records`: edits, one in a row
 
 An edit that changes one part is one record. One that changes several is one record for each of them, with numbers that follow each other.
-They are written together, and count together or not at all: if one is missing, the others are left out.
+They are written together, in one transaction with a point right after them, so none of them is ever missing unless the file was damaged.
+What such an edit has moved is therefore in the copies of the parts as well.
 
 | Column | Meaning |
 |---|---|
@@ -260,11 +269,15 @@ They are written together, and count together or not at all: if one is missing, 
 - **Text** may hold `\n`, a line break inside the paragraph, and tabs. It holds no other control characters, no U+2028, U+2029,
   U+FEFF, U+200B, U+2060, U+202A to U+202E, U+FDD0 or U+FDD1.
 
-## `packs`: the edits of closed sessions
+## `packs`: the edits of closed sessions, and very large ones
 
 `data` holds the edits from `first_id` to `last_id` in their order, all of one session. `first_ms` and `last_ms` are the earliest and
 the latest time among them. A record is either in `records` or in one pack. A long session is in several packs, and one of them can end
 between two records of the same edit.
+
+A record of more than 8 MB (8 × 2^20 bytes) is a pack of its own from the start, also while its session is open. SQLite takes no value of more than
+a billion bytes, and something that is replaced everywhere in a script of 500 MB is more than that as JSON. Packed, that is reached with
+some 10 GB of text in one edit, or in one full copy. SQLite would refuse such a row, and Écrit would say that nothing is kept.
 
 Inside is one JSON object in each line. Every zstd frame holds up to 100 whole lines, so that damage to one frame costs only those:
 
@@ -279,7 +292,7 @@ it is 0. `open` comes after `step` and is left out when it is `NULL`.
 
 A point is a place between two edits, never between two records of the same edit. The project as it was there is the row itself together
 with the last copy of each document up to there. Points are made whenever the project is opened and something was written since the last one,
-and after 10,000 edits (see above).
+after 10,000 edits (see above), and after every edit that changes several parts.
 
 | Column | Meaning |
 |---|---|

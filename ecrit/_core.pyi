@@ -55,7 +55,9 @@ make no difference. A name that starts with a colon belongs to Écrit and is on 
 type Notice = (
     tuple[Literal["text_inserted"], str, int, str]  # paragraph, position, text
     | tuple[Literal["text_deleted"], str, int, int]  # paragraph, start, end
-    | tuple[Literal["split"], str, int, Para]  # paragraph, position, the new paragraph below it
+    | tuple[
+        Literal["split"], str, int, tuple[str, Kind]
+    ]  # paragraph, position, the new one below with the text from there on
     | tuple[Literal["joined"], str, int, str]  # first, its length before, second (now gone)
     | tuple[Literal["kind_changed"], str, Kind]  # paragraph, its kind now
     | tuple[
@@ -126,10 +128,8 @@ type Reason = Literal[
     "duplicate_field",
     "bad_name",
     "wrong_neighbor",
-    "too_much",
     "not_utf8",
     "not_text",
-    "too_large",
 ]
 
 class CoreRefusal(ValueError):
@@ -462,7 +462,6 @@ type FaultReason = Literal[
     "disk",
     "no_answer",
     "gone",
-    "too_many",
     "misuse",
     "mistake",
 ]
@@ -626,8 +625,9 @@ class History:
         disk the edits are still in memory, and it can be asked again. Edits that were made after
         the history was closed are not kept.
 
-        If so many were waiting that some had to make room and are gone, the reason is `too_many`,
-        every time until `acknowledge()` was called with them. All others are on the disk then."""
+        If a file that somebody has deleted cannot even be read any more, that is a `HistoryFault`
+        every time, until `acknowledge()` was called with what is gone. All other edits are on the
+        disk then."""
 
     def close(self, limit_ms: int = ...) -> tuple[str, ...]:
         """Closes the project and the history. Edits that are made later are not kept.
@@ -704,12 +704,22 @@ class WrittenScript:
         kinds are the same when the words come back as several paragraphs, join the speech above, or
         lose the spaces in front of a spoken or sung line. Empty paragraphs are not named here."""
 
+@final
+class TextLook:
+    """Looks whether a file is text while it is read piece by piece, so that a film that was picked
+    by mistake is refused at its first bytes. `read_fountain` looks at the whole again."""
+
+    def __new__(cls) -> TextLook: ...
+    def take(self, piece: bytes) -> None:
+        """Looks at the next piece. Raises the same `CoreRefusal` as `read_fountain` would, as soon
+        as no file that begins like this can be read."""
+
 def read_fountain(data: bytes) -> OpenedScript:
     """Reads a Fountain file. Every visible character of it is in a field or in a paragraph,
     except marks and the hidden settings of Beat, which `source` keeps.
 
     A file that is not UTF-8 text is refused with `CoreRefusal`, and nothing is guessed at. The
-    `reason` is `not_utf8`, `not_text` or `too_large`, and the message names the line.
+    `reason` is `not_utf8` or `not_text`, and the message names the line. A file can have any size.
     """
 
 def write_fountain(snapshot: Snapshot, source: FountainSource) -> WrittenScript:

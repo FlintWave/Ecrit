@@ -6,6 +6,7 @@
 //! is for: it stands beside the document and remembers how each paragraph was spelled in the file. The
 //! document knows nothing about files.
 
+mod look;
 mod paste;
 mod read;
 #[allow(dead_code)]
@@ -20,6 +21,7 @@ use std::fmt;
 
 pub(crate) use paste::as_script;
 
+pub use look::Look;
 pub use source::{Frame, Source};
 
 use crate::document::Document;
@@ -65,7 +67,6 @@ pub enum Unreadable {
     },
     /// The bytes are UTF-8, but too many of them are control characters.
     NotText,
-    TooLarge,
 }
 
 impl fmt::Display for Unreadable {
@@ -89,7 +90,6 @@ impl fmt::Display for Unreadable {
             Self::NotText => f.write_str(
                 "This does not look like a text file. It may have been saved as UTF-16.",
             ),
-            Self::TooLarge => f.write_str("This file is far too large to be a script."),
         }
     }
 }
@@ -113,7 +113,8 @@ pub struct Written {
     pub stored_differently: Vec<(ParaId, ParaKind, ParaKind)>,
 }
 
-/// Reads a file. A file that is not UTF-8 text is refused, and nothing in it is guessed at.
+/// Reads a file of any size. A file that is not UTF-8 text is refused, and nothing in it is guessed at. [`Look`] says so while
+/// the file is still on its way from the disk.
 ///
 /// Everything that can be seen in the file is in a field or in one paragraph, except the marks that only
 /// say what a line is, and the settings that Beat hides at the end of its files. Those marks, the

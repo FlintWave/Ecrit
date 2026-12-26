@@ -16,7 +16,8 @@
 //!
 //! Text with settings that would be hidden, or that the reader refuses, never has a shape.
 
-use super::read::{is_text, paragraphs_of, read_lines};
+use super::look::is_text;
+use super::read::{paragraphs_of, read_lines};
 use crate::paragraph::{ParaKind, Paragraph};
 use crate::text::clean_lines;
 

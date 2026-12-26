@@ -3,18 +3,20 @@
 
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ecrit_core::{Paragraph, PartId, Project, Record, Refusal};
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::{Folder, Step};
 use ecrit_store::history::format::Stored;
-use ecrit_store::history::keeper::{Keeper, Keeping, Pace, Session, Standing};
+use ecrit_store::history::keeper::{Chore, Keeper, Keeping, Pace, Session, Standing};
 use ecrit_store::history::open::History;
 
 use super::core::{Random, Writer, small_script};
-use super::{Scratch, Undoing, before_all, does_something, drafts_of, film, undo_all, without_own};
+use super::{
+    Scratch, Undoing, before_all, does_something, drafts_of, film, names, undo_all, without_own,
+};
 
 /// Long enough for the slowest machine. Only a test that fails waits for it.
 pub const LONG: Duration = Duration::from_secs(60);
@@ -28,6 +30,9 @@ pub enum Does {
     Refuses(ErrorKind),
     /// Only the next time.
     RefusesOnce(ErrorKind),
+    /// About every second time that something is to get another name, as when some other program has files open. So it also
+    /// refuses in the middle of something that is done in several steps.
+    RefusesSomeNames(ErrorKind),
     PanicsOnce,
     /// Every time.
     Panics,
@@ -47,6 +52,10 @@ struct Now {
     second_copy: Option<Does>,
     /// When an old file is written once more, which can take much more room than a new one.
     once_more: Option<Does>,
+    /// When an old file is removed because everything has come over.
+    removes: Option<Does>,
+    /// When some more comes over from an old file.
+    takes_over: Does,
     /// When it is read for that.
     reads_deleted: Does,
     /// How many threads are waiting for an answer.
@@ -79,12 +88,19 @@ impl Disk {
             in_use: None,
             second_copy: None,
             once_more: None,
+            removes: None,
+            takes_over: Does::Works,
             reads_deleted: Does::Works,
             stuck: 0,
             asked: 0,
         };
         let between = (Mutex::default(), Mutex::default());
         Arc::new(Self(Mutex::new(now), Condvar::new(), between.0, between.1))
+    }
+
+    /// What it does now, also after it has panicked because a test asked for that.
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Does something once, between two writes. Then all files are as a crash at that moment leaves them.
@@ -134,14 +150,15 @@ impl Disk {
 
     fn asked(&self, step: &Step) -> io::Result<()> {
         let is_flush = matches!(step, Step::Flush(_) | Step::FlushNames);
-        let is_write = !is_flush && !matches!(step, Step::ReadDeleted(_));
+        let is_taken_over = matches!(step, Step::TakeOver(_));
+        let is_write = !is_flush && !is_taken_over && !matches!(step, Step::ReadDeleted(_));
         if is_write {
             self.does_between();
         }
         if let Some(work) = &mut *self.3.lock().unwrap() {
             work(step);
         }
-        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut now = self.now();
         now.asked += 1;
         let is_flusher = std::thread::current().name() == Some("history flusher");
         let is_in_use =
@@ -154,17 +171,22 @@ impl Disk {
         };
         let is_read = matches!(step, Step::ReadDeleted(_));
         let is_once_more = matches!(step, Step::Commit(path) if is_aside(path));
+        let is_removed = matches!(step, Step::Remove(path) if is_aside(path));
         loop {
             let now_does = &mut *now;
             let does = match (&mut now_does.flusher, &mut now_does.in_use) {
                 (Some(does), _) if is_flusher => does,
                 (_, Some(does)) if is_in_use => does,
                 _ if is_read => &mut now_does.reads_deleted,
+                _ if is_taken_over => &mut now_does.takes_over,
                 _ if is_once_more && now_does.once_more.is_some() => {
                     now_does.once_more.get_or_insert(Does::Works)
                 }
                 _ if is_second_copy && now_does.second_copy.is_some() => {
                     now_does.second_copy.get_or_insert(Does::Works)
+                }
+                _ if is_removed && now_does.removes.is_some() => {
+                    now_does.removes.get_or_insert(Does::Works)
                 }
                 _ if is_flush => &mut now_does.flushes,
                 _ => &mut now_does.writes,
@@ -172,6 +194,13 @@ impl Disk {
             let answer = match *does {
                 Does::Works => Ok(()),
                 Does::Refuses(kind) => Err(kind.into()),
+                Does::RefusesSomeNames(kind) => {
+                    let is_name = matches!(step, Step::Rename(..));
+                    match is_name && Random(now.asked as u64).one_in(2) {
+                        true => Err(kind.into()),
+                        false => Ok(()),
+                    }
+                }
                 Does::RefusesOnce(kind) => {
                     *does = Does::Works;
                     Err(kind.into())
@@ -199,24 +228,34 @@ impl Disk {
     }
 
     pub fn writes(&self, does: Does) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).writes = does;
+        self.now().writes = does;
+        self.1.notify_all();
+    }
+
+    pub fn takes_over(&self, does: Does) {
+        self.now().takes_over = does;
+        self.1.notify_all();
+    }
+
+    pub fn removes(&self, does: Does) {
+        self.now().removes = Some(does);
         self.1.notify_all();
     }
 
     pub fn flushes(&self, does: Does) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).flushes = does;
+        self.now().flushes = does;
         self.1.notify_all();
     }
 
     pub fn flusher(&self, does: Does) {
-        self.0.lock().unwrap().flusher = Some(does);
+        self.now().flusher = Some(does);
         self.1.notify_all();
     }
 
     /// Lets the thread that flushes have one answer, and waits until it asks for the next.
     pub fn answers_flusher_once(&self) {
         self.flusher(Does::WorksOnce);
-        let mut now = self.0.lock().unwrap();
+        let mut now = self.now();
         while now.flusher != Some(Does::Hangs) || now.stuck == 0 {
             let waited = self.1.wait_timeout(now, LONG).unwrap();
             assert!(!waited.1.timed_out(), "nothing is flushed");
@@ -225,37 +264,42 @@ impl Disk {
     }
 
     pub fn in_use(&self, does: Does) {
-        self.0.lock().unwrap().in_use = Some(does);
+        self.now().in_use = Some(does);
         self.1.notify_all();
     }
 
     /// What happens when an old file is written once more, after somebody has deleted it.
     pub fn once_more(&self, does: Does) {
-        self.0.lock().unwrap().once_more = Some(does);
+        self.now().once_more = Some(does);
         self.1.notify_all();
     }
 
     /// What happens when a file is read for that.
     pub fn reads_deleted(&self, does: Does) {
-        self.0.lock().unwrap().reads_deleted = does;
+        self.now().reads_deleted = does;
         self.1.notify_all();
     }
 
     /// What happens when a second copy is to take the place of the old one.
     pub fn second_copy(&self, does: Does) {
-        self.0.lock().unwrap().second_copy = Some(does);
+        self.now().second_copy = Some(does);
         self.1.notify_all();
     }
 
     /// How often it was asked for something.
     pub fn asked_so_far(&self) -> usize {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).asked
+        self.now().asked
     }
 
     /// Lets making the second copy fail once, and waits until it has.
     pub fn refuses_second_copy(&self, kind: ErrorKind) {
-        let mut now = self.0.lock().unwrap();
-        now.second_copy = Some(Does::RefusesOnce(kind));
+        self.second_copy(Does::RefusesOnce(kind));
+        self.has_refused_second_copy();
+    }
+
+    /// Waits until making it has failed.
+    pub fn has_refused_second_copy(&self) {
+        let mut now = self.now();
         while now.second_copy != Some(Does::Works) {
             let waited = self.1.wait_timeout(now, LONG).unwrap();
             assert!(!waited.1.timed_out(), "no second copy is made");
@@ -275,7 +319,7 @@ impl Disk {
 
     /// Waits until so many threads are.
     pub fn are_stuck(&self, threads: usize) {
-        let mut now = self.0.lock().unwrap();
+        let mut now = self.now();
         while now.stuck < threads {
             let waited = self.1.wait_timeout(now, LONG).unwrap();
             assert!(!waited.1.timed_out(), "nobody asks the disk for anything");
@@ -370,6 +414,12 @@ pub fn older(session: &mut ecrit_core::Session, kept: &Session) -> Option<Fault>
     why
 }
 
+fn writer_of_film(seed: u64) -> Writer {
+    let film = film(seed, 3);
+    let open = drafts_of(&film)[0];
+    Writer::of(ecrit_core::Session::of_project(film, open).unwrap())
+}
+
 impl Desk {
     pub fn new(name: &str, seed: u64, pace: Pace) -> Self {
         Self::with(name, seed, pace, small_script())
@@ -390,10 +440,7 @@ impl Desk {
 
     /// With a project of several drafts, a plan and fields, in which some edits change more than one part.
     pub fn of_film(name: &str, seed: u64, pace: Pace) -> Self {
-        let film = film(seed, 3);
-        let open = drafts_of(&film)[0];
-        let session = ecrit_core::Session::of_project(film, open).unwrap();
-        Self::of(name, seed, pace, Writer::of(session))
+        Self::of(name, seed, pace, writer_of_film(seed))
     }
 
     pub fn of_project(name: &str, pace: Pace, project: Project, open: PartId) -> Self {
@@ -406,9 +453,22 @@ impl Desk {
     }
 
     fn of(name: &str, seed: u64, pace: Pace, writer: Writer) -> Self {
+        Self::on(|folder| folder, name, seed, pace, writer)
+    }
+
+    /// As [`Desk::either`], with a history that holds no files, on whatever system this is.
+    pub fn either_as_on_windows(name: &str, seed: u64, pace: Pace) -> Self {
+        let writer = match seed.is_multiple_of(2) {
+            true => Writer::new(small_script()),
+            false => writer_of_film(seed),
+        };
+        Self::on(Folder::as_on_windows, name, seed, pace, writer)
+    }
+
+    fn on(system: fn(Folder) -> Folder, name: &str, seed: u64, pace: Pace, writer: Writer) -> Self {
         let scratch = Scratch::new(name);
         let disk = Disk::new();
-        let folder = disk.folder(&scratch.path().join("projects/salt"));
+        let folder = system(disk.folder(&scratch.path().join("projects/salt")));
         let bell = Arc::new(Bell::default());
         let keeper = opens(&folder, pace, &bell).unwrap();
         let first = writer.session.project().clone();
@@ -549,22 +609,27 @@ impl Desk {
     }
 
     /// A mistake of Écrit itself is put right in a new file like trouble with the disk, so it has to be asked for.
+    ///
+    /// Returns what was left to do.
     #[track_caller]
-    fn closes(&self) {
-        self.keeper.close(LONG).unwrap();
+    fn closes(&self) -> Vec<Chore> {
+        let undone = self.keeper.close(LONG).unwrap();
         let mistake = self.standing().mistake;
         let is_misuse = matches!(mistake, Some(Fault::Misuse(_)));
         assert_eq!(is_misuse, self.asks_wrong, "{mistake:?}");
+        undone
     }
 
     /// Closes everything, and looks whether every edit is there.
     #[track_caller]
     pub fn close_and_check(self) {
-        self.closes();
-        assert_eq!(
-            self.problems(self.scratch.path().join("projects/salt")),
-            Vec::<String>::new()
-        );
+        let undone = self.closes();
+        // Only what is printed says later what went wrong on another computer.
+        let path = self.scratch.path().join("projects/salt");
+        let there = names(&path);
+        let (problems, now) = (self.problems(path.clone()), names(&path));
+        let said = format!("closing left {undone:?} and {there:#?}, and opening made it {now:#?}");
+        assert_eq!(problems, Vec::<String>::new(), "{said}");
     }
 
     /// What is wrong with the history in a folder, compared with what was handed over.

@@ -205,7 +205,8 @@ fn split_in_the_middle_and_at_both_ends() {
                 para: id(4),
                 at,
                 wide_before: 0,
-                new: para(9, Note, tail),
+                new: id(9),
+                kind: Note,
             }],
             vec![join(4, 9)],
         );
@@ -756,7 +757,6 @@ fn a_refusal_explains_itself_in_plain_words() {
         Refusal::OtherDraft(DRAFT),
         Refusal::TwoDrafts,
         Refusal::NotAlone,
-        Refusal::TooMuch,
     ] {
         let words = refusal.to_string();
         assert!(words.ends_with('.') && words.contains(' '), "{words:?}");

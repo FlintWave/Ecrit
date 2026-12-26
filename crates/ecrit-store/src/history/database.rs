@@ -2,7 +2,9 @@
 //! One history file. All of this is used by one thread at a time, and none of it by the thread that the
 //! writer types on.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -17,6 +19,7 @@ use rusqlite::{
 };
 
 use super::Fault;
+use super::findings::LostCopies;
 use super::folder::{Reach, are_plain, wal_of};
 use super::format::{
     FORMAT, Row, Stored, Unreadable, pack, unpack_copy, unpack_frame, unpack_rest,
@@ -24,7 +27,7 @@ use super::format::{
 use super::numbers::{HIGHEST, Numbers};
 use super::rows::{
     Copy, FileRow, FileState, Kept, KnownFile, Meta, Pack, PointRow, SCHEMA, Sitting,
-    is_other_value, number_out,
+    is_other_value, number_out, number_to_find,
 };
 use super::stretch::Stretch;
 
@@ -89,8 +92,11 @@ const STEPS: u32 = 1_000;
 /// of a file takes far fewer.
 const ASKS: u64 = 20_000;
 const BYTES_AN_ASK: u64 = 500;
+/// To find a note about the file itself. There are never more than some twenty, and none is looked for with an index.
+const ASKS_FOR_A_NOTE: u64 = 50;
 
-/// Packing stops at this many bytes. A few edits can be very large.
+/// Packing stops at this many bytes. A few edits can be very large. One that is larger than that alone is never written
+/// in any other way.
 const PACK_BYTES: usize = 8 << 20;
 
 /// Sees to it that SQLite comes to an end. The pages of a damaged file can lead to each other in a circle.
@@ -104,6 +110,13 @@ struct Patience {
 impl Patience {
     fn begins_anew(&self) {
         self.asked.store(0, Ordering::Relaxed);
+    }
+
+    /// For something that takes hardly any time.
+    fn is_short(&self) {
+        let most = self.most.load(Ordering::Relaxed);
+        self.asked
+            .store(most.saturating_sub(ASKS_FOR_A_NOTE), Ordering::Relaxed);
     }
 
     /// Says how large the file is now.
@@ -148,6 +161,10 @@ pub struct Database {
     next_file: u64,
     /// The edits that are missing for good.
     lost: Numbers,
+    /// The points and full copies that are.
+    lost_copies: Arc<LostCopies>,
+    /// Where the history last began anew: the number of that point, or 0, and up to which edit that is known.
+    begins: Cell<(u64, u64)>,
     /// The last known frame of each document, and the row in which it is written.
     frames: HashMap<PartId, (Frame, u64)>,
     /// The tables of a damaged file that are not to be found.
@@ -203,6 +220,7 @@ impl Database {
             let lost = lost.parse();
             database.lost = lost.map_err(|_| damaged("The list of lost edits is damaged."))?;
         }
+        database.lost_copies = Arc::new(database.read_lost_copies()?);
         // The newest of everything is read with its checksum. What follows is built on it.
         let last = [
             database.last::<Row>("id")?.map(|row| row.id),
@@ -261,6 +279,8 @@ impl Database {
             last_file: 0,
             next_file: 1,
             lost: Numbers::default(),
+            lost_copies: Arc::default(),
+            begins: Cell::default(),
             frames: HashMap::new(),
             gone: vec![],
         }
@@ -310,6 +330,11 @@ impl Database {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// How many bytes the file has now.
+    pub(super) fn size(&self) -> u64 {
+        size_of(&self.path)
     }
 
     pub fn number(&self) -> u32 {
@@ -379,7 +404,7 @@ impl Database {
         Ok(())
     }
 
-    /// Does several writes as one: all of them are there afterwards, or none.
+    /// Does several writes as one: all of them are there afterwards, or none. That goes for a panic too.
     pub fn at_once<T>(
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T, Fault>,
@@ -390,26 +415,35 @@ impl Database {
         }
         self.conn().execute_batch("BEGIN IMMEDIATE")?;
         let (newest, lost) = (self.newest, self.lost.clone());
+        let lost_copies = Arc::clone(&self.lost_copies);
         let files = (self.last_file, self.next_file);
-        let done = work(self).and_then(|done| {
-            self.conn().execute_batch("COMMIT")?;
-            Ok(done)
+        let done = catch_unwind(AssertUnwindSafe(|| work(self)));
+        let done = done.map(|done| {
+            done.and_then(|done| {
+                self.conn().execute_batch("COMMIT")?;
+                Ok(done)
+            })
         });
-        if done.is_err() {
+        if !matches!(done, Ok(Ok(_))) {
             // After some faults SQLite has rolled back by itself, and then this only says so.
             let _ = self.conn().execute_batch("ROLLBACK");
             (self.newest, self.lost) = (newest, lost);
+            self.lost_copies = lost_copies;
             (self.last_file, self.next_file) = files;
+            self.begins.take();
             self.frames.clear();
         }
-        done
+        done.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
     /// What the file says about itself.
     pub fn meta(&self, key: &str) -> Result<Option<String>, Fault> {
         let query = "SELECT key, value, crc FROM meta NOT INDEXED WHERE key = ?1";
         let mut query = self.conn().prepare_cached(query)?;
-        let found = query.query_row([key], Meta::read).optional()?;
+        self.patience.is_short();
+        let found = query.query_row([key], Meta::read).optional();
+        self.patience.begins_anew();
+        let found = found?;
         found
             .map(|meta| meta.ok_or_else(damaged_row::<Meta>))
             .transpose()
@@ -443,7 +477,8 @@ impl Database {
     /// The number of the first edit after those that are still to be taken over from an earlier file.
     /// `None` when that is done, and 0 when only the end of it is left to do.
     pub fn takes_over(&self) -> Result<Option<u64>, Fault> {
-        self.number_in(about::TAKES_OVER)
+        // Behind the highest edit that there can be stands none any more.
+        self.number_up_to(about::TAKES_OVER, HIGHEST + 1)
     }
 
     /// The number of the first file that was begun after something was erased. All files with lower numbers
@@ -463,8 +498,12 @@ impl Database {
     }
 
     pub(super) fn number_in(&self, key: &str) -> Result<Option<u64>, Fault> {
+        self.number_up_to(key, HIGHEST)
+    }
+
+    fn number_up_to(&self, key: &str, highest: u64) -> Result<Option<u64>, Fault> {
         let number = self.meta(key)?.map(|number| number.parse::<u64>());
-        let number = number.map(|number| number.ok().filter(|n| *n <= HIGHEST));
+        let number = number.map(|number| number.ok().filter(|n| *n <= highest));
         number
             .map(|number| number.ok_or_else(|| damaged(SENSELESS)))
             .transpose()
@@ -505,8 +544,74 @@ impl Database {
         Ok(())
     }
 
+    /// The points and full copies that are missing for good.
+    pub(super) fn lost_copies(&self) -> &LostCopies {
+        &self.lost_copies
+    }
+
+    /// The same as the file says it now.
+    pub(super) fn read_lost_copies(&self) -> Result<LostCopies, Fault> {
+        let lost = self.meta(about::LOST_COPIES)?;
+        let lost = lost.map(|text| LostCopies::from_text(&text));
+        let lost = lost.map(|lost| lost.ok_or_else(|| damaged(SENSELESS)));
+        Ok(lost.transpose()?.unwrap_or_default())
+    }
+
+    /// Writes down that points or full copies are missing for good.
+    pub(super) fn add_lost_copies(&mut self, new: &LostCopies) -> Result<(), Fault> {
+        if new.without(&self.lost_copies).is_empty() {
+            return Ok(());
+        }
+        let mut all = LostCopies::clone(&self.lost_copies);
+        all.add_all(new);
+        self.set_meta(about::LOST_COPIES, &all.to_text())?;
+        self.lost_copies = Arc::new(all);
+        Ok(())
+    }
+
+    /// The last point up to an edit where the history begins anew, or 0. What is before it says nothing about what comes
+    /// after it. That goes for a point that is damaged or known to be gone too, because its number is all that is needed.
+    pub(super) fn begins(&self, to: u64) -> Result<u64, Fault> {
+        let starts = &self.lost_copies.starts;
+        let gone = starts.last_in_both(starts, to).unwrap_or(0);
+        Ok(self.last_that_starts(to)?.max(gone))
+    }
+
+    fn last_that_starts(&self, to: u64) -> Result<u64, Fault> {
+        let (known, known_to) = self.begins.get();
+        if (known..=known_to).contains(&to) {
+            return Ok(known);
+        }
+        // There can be many points. Nearly always this is asked for the last one, or for one after the other.
+        let (known, after) = if to > known_to {
+            (known, known_to)
+        } else {
+            (0, 0)
+        };
+        let query = "SELECT after_id FROM points
+                     WHERE after_id BETWEEN ?1 AND ?2 AND starts <> 0 ORDER BY after_id DESC LIMIT 1";
+        let mut query = self.prepare(query)?;
+        let found = query.query_row([number_to_find(after), number_to_find(to)], |row| {
+            row.get::<_, i64>(0)
+        });
+        let found = found
+            .optional()?
+            .map(|found| u64::try_from(found).unwrap_or(0));
+        let begins = found.unwrap_or(known).min(to);
+        self.begins.set((begins, to));
+        Ok(begins)
+    }
+
     pub(super) fn insert<T: Kept>(&self, row: &T) -> Result<(), Fault> {
         row.insert(self.conn())
+    }
+
+    /// As [`Database::insert`], for a point.
+    pub(super) fn insert_point(&self, point: &PointRow) -> Result<(), Fault> {
+        if point.after <= self.begins.get().1 {
+            self.begins.take();
+        }
+        self.insert(point)
     }
 
     /// Writes a record. When this returns, a crash of the app does not lose it any more, and after the next flush a
@@ -522,9 +627,21 @@ impl Database {
         if row.id != self.newest + 1 {
             return Err(Fault::Misuse("Edits have numbers that follow each other."));
         }
-        self.insert(row)?;
+        self.insert_edit(row)?;
         self.newest = row.id;
         Ok(())
+    }
+
+    /// Puts in a record, wherever its number is. SQLite takes no value of more than a gigabyte, and something that is
+    /// replaced everywhere in a very long script can be more than that as JSON. So a large record becomes a pack of its own
+    /// at once, and not only when the session is closed. Packed it is a tenth of that.
+    pub(super) fn insert_edit(&self, row: &Row) -> Result<(), Fault> {
+        if row.size() > PACK_BYTES
+            && let Some(pack) = pack_up(std::slice::from_ref(row))?
+        {
+            return self.insert(&pack);
+        }
+        self.insert(row)
     }
 
     /// Goes through the rows of a table whose keys are in a range. A row that is not what was written
@@ -543,8 +660,7 @@ impl Database {
             "SELECT {columns}, {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
         ))?;
         let last = query.column_count() - 1;
-        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
-        let mut rows = query.query([highest(from), highest(to)])?;
+        let mut rows = query.query([number_to_find(from), number_to_find(to)])?;
         let mut next = from;
         while let Some(row) = rows.next()? {
             self.patience.begins_anew();
@@ -573,8 +689,7 @@ impl Database {
         let mut query = self.conn().prepare_cached(&format!(
             "SELECT {key} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key} LIMIT 1"
         ))?;
-        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
-        let mut rows = query.query([highest(from), highest(to)])?;
+        let mut rows = query.query([number_to_find(from), number_to_find(to)])?;
         let row = rows.next()?;
         row.map(|row| in_order(row, 0, &mut { from })).transpose()
     }
@@ -611,11 +726,10 @@ impl Database {
         let mut query = self.conn().prepare(&format!(
             "SELECT {key}, {column} FROM {table} WHERE {key} BETWEEN ?1 AND ?2 ORDER BY {key}"
         ))?;
-        let highest = |number: u64| i64::try_from(number).unwrap_or(i64::MAX);
         let mut keys = vec![];
         let first_key = |from| self.first_key::<T>(from, u64::MAX);
         let is_whole = behind_damage(0, u64::MAX, first_key, |from, last| {
-            let mut rows = query.query([highest(from), i64::MAX])?;
+            let mut rows = query.query([number_to_find(from), i64::MAX])?;
             let mut next = from;
             while let Some(row) = rows.next()? {
                 self.patience.begins_anew();
@@ -725,7 +839,7 @@ impl Database {
         }
         let query = "SELECT id FROM records WHERE id BETWEEN ?1 AND ?2 ORDER BY id";
         let mut query = self.conn().prepare_cached(query)?;
-        let mut rows = query.query([number_out(from)?, number_out(to)?])?;
+        let mut rows = query.query([number_to_find(from), number_to_find(to)])?;
         let mut next = from;
         while let Some(row) = rows.next()? {
             self.patience.begins_anew();
@@ -766,7 +880,7 @@ impl Database {
             "SELECT first_id, last_id FROM packs WHERE first_id <= ?2 AND last_id >= ?1
              ORDER BY first_id",
         )?;
-        let packs = query.query_map([number_out(from)?, number_out(to)?], |row| {
+        let packs = query.query_map([number_to_find(from), number_to_find(to)], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
         })?;
         packs
@@ -837,7 +951,9 @@ impl Database {
         let query = "SELECT data FROM packs WHERE first_id = ?1";
         let data = self
             .conn()
-            .query_row(query, [number_out(first)?], |row| row.get::<_, Vec<u8>>(0));
+            .query_row(query, [number_to_find(first)], |row| {
+                row.get::<_, Vec<u8>>(0)
+            });
         match data {
             Ok(data) => Ok(unpack_rest(&data)),
             Err(error) => {
@@ -860,7 +976,7 @@ impl Database {
         let mut data = vec![];
         let blob = self
             .conn()
-            .blob_open(MAIN_DB, Pack::TABLE, "data", number_out(first)?, true);
+            .blob_open(MAIN_DB, Pack::TABLE, "data", number_to_find(first), true);
         let blob = match blob {
             Ok(blob) => blob,
             Err(error) => return forgive_damage(Err(error.into())).map(|()| data),
@@ -969,7 +1085,7 @@ impl Database {
             FileRow::COLUMNS
         );
         let mut query = self.conn().prepare_cached(&query)?;
-        let mut found = query.query([number_out(id)?])?;
+        let mut found = query.query([number_to_find(id)])?;
         let mut next = id;
         while let Some(row) = found.next()? {
             let row = FileRow::read(row)?.ok_or_else(damaged_row::<FileRow>)?;
@@ -1054,7 +1170,7 @@ impl Database {
             "WHERE part = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
             params![
                 part.to_string(),
-                below.map_or(Ok(i64::MAX), number_out)?,
+                below.map_or(i64::MAX, number_to_find),
                 most
             ],
         )
@@ -1094,7 +1210,11 @@ impl Database {
     pub fn ended_in_crash(&self) -> Result<bool, Fault> {
         let sessions = self.sessions()?;
         let is_open = |sitting: &Sitting| sitting.closed_ms.is_none();
-        let last_edit = self.last::<Row>("id")?.map(|row| row.session);
+        let row = self.last::<Row>("id")?.map(|row| (row.id, row.session));
+        // A very large one is packed while the session is open.
+        let pack = self.last::<Pack>("first_id")?;
+        let last_edit = row.max(pack.map(|pack| (pack.last, pack.session)));
+        let last_edit = last_edit.map(|(_, session)| session);
         let is_last = |s: &&Sitting| Some(s.session.to_string()) == last_edit;
         Ok(sessions.last().is_some_and(is_open)
             || sessions.iter().find(is_last).is_some_and(is_open))
@@ -1697,6 +1817,60 @@ mod tests {
             );
         }
         assert_eq!(unreadable, 1);
+    }
+
+    /// SQLite takes no value of more than a gigabyte. Here it takes far less, so that the edit need not be that large.
+    #[test]
+    fn an_edit_that_is_too_large_for_sqlite_is_written_all_the_same() {
+        let folder = Folder::new("ecrit-large-edit");
+        let path = folder.0.join("history-1.db");
+        let mut database = Database::create(&path, 1, "", Made::New, None).unwrap();
+        let length = rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH;
+        database.conn().set_limit(length, 10 << 20).unwrap();
+        let sitting = |n, closed_ms| Sitting {
+            session: SessionId::from_u128(n),
+            app: String::new(),
+            opened_ms: 0,
+            closed_ms,
+        };
+        database.open_session(&sitting(1, Some(1))).unwrap();
+        database.open_session(&sitting(2, None)).unwrap();
+        let with = |session, id, text: &str| {
+            let at = format!(r#"["{}",0]"#, SessionId::from_u128(10));
+            let puts = format!(r#"{{"insert_text":{{"at":{at},"text":"{text}"}}}}"#);
+            Row {
+                session: SessionId::from_u128(session).to_string(),
+                edit: format!(r#"{{"before":{at},"after":{at},"commands":[{puts}]}}"#),
+                ..shortest_row(id)
+            }
+        };
+        let rows = [with(1, 1, "It"), with(2, 2, &"turns ".repeat(2 << 20))];
+        assert!(database.insert(&rows[1]).is_err());
+        for row in &rows {
+            database.append_row(row).unwrap();
+        }
+        assert_eq!(database.all_rows().unwrap(), rows);
+        assert_eq!(database.edit(2).unwrap().as_ref(), Some(&rows[1]));
+        // The app crashed in the session of that edit, and nothing was written in the next.
+        database.open_session(&sitting(3, Some(1))).unwrap();
+        assert_eq!(database.ended_in_crash(), Ok(true));
+
+        // What others have packed is taken over in the same way.
+        let mut later = Database::create(&folder.0.join("history-2.db"), 2, "", Made::New, None);
+        let later = later.as_mut().unwrap();
+        later.conn().set_limit(length, 10 << 20).unwrap();
+        super::super::take_over::take_missing(later, &rows).unwrap();
+        assert_eq!(later.all_rows().unwrap(), rows);
+
+        while database.pack_some(&[], 1_000).unwrap() {}
+        let packs = database.packs_with(1, 2).unwrap();
+        assert_eq!(packs, [(1, 1), (2, 2)]);
+        database.append_row(&with(3, 3, "on.")).unwrap();
+        database.close().unwrap();
+        let database = Database::open(&path, 1).unwrap();
+        assert_eq!(database.newest(), 3);
+        assert_eq!(database.all_rows().unwrap()[..2], rows);
+        database.close().unwrap();
     }
 
     /// The more rows there are in so many bytes, the more steps they take. No history has shorter ones than these.

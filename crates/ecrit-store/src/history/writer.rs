@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use ecrit_core::{PartId, SessionId};
 
-use super::Fault;
 use super::check::Check;
 use super::claim::Claim;
 use super::erase::Erased;
@@ -23,6 +22,7 @@ use super::stretch::Stretch;
 use super::waiting::{
     At, Chore, Erase, Fetched, Job, Life, Line, Older, Request, Shared, State, What, rest_of, wait,
 };
+use super::{Fault, said, without_panic};
 
 /// So many edits come over from an earlier file at a time, or are fetched for undo. It takes some
 /// milliseconds, and then the edits that were handed over meanwhile come first.
@@ -58,8 +58,13 @@ pub(super) struct Writer {
     rest: Rest,
     /// The second copy is another file, so nothing else has to wait when it cannot be made.
     second_copy_rest: Rest,
+    /// The project after the last edit for which it was needed, and the number of that edit. The next point goes on from
+    /// here, however many edits are waiting in memory.
+    line: Option<(u64, Line)>,
     /// What is being fetched for undo in the session with this place in the list.
     reading: Option<(usize, Stretch)>,
+    /// How often something could not be taken over, whatever the disk does, since that was last done.
+    dead_ends: u32,
     packs: bool,
     check: Option<Check>,
     checks_structure: bool,
@@ -136,7 +141,9 @@ impl Writer {
             last_write: now,
             rest: Rest::new(now),
             second_copy_rest: Rest::new(now),
+            line: None,
             reading: None,
+            dead_ends: 0,
             packs: true,
             check: Some(database.start_check()),
             checks_structure: true,
@@ -353,12 +360,25 @@ impl Writer {
         let mut at = self.shared.lock().committed;
         match job {
             Job::Nothing => return Ok(()),
-            Job::Gap => return Err(Fault::TooMany),
             Job::Edits(mut edits) => {
                 edits.truncate(few_enough(&edits, self.shared.pace.copy_every));
+                let before = at.edit;
                 at.edit += edits.len() as u64;
-                self.on_disk(|history| write_edits(history, &edits))?;
-                self.shared.lock().count_written(&edits);
+                let is_of_several = edits.last().is_some_and(is_of_several);
+                let point = match is_of_several.then(|| self.line_at(at.edit)).transpose()? {
+                    Some(Some(line)) => {
+                        let last = self.on_disk(|history| history.database().last_point(before))?;
+                        let known = last.map(|(_, known)| known).unwrap_or_default();
+                        Some(line.point(at.edit, Some(&known))?)
+                    }
+                    _ => None,
+                };
+                self.on_disk(|history| write_edits(history, &edits, point.as_ref()))?;
+                let mut state = self.shared.lock();
+                state.count_written(&edits);
+                if point.is_some() {
+                    state.is_copied();
+                }
             }
             Job::Note(note) => {
                 at.notes += 1;
@@ -408,13 +428,16 @@ impl Writer {
         }
     }
 
-    /// Writes that a session has begun, and what the project was then.
+    /// Writes that a session has begun, and what the project was then. If the history begins anew there, everything that was
+    /// found is written with it: from then on nobody can see any more that a part is older than it was.
     fn write_opened(&mut self, session: usize) -> Result<(), Fault> {
-        let (sitting, starts) = {
-            let own = &self.shared.lock().sessions[session];
-            (own.sitting.clone(), own.starts)
+        let (sitting, starts, found) = {
+            let state = self.shared.lock();
+            let own = &state.sessions[session];
+            let found = state.found.findings.clone();
+            (own.sitting.clone(), own.starts, own.starts.then_some(found))
         };
-        let here = self.shared.lock().committed.edit;
+        let here = self.point_begins();
         let last = self.on_disk(|history| history.database().last_point(here))?;
         let line = self.line_at(here)?;
         let (mut same, mut point) = (None, None);
@@ -443,6 +466,9 @@ impl Writer {
             about_to_write(history)?;
             history.database_mut().at_once(|database| {
                 database.open_session(&sitting)?;
+                if let Some(found) = &found {
+                    database.set_found(found)?;
+                }
                 if let Some(project) = &project {
                     database.set_project(project)?;
                 }
@@ -456,24 +482,31 @@ impl Writer {
         Ok(())
     }
 
-    /// What the project is after an edit that is written. Every point is due again only some time after that. `None`
-    /// if no session was open then, or none is known any more because all of it is on the disk.
-    fn line_at(&self, edit: u64) -> Result<Option<Line>, Fault> {
+    /// The last edit that is written, where a point is to come. Whatever becomes of that, the next one is due only some
+    /// time after it.
+    fn point_begins(&self) -> u64 {
+        let mut state = self.shared.lock();
+        state.is_copied();
+        state.committed.edit
+    }
+
+    /// What the project is after an edit. `None` if no session was open then, or none is known any more because all of it
+    /// is on the disk.
+    fn line_at(&mut self, edit: u64) -> Result<Option<Line>, Fault> {
         let scripts = self.shared.scripts();
-        {
-            let mut state = self.shared.lock();
-            if edit < state.before {
-                // Edits that were not written have made room, and the projects are past this point.
-                return Err(Fault::TooMany);
-            }
-            state.is_copied();
-        }
-        let Some(mut line) = scripts.of(edit).cloned() else {
+        let before = self.shared.lock().before;
+        let Some(first) = scripts.of(edit) else {
             return Ok(None);
         };
-        let edits = self.shared.edits_until(&scripts, edit);
+        // The one from the last time is as good if it is of the same session, and all edits since are still here.
+        let known = self.line.take().filter(|(at, line)| {
+            line.session == first.session && (before.max(first.from)..=edit).contains(at)
+        });
+        let (from, mut line) = known.unwrap_or_else(|| (before, first.clone()));
+        let edits = self.shared.edits_between(&scripts, from, edit);
         drop(scripts);
         edits.iter().for_each(|stored| line.apply(stored));
+        self.line = Some((edit, line.clone()));
         Ok(Some(line))
     }
 
@@ -546,7 +579,7 @@ impl Writer {
         }
         self.take_back_file();
         // It is looked for again, whether this works or not.
-        self.reading = None;
+        (self.reading, self.line) = (None, None);
         let open = self.open_sessions();
         let erased = self.on_disk(|history| history.finish_erasing(erasure, &open));
         self.use_file(|_| {})?;
@@ -568,7 +601,7 @@ impl Writer {
         {
             let mut state = self.shared.lock();
             state.flushed.edit = at;
-            state.is_all_flushed();
+            state.was_flushed = None;
         }
         self.shared.wake_all();
         Ok(erased)
@@ -599,11 +632,19 @@ impl Writer {
                 Ok(())
             }
             Ok(()) => {
-                self.rest.failures = 0;
+                // Much may come over well before the same fails once more.
+                if !self.shared.lock().takes_over {
+                    self.rest.failures = 0;
+                }
                 Ok(())
             }
             Err(Fault::Interrupted) => {
                 self.last_write = Instant::now();
+                Ok(())
+            }
+            // Beginning a new file has not helped the last time.
+            Err(Fault::Damaged(_)) if is_second_copy && self.second_copy_rest.failures > 0 => {
+                self.second_copy_rest.begins(retry);
                 Ok(())
             }
             // That was another file. This one is as good as before.
@@ -612,7 +653,12 @@ impl Writer {
                 Ok(())
             }
             // The new file will be good, and somebody may be waiting for what comes over into it.
-            Err(fault @ Fault::Damaged(_)) => Err(fault),
+            Err(fault @ Fault::Damaged(_)) => {
+                if is_second_copy {
+                    self.second_copy_rest.begins(retry);
+                }
+                Err(fault)
+            }
             Err(fault) => {
                 self.rest.begins(retry);
                 Err(fault)
@@ -627,12 +673,31 @@ impl Writer {
     }
 
     fn take_over(&mut self) -> Result<(), Fault> {
-        let taken = self
-            .open_old_files()
-            .and_then(|()| self.on_disk(|history| history.take_over_some(PORTION)));
-        if matches!(taken, Ok(None)) {
-            self.held.clear();
-        }
+        let taken = self.open_old_files().and_then(|()| {
+            self.on_disk(|history| without_panic(|| history.take_over_some(PORTION)))
+        });
+        let taken = match taken {
+            Err(fault) if fault.comes_again() => {
+                self.dead_ends += 1;
+                match self.dead_ends {
+                    // It may have to do with the new file. Whatever fails after that would begin one after another.
+                    1 => Err(fault),
+                    more => {
+                        let most = PORTION << more.min(32);
+                        self.on_disk(|history| history.pass_over(most)).map(Some)
+                    }
+                }
+            }
+            Ok(None) => {
+                self.held.clear();
+                self.dead_ends = 0;
+                Ok(None)
+            }
+            taken => {
+                self.dead_ends = self.dead_ends.min(1);
+                taken
+            }
+        };
         let mut state = self.shared.lock();
         state.takes_over_later = taken.is_err();
         state.takes_over = !matches!(taken, Ok(None));
@@ -663,7 +728,7 @@ impl Writer {
 
     /// Writes down what the whole project is now, with full copies of what has changed since the last time.
     fn put_point(&mut self) -> Result<(), Fault> {
-        let here = self.shared.lock().committed.edit;
+        let here = self.point_begins();
         let Some(line) = self.line_at(here)? else {
             return Ok(());
         };
@@ -863,14 +928,14 @@ impl Writer {
         let is_saved = saved.is_ok() && begun.is_ok();
         let begun = begun.and_then(|()| self.begin_from_memory());
         self.shared.lock().writing = None;
-        let begun = begun.and_then(|(history, at, before, files)| {
+        let begun = begun.and_then(|(history, at, files)| {
             self.history = Some(history);
             // Somebody may have put another history there just before the old one was set aside. Nothing may come over
             // from that.
             if saved.is_ok() && !self.held.are_in(&self.folder) {
                 return Err(Fault::Gone);
             }
-            self.go_on(at, before, &files, saved.err())
+            self.go_on(at, &files, saved.err())
         });
         if let Err(fault) = begun {
             if self.history.is_some() {
@@ -939,8 +1004,8 @@ impl Writer {
     }
 
     /// Begins a new file from the projects and from all edits that are in memory. Also says how far that goes,
-    /// after which edit it begins, and what is known about script files that is still to be written.
-    fn begin_from_memory(&self) -> Result<(History, At, u64, Files), Fault> {
+    /// and what is known about script files that is still to be written.
+    fn begin_from_memory(&self) -> Result<(History, At, Files), Fault> {
         let scripts = self.shared.scripts();
         let (at, before, sittings, starts, files, next_file, found) = {
             let state = self.shared.lock();
@@ -959,7 +1024,7 @@ impl Writer {
                 found,
             )
         };
-        let waiting = self.shared.edits_until(&scripts, at.edit);
+        let waiting = self.shared.edits_between(&scripts, before, at.edit);
         let lines = scripts.0.clone();
         drop(scripts);
         let project = lines.last().map(|line| line.project.part().to_string());
@@ -981,19 +1046,13 @@ impl Writer {
             found,
         };
         let history = History::begin_again(&self.folder, &beginning)?;
-        Ok((history, at, before, files))
+        Ok((history, at, files))
     }
 
     /// The new file is there, with everything up to a point. What was known about script files comes next. Only
     /// when that is in it too, the file goes to the thread that flushes: whatever that puts on the disk is
     /// called safe. `unsaved` says why an old file is not in the folder.
-    fn go_on(
-        &mut self,
-        at: At,
-        before: u64,
-        files: &Files,
-        unsaved: Option<Fault>,
-    ) -> Result<(), Fault> {
+    fn go_on(&mut self, at: At, files: &Files, unsaved: Option<Fault>) -> Result<(), Fault> {
         if unsaved.is_some() {
             self.is_tried_later();
         }
@@ -1015,12 +1074,6 @@ impl Writer {
                 state.has_trouble(fault);
             }
             state.unsaved = unsaved;
-            if state.flushed.edit < before {
-                // They may be in the old file. What becomes of them is known when it has come over.
-                let flushed = state.flushed.edit;
-                state.dropped.add(flushed + 1, before);
-                state.was_flushed.get_or_insert(flushed);
-            }
             state.flushed.edit = at.edit;
             if files.is_empty() {
                 let done = (at.notes - state.flushed.notes) as usize;
@@ -1154,8 +1207,9 @@ fn file_in(note: &super::waiting::Note) -> Option<(u64, Arc<KnownFile>)> {
     }
 }
 
-/// The points of a new file: one before the first edit in memory, one after the last, and one wherever a session went on
-/// with something else than what the edits before lead to. `starts` says that of each session.
+/// The points of a new file: one before the first edit in memory, one after the last, one after every edit of several
+/// parts, and one wherever a session went on with something else than what the edits before lead to. `starts` says that
+/// of each session.
 ///
 /// Nothing in the new file leads to the first one. What is in the old file may, and that is found out when it has come
 /// over.
@@ -1167,31 +1221,44 @@ fn points_in(
 ) -> Result<Vec<Point>, Fault> {
     let mut points: Vec<Point> = vec![];
     let mut known = Versions::new();
-    let mut now: Option<Line> = None;
+    let last = waiting.last().map_or(before, |last| last.id);
     // All edits before the last one that begins there are in it.
     let passed = lines.iter().rposition(|line| line.from <= before);
-    for line in lines.into_iter().skip(passed.unwrap_or(0)) {
-        if now.is_none() || starts[line.session] {
-            let here = line.from.max(before);
-            points.pop_if(|last| last.row.after == here);
-            points.push(line.point(here, None)?);
+    let mut lines = lines.into_iter().skip(passed.unwrap_or(0)).peekable();
+    while let Some(mut line) = lines.next() {
+        let from = line.from.max(before);
+        if points.is_empty() || starts[line.session] {
+            points.pop_if(|last| last.row.after == from);
+            points.push(line.point(from, None)?);
             known = line.project.versions();
+        } else if let Some(last) = points.last_mut().filter(|last| last.row.after == from) {
+            // The project is the same, and only the draft that is open may be another one.
+            last.row.open = line.open;
         }
-        now = Some(line);
-    }
-    let Some(mut now) = now else {
-        return Ok(points);
-    };
-    waiting.iter().for_each(|stored| now.apply(stored));
-    let here = waiting.last().map_or(before, |last| last.id);
-    if points.last().is_some_and(|last| last.row.after < here) {
-        points.push(now.point(here, Some(&known))?);
+        let until = lines.peek().map_or(last, |next| next.from);
+        let own = waiting
+            .iter()
+            .filter(|own| (from + 1..=until).contains(&own.id));
+        for stored in own {
+            line.apply(stored);
+            let is_end = is_of_several(stored) && rest_of(stored) == 0;
+            if is_end || stored.id == last {
+                points.push(line.point(stored.id, Some(&known))?);
+                known = line.project.versions();
+            }
+        }
     }
     Ok(points)
 }
 
+/// Whether a record belongs to an edit that has changed several parts. Such an edit gets a point of its own, in the same
+/// transaction. What it has moved is in the copies of those parts then, and is not gone when a line of it is damaged.
+fn is_of_several(stored: &Stored) -> bool {
+    !stored.parts.is_empty()
+}
+
 /// How many of the edits are written at once, without tearing one apart. Some of them can be as large as a novel, and
-/// then a point is due after a few.
+/// then a point is due after a few. One of several parts is the last.
 fn few_enough(edits: &[Stored], copy_every: u64) -> usize {
     let mut weight = 0;
     let fit = edits.iter().take_while(|stored| {
@@ -1200,27 +1267,31 @@ fn few_enough(edits: &[Stored], copy_every: u64) -> usize {
         is_early
     });
     let count = fit.count();
+    let count = edits[..count]
+        .iter()
+        .position(is_of_several)
+        .map_or(count, |at| at + 1);
     count + edits[..count].last().map_or(0, rest_of)
 }
 
-fn write_edits(history: &mut History, edits: &[Stored]) -> Result<(), Fault> {
+fn write_edits(
+    history: &mut History,
+    edits: &[Stored],
+    point: Option<&Point>,
+) -> Result<(), Fault> {
     about_to_write(history)?;
     let database = history.database_mut();
     match edits {
         [edit] => database.append(edit),
         // Several have piled up. Written as one they are all there sooner than one by one.
-        _ => database.at_once(|database| edits.iter().try_for_each(|e| database.append(e))),
+        _ => database.at_once(|database| {
+            edits.iter().try_for_each(|e| database.append(e))?;
+            point.map_or(Ok(()), |point| database.put(point))
+        }),
     }
 }
 
 fn about_to_write(history: &History) -> Result<(), Fault> {
     let path = || Step::Commit(history.database().path().to_owned());
     Ok(history.folder().about_to(path)?)
-}
-
-/// What a panic said.
-pub(super) fn said(panic: &(dyn std::any::Any + Send)) -> String {
-    let fixed = panic.downcast_ref::<&str>().map(|text| (*text).to_owned());
-    let made = || panic.downcast_ref::<String>().cloned();
-    fixed.or_else(made).unwrap_or_default()
 }

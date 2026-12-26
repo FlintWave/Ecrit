@@ -395,15 +395,12 @@ def test_damaged_data_falls_back_to_the_words(open_page, name: str) -> None:
     assert writer.paras == [("action", "plain")]
 
 
-def test_too_much_data_falls_back_to_the_words(open_page, monkeypatch) -> None:
-    writer = open_page("one")
-    monkeypatch.setattr(clipboard, "MOST_BYTES", len(changed()) - 1)
-    paste_data(writer, changed())
-    assert writer.paras == [("action", "plain")]
-
-    monkeypatch.setattr(clipboard, "MOST_BYTES", len(changed()))
-    paste_data(writer, changed())
-    assert writer.paras == [("note", "inside")]
+def test_paragraphs_of_any_size_keep_what_they_are() -> None:
+    copied = clipboard.Copied([("0" * 32, "note", "Salt. " * 6_000_000), (None, "lyric", "")], True)
+    mime = QMimeData()
+    mime.setData(clipboard.FORMAT, clipboard.pack(copied))
+    assert mime.data(clipboard.FORMAT).size() > 32 << 20
+    assert clipboard.unpack(mime) == copied
 
 
 def test_strange_characters_and_repeated_ids_in_the_data(open_page) -> None:

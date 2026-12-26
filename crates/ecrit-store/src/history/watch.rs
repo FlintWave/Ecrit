@@ -10,14 +10,12 @@ use super::Fault;
 use super::findings::SPOILED;
 use super::format::Unreadable;
 use super::open::is_same_project;
+use super::said;
 use super::stretch::{Reading, Room};
 use super::waiting::{At, Fetched, Life, Older, Shared, State, wait};
-use super::writer::said;
 
 /// While something is going on, it looks so many times in the time that the disk has.
 const LOOKS: u32 = 4;
-/// When there are too many edits in memory, this part of them makes room at once.
-const ROOM: usize = 20;
 
 /// How long the other threads have been at the same thing, by the looks of this one. A clock would go on
 /// while the computer sleeps, and then every disk seems to hang when it wakes up.
@@ -84,12 +82,6 @@ fn work(
             drop(state);
             *told = now;
             look_again();
-            continue;
-        }
-        if state.edits.len() > shared.pace.most {
-            let last = state.before + (state.edits.len() / ROOM).max(1) as u64;
-            drop(state);
-            shared.let_go(last);
             continue;
         }
         if let Some(mut now) = going.take() {

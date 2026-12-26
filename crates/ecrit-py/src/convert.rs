@@ -94,13 +94,11 @@ impl Refused {
             Self::Core(Refusal::OtherDraft(_)) => "other_draft",
             Self::Core(Refusal::TwoDrafts) => "two_drafts",
             Self::Core(Refusal::NotAlone) => "not_alone",
-            Self::Core(Refusal::TooMuch) => "too_much",
             Self::UnknownKind | Self::UnknownPartKind => "unknown_kind",
             Self::UnknownOrigin => "unknown_origin",
             Self::UnknownCommand => "unknown_command",
             Self::Unreadable(Unreadable::NotUtf8 { .. }) => "not_utf8",
             Self::Unreadable(Unreadable::NotText) => "not_text",
-            Self::Unreadable(Unreadable::TooLarge) => "too_large",
             Self::Stopped(_) => "stopped",
         }
     }
@@ -459,7 +457,11 @@ pub fn notice_out<'py>(py: Python<'py>, notice: &Notice) -> PyResult<Bound<'py, 
             at,
             wide_before,
             new,
-        } => ("split", id(para), at + wide_before, para_out(py, new)?).into_pyobject(py),
+            kind,
+        } => {
+            let new = (id(new), kind.name());
+            ("split", id(para), at + wide_before, new).into_pyobject(py)
+        }
         Notice::Joined {
             first,
             at,

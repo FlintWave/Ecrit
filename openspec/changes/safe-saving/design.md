@@ -65,8 +65,8 @@ the system for time and does the same.
 `Saved`, `Saving`, `Unsaved` for a moment, `NotSaved` with a reason in plain words, `Question`, and whether the history is kept. The page
 never waits for any of it. A disk that does not answer for a second is a reason.
 
-### D9. Too large to open again
-A script that would be larger than the reader accepts (32 MB) is not written over the old file. The state says so. The history has it.
+### D9. Files of any size
+There is no size that would not be written or could not be opened again (D13 of `project-backbone`). The first plan refused more than 32 MB.
 
 ## Risks
 

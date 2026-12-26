@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::command::{Command, Refusal};
 use crate::document::ROW;
 use crate::ids::PartId;
+use crate::large::{BLOCK, List, Named};
 use crate::notice::Notice;
 use crate::text::is_clean;
 
@@ -106,24 +107,137 @@ impl Fields {
             .sum()
     }
 
-    /// The row where Écrit's own begin.
-    fn first_own(&self) -> usize {
-        self.0.partition_point(|field| !field.is_own())
-    }
-
     fn row(&self, name: &str) -> Result<usize, Refusal> {
         let row = self.0.iter().position(|field| field.is_called(name));
         row.ok_or(Refusal::UnknownField)
     }
+}
+
+impl Named for Field {
+    type Name = String;
+
+    fn name(&self) -> String {
+        self.name.to_ascii_lowercase()
+    }
+
+    fn is_called(&self, name: &String) -> bool {
+        self.is_called(name)
+    }
+}
+
+/// The fields of a part that can change.
+#[derive(Debug, Default)]
+pub(crate) struct LiveFields {
+    fields: Fields,
+    /// All of them, once an edit has gone over them very often. `fields` is out of date then.
+    many: Option<List<Field>>,
+    /// How often this edit has changed one.
+    changes: usize,
+}
+
+/// After so many changes in one edit, making a [`List`] of the fields has taken no longer than the changes did.
+const CHANGES: usize = if cfg!(test) { 2 } else { 64 };
+
+impl From<Fields> for LiveFields {
+    fn from(fields: Fields) -> Self {
+        Self {
+            fields,
+            ..Self::default()
+        }
+    }
+}
+
+impl LiveFields {
+    /// Between two edits.
+    pub fn as_fields(&self) -> &Fields {
+        debug_assert!(self.many.is_none(), "an edit is under way");
+        &self.fields
+    }
+
+    /// Ends an edit.
+    pub fn settle(&mut self) {
+        if std::mem::take(&mut self.changes) > CHANGES
+            && let Some(many) = self.many.take()
+        {
+            self.fields = Fields(Arc::new(many.into_items()));
+        }
+    }
+
+    /// How many bytes one goes through to change one of them.
+    pub fn size(&self) -> usize {
+        let many = self.many.as_ref();
+        many.map_or_else(|| self.fields.size(), |_| BLOCK * ROW)
+    }
+
+    fn len(&self) -> usize {
+        self.many
+            .as_ref()
+            .map_or(self.fields.0.len(), |many| many.len())
+    }
+
+    fn get(&self, row: usize) -> &Field {
+        self.many
+            .as_ref()
+            .map_or_else(|| &self.fields.0[row], |many| many.get(row))
+    }
+
+    fn row(&mut self, name: &str) -> Result<usize, Refusal> {
+        let Some(many) = &mut self.many else {
+            return self.fields.row(name);
+        };
+        let row = many.row_of(&name.to_ascii_lowercase());
+        row.ok_or(Refusal::UnknownField)
+    }
+
+    /// The row where Écrit's own begin.
+    fn first_own(&self) -> usize {
+        let (mut from, mut to) = (0, self.len());
+        while from < to {
+            let row = usize::midpoint(from, to);
+            if self.get(row).is_own() {
+                to = row;
+            } else {
+                from = row + 1;
+            }
+        }
+        from
+    }
+
+    fn set_text(&mut self, row: usize, text: String) -> String {
+        let field = match &mut self.many {
+            Some(many) => many.get_mut(row),
+            None => &mut Arc::make_mut(&mut self.fields.0)[row],
+        };
+        std::mem::replace(&mut field.text, text)
+    }
+
+    fn insert(&mut self, row: usize, field: Field) {
+        match &mut self.many {
+            Some(many) => many.insert(row, vec![field]),
+            None => Arc::make_mut(&mut self.fields.0).insert(row, field),
+        }
+    }
+
+    fn remove(&mut self, row: usize) -> Field {
+        match &mut self.many {
+            Some(many) => many.remove(row, 1).remove(0),
+            None => Arc::make_mut(&mut self.fields.0).remove(row),
+        }
+    }
 
     /// Changes one field of a part, or refuses to and changes nothing. Gives what changed, and the command
     /// that takes it back exactly. Both spell the names as the part does.
-    pub(crate) fn set(
+    pub fn set(
         &mut self,
         part: PartId,
         name: &str,
         change: &FieldChange,
     ) -> Result<(Notice, Command), Refusal> {
+        self.changes += 1;
+        if self.changes > CHANGES && self.many.is_none() {
+            let fields = std::mem::take(&mut self.fields.0);
+            self.many = Some(List::new(Arc::unwrap_or_clone(fields)));
+        }
         let (name, done, back) = self.change(name, change)?;
         let notice = Notice::FieldSet {
             name: name.clone(),
@@ -149,12 +263,12 @@ impl Fields {
                 if !is_clean(text) {
                     return Err(Refusal::BadText);
                 }
-                if self.0[row].text == *text {
+                if self.get(row).text == *text {
                     return Err(Refusal::Nothing);
                 }
-                let field = &mut Arc::make_mut(&mut self.0)[row];
-                let old = std::mem::replace(&mut field.text, text.clone());
-                Ok((field.name.clone(), change.clone(), FieldChange::Set(old)))
+                let old = self.set_text(row, text.clone());
+                let name = self.get(row).name.clone();
+                Ok((name, change.clone(), FieldChange::Set(old)))
             }
             FieldChange::Add { text, after } => {
                 if !is_name(name) {
@@ -165,7 +279,7 @@ impl Fields {
                 }
                 let above = after.as_deref().map(|above| self.row(above));
                 let above = above.transpose()?;
-                if above.is_some_and(|above| self.0[above].is_own() != is_own(name)) {
+                if above.is_some_and(|above| self.get(above).is_own() != is_own(name)) {
                     return Err(Refusal::WrongNeighbor);
                 }
                 if !is_clean(text) {
@@ -177,20 +291,20 @@ impl Fields {
                 };
                 let first = if field.is_own() { self.first_own() } else { 0 };
                 let row = above.map_or(first, |above| above + 1);
-                let above = row.checked_sub(1).map(|above| self.0[above].name.clone());
+                let above = row.checked_sub(1).map(|above| self.get(above).name.clone());
                 let done = FieldChange::Add {
                     text: text.clone(),
                     after: above,
                 };
-                Arc::make_mut(&mut self.0).insert(row, field);
+                self.insert(row, field);
                 Ok((name.to_owned(), done, FieldChange::Remove))
             }
             FieldChange::Remove => {
                 let row = self.row(name)?;
-                let above = row.checked_sub(1).map(|above| &self.0[above]);
-                let above = above.filter(|above| above.is_own() == self.0[row].is_own());
+                let above = row.checked_sub(1).map(|above| self.get(above));
+                let above = above.filter(|above| above.is_own() == self.get(row).is_own());
                 let above = above.map(|above| above.name.clone());
-                let Field { name, text } = Arc::make_mut(&mut self.0).remove(row);
+                let Field { name, text } = self.remove(row);
                 let back = FieldChange::Add { text, after: above };
                 Ok((name, FieldChange::Remove, back))
             }

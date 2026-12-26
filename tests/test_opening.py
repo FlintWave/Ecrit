@@ -53,6 +53,21 @@ def desk(tmp_path: Path) -> Desk:
     return Desk(tmp_path)
 
 
+def test_a_script_of_any_size_is_opened(desk: Desk) -> None:
+    """There was a limit of 32 MB. This has a little more, in long paragraphs to be quick."""
+    paragraph = "The lamp turns, étoile. " * 400
+    count = (33 << 20) // len(paragraph.encode()) + 1
+    desk.script.write_text("\n\n".join([paragraph.strip()] * count))
+    assert desk.script.stat().st_size > 32 << 20
+
+    desk.opens_and_types()
+    again = desk.opens()
+
+    assert not again.is_from_file
+    assert texts(again) == ["x" + paragraph.strip()] + [paragraph.strip()] * (count - 1)
+    again.history.close()
+
+
 # Finding it.
 
 

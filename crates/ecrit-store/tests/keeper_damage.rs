@@ -4,14 +4,18 @@
 mod common;
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::desk::{Desk, Does, LONG, opens, quick};
-use common::{Scratch, known, left_behind, left_behind_of, names};
+use common::{Scratch, check, known, left_behind, left_behind_of, names, seal};
+use ecrit_core::PartId;
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::keeper::{Chore, Keeping, Pace};
+use ecrit_store::history::keeper::{Chore, Keeping, Pace, Resumed};
+use ecrit_store::history::numbers::HIGHEST;
 use ecrit_store::history::open::{Findings, History};
 use ecrit_store::history::rows::FileState;
 
@@ -236,6 +240,261 @@ fn what_was_found_is_told_until_the_app_has_shown_it() {
     desk.flush().unwrap();
     assert_eq!(told_after_a_kill(&desk), Findings::default());
     desk.keeper.close(LONG).unwrap();
+}
+
+/// A draft is gone or older than it was, and the app is killed at any moment while the project is opened. Either the next
+/// opening finds that again, or it is written down: the first point of the new session says that all is well.
+#[test]
+fn which_parts_are_older_is_never_forgotten_by_a_kill() {
+    for changes in [
+        // Nothing is left of the draft.
+        vec!["UPDATE copies SET data = x'00' WHERE part = ?1"],
+        // Only what it was in the beginning.
+        vec![
+            "UPDATE copies SET data = x'00' WHERE part = ?1 AND after_id > 0",
+            "UPDATE packs SET data = x'00' WHERE ?1 = ?1",
+        ],
+    ] {
+        let mut desk = closed("forgotten", true);
+        std::fs::remove_file(desk.folder.second_copy()).unwrap();
+        let draft = desk.writer.session.draft();
+        let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+        for change in &changes {
+            assert!(conn.execute(change, [draft.to_string()]).unwrap() > 0);
+        }
+        drop(conn);
+        let left = Arc::new(Mutex::new(vec![]));
+        let (steps, path) = (Arc::clone(&left), desk.folder.path().to_owned());
+        desk.disk.before_each(Some(Box::new(move |_| {
+            steps.lock().unwrap().push(left_behind(&path));
+        })));
+        desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+        let resumed = desk.keeper.resume(None, LONG).unwrap().unwrap();
+        assert!(resumed.is_older);
+        desk.keeper.flush(LONG).unwrap();
+        desk.disk.before_each(None);
+        let left = std::mem::take(&mut *left.lock().unwrap());
+        assert!(left.len() > 5, "{}", left.len());
+        let mut only_written = 0;
+        for (n, left) in left
+            .iter()
+            .chain([&left_behind(desk.folder.path())])
+            .enumerate()
+        {
+            let opened = History::open(&Folder::new(left.path())).unwrap();
+            let (history, findings) = opened.unwrap();
+            let (history, more) = history.repair().unwrap();
+            let recalled = history.recall(None, 10).unwrap().unwrap();
+            let names = |parts: &BTreeSet<PartId>| parts.contains(&draft);
+            let is_written = [&findings, &more]
+                .iter()
+                .any(|found| names(&found.older) || names(&found.missing));
+            let is_seen = recalled.older.contains(&draft) || recalled.missing.contains(&draft);
+            assert!(is_written || is_seen, "after {n} steps");
+            only_written += u32::from(!is_seen);
+        }
+        assert!(only_written > 0);
+        drop(resumed);
+        desk.keeper.close(LONG).unwrap();
+    }
+}
+
+/// The databases in a folder, whatever their names are, without the second copy.
+fn databases(desk: &Desk) -> usize {
+    let names = names(desk.folder.path()).into_iter();
+    names
+        .filter(|name| name.ends_with(".db") && name != "second-copy.db")
+        .count()
+}
+
+/// Opens a history in which something was changed, and goes on in it until nothing is left to be done. No more than one
+/// new file may be begun for that beside the one that the opening begins. Says what the project is, and whether edits are
+/// still kept.
+fn goes_on(desk: &mut Desk, change: &str, sealed: &[&str]) -> (Resumed, bool) {
+    let conn = rusqlite::Connection::open(desk.folder.history(1)).unwrap();
+    conn.execute_batch(change).unwrap();
+    sealed.iter().for_each(|table| seal(&conn, table));
+    drop(conn);
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    let mut resumed = desk.keeper.resume(None, LONG).unwrap().unwrap();
+    let at = desk.writer.session.document().paragraphs()[0].id;
+    let at = ecrit_core::Place { para: at, at: 0 };
+    let typing = ecrit_core::Origin::Typing;
+    resumed
+        .session
+        .replace_range(at, at, "on", typing, 1)
+        .unwrap();
+    let last = resumed.session.records().last().cloned().unwrap();
+    let is_kept = resumed.kept.hand_over(&last).is_ok();
+    assert_eq!(desk.keeper.flush(LONG).is_ok(), is_kept);
+    desk.bell.until("nothing is left to do", || {
+        let asked = desk
+            .keeper
+            .ask(LONG, |history| history.database().takes_over());
+        asked == Ok(Ok(None))
+    });
+    let standing = desk.keeper.standing();
+    assert!(
+        databases(desk) <= 3,
+        "{standing:?} {:?}",
+        names(desk.folder.path())
+    );
+    (resumed, is_kept)
+}
+
+/// A later version of Écrit may have written a point into this file. Nobody can read that here, and the file is
+/// damaged somewhere else. That is no reason to begin with the repair again and again.
+#[test]
+fn a_repair_passes_over_a_point_of_a_later_format() {
+    let later = zstd::encode_all(br#"{"format":8,"parts":[]}"#.as_slice(), 3).unwrap();
+    let later: String = later.iter().map(|byte| format!("{byte:02x}")).collect();
+    let point = format!(
+        "UPDATE points SET data = x'{later}' WHERE after_id =
+         (SELECT max(after_id) FROM points WHERE after_id < 120)"
+    );
+    for is_damaged in [true, false] {
+        let mut desk = closed("later-point", true);
+        std::fs::remove_file(desk.folder.second_copy()).unwrap();
+        let damage = "; UPDATE files SET state = 'finished'";
+        let change = format!("{point}{}", if is_damaged { damage } else { "" });
+        let (resumed, is_kept) = goes_on(&mut desk, &change, &["points"]);
+        assert!(is_kept && !resumed.is_older);
+        let lost = desk.keeper.found().findings;
+        assert!(
+            lost.lost.is_empty() && lost.lost_copies.is_empty(),
+            "{lost:?}"
+        );
+        // It is still there, for whoever can read it.
+        let count = format!("SELECT count(*) FROM points WHERE data = x'{later}'");
+        desk.keeper.close(LONG).unwrap();
+        let number = if is_damaged { 2 } else { 1 };
+        let conn = rusqlite::Connection::open(desk.folder.history(number)).unwrap();
+        let count = conn.query_row(&count, [], |row| row.get::<_, i64>(0));
+        assert_eq!(count, Ok(1));
+        drop(conn);
+        // Looking through all of it at the next opening finds nothing that would begin another file.
+        let (mut history, _) = History::open(&desk.folder).unwrap().unwrap();
+        assert_eq!(check(&mut history), Ok(()));
+    }
+}
+
+/// The highest number that there can be, in all places where one says how far the history goes. If there is no number left
+/// for another edit, that is said, and nothing is tried again and again.
+#[test]
+fn a_history_that_has_used_all_numbers_is_read_and_says_so() {
+    let point = format!(
+        "INSERT INTO points SELECT {HIGHEST}, at_ms, open, starts, data, 0 FROM points
+         ORDER BY after_id DESC LIMIT 1"
+    );
+    let lost = format!("INSERT INTO meta VALUES('lost', '1000-{HIGHEST}', 0)");
+    let damage = "UPDATE files SET state = 'finished'";
+    let edit = |desk: &Desk| {
+        let draft = desk.writer.session.document();
+        let (part, version) = (draft.part(), draft.version());
+        let place = format!(r#"["{}",0]"#, draft.paragraphs()[0].id);
+        let insert = format!(r#"{{"insert_text":{{"at":{place},"text":"a"}}}}"#);
+        let edit = format!(r#"{{"before":{place},"after":{place},"commands":[{insert}]}}"#);
+        let session = ecrit_core::SessionId::random();
+        format!(
+            "INSERT INTO records VALUES({HIGHEST}, 1, '{session}', 0, 0, 0, '{part}', {version},
+             'typing', NULL, NULL, NULL, '{edit}', 0)"
+        )
+    };
+    for (what, change, table) in [
+        ("an edit", None, "records"),
+        ("a point", Some(&point), "points"),
+        ("lost edits", Some(&lost), "meta"),
+    ] {
+        for is_damaged in [false, true] {
+            let mut desk = closed("numbers", true);
+            let change = change.cloned().unwrap_or_else(|| edit(&desk));
+            let change = match is_damaged {
+                true => format!("{change};{damage}"),
+                false => change,
+            };
+            println!("{what}, damaged: {is_damaged}");
+            let (_, is_kept) = goes_on(&mut desk, &change, &[table]);
+            assert!(!is_kept, "{what}");
+            let standing = desk.keeper.standing().keeping;
+            assert!(
+                matches!(standing, Keeping::NotKept(Fault::Damaged(_))),
+                "{standing:?}"
+            );
+        }
+    }
+}
+
+/// Something that Écrit cannot do with a file will not work the second time either. Then it stops there and says so. All
+/// files stay, because something in them may not have come over.
+#[test]
+fn a_repair_that_fails_again_is_not_begun_once_more() {
+    let mut desk = closed("again", true);
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    // The old file is removed when everything else is done.
+    desk.disk.removes(Does::Panics);
+    desk.disk.in_use(Does::RefusesOnce(ErrorKind::Other));
+    let file = known(desk.writer.session.draft(), 2, FileState::Read, 1, "Salt");
+    desk.keeper.add_file(file).unwrap();
+    desk.until("there was trouble", |now| now.troubles > 0);
+    let resumed = desk.keeper.resume(None, LONG).unwrap().unwrap();
+    assert!(!resumed.is_older);
+    desk.bell.until("nothing is left to do", || {
+        let asked = desk
+            .keeper
+            .ask(LONG, |history| history.database().takes_over());
+        asked == Ok(Ok(None))
+    });
+    assert_eq!(databases(&desk), 3, "{:?}", names(desk.folder.path()));
+    let found = desk.keeper.found().findings;
+    assert!(
+        found.damaged.is_some() && found.lost.is_empty(),
+        "{found:?}"
+    );
+    assert!(matches!(
+        desk.keeper.standing().mistake,
+        Some(Fault::Panicked(_))
+    ));
+    desk.keeper.close(LONG).unwrap();
+    // Nor does the next opening try it again.
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    assert!(desk.keeper.resume(None, LONG).unwrap().is_some());
+    assert_eq!(databases(&desk), 3, "{:?}", names(desk.folder.path()));
+    desk.keeper.close(LONG).unwrap();
+}
+
+/// The same when it already fails with the edits. It is told that they are gone here, and the file that has them stays.
+#[test]
+fn what_cannot_be_taken_over_is_told_and_stays() {
+    let mut desk = closed("no-way-over", true);
+    let written = desk.handed.last().unwrap().0;
+    desk.keeper = opens(&desk.folder, quick(), &desk.bell).unwrap();
+    desk.disk.takes_over(Does::Panics);
+    desk.disk.in_use(Does::RefusesOnce(ErrorKind::Other));
+    let file = known(desk.writer.session.draft(), 2, FileState::Read, 1, "Salt");
+    desk.keeper.add_file(file).unwrap();
+    desk.until("there was trouble", |now| now.troubles > 0);
+    desk.bell.until("nothing is left to do", || {
+        let asked = desk
+            .keeper
+            .ask(LONG, |history| history.database().takes_over());
+        asked == Ok(Ok(None))
+    });
+    assert_eq!(databases(&desk), 3, "{:?}", names(desk.folder.path()));
+    let found = desk.keeper.found().findings;
+    assert!(found.damaged.is_some(), "{found:?}");
+    assert_eq!(found.lost.runs(), [(1, written)]);
+    desk.keeper.close(LONG).unwrap();
+    let (mut history, _) = History::open(&desk.folder).unwrap().unwrap();
+    assert_eq!(check(&mut history), Ok(()));
+    history.close().unwrap();
+    let listing = desk.folder.list().unwrap();
+    let mut old = listing.set_aside.iter().map(|aside| &aside.path);
+    let has_all = |path: &std::path::PathBuf| {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let last = "SELECT max(last_id) FROM packs";
+        conn.query_row(last, [], |row| row.get(0)) == Ok(Some(written as i64))
+    };
+    assert!(old.any(has_all), "{:?}", names(desk.folder.path()));
 }
 
 /// Damage that is only met while the app is in use is as good a reason to tell the writer.

@@ -4,14 +4,16 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use common::core::{DRAFT, Writer, add_part, para};
-use common::desk::{Desk, LONG, opens, quick};
+use common::desk::{Desk, Does, LONG, opens, quick};
 use common::{drafts_of, left_behind};
-use ecrit_core::{Document, Origin, ParaKind, PartId, Project};
+use ecrit_core::{Command, Document, DocumentKind, Origin, ParaKind, PartId, Project};
 use ecrit_store::history::Fault;
-use ecrit_store::history::folder::Folder;
+use ecrit_store::history::folder::{Folder, Step};
 use ecrit_store::history::keeper::Pace;
 use ecrit_store::history::open::Findings;
 
@@ -52,14 +54,19 @@ fn a_point_comes_when_it_is_due_and_never_without_an_edit() {
     }
     let newest = desk.standing().handed_over;
     let due = points(&desk);
-    let far = due.windows(2).map(|pair| pair[1] - pair[0]);
+    let several = desk.handed.windows(2).filter(|pair| pair[0].1.rest == 1);
+    let several: Vec<u64> = several.map(|pair| pair[1].0).collect();
     assert_eq!(due[0], 0);
-    // What is handed over together is written together, and an edit of several parts is not cut.
-    assert!(far.clone().all(|far| (50..80).contains(&far)), "{due:?}");
-    assert!(
-        newest - due[due.len() - 1] < 80 && due.len() >= 4,
-        "{due:?}"
-    );
+    assert!(several.iter().all(|end| due.contains(end)), "{due:?}");
+    // What is handed over together is written together, and an edit of several parts is not cut and has its own point.
+    let mut early = 0;
+    for pair in due.windows(2) {
+        let far = pair[1] - pair[0];
+        early += u64::from(far < 50);
+        assert!(far < 80, "{due:?}");
+        assert!(far >= 50 || several.contains(&pair[1]), "{due:?}");
+    }
+    assert!(early > 2 && newest - due[due.len() - 1] < 80, "{due:?}");
 
     desk.reopens(pace);
     let opened = points(&desk);
@@ -78,6 +85,132 @@ fn a_point_comes_when_it_is_due_and_never_without_an_edit() {
         // Trouble would be over by now, and all of it would be in a new file.
         let standing = desk.standing();
         assert_eq!((standing.troubles, standing.last_trouble), (0, None));
+    }
+    desk.close_and_check();
+}
+
+/// After which edits of several parts there is no point, in a folder that nobody writes in. With the number of those that
+/// have one.
+fn without_point(folder: &Path) -> (Vec<u64>, usize) {
+    let conn = rusqlite::Connection::open(folder.join("history-1.db"));
+    let conn = conn.unwrap();
+    let numbers = |query: &str| {
+        let mut query = conn.prepare(query).unwrap();
+        let numbers = query.query_map([], |row| row.get::<_, i64>(0)).unwrap();
+        let numbers = numbers.map(|number| number.unwrap().unsigned_abs());
+        numbers.collect::<BTreeSet<u64>>()
+    };
+    let ends = numbers("SELECT id + rest FROM records WHERE rest > 0");
+    let points = numbers("SELECT after_id FROM points");
+    let without = ends.difference(&points).copied().collect();
+    (without, ends.len())
+}
+
+/// Two things have to be damaged before anything that was moved is missing: what the edit did, and the copies that were
+/// made with it. So there is no moment at which one of them is on the disk without the other.
+#[test]
+fn an_edit_of_several_parts_is_never_written_without_a_point() {
+    let mut desk = Desk::of_film("several", 41, quick());
+    desk.flush().unwrap();
+    let path = desk.folder.path().to_owned();
+    let wrong = Arc::new(Mutex::new(vec![]));
+    let tells = Arc::clone(&wrong);
+    desk.disk.before_each(Some(Box::new(move |step| {
+        if matches!(step, Step::Commit(_)) {
+            let left = left_behind(&path);
+            let (without, _) = without_point(left.path());
+            tells.lock().unwrap().extend(without);
+        }
+    })));
+    // Sometimes much is written at once, and sometimes little.
+    for n in 0..30 {
+        desk.writes(1 + n % 9);
+        if n % 3 == 0 {
+            desk.flush().unwrap();
+        }
+    }
+    desk.flush().unwrap();
+    desk.disk.before_each(None);
+    assert_eq!(*wrong.lock().unwrap(), Vec::<u64>::new());
+    let (without, with) = without_point(left_behind(desk.folder.path()).path());
+    assert_eq!(without, Vec::<u64>::new());
+    assert!(with > 5, "{with}");
+    desk.close_and_check();
+}
+
+/// The same for a file that is begun from memory after trouble.
+#[test]
+fn a_new_file_has_a_point_after_every_edit_of_several_parts_in_it() {
+    let mut desk = Desk::of_film("several-anew", 43, quick());
+    desk.writes(20);
+    desk.flush().unwrap();
+    for _ in 0..2 {
+        desk.disk.does(Does::Refuses(ErrorKind::StorageFull));
+        // Someone closes the project meanwhile and goes on.
+        for _ in 0..2 {
+            desk.writes(40);
+            desk.writer.session.end_step();
+        }
+        desk.until_not_kept(&Fault::Full);
+        desk.disk.does(Does::Works);
+        desk.until_kept();
+    }
+    let left = left_behind(desk.folder.path());
+    let newest = Folder::new(left.path()).list().unwrap().histories;
+    let newest = newest.into_iter().max().unwrap();
+    assert!(newest > 1);
+    std::fs::rename(
+        Folder::new(left.path()).history(newest),
+        left.path().join("history-1.db"),
+    )
+    .unwrap();
+    let wal = format!("history-{newest}.db-wal");
+    if left.path().join(&wal).exists() {
+        std::fs::rename(left.path().join(wal), left.path().join("history-1.db-wal")).unwrap();
+    }
+    let (without, with) = without_point(left.path());
+    assert_eq!(without, Vec::<u64>::new());
+    assert!(with > 5, "{with}");
+    desk.close_and_check();
+}
+
+/// A paragraph is moved from the plan into the draft, and one line of that is damaged. It is there all the same.
+#[test]
+fn what_was_moved_is_there_when_a_line_of_the_move_is_damaged() {
+    let mut desk = Desk::of_film("moved", 45, quick());
+    let draft = drafts_of(&desk.first)[0];
+    let is_plan = |own: &&Document| own.kind() == DocumentKind::Plan;
+    let plan = desk.first.documents().find(is_plan).unwrap().part();
+    let idea = para(50, ParaKind::Action, "The lamp goes out.");
+    let puts = |part| Command::InsertParas {
+        part,
+        after: None,
+        paras: vec![idea.clone()],
+    };
+    let takes = Command::DeleteParas {
+        part: plan,
+        ids: vec![idea.id],
+    };
+    let at = desk.writer.spot();
+    for edit in [vec![puts(plan)], vec![takes, puts(draft)]] {
+        let session = &mut desk.writer.session;
+        session.run(edit, Origin::Menu, 1, at, at).unwrap();
+    }
+    desk.hand_over();
+    desk.flush().unwrap();
+    for id in [2, 3] {
+        let left = left_behind(desk.folder.path());
+        let folder = Folder::new(left.path());
+        let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
+        let change = "UPDATE records SET at_ms = at_ms + 1 WHERE id = ?1";
+        assert_eq!(conn.execute(change, [id]), Ok(1));
+        drop(conn);
+        let keeper = opens(&folder, quick(), &desk.bell).unwrap();
+        let resumed = keeper.resume(None, LONG).unwrap().unwrap();
+        assert!(!resumed.is_older);
+        assert_eq!(resumed.session.project(), desk.writer.session.project());
+        drop(resumed);
+        keeper.close(LONG).unwrap();
     }
     desk.close_and_check();
 }
@@ -194,9 +327,10 @@ fn a_draft_that_is_gone_takes_nothing_with_it() {
     desk.keeper.close(LONG).unwrap();
 }
 
-/// An edit changed several parts, and the row about the last of them is gone. It is told like any other lost edit.
+/// An edit changed several parts, and the row about the last of them is gone, with the point that was made with it. It
+/// is told like any other lost edit, and what it did to the others is there.
 #[test]
-fn an_edit_that_lost_its_end_is_told_and_nothing_of_it_is_there() {
+fn an_edit_that_lost_its_end_is_told_and_only_one_part_is_older() {
     let mut desk = Desk::of_film("half", 17, quick());
     desk.writes(20);
     let (first, newest) = loop {
@@ -207,26 +341,34 @@ fn an_edit_that_lost_its_end_is_told_and_nothing_of_it_is_there() {
             break (first, newest);
         }
     };
-    let before = desk.before(first);
+    let changed = &desk.handed[first as usize - 1..];
+    let (lost, there) = changed.split_last().unwrap();
+    let mut then = desk.before(first);
+    for (_, record) in there {
+        then.apply_all(&record.commands).unwrap();
+    }
     // The app is killed, so nothing has been packed since.
     desk.flush().unwrap();
     let left = left_behind(desk.folder.path());
     let folder = Folder::new(left.path());
     let conn = rusqlite::Connection::open(folder.history(1)).unwrap();
-    let gone = conn.execute("DELETE FROM records WHERE id = ?1", [newest as i64]);
-    assert_eq!(gone, Ok(1));
+    for change in [
+        "DELETE FROM records WHERE id = ?1",
+        "DELETE FROM points WHERE after_id = ?1",
+        "DELETE FROM copies WHERE after_id = ?1",
+    ] {
+        assert!(conn.execute(change, [newest as i64]).unwrap() > 0);
+    }
     drop(conn);
     let keeper = opens(&folder, quick(), &desk.bell).unwrap();
     let resumed = keeper.resume(None, LONG).unwrap().unwrap();
     assert!(resumed.is_older);
-    assert_eq!(resumed.session.project(), &before);
+    assert_eq!(resumed.session.project(), &then);
     let found = keeper.found().findings;
     assert!(found.lost.runs().contains(&(first, newest)), "{found:?}");
-    // They are named, also those that the edit was to add.
-    let changed = desk.handed[first as usize - 1..].iter();
-    let changed: BTreeSet<_> = changed.map(|(_, own)| own.part().unwrap()).collect();
+    // The part that it was made in is named, also when the edit was to add it.
     let named: BTreeSet<_> = found.older.union(&found.missing).copied().collect();
-    assert_eq!(named, changed);
+    assert!(named.contains(&lost.1.part().unwrap()), "{found:?}");
     keeper.close(LONG).unwrap();
 }
 

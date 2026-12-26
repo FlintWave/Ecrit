@@ -153,7 +153,7 @@ fn a_failed_flush_costs_nothing_even_if_the_old_file_is_unreadable() {
     // The edits that are left can all be undone.
     let newest = desk.standing().handed_over;
     let known = desk.keeper.ask(LONG, move |history| {
-        let recalled = history.recall(None, 1).unwrap().unwrap();
+        let recalled = history.recall(None, 1_000).unwrap().unwrap();
         recalled.start
     });
     assert!(known.unwrap() <= flushed && newest > flushed + 60);
@@ -496,10 +496,12 @@ fn a_panic_in_a_thread_loses_nothing() {
             desk.writes(40);
             desk.flush().unwrap();
             let file = number(&desk);
+            // Only what is done with the file in use. An old one may still have to be removed, and a panic there is no reason to
+            // begin another.
             if writes {
-                desk.disk.writes(Does::PanicsOnce);
+                desk.disk.in_use(Does::PanicsOnce);
             } else {
-                desk.disk.flushes(Does::PanicsOnce);
+                desk.disk.flusher(Does::PanicsOnce);
             }
             desk.writes(40);
             desk.bell
@@ -509,7 +511,7 @@ fn a_panic_in_a_thread_loses_nothing() {
             desk.until_kept();
         }
         // Other trouble comes later, and the mistake is still known.
-        desk.disk.writes(Does::RefusesOnce(FULL));
+        desk.disk.in_use(Does::RefusesOnce(FULL));
         desk.writes(40);
         desk.until("there was trouble", |now| {
             now.last_trouble == Some(Fault::Full)
@@ -549,61 +551,34 @@ fn a_panic_in_a_thread_loses_nothing() {
     desk.close_and_check();
 }
 
-/// The disk is gone for so long that not every edit has room. The script is whole all the same, and what is
-/// missing is told.
+/// The disk is gone for long, and one point is due as soon as it answers, before anything else is written. Every edit is kept,
+/// and nobody is told that something was lost.
 #[test]
-fn when_too_many_edits_wait_the_oldest_make_room() {
+fn however_many_edits_wait_all_of_them_are_kept() {
     for hangs in [true, false] {
-        let pace = Pace {
-            most: 1_000,
-            // One is due as soon as the disk answers, before anything else is written.
-            copy_every: 1,
-            ..quick()
-        };
-        let mut desk = Desk::either("many", 24, pace);
-        desk.writes(100);
-        desk.flush().unwrap();
-        if hangs {
-            desk.disk.writes(Does::Hangs);
-            desk.writes(1);
-            desk.disk.is_stuck();
-        } else {
-            desk.disk.does(Does::Refuses(BROKEN));
+        for seed in [24, 25] {
+            let pace = Pace {
+                copy_every: 1,
+                ..quick()
+            };
+            let mut desk = Desk::either("many", seed, pace);
+            desk.writes(100);
+            desk.flush().unwrap();
+            if hangs {
+                desk.disk.writes(Does::Hangs);
+                desk.writes(1);
+                desk.disk.is_stuck();
+            } else {
+                desk.disk.does(Does::Refuses(BROKEN));
+            }
+            desk.writes(5_000);
+            let handed = desk.standing().handed_over;
+            desk.disk.does(Does::Works);
+            desk.until_kept();
+            assert_eq!(desk.flush(), Ok(handed));
+            assert_eq!(desk.keeper.found().findings, Findings::default());
+            desk.close_and_check();
         }
-        desk.writes(5_000);
-        let handed = desk.standing().handed_over;
-        let project = desk.writer.session.project().clone();
-        let bell = Arc::clone(&desk.bell);
-        desk.disk.does(Does::Works);
-        desk.until_kept();
-        // What is lost is known when everything else has come over.
-        bell.until("everything else has come over", || {
-            let taken = desk.keeper.ask(LONG, |h| h.database().takes_over());
-            taken == Ok(Ok(None))
-        });
-        if hangs {
-            assert_eq!(desk.standing().last_trouble, Some(Fault::TooMany));
-        }
-        // Whoever relies on a flush learns that it was not for all of them, and when the writer knows that
-        // too, it counts again.
-        assert_eq!(desk.flush(), Err(Fault::TooMany));
-        let found = desk.keeper.found().findings;
-        desk.keeper.acknowledge(&found).unwrap();
-        assert_eq!(desk.flush(), Ok(handed));
-        let lost = found.lost;
-        assert!(lost.last().unwrap() < handed - 900, "{lost}");
-        assert!(lost.count() > 1_000 && lost.count() <= 4_200, "{lost}");
-        desk.writes(10);
-        let project_now = desk.writer.session.project().clone();
-        assert_ne!(project, project_now);
-        desk.keeper.close(LONG).unwrap();
-        let folder = Folder::new(desk.folder.path());
-        let (history, _) = History::open(&folder).unwrap().unwrap();
-        let recalled = history.recall(None, 1).unwrap().unwrap();
-        assert_eq!(recalled.past.project(), &project_now);
-        assert_eq!(history.database().lost(), &lost);
-        let rows = history.database().all_rows().unwrap();
-        assert_eq!(rows.len() as u64 + lost.count(), desk.handed.len() as u64);
     }
 }
 
@@ -1194,13 +1169,9 @@ fn files_that_go_while_closing_are_saved_later() {
     }
 }
 
-/// A desk whose disk has refused for so long that some of its edits are nowhere any more.
-fn with_dropped_edits(name: &str) -> Desk {
-    let pace = Pace {
-        most: 1_000,
-        ..quick()
-    };
-    let mut desk = Desk::either(name, 24, pace);
+/// A desk whose disk has refused for long, while many edits were made.
+fn with_waiting_edits(name: &str) -> Desk {
+    let mut desk = Desk::either(name, 24, quick());
     desk.writes(100);
     desk.flush().unwrap();
     desk.disk.does(Does::Refuses(BROKEN));
@@ -1210,8 +1181,8 @@ fn with_dropped_edits(name: &str) -> Desk {
 
 /// Several can wait for a flush, such as a save and the page. Each of them relies on the answer that it gets.
 #[test]
-fn everyone_who_waits_for_a_flush_hears_that_edits_are_gone() {
-    let desk = with_dropped_edits("all-hear");
+fn everyone_who_waits_for_a_flush_hears_when_all_is_there() {
+    let desk = with_waiting_edits("all-hear");
     let answers: Vec<_> = std::thread::scope(|scope| {
         let ask = || {
             // While there is trouble a flush waits for one attempt only.
@@ -1227,54 +1198,25 @@ fn everyone_who_waits_for_a_flush_hears_that_edits_are_gone() {
         desk.disk.does(Does::Works);
         asks.into_iter().map(|ask| ask.join().unwrap()).collect()
     });
-    assert_eq!(answers, vec![Err(Fault::TooMany); 3]);
-    // By then it is known which ones, and that is what the writer has to see.
-    let found = desk.keeper.found().findings;
-    assert!(found.lost.count() > 1_000, "{found:?}");
-    assert_eq!(desk.flush(), Err(Fault::TooMany));
-    // The first of them alone is not all.
-    let some = Findings {
-        lost: "1-500".parse().unwrap(),
-        ..Findings::default()
-    };
-    desk.keeper.acknowledge(&some).unwrap();
-    assert_eq!(desk.flush(), Err(Fault::TooMany));
-    desk.keeper.acknowledge(&found).unwrap();
-    assert_eq!(desk.flush(), Ok(desk.standing().handed_over));
+    assert_eq!(answers, vec![Ok(desk.standing().handed_over); 3]);
+    desk.close_and_check();
 }
 
-/// Closing says that every edit is on the disk, so it must not hide that some are not.
+/// Closing is refused as long as the edits are only in memory, and nothing is closed then.
 #[test]
-fn closing_says_that_edits_are_gone() {
-    let desk = with_dropped_edits("close-hears");
+fn closing_waits_for_edits_that_are_only_in_memory() {
+    let desk = with_waiting_edits("close-waits");
+    assert!(matches!(desk.keeper.close(LONG), Err(Fault::Disk(_))));
+    assert_eq!(desk.keeper.found().findings, Findings::default());
     desk.disk.does(Does::Works);
-    let closed = loop {
-        match desk.keeper.close(LONG) {
-            Err(Fault::Disk(_)) => std::thread::sleep(Duration::from_millis(1)),
-            other => break other,
-        }
-    };
-    assert_eq!(closed, Err(Fault::TooMany));
-    let found = desk.keeper.found().findings;
-    assert!(found.lost.count() > 1_000, "{found:?}");
-    // Nothing is closed, and everything else is there.
-    assert_eq!(desk.standing().keeping, Keeping::Kept);
-    assert_eq!(desk.keeper.close(LONG), Err(Fault::TooMany));
-    desk.keeper.acknowledge(&found).unwrap();
-    desk.keeper.close(LONG).unwrap();
-    let (history, findings) = History::open(&desk.folder).unwrap().unwrap();
-    assert_eq!(findings, Findings::default());
-    assert_eq!(history.database().lost(), &found.lost);
+    desk.until_kept();
+    desk.close_and_check();
 }
 
-/// The file could be written all the time, only never flushed. So all that had to make room is still in it.
+/// The file could be written all the time, only never flushed. So another one is begun, and all edits are there once.
 #[test]
-fn edits_that_made_room_and_came_back_are_no_reason_to_worry() {
-    let pace = Pace {
-        most: 1_000,
-        ..quick()
-    };
-    let mut desk = Desk::either("came-back", 25, pace);
+fn edits_that_were_never_flushed_come_once_into_the_next_file() {
+    let mut desk = Desk::either("came-back", 25, quick());
     desk.writes(100);
     desk.flush().unwrap();
     desk.disk.flushes(Does::Hangs);
@@ -1309,10 +1251,11 @@ fn only_the_second_copy_waits_when_there_is_no_room_for_it() {
         ..quick()
     };
     let mut desk = Desk::either("no-second-copy", 41, pace);
-    // One is wanted whenever a project is closed.
+    // One is wanted whenever a project is closed. It may come at once, so it is refused before that.
+    desk.disk.second_copy(Does::RefusesOnce(FULL));
     desk.kept = None;
     desk.resumes();
-    desk.disk.refuses_second_copy(FULL);
+    desk.disk.has_refused_second_copy();
     for _ in 0..10 {
         desk.writes(50);
         desk.flush().unwrap();
@@ -1494,25 +1437,34 @@ fn whatever_else_somebody_does_closing_loses_nothing() {
     somebody_does_whatever(20 * times()..40 * times());
 }
 
-/// The disk does whatever it likes, and in the end everything is there.
+/// The disk does whatever it likes, and in the end everything is there. Half of the time that is so without holding any file,
+/// as on Windows, where nothing puts right afterwards what went wrong with the names.
 #[test]
 fn whatever_the_disk_does_nothing_is_lost() {
-    for round in 0..12 * times() {
+    for round in 0..16 * times() {
         let pace = Pace {
             copy_every: 37,
             pack: 10,
             ..impatient()
         };
-        let mut desk = Desk::either("random", 100 + round, pace);
+        let as_on_windows = round % 4 > 1;
+        println!("round {round}, as on Windows: {as_on_windows}");
+        let mut desk = if as_on_windows {
+            Desk::either_as_on_windows("random", 100 + round, pace)
+        } else {
+            Desk::either("random", 100 + round, pace)
+        };
         let (send, crashes) = std::sync::mpsc::channel();
         for _ in 0..40 {
-            let does = match desk.random.below(9) {
+            let does = match desk.random.below(11) {
                 0 => Does::Hangs,
                 1 => Does::Refuses(FULL),
                 2 => Does::Refuses(BROKEN),
                 3 => Does::RefusesOnce(FULL),
                 4 => Does::RefusesOnce(BROKEN),
                 5 => Does::PanicsOnce,
+                6 => Does::RefusesSomeNames(FULL),
+                7 => Does::RefusesSomeNames(BROKEN),
                 _ => Does::Works,
             };
             match desk.random.below(3) {
@@ -1524,7 +1476,7 @@ fn whatever_the_disk_does_nothing_is_lost() {
             desk.writes(edits);
             match desk.random.below(6) {
                 0 => drop(desk.keeper.flush(Duration::from_millis(3))),
-                1 if !cfg!(windows) => {
+                1 if !cfg!(windows) && !as_on_windows => {
                     let _ = std::fs::remove_file(desk.folder.path().join("flushed"));
                 }
                 2 => std::thread::sleep(Duration::from_millis(desk.random.below(12) as u64)),
@@ -1551,10 +1503,9 @@ fn whatever_the_disk_does_nothing_is_lost() {
         }
         desk.disk.does(Does::Works);
         desk.until_kept();
-        assert!(
-            desk.keeper.found().findings.lost.is_empty(),
-            "round {round}"
-        );
+        let found = desk.keeper.found().findings;
+        let there = names(desk.folder.path());
+        assert!(found.lost.is_empty(), "{found:?}, and there is {there:#?}");
         desk.close_and_check();
     }
 }

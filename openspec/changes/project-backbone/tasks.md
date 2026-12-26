@@ -7,13 +7,21 @@ Built on `feat/history-store`, on the branch `backbone/project`. Each task start
 
 - [x] 1.1 Parts with paragraphs and fields, `set_field` and `add_part` (D1). Every existing test passes for a draft, and the random tests also run on several parts.
 - [x] 1.2 The title page as fields, read and written (D2). All sample scripts still come back byte for byte.
-- [x] 1.3 Undo, redo and setting aside over all parts (D3), and edits of several parts (D4), against the slow model. An edit that is too much work to be read back is refused when it is made.
+- [x] 1.3 Undo, redo and setting aside over all parts (D3), and edits of several parts (D4), against the slow model.
 
 ## 2. The history keeps the project
 
 - [x] 2.1 Format 1 with parts, fields, the open draft and points (D5), in `FORMAT.md` and in the stored sample. Everything the core has is kept, so nothing is refused any more because there is no place for it.
 - [x] 2.2 Reading back, resuming, older steps, erasing and repairing, for whole projects. All tests of `history-store` pass in the new form.
 - [x] 2.3 The binding: one `Project` with parts, snapshots and the word count. A keystroke through Python costs no more than before.
+- [x] 2.4 Repairs after the fourth review (`history-findings-4.md`, D5): edits of several parts under damage and a point after each of them; what was found is written
+  with the point that makes it permanent; a repair never begins one file after another; copies from before a new beginning do not count; lost copies name their part;
+  the project ID tells whose file it is. Each has a test that failed first, and the weak tests that the review names can fail now.
+  CI on Linux is red since 2.2 (run 51862545884): `tests/hostile.rs` took 280 s on two cores and two of its files 202 and 207 MB, where 200 are allowed. Find out how much
+  of that is the store and how much the test itself holds, and make both smaller. Neither limit is raised to make it pass.
+- [x] 2.5 No limit that a writer can reach (D13): files of any size, no change refused for its size, nothing dropped while the disk hangs, and undo after damage as far
+  back as it can be had. `TooLarge` and `TooMuch` are gone for everything that Écrit makes itself. The bounds for damaged files grow with the file, and the memory in
+  `tests/hostile.rs` is measured without what the test itself holds.
 
 ## 3. The program
 

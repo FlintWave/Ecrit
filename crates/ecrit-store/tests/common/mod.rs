@@ -397,6 +397,12 @@ impl Story {
         all.filter(move |after| *after >= first)
     }
 
+    /// The numbers of the first and the last record of every edit.
+    pub fn edits(&self) -> impl Iterator<Item = (u64, u64)> {
+        let pairs = self.states.windows(2);
+        pairs.map(|pair| (pair[0].after + 1, pair[1].after))
+    }
+
     /// The first edit of several parts from a number on, by the numbers of its first and its last record.
     pub fn several_from(&self, first: u64) -> (u64, u64) {
         let edits = self.records.iter().map(Stored::edit);
@@ -847,6 +853,31 @@ pub fn undo_all(history: &History) -> Session {
 #[track_caller]
 pub fn assert_undone(undone: &Session, story: &Story, from: u64) {
     assert_eq!(without_own(undone.project()), story.undone(from));
+}
+
+/// Gives every row of a table the checksum that belongs to it. Whoever makes such a file can do that too.
+pub fn seal(conn: &rusqlite::Connection, table: &str) {
+    use rusqlite::types::Value;
+    let mut query = conn
+        .prepare(&format!("SELECT *, rowid FROM {table}"))
+        .unwrap();
+    let count = query.column_count();
+    let mut rows = query.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let column = |n: usize| match row.get(n).unwrap() {
+            Value::Null => vec![],
+            Value::Integer(number) => number.to_string().into_bytes(),
+            Value::Real(number) => number.to_string().into_bytes(),
+            Value::Text(text) => text.into_bytes(),
+            Value::Blob(blob) => blob,
+        };
+        let columns: Vec<Vec<u8>> = (0..count - 2).map(column).collect();
+        let columns: Vec<&[u8]> = columns.iter().map(Vec::as_slice).collect();
+        let crc = ecrit_store::history::format::checksum(&columns);
+        let key: i64 = row.get(count - 1).unwrap();
+        let change = format!("UPDATE {table} SET crc = ?1 WHERE rowid = ?2");
+        conn.execute(&change, (crc, key)).unwrap();
+    }
 }
 
 /// The columns of a row of a later format, with a checksum that is right.

@@ -22,6 +22,7 @@ use super::claim::Claim;
 use super::erase::Erased;
 use super::findings::SPOILED;
 use super::folder::{Folder, Said, now_ms};
+use super::numbers::HIGHEST;
 use super::open::{Beginning, Findings, History, Recalled};
 use super::rows::{FileState, KnownFile, Sitting};
 use super::waiting::{At, CLOSED, Erase, HALF, Life, Line, Older, Own, Shared, State, What, wait};
@@ -166,7 +167,7 @@ impl Keeper {
     /// nothing of it can be read any more.
     pub fn begin(&self, session: &ecrit_core::Session) -> Result<Session, Fault> {
         let first = session.project().clone();
-        let kept = self.keep(session, true, (0, first), None)?;
+        let kept = self.keep(session, Some(Findings::default()), (0, first), None)?;
         kept.ok_or(Fault::Interrupted)
     }
 
@@ -187,17 +188,16 @@ impl Keeper {
                 return Ok(None);
             };
             let is_older = recalled.is_older();
-            let found = Findings {
-                older: recalled.older.into_iter().collect(),
-                missing: recalled.missing.into_iter().collect(),
+            let found = is_older.then(|| Findings {
+                older: recalled.older.iter().copied().collect(),
+                missing: recalled.missing.iter().copied().collect(),
                 ..Findings::default()
-            };
+            });
             let known = (recalled.start, recalled.first);
             let session = ecrit_core::Session::resume(recalled.past);
             // If something was erased meanwhile, this session still knows it. So it is read once more, after
             // that.
-            if let Some(kept) = self.keep(&session, is_older, known, Some(erasures))? {
-                self.has_found(found);
+            if let Some(kept) = self.keep(&session, found, known, Some(erasures))? {
                 return Ok(Some(Resumed {
                     session,
                     kept,
@@ -205,19 +205,6 @@ impl Keeper {
                 }));
             }
         }
-    }
-
-    /// Tells the app something that has come to light, and writes it down until the app has shown it.
-    fn has_found(&self, new: Findings) {
-        if new == Findings::default() {
-            return;
-        }
-        let mut state = self.shared().lock();
-        state.found.findings.add(new);
-        state.news += 1;
-        state.add_note(What::Found);
-        self.shared().wake_writer(state);
-        self.shared().watch.notify_one();
     }
 
     fn recall(&self, open: Option<PartId>, by: Instant) -> Result<Option<Recalled>, Fault> {
@@ -317,11 +304,14 @@ impl Keeper {
         }
     }
 
+    /// `found` says that nothing before leads to the project with which the session begins, and what is wrong with it.
+    /// That is written with the first point, which says from then on that this is the project.
+    ///
     /// `None` if something was erased, or is being erased, since there were so many `erasures`.
     fn keep(
         &self,
         session: &ecrit_core::Session,
-        starts: bool,
+        found: Option<Findings>,
         (start, first): (u64, Project),
         erasures: Option<u64>,
     ) -> Result<Option<Session>, Fault> {
@@ -351,7 +341,7 @@ impl Keeper {
             versions: session.project().versions(),
             next: session.records().last().map_or(0, |last| last.seq + 1),
             pieces: vec![],
-            starts,
+            starts: found.is_some(),
             written: 0,
             copied: 0,
             work: 0,
@@ -360,6 +350,11 @@ impl Keeper {
             start,
             first,
         });
+        if let Some(found) = found.filter(|found| *found != Findings::default()) {
+            state.found.findings.add(found);
+            state.news += 1;
+            shared.watch.notify_one();
+        }
         state.has_project = true;
         let from = state.handed.edit;
         state.add_note(What::Opened(number));
@@ -423,7 +418,6 @@ impl Keeper {
         }
         let found = std::mem::take(&mut state.found.findings);
         state.found.findings = found.without(shown);
-        state.dropped = state.dropped.without(&shown.lost);
         state.is_known_to_be_lost();
         state.add_note(What::Found);
         self.shared().wake_writer(state);
@@ -439,6 +433,10 @@ impl Keeper {
         self.shared().check_process()?;
         let mut state = self.shared().lock();
         let number = state.next_file;
+        if number > HIGHEST {
+            let what = "There is no number left for another script file.";
+            return Err(Fault::Damaged(what.to_owned()));
+        }
         state.next_file += 1;
         state.add_note(What::File(number, Arc::new(file)));
         self.shared().wake_writer(state);
@@ -470,11 +468,9 @@ impl Keeper {
     ///
     /// While the last record of an edit of several parts is still missing, this is refused: nothing of the edit is
     /// kept until then. An edit that was refused is in no memory of the keeper. After one, this is never `Ok` again: not once
-    /// the history is closed, and not when a session has left out an edit. When so many edits were waiting
-    /// that some had to make room and are gone, this says [`Fault::TooMany`] to everyone, until the app has
-    /// shown which ones: see [`Keeper::found`] and [`Keeper::acknowledge`]. All others are on the disk then. The
-    /// same goes for edits that were in a file that somebody has deleted, when that cannot even be read any more:
-    /// then this says why it could not.
+    /// the history is closed, and not when a session has left out an edit. When edits were in a file that somebody has
+    /// deleted, and that cannot even be read any more, this says to everyone why it could not, until the app has shown which
+    /// ones are gone: see [`Keeper::found`] and [`Keeper::acknowledge`]. All others are on the disk then.
     pub fn flush(&self, limit: Duration) -> Result<u64, Fault> {
         self.shared().check_process()?;
         let state = self.shared().lock();
@@ -510,9 +506,7 @@ impl Keeper {
                 return Err(fault);
             }
             let Some(left) = by.checked_duration_since(Instant::now()) else {
-                let has_dropped = state.has_dropped(goal).then_some(Fault::TooMany);
-                let why_not = state.why_not().or(has_dropped);
-                return Err(why_not.unwrap_or(Fault::NoAnswer));
+                return Err(state.why_not().unwrap_or(Fault::NoAnswer));
             };
             state = wait(&shared.done, state, Some(left));
         }
@@ -809,7 +803,7 @@ mod tests {
         let start = (read.start, read.first);
         let old = ecrit_core::Session::resume(read.past);
         keeper.erase(3, &[], LONG).unwrap();
-        let kept = keeper.keep(&old, false, start.clone(), Some(erasures));
+        let kept = keeper.keep(&old, None, start.clone(), Some(erasures));
         let kept = kept.unwrap();
         assert!(kept.is_none(), "it still knows what was erased");
         // While it is going on, nobody knows yet.
@@ -817,7 +811,7 @@ mod tests {
         let erasures = state.erasures;
         state.is_erasing = true;
         drop(state);
-        let kept = keeper.keep(&old, false, start, Some(erasures));
+        let kept = keeper.keep(&old, None, start, Some(erasures));
         assert!(kept.unwrap().is_none());
         keeper.shared().lock().is_erasing = false;
 

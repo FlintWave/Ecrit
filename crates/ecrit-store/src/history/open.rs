@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use ecrit_core::{DocumentKind, NEAR_THE_OLDEST, PartId, Past, Project};
 
-use super::Fault;
 use super::database::{Database, Made, about};
 pub use super::findings::{Erasing, Findings};
 use super::findings::{OTHERS, SPOILED};
@@ -24,6 +23,7 @@ use super::rows::Sitting;
 use super::salvage::salvage;
 use super::stretch::{BadEdit, Reading, Room, Stretch};
 use super::take_over::{Led, SecondCopy, TakingOver, is_of_another};
+use super::{Fault, without_panic};
 
 /// Looking through a file goes on in portions of this many bytes.
 const PORTION: usize = 1 << 20;
@@ -147,6 +147,7 @@ impl History {
         mut others: Vec<PathBuf>,
     ) -> Result<(Self, Findings), Fault> {
         let mut history = Self::with(folder, database)?;
+        let said = said.of(history.database.reach());
         // Otherwise it is looked at with all the others, or goes with them.
         let is_beside = listing.has_second_copy
             && history.database.takes_over() == Ok(None)
@@ -232,10 +233,12 @@ impl History {
     fn look_for_the_end(&mut self, said: Said, findings: &mut Findings) -> Result<(), Fault> {
         let reach = match said {
             Said::Flushed(_, reach) => reach,
-            _ => Reach {
-                edit: self.database.last_with_a_copy()?,
-                file: 0,
-            },
+            _ => {
+                let now = self.database.reach();
+                let edit = self.database.last_with_a_copy()?;
+                let copied = Reach { edit, file: 0 };
+                if copied.can_follow(now) { copied } else { now }
+            }
         };
         if findings.unfinished.is_some() {
             self.database.go_on_after(reach);
@@ -275,7 +278,7 @@ impl History {
     /// For a database that was just opened. If its files are gone already, nobody could save them later.
     pub(super) fn with(folder: &Folder, database: Database) -> Result<Self, Fault> {
         let place = Place::of(database.path());
-        let held = Held::of(database.path(), database.number())?;
+        let held = Held::of(folder, database.path(), database.number())?;
         Ok(Self {
             folder: folder.clone(),
             database,
@@ -443,13 +446,12 @@ impl History {
     }
 
     fn rebuild(folder: &Folder, what: String) -> Result<(Self, Findings), Fault> {
-        let said = folder.read_mark()?;
-        let marked = match said {
+        let remains = TakingOver::find(folder, u32::MAX, u64::MAX, None)?;
+        let mut reach = remains.reach()?;
+        let marked = match folder.read_mark()?.of(reach) {
             Said::Flushed(_, reach) => Some(reach),
             Said::Nothing | Said::Unreadable => None,
         };
-        let remains = TakingOver::find(folder, u32::MAX, u64::MAX, None)?;
-        let mut reach = remains.reach()?;
         let marked_reach = marked.unwrap_or_default();
         reach.edit = reach.edit.max(marked_reach.edit);
         let project = remains.project();
@@ -499,7 +501,7 @@ impl History {
             let taken = if is_late {
                 Err(Fault::Interrupted)
             } else {
-                self.take_over_some(EDITS)
+                without_panic(|| self.take_over_some(EDITS))
             };
             match taken {
                 Ok(Some(found)) => findings.add(found),
@@ -594,7 +596,12 @@ impl History {
         // What is left then is read when somebody undoes that far.
         while !recalled.past.is_settled() && !room.is_enough() {
             let (start, is_damaged) = (recalled.start, &mut recalled.is_damaged);
-            let older = self.older(start, &recalled.first, is_damaged, &mut room, goes_on)?;
+            let older = self.older(start, &recalled.first, is_damaged, &mut room, goes_on);
+            if matches!(older, Err(Fault::Newer(_))) {
+                // The project is whole without that. Whoever undoes so far hears why it ends there.
+                break;
+            }
+            let older = older?;
             let older = older.filter(|(past, ..)| is_same_project(past.project(), &recalled.first));
             let put = older.map(|(past, start, first)| {
                 let put = recalled.past.put_before(past);

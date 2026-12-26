@@ -105,7 +105,6 @@ def test_what_is_hidden_stays_hidden() -> None:
         (b"INT. A\n\nCaf\xe9.\n", "not_utf8", "line 3.*old Windows"),
         ("\ufeffINT. A".encode("utf-16-le"), "not_utf8", "line 1.*UTF-16"),
         ("INT. A".encode("utf-16-le"), "not_text", "UTF-16"),
-        (b"\n" * (32 * 1024 * 1024 + 1), "too_large", "too large"),
     ],
 )
 def test_a_file_that_cannot_be_read_is_refused_in_plain_words(

@@ -30,6 +30,8 @@ const PORTION: u64 = 1 << 20;
 pub(super) struct Held {
     number: u32,
     is_second_copy: bool,
+    /// It is known to be of another history. Edits that both have can come from it.
+    is_other: bool,
     files: Arc<Mutex<Files>>,
     /// How often they could not be read.
     failures: u32,
@@ -56,8 +58,8 @@ impl Files {
 impl Held {
     /// For a database that is there. `None` on Windows, where nobody can delete a file that is open, and for
     /// something that is no file: opening a pipe would wait for ever.
-    pub fn of(path: &Path, number: u32) -> Result<Option<Self>, Fault> {
-        if !cfg!(unix) || !are_plain(path) {
+    pub fn of(folder: &Folder, path: &Path, number: u32) -> Result<Option<Self>, Fault> {
+        if !folder.holds() || !are_plain(path) {
             return Ok(None);
         }
         let wal = match File::open(wal_of(path)) {
@@ -71,6 +73,7 @@ impl Held {
         Ok(Some(Self {
             number,
             is_second_copy: false,
+            is_other: false,
             files: Arc::new(Mutex::new(files)),
             failures: 0,
         }))
@@ -84,11 +87,16 @@ impl Held {
             .ok()
             .flatten();
         let number = number.and_then(|number| u32::try_from(number).ok());
-        let held = Self::of(&path, number.unwrap_or(1).max(1))?;
+        let held = Self::of(folder, &path, number.unwrap_or(1).max(1))?;
         Ok(held.map(|held| Self {
             is_second_copy: true,
             ..held
         }))
+    }
+
+    /// Whether it was used as the history of this folder.
+    fn is_own(&self) -> bool {
+        !self.is_second_copy && !self.is_other
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -131,12 +139,16 @@ impl Held {
     fn has_left_wal_at(&self, path: &Path) -> bool {
         let files = self.files();
         let is_own = files.wal.is_some() && files.has_wal_at(&wal_of(path));
-        is_own && !self.is_second_copy && !is_at(&files.database, path)
+        is_own && self.is_own() && !is_at(&files.database, path)
     }
 
     /// Writes all of it into the folder as a history that was set aside, and holds that from now on.
     fn write_again(&mut self, folder: &Folder) -> Result<(), Fault> {
-        let path = folder.name_aside(self.number);
+        let path = if self.is_other {
+            folder.name_other_aside(self.number)
+        } else {
+            folder.name_aside(self.number)
+        };
         let new = folder.unfinished(&path);
         let written = self.copy_to(folder, &new).and_then(|files| {
             // The `-wal` file first: a database without it would look whole.
@@ -242,7 +254,8 @@ impl AllHeld {
             if !is_other {
                 self.numbers.push(number);
             }
-            self.hold(Held::of(&path, number).ok().flatten());
+            let held = Held::of(folder, &path, number).ok().flatten();
+            self.hold(held.map(|held| Held { is_other, ..held }));
         }
     }
 
@@ -279,7 +292,7 @@ impl AllHeld {
 
     /// The history that was given up last. A second copy has the number of one too.
     fn newest(&self) -> Option<&Held> {
-        self.all.iter().rev().find(|held| !held.is_second_copy)
+        self.all.iter().rev().find(|held| held.is_own())
     }
 
     fn has_left_wal(&self, folder: &Folder, number: u32) -> bool {
@@ -312,7 +325,7 @@ impl AllHeld {
 
     /// Whether something else than ours has a number of ours. Without one of ours with this number nobody can tell.
     fn is_of_another(&self, number: u32, path: &Path) -> bool {
-        let own = self.all.iter().filter(|held| !held.is_second_copy);
+        let own = self.all.iter().filter(|held| held.is_own());
         let mut own = own.filter(|held| held.number == number).peekable();
         own.peek().is_some() && !own.any(|held| held.is_known_at(path))
     }
@@ -392,7 +405,7 @@ impl AllHeld {
         let listing = folder.list()?;
         for &number in &listing.histories {
             let path = folder.history(number);
-            let own = self.all.iter().filter(|held| !held.is_second_copy);
+            let own = self.all.iter().filter(|held| held.is_own());
             let mut own = own.filter(|held| held.number == number);
             let is_last = number == last;
             if is_last && (self.all.is_empty() || own.clone().any(|held| held.is_at(&path))) {
@@ -426,7 +439,7 @@ impl AllHeld {
             }
             let alone = listing.alone.iter().filter(|(n, _)| *n == held.number);
             for (_, path) in alone.filter(|(_, path)| path.exists()) {
-                if !held.is_second_copy && held.files().has_wal_at(path) {
+                if held.is_own() && held.files().has_wal_at(path) {
                     folder.remove(path)?;
                 }
             }
@@ -649,6 +662,43 @@ mod tests {
             drop(database);
             test.folder.remove_database(&aside.path).unwrap();
         }
+    }
+
+    /// A file that is already known to be of somebody else is held too, because edits that both have can come from it. It
+    /// does not make another one ours that says the same.
+    #[test]
+    fn what_is_known_to_be_of_another_does_not_become_ours() {
+        let (mut test, other) = (Test::new("known-other"), Test::new("other-known"));
+        for path in [test.file(), wal_of(&test.file())] {
+            fs::remove_file(path).unwrap();
+        }
+        let puts = || {
+            fs::copy(other.file(), test.folder.history(1)).unwrap();
+            fs::copy(wal_of(&other.file()), wal_of(&test.folder.history(1))).unwrap();
+        };
+        puts();
+        test.folder.set_other_aside(1, true).unwrap();
+        let mut older = AllHeld::default();
+        older.add_older(&test.folder, 2);
+        assert_eq!((older.all.len(), older.numbers()), (1, vec![]));
+        // Whoever deletes it finds it again under a name that says what it is.
+        let there = test.folder.list().unwrap().set_aside.remove(0).path;
+        test.folder.remove_database(&there).unwrap();
+        older.write_missing(&test.folder).unwrap();
+        assert!(test.folder.list().unwrap().set_aside[0].is_other);
+        test.held.all.insert(0, older.all.remove(0));
+        puts();
+        test.held.write_missing(&test.folder).unwrap();
+        test.held.set_others_aside(&test.folder).unwrap();
+        let listing = test.folder.list().unwrap();
+        assert_eq!(listing.histories, Vec::<u32>::new());
+        let are_other = listing.set_aside.iter().map(|aside| aside.is_other);
+        assert_eq!(
+            are_other.filter(|is_other| *is_other).count(),
+            2,
+            "{listing:?}"
+        );
+        assert_eq!(listing.set_aside.len(), 3);
     }
 
     /// The disk may refuse to set aside what somebody has put in the place of ours. Then it still has the name of one

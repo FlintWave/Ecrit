@@ -224,6 +224,26 @@ fn a_stored_project_is_checked() {
     assert!(restore(u64::MAX, vec![]).is_none());
 }
 
+/// Nothing else changes, and the project cannot be hidden behind a document.
+#[test]
+fn one_document_is_put_in_place() {
+    let mut project = salt();
+    let paras = vec![para(7, Action, "Other")];
+    let other = Document::restore(part(2), DocumentKind::Draft, 5, Fields::default(), paras);
+    let other = other.unwrap();
+    project.restore_document(other.clone()).unwrap();
+    project.restore_document(draft(9)).unwrap();
+    assert_eq!(versions(&project), [7, 0, 5, 0, 0]);
+    assert_eq!(project.document(part(2)), Some(&other));
+    assert_eq!(project.document(part(9)), Some(&draft(9)));
+    assert_eq!(project.fields(), salt().fields());
+    let before = project.clone();
+    let hidden = Document::new(PROJECT, vec![]);
+    let refused = project.restore_document(hidden);
+    assert_eq!(refused, Err(Refusal::DuplicatePart));
+    assert_eq!(project, before);
+}
+
 /// A session is about one document, and nothing else can come into it.
 #[test]
 fn a_document_takes_in_no_part() {

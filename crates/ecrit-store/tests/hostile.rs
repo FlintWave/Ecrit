@@ -3,36 +3,44 @@
 //! is opened or refused, with the reason, soon and without much memory. Nothing outside of the folder is
 //! touched, and where it is opened the writer goes on as ever.
 //!
-//! The memory that is measured is that of the whole process. So the test starts itself several times, and each of
-//! those tries its share of the files, one after another.
+//! The memory that is measured is that of a whole process. So the test makes the files, and starts itself once more for
+//! each of them. That process does with it what the app does, and nothing else.
 mod common;
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command as Process, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use common::desk::{Desk, LONG, opens, quick};
-use common::{Scratch, known, left_behind, names};
+use common::desk::{Bell, Desk, LONG, older, opens, quick};
+use common::{Scratch, acknowledge, check, known, left_behind, names, seal};
 use ecrit_core::{
     Command, Document, DocumentKind, Fields, Origin, ParaId, ParaKind, Paragraph, PartId, Place,
-    Project, RECORD_FORMAT, Record, Selection, SessionId, StepId,
+    Project, RECORD_FORMAT, Record, Refusal, Selection, Session, SessionId, StepId,
 };
 use ecrit_store::history::Fault;
 use ecrit_store::history::folder::Folder;
-use ecrit_store::history::format::{self, Listed, Overview, Stored, checksum};
-use ecrit_store::history::keeper::Pace;
-use ecrit_store::history::numbers::HIGHEST;
+use ecrit_store::history::format::{self, Listed, Overview, Stored};
+use ecrit_store::history::keeper::{Pace, Session as Kept};
+use ecrit_store::history::numbers::{HIGHEST, Numbers};
 use ecrit_store::history::open::History;
 use ecrit_store::history::rows::FileState;
-use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 
 /// More than the slowest machine needs, and far less than for ever.
 const SOON: Duration = Duration::from_secs(60);
-/// In megabytes, for the whole process.
+/// In megabytes, for the whole process that opens it.
 const MOST: u64 = 200;
+/// How many edits are made after it was opened.
+const LATER: usize = 10;
+/// How many steps are taken back then, and brought back again.
+const UNDONE: usize = 25;
 
 /// What has to come of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,87 +81,211 @@ fn good(is_film: bool) -> Desk {
     desk
 }
 
-/// Opens a history as the app does, goes on writing, closes it, and looks at what is there. If something has
-/// to be told, it waits for that: some of it is only seen when all of the file is looked through. Also says how
-/// much memory the app would have needed for that.
-fn goes_on(
-    desk: &Desk,
-    folder: &Path,
-    has_to_be_told: bool,
-) -> Result<(Comes, Option<u64>), Fault> {
-    let folder = Folder::new(folder);
-    let keeper = opens(&folder, quick(), &desk.bell)?;
-    let draft = desk.writer.session.draft();
-    let mut later = vec![];
-    let mut project = desk.writer.session.project().clone();
-    let is_other = match keeper.resume(Some(draft), LONG)? {
-        Some(mut resumed) => {
-            for _ in 0..10 {
-                let text = "later ".to_owned();
-                let at = start_of(project.document(draft).unwrap());
-                let insert = Command::InsertText {
-                    part: draft,
-                    at,
-                    text,
-                };
-                project.apply(&insert).unwrap();
-                let session = &mut resumed.session;
-                let at = start_of(session.document());
-                session.end_step();
-                let put = session.replace_range(at, at, "later ", Origin::Paste, 0);
-                put.unwrap();
-                let records = session.records();
-                later.push(resumed.kept.hand_over(&records[records.len() - 1])?);
-            }
-            keeper.flush(LONG)?;
-            resumed.is_older || resumed.session.project() != &project
+/// What the process that opens a history is told, in its environment.
+mod told {
+    pub const FOLDER: &str = "ECRIT_FOLDER";
+    /// The draft that is opened.
+    pub const DRAFT: &str = "ECRIT_DRAFT";
+    /// What the project has to be after the edits, as [`super::said_in`] puts it.
+    pub const SAID: &str = "ECRIT_SAID";
+    /// The highest number of the edits that were there before anything was wrong.
+    pub const LAST: &str = "ECRIT_LAST";
+    /// It has to be told that something was wrong.
+    pub const HAS_TO_BE_TOLD: &str = "ECRIT_HAS_TO_BE_TOLD";
+    /// Everything before the new edits is to be erased.
+    pub const ERASES: &str = "ECRIT_ERASES";
+}
+
+/// In front of what that process answers.
+const CAME: &str = "came ";
+
+/// What came of opening a history.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Came {
+    /// Why the disk has refused it. There is nothing else to say then.
+    refused: Option<String>,
+    is_told: bool,
+    /// The project is not what it was, or older.
+    is_other: bool,
+    /// The edits that are told to be lost.
+    lost: String,
+    /// Of every edit from before that is there now, its number and [`said_by`] it.
+    there: Vec<(u64, u64)>,
+    /// For the first opening, with everything that was done then.
+    memory: Option<u64>,
+}
+
+/// Everything that is in a project, as a few letters, so that nobody has to keep a second one.
+fn said_in(project: &Project) -> String {
+    let mut said = DefaultHasher::new();
+    for own in project.documents() {
+        (own.part(), own.kind()).hash(&mut said);
+        for para in own.paragraphs() {
+            (para.id, para.kind, &para.text).hash(&mut said);
         }
-        None => true,
+        format!("{:?}", own.fields()).hash(&mut said);
+    }
+    format!("{:?}", project.fields()).hash(&mut said);
+    format!("{:x}", said.finish())
+}
+
+fn said_by(record: &Record) -> u64 {
+    let mut said = DefaultHasher::new();
+    format!("{:?}", record.commands).hash(&mut said);
+    said.finish()
+}
+
+/// One of the edits that are made after a history was opened.
+fn insert_later(draft: &Document) -> Command {
+    Command::InsertText {
+        part: draft.part(),
+        at: start_of(draft),
+        text: "later ".to_owned(),
+    }
+}
+
+/// Opens a history as the app does, goes on writing, takes that and some more back and brings it back again, and closes it.
+/// If something has to be told, it waits for that: some of it is only seen when all of the file is looked through. Then it
+/// looks at what is there. This is done by a process of its own.
+fn goes_on(folder: &Path) -> Result<Came, Fault> {
+    let told = |name| std::env::var(name).unwrap();
+    let draft: PartId = told(told::DRAFT).parse().unwrap();
+    let last: u64 = told(told::LAST).parse().unwrap();
+    let erases = std::env::var(told::ERASES).is_ok();
+    let bell = Arc::new(Bell::default());
+    peak();
+    let folder = Folder::new(folder);
+    let keeper = opens(&folder, quick(), &bell)?;
+    let mut later = vec![];
+    let mut is_other = true;
+    let mut said = None;
+    // If the draft is gone, the app goes on with another one.
+    let resumed = match keeper.resume(Some(draft), LONG)? {
+        None => keeper.resume(None, LONG)?,
+        resumed => resumed,
     };
+    if let Some(resumed) = resumed {
+        let (mut session, kept) = (resumed.session, resumed.kept);
+        let before = said_in(session.project());
+        for _ in 0..LATER {
+            session.end_step();
+            let at = start_of(session.document());
+            let put = session.replace_range(at, at, "later ", Origin::Paste, 0);
+            put.unwrap();
+            hands_over(&session, &kept, &mut later)?;
+        }
+        keeper.flush(LONG)?;
+        is_other = resumed.is_older || said_in(session.project()) != told(told::SAID);
+        if erases {
+            let until = later[0] - 1;
+            let erase = || keeper.erase(until, &[], LONG);
+            // If something in the file has to be repaired first, the writer tries again, but not for ever.
+            let erased = erase().or_else(|_| erase()).or_else(|_| erase())?;
+            session.forget_before_point(&erased.versions);
+        }
+        takes_back(&mut session, &kept, &bell, &before, &mut later)?;
+        keeper.flush(LONG)?;
+        said = Some(said_in(session.project()));
+    }
     let is_told = || {
         let found = keeper.found().findings;
         found.damaged.is_some() || !found.lost.is_empty()
     };
-    if has_to_be_told || is_other {
-        desk.bell.until("it is told", is_told);
+    // What was wrong may have gone with everything else that was erased.
+    if (std::env::var(told::HAS_TO_BE_TOLD).is_ok() && !erases) || is_other {
+        bell.until("it is told", is_told);
     }
-    desk.bell.until("all of it is looked through", || {
+    bell.until("all of it is looked through", || {
         keeper.ask(LONG, |history| history.database().takes_over()) == Ok(Ok(None))
     });
-    let (found, is_told) = (keeper.found().findings, is_told());
+    let (found, mut is_told) = (keeper.found().findings, is_told());
     keeper.acknowledge(&found)?;
     keeper.close(LONG)?;
     drop(keeper);
     let memory = peak();
-    let (history, again) = History::open(&folder)?.expect("it is still there");
+
+    let opens = || History::open(&folder).map(|opened| opened.expect("it is still there"));
+    let (mut history, mut again) = opens()?;
+    if erases && !is_told && again.damaged.is_some() {
+        // It came over with what was not erased, and nobody has looked at it before. It is told now.
+        is_told = true;
+        acknowledge(&mut history);
+        history.close()?;
+        (history, again) = opens()?;
+    }
     assert_eq!(again, Default::default(), "it does not stay repaired");
+    // The app looks through all of it at every opening, and would begin one new file after another.
+    assert_eq!(check(&mut history), Ok(()), "it does not stay repaired");
     let rows = history.database().all_rows()?;
     for number in &later {
-        assert!(
-            rows.iter().any(|row| row.id == *number),
-            "edit {number} is gone"
-        );
+        let is_there = rows.iter().any(|row| row.id == *number);
+        assert!(is_there, "edit {number} is gone");
     }
-    let mut are_all_there = !is_other;
-    for (number, record) in &desk.handed {
-        let row = rows.iter().find(|row| row.id == *number);
-        if row.is_none() {
-            assert!(
-                found.lost.holds(*number),
-                "nobody says that {number} is gone"
-            );
-            are_all_there = false;
+    let is_first = later.first() == rows.first().map(|row| &row.id);
+    assert!(!erases || is_first, "something is not erased");
+    let recalled = history.recall(None, 1)?;
+    let recalled = recalled.map(|recalled| said_in(recalled.past.project()));
+    assert_eq!(
+        recalled, said,
+        "it is not what was there when it was closed"
+    );
+    let there = rows.iter().filter(|row| row.id <= last);
+    let there = there.map(|row| (row.id, said_by(&Stored::from_row(row).unwrap().record)));
+    Ok(Came {
+        refused: None,
+        is_told,
+        is_other,
+        lost: found.lost.to_string(),
+        there: there.collect(),
+        memory,
+    })
+}
+
+/// Hands over the newest record.
+fn hands_over(session: &Session, kept: &Kept, numbers: &mut Vec<u64>) -> Result<(), Fault> {
+    let record = session.records().last().unwrap();
+    numbers.push(kept.hand_over(record)?);
+    Ok(())
+}
+
+/// Takes the edits back that were made since the history was opened, and as many from before as there are up to some number.
+/// Then it does all of them again.
+fn takes_back(
+    session: &mut Session,
+    kept: &Kept,
+    bell: &Bell,
+    before: &str,
+    numbers: &mut Vec<u64>,
+) -> Result<(), Fault> {
+    let all = said_in(session.project());
+    let mut undone = 0;
+    while undone < UNDONE {
+        older(session, kept);
+        let mut did = session.undo(0).map(drop);
+        if did == Err(Refusal::NotYet) {
+            bell.until("the older steps arrive", || {
+                older(session, kept);
+                did = session.undo(0).map(drop);
+                did != Err(Refusal::NotYet)
+            });
         }
-        assert!(
-            row.is_none_or(|row| Stored::from_row(row).unwrap().record.commands == record.commands)
-        );
+        match did {
+            Ok(()) => undone += 1,
+            Err(Refusal::Nothing | Refusal::OtherDraft(_)) => break,
+            Err(refusal) => panic!("{refusal:?}"),
+        }
+        hands_over(session, kept, numbers)?;
+        if undone == LATER {
+            assert_eq!(said_in(session.project()), before, "it is not taken back");
+        }
     }
-    let comes = match (are_all_there, is_told) {
-        (true, false) => Whole,
-        (true, true) => Repaired,
-        (false, _) => Told,
-    };
-    Ok((comes, memory))
+    assert!(undone >= LATER, "only {undone} steps can be taken back");
+    for _ in 0..undone {
+        session.redo(0).unwrap();
+        hands_over(session, kept, numbers)?;
+    }
+    assert_eq!(said_in(session.project()), all, "it does not come back");
+    Ok(())
 }
 
 /// The most memory that the process has had since the last time this was asked.
@@ -163,29 +295,6 @@ fn peak() -> Option<u64> {
     let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     std::fs::write("/proc/self/clear_refs", "5").ok()?;
     Some(kilobytes / 1024)
-}
-
-/// Gives every row of a table the checksum that belongs to it. Whoever makes such a file can do that too.
-fn seal(conn: &Connection, table: &str) {
-    let mut query = conn
-        .prepare(&format!("SELECT *, rowid FROM {table}"))
-        .unwrap();
-    let count = query.column_count();
-    let mut rows = query.query([]).unwrap();
-    while let Some(row) = rows.next().unwrap() {
-        let column = |n: usize| match row.get(n).unwrap() {
-            Value::Null => vec![],
-            Value::Integer(number) => number.to_string().into_bytes(),
-            Value::Real(number) => number.to_string().into_bytes(),
-            Value::Text(text) => text.into_bytes(),
-            Value::Blob(blob) => blob,
-        };
-        let columns: Vec<Vec<u8>> = (0..count - 2).map(column).collect();
-        let columns: Vec<&[u8]> = columns.iter().map(Vec::as_slice).collect();
-        let key: i64 = row.get(count - 1).unwrap();
-        let change = format!("UPDATE {table} SET crc = ?1 WHERE rowid = ?2");
-        conn.execute(&change, (checksum(&columns), key)).unwrap();
-    }
 }
 
 fn change(folder: &Path, file: &str, sql: &str, sealed: &[&str]) {
@@ -375,6 +484,57 @@ fn many_points_of_a_long_script(last: u64, project: &Project) -> Spoils {
     })
 }
 
+/// Very many documents, and after them one full copy after the other without a point beside it. Each says something else of
+/// the same document, so the project is another one each time.
+fn copies_without_points(last: u64, project: &Project) -> Spoils {
+    let plan = |id: u128, text: &str| {
+        let para = Paragraph {
+            id: ParaId::from_u128(1),
+            kind: ParaKind::Action,
+            text: text.to_owned(),
+        };
+        Document::new_plan(PartId::from_u128(id), vec![para])
+    };
+    let many: Vec<Document> = (1..=10_000).map(|id| plan(id, "")).collect();
+    let listed = project.documents().chain(&many).map(|own| Listed {
+        part: own.part(),
+        kind: own.kind(),
+        version: own.version(),
+    });
+    let overview = Overview {
+        part: project.part(),
+        version: project.version(),
+        fields: project.fields().clone(),
+        documents: listed.collect(),
+    };
+    let point = format::pack_point(&overview).unwrap();
+    let packed = |own: &Document| (own.part().to_string(), format::pack_copy(own).unwrap());
+    let copies: Vec<_> = many.iter().map(packed).collect();
+    let loose = ["one", "two"].map(|text| packed(&plan(1, text)).1);
+    Rc::new(move |folder| {
+        let mut conn = Connection::open(folder.join("history-1.db")).unwrap();
+        let change = conn.transaction().unwrap();
+        let first = last as i64 + 1;
+        let insert =
+            "INSERT INTO points VALUES(?1, 0, (SELECT open FROM points LIMIT 1), 0, ?2, 0)";
+        assert_eq!(change.execute(insert, params![first, point]), Ok(1));
+        for (part, data) in &copies {
+            let insert = "INSERT INTO copies VALUES(?1, ?2, 0, 0, ?3, 0)";
+            assert_eq!(change.execute(insert, params![part, first, data]), Ok(1));
+        }
+        let insert = "WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i + 1 FROM n LIMIT 30000)
+                      INSERT INTO copies SELECT ?2, i, 0, 0, CASE i % 2 WHEN 0 THEN ?3 ELSE ?4 END, 0
+                      FROM n";
+        let loose = params![first + 1, copies[0].0, loose[0], loose[1]];
+        assert_eq!(change.execute(insert, loose), Ok(30_000));
+        seal(&change, "points");
+        seal(&change, "copies");
+        change.commit().unwrap();
+        // Up to there all of it is read.
+        std::fs::write(folder.join("flushed"), mark(1, last + 30_002)).unwrap();
+    })
+}
+
 fn start_of(document: &Document) -> Place {
     let para = document.paragraphs()[0].id;
     Place { para, at: 0 }
@@ -398,7 +558,8 @@ fn in_and_out(document: &Document, times: usize) -> impl Iterator<Item = Vec<Com
     (0..times).flat_map(move |_| [vec![insert.clone()], vec![take_out.clone()]])
 }
 
-/// A megabyte is put in, and taken apart and put together again a thousand times in one edit.
+/// A megabyte is put in, and taken apart and put together again ten thousand times in one edit. All of the text goes by
+/// twenty thousand times that way, if nobody sees to it that it does not.
 fn apart_and_together(document: &Document) -> impl Iterator<Item = Vec<Command>> {
     let (draft, first) = (document.part(), start_of(document).para);
     let (new_id, new_kind) = (ParaId::random(), ParaKind::Action);
@@ -417,7 +578,7 @@ fn apart_and_together(document: &Document) -> impl Iterator<Item = Vec<Command>>
         first,
         second: new_id,
     };
-    let edit = vec![[split, join]; 1_000].concat();
+    let edit = vec![[split, join]; 10_000].concat();
     let mut edits: Vec<Vec<Command>> = in_and_out(document, 1).collect();
     edits.insert(1, edit);
     edits.into_iter()
@@ -614,7 +775,9 @@ fn cases(desk: &Desk) -> Vec<Case> {
         ("notes in circles", &[Repaired], circles("meta")),
         ("files in circles", &[Repaired], circles("files")),
         // Numbers that nobody can have reached, all with the right checksum.
-        ("the highest mark", &[Told], bytes("flushed", mark(1, HIGHEST - 100).into())),
+        // No history can have grown by so much since. If one had, there would be no number left for the next edit.
+        ("a very high mark", &[Whole], bytes("flushed", mark(1, HIGHEST - 100).into())),
+        ("the highest mark", &[Whole], bytes("flushed", mark(1, HIGHEST).into())),
         ("a mark beyond", &[Whole], bytes("flushed", mark(1, HIGHEST + 1).into())),
         ("a mark of no file", &[Whole], bytes("flushed", mark(u64::from(u32::MAX), 3).into())),
         (
@@ -716,6 +879,10 @@ fn cases(desk: &Desk) -> Vec<Case> {
         ("many points of a long script", &[Told], {
             let project = desk.writer.session.project().clone();
             later(script, move |_| many_points_of_a_long_script(last, &project))
+        }),
+        ("many copies without points", &[Told], {
+            let project = desk.writer.session.project().clone();
+            later(script, move |_| copies_without_points(last, &project))
         }),
         ("packs of a gigabyte", &[Repaired], later(script, move |_| data("packs", bomb(1_000)))),
         (
@@ -829,8 +996,39 @@ fn links() -> Vec<Case> {
     ]
 }
 
-/// One file to try: whether that is a project of several parts, whether there is a second copy, and what is wrong.
-type Trial = (String, bool, bool, Case);
+/// What is gone for good without the second copy: all points or full copies, or all edits. Of the others nothing is gone,
+/// or nothing that the second copy has.
+const NEEDS_THE_COPY: [&str; 6] = [
+    "endless full copies",
+    "endless points",
+    "full copies of a gigabyte",
+    "points of a gigabyte",
+    "packs of a gigabyte",
+    "packs in which many frames follow",
+];
+
+/// What is wrong stands behind everything that was there before, and it takes long. The second copy has nothing of it and is
+/// not needed, and it is read in the same way whatever the project is. So it is tried without a copy in a script, and with one
+/// in a film, but not the other way round, and it is erased only in the film.
+const BEHIND_EVERYTHING: [&str; 6] = [
+    "many points of many documents",
+    "many points of a long script",
+    "many copies without points",
+    "edits with too much text",
+    "edits with much text",
+    "an edit that is much work",
+];
+
+/// One file to try.
+struct Trial {
+    what: String,
+    /// It is a project of several parts.
+    is_film: bool,
+    has_copy: bool,
+    /// Everything before is erased as soon as it is opened.
+    erases: bool,
+    case: Case,
+}
 
 /// All of them for both histories, each with a name.
 fn all(desks: &[Desk; 2]) -> Vec<Trial> {
@@ -841,118 +1039,184 @@ fn all(desks: &[Desk; 2]) -> Vec<Trial> {
     });
     // What is spoiled can come from the second copy. Without that, something may be gone.
     let cases = cases.flat_map(|(is_film, case)| {
-        let what = match is_film {
-            true => format!("{} in a film", case.0),
-            false => case.0.to_owned(),
-        };
-        let without = format!("{what}, without a copy");
-        [
-            (what, is_film, true, case.clone()),
-            (without, is_film, false, case),
-        ]
+        let ways = [(true, false), (false, false), (true, true)].into_iter();
+        let ways = ways.filter(move |(has_copy, _)| {
+            is_film == *has_copy || !BEHIND_EVERYTHING.contains(&case.0)
+        });
+        ways.map(move |(has_copy, erases)| Trial {
+            what: [
+                case.0,
+                if is_film { " in a film" } else { "" },
+                if has_copy { "" } else { ", without a copy" },
+                if erases { ", erased" } else { "" },
+            ]
+            .concat(),
+            is_film,
+            has_copy,
+            erases,
+            case: case.clone(),
+        })
     });
-    cases.filter(|(what, ..)| what.contains(&only)).collect()
+    cases.filter(|trial| trial.what.contains(&only)).collect()
 }
 
-/// Which share a process that the test has started is to try, and of how many, as in `3/8`.
-const SHARE: &str = "ECRIT_SHARE";
+/// The name of the test, for the processes that it starts.
+const THIS: &str = "whatever_the_files_are_nothing_runs_away";
 
 #[test]
 fn whatever_the_files_are_nothing_runs_away() {
-    let desks = [good(false), good(true)];
-    let all = all(&desks);
-    if let Ok(share) = std::env::var(SHARE) {
-        let (share, shares) = share.split_once('/').unwrap();
-        let (share, shares) = (share.parse().unwrap(), shares.parse().unwrap());
-        let mine = all.into_iter().skip(share).step_by(shares);
-        return nothing_runs_away(&desks, mine);
+    if let Ok(folder) = std::env::var(told::FOLDER) {
+        let came = goes_on(Path::new(&folder)).unwrap_or_else(|fault| match fault {
+            Fault::Disk(_) => Came {
+                refused: Some(format!("{fault:?}")),
+                is_told: true,
+                is_other: true,
+                lost: String::new(),
+                there: vec![],
+                memory: peak(),
+            },
+            fault => panic!("{fault:?}"),
+        });
+        // The name of the test may already stand in the line.
+        return println!("\n{CAME}{}", serde_json::to_string(&came).unwrap());
     }
-    let this = std::thread::current().name().unwrap().to_owned();
+    let desks = [good(false), good(true)];
+    let said = desks.each_ref().map(|desk| {
+        let mut project = desk.writer.session.project().clone();
+        for _ in 0..LATER {
+            let draft = project.document(desk.writer.session.draft()).unwrap();
+            project.apply(&insert_later(draft)).unwrap();
+        }
+        said_in(&project)
+    });
     // Each file has to be done in some time, so there are never more of them at once than the computer can do.
     let shares = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(8));
-    let start = |share: usize| {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&this, "--exact", "--nocapture"])
-            .env(SHARE, format!("{share}/{shares}"))
-            .output()
-            .unwrap()
+    let next = AtomicUsize::new(0);
+    let tries = || {
+        let mut problems = vec![];
+        // What takes long to make is made by the one whose turn it is.
+        let mut all: Vec<_> = all(&desks).into_iter().map(Some).collect();
+        while let Some(trial) = all.get_mut(next.fetch_add(1, Ordering::Relaxed)) {
+            let trial = trial.take().unwrap();
+            let is_film = usize::from(trial.is_film);
+            problems.extend(is_tried(&trial, &desks[is_film], &said[is_film]));
+        }
+        problems
     };
-    let came: Vec<_> = std::thread::scope(|scope| {
-        let shares: Vec<_> = (0..shares).map(|n| scope.spawn(move || start(n))).collect();
-        let came = shares.into_iter().map(|share| share.join().unwrap());
-        came.collect()
+    let problems: Vec<String> = std::thread::scope(|scope| {
+        let shares: Vec<_> = (0..shares).map(|_| scope.spawn(tries)).collect();
+        let shares = shares.into_iter();
+        shares.flat_map(|share| share.join().unwrap()).collect()
     });
-    let mut said = String::new();
-    for came in &came {
-        said += &String::from_utf8_lossy(&came.stdout);
-        said += &String::from_utf8_lossy(&came.stderr);
-    }
-    println!("{said}");
-    assert!(came.iter().all(|came| came.status.success()));
-    for (what, ..) in all {
-        let was_tried = said
-            .lines()
-            .any(|line| line.starts_with(&format!("{what}: ")));
-        assert!(was_tried, "{what}: nobody has tried it");
-    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(next.into_inner() > 0);
 }
 
-fn nothing_runs_away(desks: &[Desk; 2], cases: impl Iterator<Item = Trial>) {
-    let mut problems = vec![];
-    // The name of the test may already stand in the line.
-    println!();
-    for (what, is_film, has_copy, (_, comes, spoil)) in cases {
-        let desk = &desks[usize::from(is_film)];
-        let around = Scratch::new("around");
-        let folder = around.path().join("salt");
-        let left = left_behind(desk.folder.path());
-        std::fs::rename(left.path(), &folder).unwrap();
-        if !has_copy {
-            std::fs::remove_file(folder.join("second-copy.db")).unwrap();
+/// Makes one of the files, lets another process open it, and says what is not as it should be.
+fn is_tried(trial: &Trial, desk: &Desk, said: &str) -> Option<String> {
+    let what = &trial.what;
+    let (name, mut comes, ref spoil) = trial.case;
+    if !trial.has_copy && NEEDS_THE_COPY.contains(&name) {
+        comes = &[Told];
+    }
+    let around = Scratch::new("around");
+    let folder = around.path().join("salt");
+    let left = left_behind(desk.folder.path());
+    std::fs::rename(left.path(), &folder).unwrap();
+    if !trial.has_copy {
+        std::fs::remove_file(folder.join("second-copy.db")).unwrap();
+    }
+    let victim = folder.with_extension("victim");
+    std::fs::write(&victim, VICTIM).unwrap();
+    spoil(&folder);
+    let before = names(&folder);
+
+    let mut process = Process::new(std::env::current_exe().unwrap());
+    process
+        .args([THIS, "--exact", "--nocapture"])
+        .env(told::FOLDER, &folder)
+        .env(told::DRAFT, desk.writer.session.draft().to_string())
+        .env(told::SAID, said)
+        .env(told::LAST, desk.handed.last().unwrap().0.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !comes.contains(&Whole) {
+        process.env(told::HAS_TO_BE_TOLD, "1");
+    }
+    if trial.erases {
+        process.env(told::ERASES, "1");
+    }
+    let begun = Instant::now();
+    let mut running = process.spawn().unwrap();
+    let answers = all_of(running.stdout.take().unwrap());
+    let complains = all_of(running.stderr.take().unwrap());
+    while running.try_wait().unwrap().is_none() {
+        if begun.elapsed() > SOON {
+            running.kill().unwrap();
+            running.wait().unwrap();
+            let complaint = complains.join().unwrap();
+            return Some(format!("{what}: it does not come to an end. {complaint}"));
         }
-        let victim = folder.with_extension("victim");
-        std::fs::write(&victim, VICTIM).unwrap();
-        spoil(&folder);
-        let before = names(&folder);
-        peak();
-        let begun = Instant::now();
-        let (done, is_done) = mpsc::channel();
-        let came = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let went = std::panic::AssertUnwindSafe(|| {
-                    goes_on(desk, &folder, !comes.contains(&Whole))
-                });
-                done.send(std::panic::catch_unwind(went)).unwrap();
-            });
-            let came = is_done.recv_timeout(SOON);
-            if came.is_err() {
-                // The threads cannot be stopped, and they may take everything there is.
-                eprintln!("{what}: it does not come to an end");
-                std::process::abort();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let took = begun.elapsed();
+    let (answer, complaint) = (answers.join().unwrap(), complains.join().unwrap());
+    let Some(came) = answer.lines().find_map(|line| line.strip_prefix(CAME)) else {
+        return Some(format!("{what}: {complaint}"));
+    };
+    let came: Came = serde_json::from_str(came).unwrap();
+    let memory = came.memory;
+    let now = came.comes(desk, trial.erases);
+    println!("{what}: {now:?}, {took:.0?}, {memory:?} MB");
+    let is_right = match now {
+        Err(why) => return Some(format!("{what}: {why}")),
+        Ok(Refused) => comes.contains(&Refused) && names(&folder) == before,
+        // What was wrong went with everything else before anybody saw it.
+        Ok(Whole) if trial.erases => true,
+        Ok(now) => comes.contains(&now),
+    };
+    if !is_right {
+        return Some(format!("{what}: {now:?}, {:?}", came.refused));
+    }
+    if memory.is_some_and(|memory| memory > MOST) {
+        return Some(format!("{what}: {memory:?} MB"));
+    }
+    let is_changed = std::fs::read_to_string(&victim).unwrap() != VICTIM;
+    is_changed.then(|| format!("{what}: a file outside was changed"))
+}
+
+/// Reads all that a process says, while it says it.
+fn all_of(mut pipe: impl Read + Send + 'static) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut said = vec![];
+        pipe.read_to_end(&mut said).unwrap();
+        String::from_utf8_lossy(&said).into_owned()
+    })
+}
+
+impl Came {
+    /// Compares it with the edits that were there before anything was wrong.
+    fn comes(&self, desk: &Desk, erases: bool) -> Result<Comes, String> {
+        if self.refused.is_some() {
+            return Ok(Refused);
+        }
+        let lost: Numbers = self.lost.parse().unwrap();
+        let there: HashMap<u64, u64> = self.there.iter().copied().collect();
+        let mut is_all_there = !self.is_other;
+        let before = desk.handed.iter().filter(|_| !erases);
+        for (number, record) in before {
+            match there.get(number) {
+                Some(said) if *said == said_by(record) => {}
+                Some(_) => return Err(format!("{number} is another edit")),
+                None if lost.holds(*number) => is_all_there = false,
+                None => return Err(format!("nobody says that {number} is gone")),
             }
-            came.unwrap()
-        });
-        let took = begun.elapsed();
-        let memory = match &came {
-            Ok(Ok((_, memory))) => *memory,
-            _ => peak(),
-        };
-        println!("{what}: {came:?}, {took:.0?}, {memory:?} MB");
-        let is_right = match &came {
-            Ok(Ok((Told, _))) if !has_copy && !comes.contains(&Whole) => true,
-            Ok(Ok((came, _))) => comes.contains(came),
-            Ok(Err(Fault::Disk(_))) => comes.contains(&Refused) && names(&folder) == before,
-            _ => false,
-        };
-        if !is_right {
-            problems.push(format!("{what}: {came:?}"));
         }
-        if memory.is_some_and(|memory| memory > MOST) {
-            problems.push(format!("{what}: {memory:?} MB"));
-        }
-        if std::fs::read_to_string(&victim).unwrap() != VICTIM {
-            problems.push(format!("{what}: a file outside was changed"));
+        match (is_all_there, self.is_told) {
+            (true, false) => Ok(Whole),
+            (true, true) => Ok(Repaired),
+            (false, true) => Ok(Told),
+            (false, false) => Err("nobody says that something is gone".to_owned()),
         }
     }
-    assert!(problems.is_empty(), "{problems:#?}");
 }

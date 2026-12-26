@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A stretch of the history that is read back: a full copy of the project and the edits that followed it.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::command::{Command, Origin, Record, Refusal};
@@ -19,6 +20,8 @@ pub struct Past {
     /// The draft that will be open.
     open: PartId,
     steps: Steps,
+    /// The parts that have changed since the steps began.
+    changed: BTreeSet<PartId>,
     /// Records of an edit of several parts whose last one has not come yet. They have done nothing so far.
     waiting: Vec<Arc<Record>>,
 }
@@ -38,11 +41,20 @@ impl Past {
         Ok(Self::starting(copy, open, is_first))
     }
 
+    /// The same where something before it may be known. If that is no draft in it, the project comes back.
+    pub fn of_draft(copy: Project, open: PartId) -> Result<Self, Box<Project>> {
+        match copy.check_draft(open) {
+            Ok(()) => Ok(Self::starting(copy, open, false)),
+            Err(_) => Err(Box::new(copy)),
+        }
+    }
+
     fn starting(project: Project, open: PartId, is_first: bool) -> Self {
         Self {
             steps: Steps::new(project.versions(), is_first),
             project,
             open,
+            changed: BTreeSet::new(),
             waiting: vec![],
         }
     }
@@ -157,7 +169,38 @@ impl Past {
             Some(side) => self.steps.replayed(side, edit, reverse),
             None => self.steps.wrote(edit, reverse, joins),
         }
+        self.changed
+            .extend(records.iter().filter_map(|record| record.part()));
         Ok(())
+    }
+
+    /// Applies an edit all the same that [`Past::add`] has refused: see [`Project::take_in`]. The steps begin anew behind
+    /// it, because nobody could go back through it. If this refuses it too, nothing changes.
+    pub fn take_in(&mut self, edit: &[Arc<Record>]) -> Result<Vec<Command>, Misfit> {
+        let way_back = self.project.take_in(edit)?;
+        self.changed
+            .extend(edit.iter().filter_map(|record| record.part()));
+        self.begin_anew();
+        Ok(way_back)
+    }
+
+    /// Puts a document in the place of what it is here, as [`Project::restore_document`] does. The steps begin anew behind
+    /// that.
+    pub fn restore_document(&mut self, document: Document) -> Result<(), Refusal> {
+        let part = document.part();
+        self.project.restore_document(document)?;
+        self.changed.insert(part);
+        self.begin_anew();
+        Ok(())
+    }
+
+    /// Forgets all steps, and the records of an edit that is not whole. The stretch begins with the project as it is now.
+    /// That takes no longer than what has changed since it began before, however large the project is.
+    pub fn begin_anew(&mut self) {
+        let changed = std::mem::take(&mut self.changed).into_iter();
+        let changed = changed.filter_map(|part| Some((part, self.project.version_of(part)?)));
+        self.steps.begin_anew(changed);
+        self.waiting.clear();
     }
 
     /// How many records at the end belong to an edit whose last one never came. Nothing of it has happened, so a
@@ -214,7 +257,9 @@ impl Past {
     /// Adds the stretch that ends where this one starts. If it does not fit, nothing changes.
     pub fn put_before(&mut self, older: Self) -> Result<(), Misfit> {
         older.check_ends_at(self.project.part(), &self.steps)?;
-        self.steps.put_before(older.steps)
+        self.steps.put_before(older.steps)?;
+        self.changed.extend(older.changed);
+        Ok(())
     }
 
     /// Whether the history after this stretch goes on with these steps.
@@ -230,6 +275,11 @@ impl Past {
         self.steps.set_first();
     }
 
+    /// The project at the end of the stretch, without the steps.
+    pub fn into_project(self) -> Project {
+        self.project
+    }
+
     pub(crate) fn into_parts(self) -> (Project, PartId, Steps) {
         (self.project, self.open, self.steps)
     }
@@ -238,84 +288,5 @@ impl Past {
     pub(crate) fn steps_before(self, project: PartId, steps: &Steps) -> Result<Steps, Misfit> {
         self.check_ends_at(project, steps)?;
         Ok(self.steps)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        Command, ParaId, ParaKind, Paragraph, PartId, Place, RECORD_FORMAT, Selection, SessionId,
-        StepId,
-    };
-
-    /// An edit that puts a letter in and takes it out again, so many times.
-    fn back_and_forth(document: &Document, times: usize) -> Record {
-        let para = document.paragraphs()[0].id;
-        let (draft, at) = (document.part(), Place { para, at: 0 });
-        let session = SessionId::from_u128(3);
-        let commands = (0..times).flat_map(|_| {
-            let insert = Command::InsertText {
-                part: draft,
-                at,
-                text: "a".to_owned(),
-            };
-            let take_out = Command::DeleteText {
-                part: draft,
-                para,
-                start: 0,
-                end: 1,
-            };
-            [insert, take_out]
-        });
-        Record {
-            format: RECORD_FORMAT,
-            session,
-            seq: 0,
-            rest: 0,
-            base: document.version(),
-            origin: Origin::Menu,
-            now_ms: 0,
-            step: Some(StepId { session, number: 0 }),
-            open: draft,
-            before: Selection::cursor(at).within(draft),
-            after: Selection::cursor(at).within(draft),
-            commands: commands.collect(),
-        }
-    }
-
-    #[test]
-    fn an_edit_that_goes_over_the_script_for_ever_is_refused() {
-        let para = Paragraph {
-            id: ParaId::from_u128(1),
-            kind: ParaKind::Action,
-            text: "Fog. ".repeat(100),
-        };
-        let script = Document::new(PartId::from_u128(2), vec![para]);
-        // Each time all of the text is moved twice.
-        for (times, most_work, fits) in [
-            (900, 0, true),
-            (1_100, 0, false),
-            (1_100, 1_200_000, true),
-            (1_300, 1_200_000, false),
-        ] {
-            let mut past = Past::new(script.clone(), true);
-            past.project.set_most(2_000, most_work);
-            let added = past.add(back_and_forth(&script, times));
-            let expected = if fits { Ok(()) } else { Err(Misfit::TooMuch) };
-            assert_eq!(added, expected, "{times} times");
-            assert_eq!(past.document(), &script);
-            let version = if fits { 2 * times as u64 } else { 0 };
-            assert_eq!(past.document().version(), version);
-        }
-        // One that is taken in without its step may be an undo, which may be twice as much.
-        for (times, fits) in [(1_900, true), (2_100, false)] {
-            let mut project = Project::of(script.clone());
-            project.set_most(2_000, 0);
-            let taken = project.take_in(&[Arc::new(back_and_forth(&script, times))]);
-            let expected = if fits { Ok(()) } else { Err(Misfit::TooMuch) };
-            assert_eq!(taken, expected, "{times} times");
-            assert_eq!(project.document(script.part()), Some(&script));
-        }
     }
 }

@@ -61,9 +61,8 @@ flushing thread calls `sync_data` on the `-wal` file at most every 500 ms while 
 `flush` returns when everything handed over before it is on the disk, or says that it is not. It looks whether the file is still in
 its place, because what is flushed into a deleted file is gone after a power cut all the same.
 It never says that something is safe that is not. Once the history is closed, and once a session has left out an edit, it says so every
-time. When edits had to make room before they were flushed, everyone who asks waits until the rest has come over from the old file.
-If some of them are gone then, `flush` and `close` say so to everyone, until the app has shown which ones (D13). After trouble it counts
-only when the new file has the rows about script files too.
+time. When a file that somebody has deleted cannot even be read any more, `flush` and `close` say so to everyone, until the app has shown
+which edits are gone (D13). After trouble it counts only when the new file has the rows about script files too.
 The lock that handing over takes is held only for a few moves in memory. Of what is waiting, everything is written at once.
 
 ### D4. How things stand
@@ -79,8 +78,8 @@ After any failed write or flush the file is not used any more: it is set aside u
 from full copies of the whole project and the edits that are still in memory. What is in the old one comes over in small portions, the newest
 first, and what is damaged there comes from the second copy. The old file goes when all of it could be read and nothing is missing
 (D13). If that fails too, the keeper tries again every few seconds. Edits stay in memory until they are flushed, not only until they
-are committed: after a failed flush nobody knows what became of the last ones. At most 200,000 wait there, then the oldest make room
-for a full copy.
+are committed: after a failed flush nobody knows what became of the last ones. They wait for as long as it takes, however many they
+are. One that waits takes 48 bytes, because the session has the same records for undo anyway.
 The keeper looks every few seconds whether the path still leads to the file it has open. A file that was deleted or replaced can still
 be read through the open one, so all of it is written once more before a new one is begun, byte for byte, as a file that was set aside.
 Every file that was given up stays open for that until all of it has come over, whatever its fault was. So does every file that an
@@ -182,9 +181,8 @@ closest ones with a test that writes up to them. Two things look like bounds and
 
 What a stranger makes can still be a great deal of work. So reading back goes on in portions: the thread that watches the disk looks at
 it between them, what is taken over after trouble lets waiting edits pass after a tenth of a second, and opening a draft and erasing end
-when nobody waits any more. Only one edit cannot be interrupted, and that one has a bound of its own: 2,000 times the whole script. An
-edit that would change one long paragraph in thousands of places, as replacing a word everywhere might, has to do so with one
-replacement of the paragraph.
+when nobody waits any more. Only one edit cannot be interrupted. How long that takes grows with its size and that of the script, and
+not with one times the other (D13 of `project-backbone`), so it needs no bound.
 
 ### D13. What was found stays in the file
 A repair has many steps, and the app can be killed between any two of them. What a step finds, what is lost and which files have to stay

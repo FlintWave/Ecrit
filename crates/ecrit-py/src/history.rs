@@ -40,10 +40,6 @@ fn words(fault: &Fault) -> (&'static str, &'static str) {
         Fault::Disk(_) => ("disk", "The disk refused to store something."),
         Fault::NoAnswer | Fault::Interrupted => ("no_answer", "The disk does not answer."),
         Fault::Gone => ("gone", "The file of the history was deleted or moved."),
-        Fault::TooMany => (
-            "too_many",
-            "The disk was away for so long that the oldest edits had to make room.",
-        ),
         Fault::Misuse(what) => ("misuse", what),
         Fault::Panicked(_) => ("mistake", "Écrit made a mistake while keeping the history."),
     }

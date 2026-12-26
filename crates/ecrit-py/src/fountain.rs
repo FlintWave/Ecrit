@@ -3,7 +3,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use ecrit_core::fountain::{Opened, Source, Unreadable, Written, read, write};
+use ecrit_core::fountain::{Look, Opened, Source, Unreadable, Written, read, write};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
 
@@ -41,6 +41,27 @@ pub struct WrittenScript {
     file: Py<PyBytes>,
     source: Py<FountainSource>,
     stored_differently: Py<PyTuple>,
+}
+
+/// Looks whether a file is text, while it is read.
+#[pyclass(module = "ecrit._core")]
+pub struct TextLook {
+    look: Look,
+}
+
+#[pymethods]
+impl TextLook {
+    #[new]
+    fn new() -> Self {
+        Self {
+            look: Look::default(),
+        }
+    }
+
+    fn take(&mut self, py: Python<'_>, piece: &Bound<'_, PyBytes>) -> PyResult<()> {
+        let looked = self.look.take(piece.as_bytes());
+        looked.map_err(|unreadable| Refused::from(unreadable).raise(py))
+    }
 }
 
 /// Does something long while Python's other threads run. If the core panics, that is an ordinary

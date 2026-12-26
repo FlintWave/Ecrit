@@ -113,8 +113,7 @@ from the draft menu. So a change to a field whose name starts with a colon is re
 never stands in the way of a step: whatever was renamed in between, every step in reach still goes back and forth exactly. The neighbor that a field of the
 title page is put after is therefore never one of Écrit's own.
 
-**An edit that could not be read back is refused when it is made.** `Past::add` has a limit on the work of one edit. The same limit holds where an edit is made,
-with an error that says so, and before anything has changed.
+**No edit is refused for its size** (D13). At first there was a limit on the work of one edit, the same where it is made and where it is read back. It is gone.
 
 Settled while building:
 
@@ -125,14 +124,13 @@ Settled while building:
   and the place exists. Otherwise the cursor stays where it is.
 - **Steps are kept in lanes:** one for all plan documents and the project itself, one for each draft. A step that changes both kinds is in two. So undo
   looks at the end of two lists, however much was written in other drafts.
-- **Undo and redo may be twice as much work as an edit**, both when they are made and when they are read back, so that whatever was done can be taken back.
 - **After a part was added or one of Écrit's own fields was changed,** the next letter starts a new step.
 - **When the past is erased** up to some point, a step that was undone and has lost an edit cannot be redone. It is set aside with what builds on it.
 
 ### D4. An edit of several parts
 Each part gets a record of its own with the same step. All of them are applied or none, and they are written to the history in one
 transaction, so that a crash never leaves an idea in both places or in neither. Each record says how many of the same edit are still to come. `Past` does
-nothing with them until the last one is there, and says how many are waiting. If the last one never comes, the history ends before the first of them.
+nothing with them until the last one is there, and says how many are waiting. If the last one never comes, the file is damaged, and D5 says what becomes of the others.
 
 ### D5. The history of a project
 **On the disk** (`FORMAT.md` has the exact SQL and JSON):
@@ -174,19 +172,52 @@ of which anything can be read. `resume` goes on with the draft that was open las
 **Reading back what is damaged** is another way, in `salvage.rs`, and is only taken when the first one does not come through. It starts from the last point of which
 everything can be read, or from nothing, and goes over all that can be read after it in order:
 
-- An edit that is damaged, missing or does not fit ends the parts that it changes. So does an edit of several parts of which one record is missing: none of them is
-  applied. Later edits of a part that has ended are not applied either. All other parts go on, also where a later edit changes them together with one that has ended:
-  its records are all there, so whatever was written in the good parts comes back, and the one that has ended is older than they are in any case. (First it was
-  written here that such an edit ends the good parts too. That would have thrown away words that can be read.)
+- An edit that is damaged, missing or does not fit ends the part that it changes. Later edits of a part that has ended are not applied. All other parts go on.
+- **An edit of several parts** is applied in each part whose record can be read and fits, also when the record of another part is missing or that part has ended.
+  So a damaged line of a plan document does not cost what was written in the draft afterwards. If such an edit was applied in only some of its parts, every part
+  from which it took text is named too, because those words may have arrived nowhere. (First it was written here that a missing record ends all parts of
+  the edit. A review found that this cost a draft up to 10,000 edits, and that a paragraph that was moved could be gone from both parts with only one of them named.)
+- **So that this hardly ever happens,** the project is noted as a point right after each edit that changes several parts, in the same transaction. What was moved is
+  then in the copies of both parts, and two things have to be damaged before it is missing. Such edits are rare: typing never makes one. The same holds
+  for a file that is begun from memory after trouble: it has a point after each of them too.
+- **Who is named** when an edit reached only some of its parts: every part that does not have it, and every part that has it and from which it took text that no other
+  part got from it. A part has it when its record was applied, or when a later point or copy says what the part was. If the record of a part is gone and the part comes
+  back from a copy, nobody knows what the edit took from it, so it is named too. All of that is over with the next point of which everything can be read.
 - A point that can be read says exactly what the project was. A document that is not at the version it lists comes back from its copy. If there is none that can be
   read, the document stays as it is, and is named.
 - At a point that `starts` only the copies count that were made there. A document from before it can have the same version and other words. So a document whose copy
-  is missing there is named as older, even though it may be the same.
-- A copy whose point cannot be read counts for its own document.
+  is missing there is named as older, even though it may be the same. For the same reason a copy counts for a later point only if it was made at the last point
+  that `starts` or after it. That holds for reading a history that is whole as well as for one that is damaged.
+- If the point that `starts` cannot be read itself, its number is enough to say so. All documents without a copy there are named, because nothing says what they were.
+  The same is so when a copy without its point has other words than the edits led to, and no edit is missing that would explain it.
+- What a point that can be read does not list was not there. It is neither missing nor older, and a draft that was open before is not the open one any more.
+- What is found is written in the same transaction as the point that makes it permanent. Otherwise nobody would hear of it if the app is killed between the two.
+- What nobody can understand while repairing, such as a point of a later format, is passed over and stays in the old file. A repair that fails at the same place
+  again does not begin another file: it stops, keeps all files, and says so.
+- **How that is told apart from trouble with the disk:** damage, a later format, a panic and a misuse come again whenever the same is tried once more. A full disk
+  or one that refuses does not, and is tried again more and more rarely, for as long as it takes. The first failure of the first kind begins a new file as always,
+  because the new file itself may be what is wrong. At the second one the edits that were to come next are left out: those that are not here count as lost, each
+  time twice as many, and every old file stays for good. So it always ends.
+- **Numbers that somebody has made up** never stop the reading. A query for a number that no row can have finds nothing. A line in `flushed` that is more than 2^40
+  ahead counts as damaged. When the highest number is used up, everything is read, the next edit is refused, and the program says that nothing is kept.
+- The same goes for the second copy: one that cannot be made because of what is in the file begins a new file once, and after that waits longer and longer.
+- **A note about a lost copy says which document it was of,** or that nobody knows it, and a note about a lost point says whether the history began anew there. Before,
+  it was only a number. So when the copy of one document was known to be gone, nobody heard of it when that of another one from the same point went later. A copy
+  that is older than one known to be gone does not count: the project would come back with old words, and nothing would say so.
+- **A file that names another project than ours in `meta.project` is another's,** whatever its number is. If that row cannot be read, the last point that can be read
+  says the ID. One thing comes before the ID: a file that has an edit of ours, with the same session and time, is ours. A session has a random ID, so that cannot happen
+  by accident, while the ID of a project whose file could not be read at all is made up anew. Nothing is taken from a file of another project, it gets a name
+  that says so, and it is never replaced by our second copy.
+- A copy whose point cannot be read counts for its own document. One that is known to be gone itself still says that there was such a document. The index
+  of the copies says that too when a row is damaged, so a document of which nothing else is left is named as missing.
+- **The work does not grow with the number of documents times the number of copies.** Only the documents that a copy brings are put in place, and it is no longer
+  noted where undo could begin once that alone has taken as much work as reading may take.
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.
   Both are told to whoever resumes, and stay in `found` until the app has shown them.
 - The undo steps are those since the last place where a copy had to step in. An edit that goes back to a step that is missing is applied without being one, and the
-  steps begin behind it.
+  steps begin behind it. However often that happens and however large the project is, it costs as much as what was put right. All steps since the last such place
+  stay in memory. Where nothing is missing, only the last 10,000 or so do, and older ones are read again in the background when undo comes near them. That is only
+  done if they can be read again for sure.
 - If no draft can be read, an empty one with the same ID takes its place, and is named like the others. Otherwise the plan documents could not be opened.
 - After a gap in the edits undo ends behind it in all drafts, because nobody knows which of them the missing edits changed. If there is no point that can be read,
   the project itself is named as older, because its fields are not known.
@@ -195,20 +226,52 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - Lost edits are told by number. Their parts are named when a later edit or a point shows that something is missing in them.
 
 **Taking over** old files brings points and copies like edits, the newest first. Afterwards it is looked for every point behind a gap whether the edits lead to it.
-That is done up to a limit on work, because each of those points can get a copy of everything. Where it was not looked, undo ends. What is left of an edit of several
-parts counts as lost with what is missing, and stays in the file, also at the very end of the history. A row that has vanished without a sign is noted at the
+The last one comes first, and it goes on in the background, in portions of a tenth of a second. Each of those points can get a copy of everything, so there is a bound
+for files that someone has made to do harm. It grows with the size of the file, and no file that Écrit has written comes near it (FORMAT.md, "Bounds"). What is left of
+an edit of several parts counts as lost with what is missing, and stays in the file, also at the very end of the history. A row that has vanished without a sign is noted at the
 point that lists it.
+
+**A database and its `-wal` file never get different names.** A file that had trouble is set aside in two steps, its `-wal` file first. When the disk refuses the second
+step, the first is taken back. If that is refused as well, the next attempt first finishes taking it back. Before, it chose a new name for the database alone, and all
+that was only in the `-wal` file counted as lost. It was still in the folder, but Écrit never put the two together again. On Linux and macOS the files are kept open and
+written once more, so nobody noticed. On Windows no file can be kept open like that, and there the test that lets the disk do whatever it likes found edits 1 to 36
+missing (run 51891187787). That test runs both ways on every system now.
 
 **Erasing** makes a point with copies of all documents at the chosen edit, or at the end of that edit when it has several records. All later points and copies come
 over as they are. A draft can be left out altogether only while no session is open, and stays if anything later names it, also as the one that was open. One draft
-always stays.
+always stays, and the answer names each draft that did, and why: something later needs it, or there would be none.
+
+- What a record says of the end of its edit is only believed as far as the records after it are of the same edit. One record with a made-up end would take edits with
+  it that nobody chose. Whether the edit is whole comes out when the project is read. Erasing is never refused for what an edit says of itself: a history in
+  which somebody has made up half an edit could not be erased then, however often it is tried.
+- When something is known to be lost before the chosen edit, all of it up to there is looked through first. New damage behind an old loss would otherwise be erased
+  together with the only files that may still have what was lost.
+- The first point of the new file is written at the end, because only then it is clear which drafts stay.
+
+**Looked at and left as it is:**
+
+- If neither the row with the project ID nor any point can be read, the project gets a new ID. Nothing in the file says the old one then, and the project itself is
+  named as older. What is taken over from old files does not depend on it.
+- After erasing, the newest frame of each draft stays although it may have words in it that were erased. Without it Écrit could not tell what another program has
+  changed in the script file. That file has the same words until it is saved again, and erasing once more after that removes them here too.
+
+**What the test with the hostile files showed** (`crates/ecrit-store/tests/hostile.rs`), once each file is opened by a process of its own that also goes on writing, undoes and
+erases:
+
+- The test itself held up to 147 MB of what it had measured, and the store at most about 120 MB. The two are apart now, and the limit of 200 MB is the same.
+- A split told whoever shows the script the whole text of the new paragraph. 1,000 splits of a paragraph with a million letters took 1 GB that way. It tells the ID and
+  the kind now. Whoever listens has the text already.
+- A table of notes that goes round in circles is given up after 50,000 steps of SQLite for each note. In a real file it has some twenty rows.
+- Each case is tried in up to six ways: a script or a film, with a second copy or without one, and with everything old erased or not. Cases where everything that is
+  wrong stands behind what was there before are tried in three of them, because nothing in the others is read in another way.
+- The core and the store are built with a little optimization for tests (`profile.dev` in `Cargo.toml`). All assertions and checks for overflow stay.
 
 **The rest:**
 
 - Stretches fit together when the versions of all parts are the same at the seam. The open draft may have been added after the point a stretch starts from, so
   `Past` starts with any draft and is told at the end which one is open.
 - The core gets a few small things for this: the versions of all parts can be asked for, a project takes in an edit that was read back without its selection and its
-  step (with the same limit on work), a project gives its documents away without copying them, and `Past` lets go of the records of an edit that never ended.
+  step, a project gives its documents away without copying them, and `Past` lets go of the records of an edit that never ended.
 - **Format 1 becomes final with the first version that a writer gets** (step 7), and not with the merge. Until then no history of real work exists.
   `FORMAT.md` says so at its top.
 
@@ -409,6 +472,57 @@ Every later step makes this test longer.
 - **Slow work holds up nothing:** `test_slow_counting_delays_no_key_and_shows_nothing_old` has the driver make every count take half a second, types quickly, and looks at
   the slowest key and at every number that was to be seen. Then it closes the program while a count runs, and starts it again. The exact limit of 16 ms is held by
   `test_a_job_that_takes_half_a_second_holds_up_no_key` in `tests/page/test_speed.py`, on a release build with 120 pages.
+
+### D13. No limit that a writer can reach
+Decided by the owner on 2026-12-25: Écrit does not limit how large anything is that a writer makes. Three such limits were built in and go away:
+
+| Limit until now | What happens in its place |
+|---|---|
+| A script file of more than 32 MB is refused | A file of any size is opened. Whether it is text is looked at piece by piece from the start, so a film that was picked by mistake is still refused at once, for what it is and not for its size |
+| One edit that goes over the script more than 2,000 times, and over 64 GB in all, is refused | Écrit never refuses a change of its own for its size: replacing everywhere, combining two versions, a paste. Finding the place is cheap enough now, whatever the order of the changes is (see below) |
+| When 200,000 edits wait for a disk that hangs, the oldest are dropped from undo | They wait for as long as it takes. Memory is the only end of that: a million edits that are steps of their own take 800 MB in the session, and 48 MB more for waiting. They are written in 4 to 6 s when the disk is back |
+
+After damage, undo in a very large project could end earlier than it had to, because looking for more was too much work for one go. Three things did that. To put
+something right cost a copy of the whole project each time, and after 150 times in a project of 130,000 paragraphs nothing was noted any more: now it costs as much
+as what was put right. While something was missing, steps were forgotten after 10,000 edits that nobody could read again: now only such are forgotten that can be. And
+after a repair only the last 12 or so points of such a project were looked at: now all are, in the background.
+
+**How an edit of any size works** (`crates/ecrit-core/src/large.rs`). The limit was there because every new paragraph was compared with all others, every one that came
+or went moved all rows below it, and every change in a long paragraph moved the text behind it. With 100,000 paragraphs, a new line behind each took up to 20 s.
+
+- Between two edits a document stays a plain list, because that is what typing, reading and snapshots are quickest with. A letter costs what it did: 350 ns.
+- An edit that has looked at or moved as many rows as going over the script 64 times has the rows in blocks of some 256 from then on, with an index that tells
+  the block of each ID. A paragraph of more than 16 KB that one edit has changed 32 times is in pieces of 8 to 16 KB from then on. Fields work like the rows. At the
+  end of the edit all of it is a plain list again. To change over costs about as much as those 64 times, so nothing has to guess in advance.
+- So the work of an edit grows with its own size and that of the script, and not with one times the other, in whatever order the changes come. That holds for
+  making it, undoing it and reading it back, and for a file from a stranger as well. Therefore there is no limit on either side.
+- **Measured** with 100,000 paragraphs: a new line behind each takes 0.05 to 0.1 s down, up or in any order. 100,000 words replaced in one paragraph of 3.5 MB take
+  0.1 to 0.3 s. `crates/ecrit-core/tests/size.rs` counts the work, and `src/large_tests.rs` compares random edits with the same commands one by one.
+- Looked at first: a gap buffer is the quickest while changes are close together and slow when they are not, and ropes and piece tables are even throughout
+  ([Crowley](https://cs.unm.edu/~crowley/papers/sds.pdf), [a comparison of 2023](https://coredumped.dev/2023/08/09/text-showdown-gap-buffers-vs-ropes/)).
+  A rope for everything would have made typing, snapshots and every reader slower or more complicated, for something that one edit in many thousands needs.
+- A split tells whoever shows the script the ID and kind of the new paragraph, and no longer its text.
+
+**How a script file of any size is read.** The core looks at every piece while it comes from the disk (`fountain::Look`), so a film is refused at its first megabyte. The
+beginning is judged for control characters too, once 16 MB of it are there: a disk image can be nothing but zeros, and those are UTF-8. A script of 100 MB with
+1.7 million paragraphs, in a release build and without the page: read in 1.8 s, a word replaced in 420,000 places in 0.3 s, opened again in 3.3 s, undone in 0.4 s, with
+1.7 GB of memory (`crates/ecrit-store/tests/size.rs`). What is left as an end is the memory of the computer: a text file larger than that cannot be opened. The page is
+slower than all this. With 10 MB, Qt takes 2 s to lay it out and 70 ms for a letter, which is no matter of the store.
+
+**What stays are bounds for files that are damaged or made to do harm.** A few bytes can say that they unpack to a gigabyte, and without a bound such a file would
+take all memory of the computer. These bounds grow with the size of the file, and Écrit writes everything so that it is within them, however large. A test makes
+sure of that with sizes far beyond any real script. If a bound ever stands in the way of something that Écrit made itself, that is a mistake in the bound.
+FORMAT.md, "Bounds", says of each why nobody gets there, and these tests show it:
+
+| Bound | Test |
+|---|---|
+| 16 MB, or 16 times its size, out of one packed value | `megabytes_of_the_same_letter_come_back`, `a_large_edit_is_no_problem` |
+| 32 times its size, for all that is read together | `however_much_there_is_all_of_it_is_read_back`, `no_pack_is_smaller_than_what_is_in_it_allows` |
+| 100 points and 100,000 documents to look for a good point | `a_project_with_very_many_documents_is_read_like_any_other`, `where_nothing_is_missing_older_steps_are_read_again` |
+| The work of finding out whether edits lead to a point | `undo_goes_through_every_place_that_the_edits_lead_to` |
+| The steps of SQLite for one query | `looking_at_every_row_takes_far_fewer_steps_than_allowed` |
+| A gigabyte in one value, which is SQLite's own | `an_edit_that_is_too_large_for_sqlite_is_written_all_the_same` |
+| None: one edit, one file, edits that wait | `a_script_beyond_any_real_one`, `a_disk_that_is_away_for_hours`, `crates/ecrit-core/tests/size.rs` |
 
 ## Risks
 
