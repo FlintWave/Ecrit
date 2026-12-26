@@ -495,6 +495,22 @@ def test_nobody_waits_for_a_drive_that_hangs(desk: Desk, monkeypatch: pytest.Mon
     assert desk.hears(desk.script) == sentences.kept_elsewhere(both)
 
 
+def test_a_drive_that_does_not_answer_is_asked_again(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing can be told the first time, and still the script does not count as known."""
+    other = desk.writes("other.fountain", "INT. PIER\n")
+    desk.opens_and_types(other)
+    goes_on = threading.Event()
+    monkeypatch.setattr(histories, "_is_gone", lambda _: goes_on.wait(60))
+    monkeypatch.setattr(histories, "PATIENCE", 0.05)
+    assert desk.hears(desk.script) == ""
+    goes_on.set()
+    monkeypatch.undo()
+    other.unlink()
+    assert desk.hears(desk.script) == sentences.kept_elsewhere([Path(os.path.realpath(other))])
+
+
 @pytest.mark.parametrize("has_changes", [True, False])
 def test_the_other_history_is_open_in_another_window(desk: Desk, has_changes: bool) -> None:
     other = desk.opens()

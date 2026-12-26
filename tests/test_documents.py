@@ -232,6 +232,13 @@ def test_what_is_selected_in_the_title_stays_until_composing_is_finished(titled:
     assert (own.text, script.title(), own.has_selection) == ("日本", "日本", False)
     titled.does("edit.undo")
     assert script.title() == own.text == "Low Water"
+    # Whoever goes away in the middle of it has not finished it, and it is not to be seen any more.
+    titled.does("edit.select_all")
+    compose(own, "に")
+    assert own.textCursor().block().layout().preeditAreaText() == "に"
+    titled.page.setFocus()
+    assert own.textCursor().block().layout().preeditAreaText() == ""
+    assert (own.text, script.title(), marked()) == ("Low Water", "Low Water", [])
 
 
 def test_a_letter_in_the_title_waits_for_what_is_pending_on_the_page(titled: Desk) -> None:

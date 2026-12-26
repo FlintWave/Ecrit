@@ -315,6 +315,37 @@ def test_the_changes_to_several_scripts_that_are_gone_can_be_copied(desk) -> Non
     writer.closes()
 
 
+def test_kept_changes_that_are_damaged_are_copied_and_named(desk) -> None:
+    """One script is whole, of another only some is left, and of the third nothing."""
+    gone = [desk.script.with_name(f"{n}.fountain") for n in range(3)]
+    damages = [
+        lambda folder: None,
+        loses_what_was_typed,
+        lambda folder: [file.write_bytes(b"This is no history. ") for file in folder.iterdir()],
+    ]
+    known = set()
+    for n, script in enumerate(gone):
+        script.write_bytes(f"INT. ROOM {n}\n".encode())
+        writer = desk.starts(script)
+        writer.types("a")
+        writer.closes()
+        [folder] = set((desk.data / "histories").glob("*/history")) - known
+        known.add(folder)
+        damages[n](folder)
+    for script in gone:
+        script.unlink()
+    whole, less, lost = (os.path.realpath(script) for script in gone)
+    writer = desk.starts()
+    assert writer.sees["words"][0].split("\n")[1:] == [whole, less, lost]
+    copied = writer.clicks("Copy Kept Changes")["copied"]
+    assert copied == f"{whole}\n\naINT. ROOM 0\n\n{less}\n\nINT. ROOM 1"
+    [done, damaged, *named] = writer.sees["words"][1].split("\n")
+    assert done.startswith("Copied.") and "some of it may be missing" in damaged
+    assert named[0] == less and named[1].startswith("This could not be copied")
+    assert named[2:] == [lost]
+    writer.closes()
+
+
 def test_where_the_changes_are_kept_without_an_option(desk) -> None:
     if not sys.platform.startswith("linux"):
         return  # Other systems do not let a test say where this account has its data.
@@ -472,15 +503,20 @@ def test_two_programs_on_the_same_script(desk) -> None:
     writer.closes()
 
 
+def loses_what_was_typed(folder: Path) -> None:
+    """Damages a history so much that only the script from the file is left in it."""
+    (folder / "second-copy.db").unlink()
+    with contextlib.closing(sqlite3.connect(folder / "history-1.db")) as database:
+        database.execute("UPDATE packs SET data = x'00'")
+        database.commit()
+
+
 def test_damage_is_told_once(desk) -> None:
     writer = desk.starts()
     writer.types("abc")
     writer.closes()
     [folder] = (desk.data / "histories").glob("*/history")
-    (folder / "second-copy.db").unlink()
-    with contextlib.closing(sqlite3.connect(folder / "history-1.db")) as database:
-        database.execute("UPDATE packs SET data = x'00'")
-        database.commit()
+    loses_what_was_typed(folder)
 
     writer = desk.starts()
     [found, line] = writer.sees["words"]
