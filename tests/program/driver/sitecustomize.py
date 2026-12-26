@@ -83,7 +83,8 @@ class Driver(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.asked.connect(self.obey, Qt.ConnectionType.QueuedConnection)
-        QGuiApplication.instance().aboutToQuit.connect(lambda: tell({"mistake": mistake()}))
+        self._asking = threading.Lock()
+        QGuiApplication.instance().aboutToQuit.connect(self.end)
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self) -> None:
@@ -92,8 +93,15 @@ class Driver(QObject):
         while piece := os.read(0, 65_536):
             *lines, rest = (rest + piece).split(b"\n")
             for line in lines:
-                self.asked.emit(line.decode())
+                with self._asking:
+                    self.asked.emit(line.decode())
         os._exit(3)  # The test is gone.
+
+    def end(self) -> None:
+        # The thread may still be on its way back from Qt, and that crashes once Python has ended.
+        # From here on it asks for nothing more.
+        self._asking.acquire()
+        tell({"mistake": mistake()})
 
     def obey(self, line: str) -> None:
         window = shown_window()
