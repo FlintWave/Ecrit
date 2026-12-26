@@ -184,13 +184,34 @@ impl Bounds {
         bounds
     }
 
-    /// Words that are not there often enough.
+    /// What the three files say by themselves: a side that has a word less often took it out, and one that has it
+    /// more often put it in. Somebody who takes out "Yes." and writes another "Yes." elsewhere leaves the same
+    /// file as somebody who does neither, and if the other one took out the first, nothing tells that this is
+    /// the second.
+    pub fn of_files(shared: &[Paragraph], sides: &[&[Paragraph]]) -> Self {
+        let was = count(shared);
+        let now: Vec<Count> = sides.iter().map(|side| count(side.iter())).collect();
+        let words: BTreeSet<&String> = now.iter().chain([&was]).flat_map(|c| c.keys()).collect();
+        let mut bounds = Self::default();
+        for word in words {
+            let had = get(&was, word);
+            let changes = now.iter().map(|now| get(now, word) - had);
+            let less: i32 = changes.clone().map(|change| change.min(0)).sum();
+            let more = changes.max().unwrap_or(0).max(0);
+            bounds
+                .least
+                .insert(word.clone(), (had + less).max(0) + more);
+        }
+        bounds
+    }
+
     /// Whether nothing is lost but a heading of a page or panel, which has no words of its own.
     pub fn is_only_a_heading(lost: &[String]) -> bool {
         lost.iter()
             .all(|lost| lost.split(' ').next().is_some_and(is_page_or_panel))
     }
 
+    /// Words that are not there often enough.
     pub fn lost(&self, script: &[Paragraph]) -> Vec<String> {
         let there = count(script);
         let lost = self

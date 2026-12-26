@@ -319,6 +319,37 @@ impl Lines {
         lines.collect()
     }
 
+    /// How many of these new lines may be old ones of another kind, on each side. A heading that one side made
+    /// action and put elsewhere is no line that it added.
+    fn lines_of_another_kind(
+        &self,
+        old: &[Paragraph],
+        side: &[Paragraph],
+        wanted: &BTreeMap<EqualLines, Vec<(usize, usize)>>,
+    ) -> HashMap<EqualLines, [usize; 2]> {
+        let mut kinds: Vec<ParaKind> = vec![];
+        for (row, _) in wanted.values().flatten() {
+            if !kinds.contains(&side[*row].kind) {
+                kinds.push(side[*row].kind);
+            }
+        }
+        let mut changed: HashMap<EqualLines, [usize; 2]> = HashMap::new();
+        for (line, was) in self.all.iter().zip(old) {
+            let is_gone = line.at.map(|row| row.is_none());
+            // If both did the same with it, both have the same line now.
+            if is_gone[0] == is_gone[1] {
+                continue;
+            }
+            for kind in kinds.iter().filter(|kind| **kind != was.kind) {
+                let now = EqualLines::of_kind(*kind, &was.text);
+                if wanted.contains_key(&now) {
+                    changed.entry(now).or_default()[usize::from(is_gone[1])] += 1;
+                }
+            }
+        }
+        changed
+    }
+
     /// How many new lines of each kind and text may be the same ones on both sides, so that no line that one
     /// side added on top of the others is gone.
     fn room_for_equal_lines(
@@ -328,6 +359,7 @@ impl Lines {
         found: &[Matches; 2],
         wanted: &BTreeMap<EqualLines, Vec<(usize, usize)>>,
     ) -> HashMap<EqualLines, usize> {
+        let kind_changed = self.lines_of_another_kind(old, sides[0], wanted);
         let versions = [old, sides[0], sides[1]];
         let [old, one, other] = find_equal_lines(versions, &wanted.keys().collect());
         let sides = [one, other];
@@ -339,7 +371,9 @@ impl Lines {
         }
         let mut room: HashMap<EqualLines, usize> = HashMap::new();
         for (line, [was, one, other]) in count {
-            let more = [one, other].map(|now| now.saturating_sub(was));
+            let changed = kind_changed.get(line).copied().unwrap_or_default();
+            let more = [(one, changed[0]), (other, changed[1])];
+            let more = more.map(|(now, changed)| now.saturating_sub(was + changed));
             room.insert(line.clone(), more[0].min(more[1]));
         }
         // One that was joined to another is still there.
@@ -474,13 +508,17 @@ pub(super) struct EqualLines {
 
 impl EqualLines {
     pub fn of(para: &Paragraph) -> Self {
-        let text = match para.kind {
-            ParaKind::Note | ParaKind::CutText => Cow::Borrowed(para.text.as_str()),
-            _ => without_brackets(&para.text),
+        Self::of_kind(para.kind, &para.text)
+    }
+
+    fn of_kind(kind: ParaKind, text: &str) -> Self {
+        let text = match kind {
+            ParaKind::Note | ParaKind::CutText => Cow::Borrowed(text),
+            _ => without_brackets(text),
         };
         Self {
-            kind: format!("{:?}", para.kind),
-            text: plain(&text_that_counts(para.kind, &text)),
+            kind: format!("{kind:?}"),
+            text: plain(&text_that_counts(kind, &text)),
         }
     }
 

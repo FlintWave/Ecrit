@@ -2045,6 +2045,23 @@ fn a_single_word_was_not_put_there_from_somewhere_else() {
     );
 }
 
+/// One made a heading action and put it at the top, the other wrote its words once more.
+#[test]
+fn a_heading_that_became_action_is_no_line_that_was_added() {
+    let hall = "EXT. OLD FISHING HARBOR - DUSK #1#";
+    let above = "[[Keep this under ten pages. The harbor has to feel small.]]";
+    let old = file_version(&format!("{above}\n{hall}"));
+    let one = file_version(&format!("!{hall}\n{above}"));
+    let other = file_version(&format!("{above}\n{hall}\n!{hall}"));
+    // The heading stays over the line that the other one wrote under it.
+    let wanted = format!(
+        "{hall}\n[[Keep this under ten pages. The harbor has to feel small.]]\n{hall}\n{hall}"
+    );
+    for (one, other) in [(&one, &other), (&other, &one)] {
+        assert_eq!(short(&go(Some(&old), one, other).paras), wanted);
+    }
+}
+
 /// "PANEL 1" is the heading of every page, so with known IDs a new one is never taken for one that is gone.
 #[test]
 fn a_new_page_of_a_comic_is_not_the_one_that_was_taken_out() {

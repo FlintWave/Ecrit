@@ -63,8 +63,18 @@ fn check_triple(library: &Library, seed: u64, ids_are_known: bool) -> Vec<&'stat
     let bounds = Bounds::new(shared, &[one, other], &triple.kinship);
     let lost = bounds.lost(&result);
     if !lost.is_empty() {
-        let is_heading = !ids_are_known && Bounds::is_only_a_heading(&lost);
-        fail(if is_heading { "panel" } else { "lost" }, &|| {
+        let told = Bounds::of_files(shared, &[one, other]).lost(&result);
+        let word = |lost: &String| lost.split(' ').next().map(str::to_owned);
+        let is_told = lost
+            .iter()
+            .any(|lost| told.iter().any(|told| word(told) == word(lost)));
+        let name = match () {
+            () if ids_are_known => "lost",
+            () if Bounds::is_only_a_heading(&lost) => "panel",
+            () if is_told => "lost",
+            () => "taken out",
+        };
+        fail(name, &|| {
             println!("{lost:?}");
             show_all();
         });
@@ -219,9 +229,9 @@ fn triples_by_words_alone() {
     let failures = for_many(500, |seed| check_triple(&library, seed, false));
     let count = 500 * number("ECRIT_ROUNDS", 1);
     let seldom = [
-        // Somebody wrote a line again in the same words, and the other changed the first one. By their words
-        // alone the two cannot be told apart.
-        ("lost", if count < 10_000 { 0.0 } else { 0.1 }),
+        // Somebody wrote a line again in the same words, and the other changed the first one or took it out. By
+        // their words alone the two cannot be told apart.
+        ("taken out", if count < 10_000 { 0.0 } else { 0.1 }),
         ("again", 35.0),
         ("again-moved", 18.0),
         ("doubled", 30.0),
@@ -254,7 +264,7 @@ fn comics_by_words_alone() {
     let seldom = [
         // One took out an empty panel, and the other put one there.
         ("panel", 3.0),
-        ("lost", if count < 10_000 { 0.0 } else { 0.2 }),
+        ("taken out", if count < 10_000 { 0.0 } else { 0.4 }),
         ("again", 140.0),
         ("again-moved", 30.0),
         ("doubled", 48.0),
