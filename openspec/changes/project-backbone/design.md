@@ -387,6 +387,10 @@ in the bar of the window is the name of the file. The typing test has its own wi
 - **The scene with the cursor** is tinted as a whole row, bold, has a line all around it and the mark ">". A screen reader hears "the cursor is here". The row that
   has the keyboard has a frame of two pixels.
 - **The page comes first.** The list is shown only if the page has its whole width beside it.
+- **Without room beside the page** the list must still be within reach. Decided on 2026-12-25 for 3.4: a command "Scenes" in the menu shows the list in place of the
+  page, and choosing a scene, or Escape, brings the page back. With room, the same command goes to the list. That matters most for writers with large text,
+  because at 200% there is no room even in a window of 1600 pixels.
+- **A heading reads the same in the list as on the page,** so in capitals (3.4). What is stored stays as it was typed.
 - **Without scenes** the list says "When the script has scene headings, they are listed here." An empty heading is in it as "Heading without a name".
 - Scenes have no numbers in the list, because a script can bring numbers of its own.
 
