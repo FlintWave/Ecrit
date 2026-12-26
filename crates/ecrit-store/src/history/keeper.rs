@@ -259,7 +259,7 @@ impl Keeper {
     fn repair(&self, by: Instant) -> Result<(), Fault> {
         let mut state = self.shared().lock();
         let epoch = state.epoch;
-        state.add_fault(epoch, Fault::Damaged(SPOILED.to_owned()));
+        state.add_damage(epoch, Fault::Damaged(SPOILED.to_owned()));
         self.wait_for_file(state, Some(epoch), by)
     }
 
@@ -272,8 +272,7 @@ impl Keeper {
         by: Instant,
     ) -> Result<(), Fault> {
         let shared = self.shared();
-        // Attempts count from when the old file has been given up.
-        let mut failures = None;
+        let since = state.asked;
         loop {
             let is_given_up = Some(state.epoch) != old;
             if is_given_up && state.trouble.is_none() {
@@ -282,13 +281,13 @@ impl Keeper {
             if state.is_closed() {
                 return Err(CLOSED);
             }
-            if let Some(fault) = state.trouble.clone().filter(|_| is_given_up)
-                && state.failures > *failures.get_or_insert(state.failures)
-            {
-                return Err(fault);
+            if is_given_up {
+                if let Some(fault) = shared.refused_since(&mut state, since) {
+                    return Err(fault);
+                }
+            } else {
+                shared.work.notify_one();
             }
-            state.is_urgent = true;
-            shared.work.notify_one();
             let Some(left) = by.checked_duration_since(Instant::now()) else {
                 return Err(state.why_not().unwrap_or(Fault::NoAnswer));
             };
@@ -505,7 +504,7 @@ impl Keeper {
         let shared = self.shared();
         shared.check_process()?;
         let mut state = shared.lock();
-        let (goal, failures) = (state.handed, state.failures);
+        let (goal, since) = (state.handed, state.asked);
         state.wanted.edit = state.wanted.edit.max(goal.edit);
         state.wanted.notes = state.wanted.notes.max(goal.notes);
         state.is_urgent = state.is_tried_again().is_some();
@@ -514,7 +513,7 @@ impl Keeper {
             if state.life == Life::Over {
                 return Err(CLOSED);
             }
-            if let Some(fault) = state.is_tried_again().filter(|_| state.failures > failures) {
+            if let Some(fault) = shared.refused_since(&mut state, since) {
                 return Err(fault);
             }
             let Some(left) = by.checked_duration_since(Instant::now()) else {
@@ -661,12 +660,12 @@ impl Keeper {
             state.is_urgent = true;
             shared.work.notify_one();
         }
-        let failures = state.failures;
+        let since = state.asked;
         while state.life != Life::Over {
             let left = by.checked_duration_since(Instant::now());
             // After [`Keeper::leave`] nobody has seen to it that every edit is safe.
             let is_unsure = state.is_gone || state.life == Life::Dropped;
-            if is_unsure && (left.is_none() || state.failures > failures) {
+            if is_unsure && (left.is_none() || shared.refused_since(&mut state, since).is_some()) {
                 let unknown = if state.is_gone {
                     Fault::Gone
                 } else {

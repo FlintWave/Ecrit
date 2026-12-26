@@ -16,9 +16,10 @@ pub(super) fn run(shared: &Shared) {
         // Whatever it had in its hands is gone. The thread that writes gives it another file.
         let mut state = shared.lock();
         state.is_flusher_out = false;
-        state.flushing = None;
+        let work = state.flushing.take();
+        let work = work.unwrap_or_else(|| state.begins());
         let epoch = state.epoch;
-        state.add_fault(epoch, Fault::Panicked(said(&*panic)));
+        state.add_fault(epoch, work, Fault::Panicked(said(&*panic)));
         drop(state);
         shared.wake_all();
     }
@@ -36,6 +37,8 @@ fn work(shared: &Shared) {
 struct Task {
     flusher: Flusher,
     epoch: u64,
+    /// The number of this flush.
+    work: u64,
     begun: Instant,
     /// Otherwise it is only looked whether the files are there.
     flushes: bool,
@@ -68,10 +71,12 @@ fn next(shared: &Shared, last: Option<Instant>) -> Option<Task> {
     };
     let flusher = state.flusher.take()?;
     state.is_flusher_out = true;
-    state.flushing = state.ask();
+    let work = state.begins();
+    state.flushing = Some(work);
     let task = Task {
         flusher,
         epoch: state.epoch,
+        work,
         begun: Instant::now(),
         flushes,
         at: state.committed,
@@ -129,7 +134,7 @@ fn finish(shared: &Shared, task: Task, done: Result<(), Fault>) {
         }
         Err(fault) => {
             old = Some(task.flusher);
-            state.add_fault(task.epoch, fault);
+            state.add_fault(task.epoch, task.work, fault);
         }
     }
     drop(state);
