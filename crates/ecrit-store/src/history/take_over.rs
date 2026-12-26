@@ -41,6 +41,8 @@ pub(super) struct TakingOver {
     /// The files that stay because one of them, or a table in it, cannot be read at all. It might have said
     /// that earlier ones have to stay, so all of those do.
     unusable: Numbers,
+    /// The ID of our project, if anything says it.
+    project: Option<String>,
     /// The number of the first edit that has to be somewhere. Earlier ones were erased.
     first: u64,
     /// The first file since something was erased. What is in older ones must not come back.
@@ -309,7 +311,21 @@ impl TakingOver {
         // Those that somebody has put there come last, so that everything is taken from our own if it can be.
         // One that was written once more has its place before the one that it was written for.
         old.sort_by_key(|(is_other, number, _)| (*is_other, Reverse(*number)));
+        let ids = old.iter().filter(|(is_other, ..)| !is_other);
+        let mut ids: Vec<_> = ids
+            .map(|(_, number, path)| (path.clone(), *number))
+            .collect();
+        if listing.has_second_copy {
+            // It is a copy of the newest one, and says more than an older one.
+            ids.insert(ids.len().min(1), (folder.second_copy(), 0));
+        }
+        let mut ids = ids.iter().filter_map(|(path, number)| {
+            Database::look_at_remains(path, *number)
+                .ok()?
+                .known_project()
+        });
         let mut taking = Self {
+            project: to.and_then(Database::known_project).or_else(|| ids.next()),
             remains: vec![],
             has_others: false,
             others: vec![],
@@ -380,6 +396,10 @@ impl TakingOver {
                 Some((_, false)) => return Ok(self.leaves_out(&remains)),
                 None => {}
             }
+        }
+        // One that has an edit of ours is ours, whatever else it says.
+        if same_to.is_none() && is_of_another_project(self.project.as_deref(), &remains.database) {
+            return Ok(self.leaves_out(&remains));
         }
         let last = remains.edits.last().unwrap_or(0);
         // Without anything else it is all that there is.
@@ -483,12 +503,7 @@ impl TakingOver {
     }
 
     pub fn project(&self) -> String {
-        let projects = self
-            .remains
-            .iter()
-            .map(|remains| remains.database.project());
-        let mut known = projects.flatten().filter(|project| !project.is_empty());
-        known.next().unwrap_or_default()
+        self.project.clone().unwrap_or_default()
     }
 
     /// What the app has not shown yet. The newest file that can still say so knows all of it. If one cannot,
@@ -974,13 +989,22 @@ fn take_missing(to: &Database, rows: &[Row]) -> Result<(), Fault> {
     missing.try_for_each(|row| to.insert(row))
 }
 
-/// Whether a file has edits that a history would have too if it had come from that.
+/// Whether a file says that it is of another project than one with this ID. If one of them does not say it, nobody knows.
+fn is_of_another_project(project: Option<&str>, other: &Database) -> bool {
+    project.is_some_and(|own| other.known_project().is_some_and(|other| own != other))
+}
+
+/// Whether a file has edits that a history would have too if it had come from that, or says that it is of another project.
 pub(super) fn is_of_another(history: &Database, path: &Path) -> Result<bool, Fault> {
     let Some(remains) = Remains::of(path, None, HIGHEST)? else {
         return Ok(false);
     };
     let compared = compare(&remains, &Here::of(history)?)?;
-    Ok(compared.map_or(!remains.edits.is_empty(), |(_, is_same)| !is_same))
+    let is_another = || {
+        let project = history.known_project();
+        !remains.edits.is_empty() || is_of_another_project(project.as_deref(), &remains.database)
+    };
+    Ok(compared.map_or_else(is_another, |(_, is_same)| !is_same))
 }
 
 /// What the second copy is to the history beside it.
@@ -1004,16 +1028,19 @@ impl History {
             let packed = copy.last::<Pack>("first_id")?;
             let packed = packed.map_or(Ok(vec![]), |pack| pack.rows())?;
             let row = copy.last::<Row>("id")?.into_iter().chain(packed);
-            Ok((row.max_by_key(|row| row.id), copy.number_in(about::NUMBER)?))
+            let newest = row.max_by_key(|row| row.id);
+            let project = self.database.known_project();
+            let is_other = is_of_another_project(project.as_deref(), &copy);
+            Ok((newest, copy.number_in(about::NUMBER)?, is_other))
         });
-        let Ok((Some(newest), number)) = newest else {
+        let Ok((Some(newest), number, is_other)) = newest else {
             return Ok(SecondCopy::Fine);
         };
-        if newest.id > self.database.newest() {
+        if newest.id > self.database.newest() && !is_other {
             return Ok(SecondCopy::HasMore);
         }
         let own = self.database.edit(newest.id)?;
-        let is_own = own.is_none_or(|own| is_same_edit(&own, &newest));
+        let is_own = own.map_or(!is_other, |own| is_same_edit(&own, &newest));
         let number = number.and_then(|number| u32::try_from(number).ok());
         Ok(if is_own {
             SecondCopy::Fine
@@ -1244,7 +1271,11 @@ impl History {
         self.flusher()?.finish(self.database.reach())?;
         // The next one would take its place.
         if let Some(number) = taking.second_copy.filter(|_| keeps.holds(SECOND_COPY)) {
-            self.folder.set_second_copy_aside(number)?;
+            if taking.is_other(&self.folder.second_copy()) {
+                self.folder.set_other_second_copy_aside(number)?;
+            } else {
+                self.folder.set_second_copy_aside(number)?;
+            }
         }
         let old = taking.old.iter();
         for (_, path) in old.filter(|(number, _)| !keeps.holds(u64::from(*number))) {

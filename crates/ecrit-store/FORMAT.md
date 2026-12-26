@@ -177,7 +177,7 @@ portions, and ends when nobody waits for it any more.
 |---|---|
 | `format` | `1` |
 | `number` | The number in the name of the file. In the second copy that is the file it was made from |
-| `project` | The ID of the project itself as a part, or nothing while there is no project |
+| `project` | The ID of the project itself as a part, or nothing while there is no project. A file in the folder with another ID is of another project, unless both have an edit with the same number, session and time |
 | `made` | Why the file was begun: `new`, `trouble` or `erased` |
 | `follows` | The number of the file whose place it took, or nothing. Another history that stands in the folder with a number that none of the files names is not part of this one |
 | `takes_over` | Only after trouble, and only until it is done: the edits before this number are still to be taken over from the files that were set aside and from the second copy. `0` when all have come over and only the old files are still to be removed. This may be one more than the highest number of an edit |

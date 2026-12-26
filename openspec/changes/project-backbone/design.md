@@ -205,7 +205,11 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - The same goes for the second copy: one that cannot be made because of what is in the file begins a new file once, and after that waits longer and longer.
 - **A note about a lost copy says which document it was of,** or that nobody knows it, and a note about a lost point says whether the history began anew there. Before,
   it was only a number. So when the copy of one document was known to be gone, nobody heard of it when that of another one from the same point went later. A copy
-  that is older than one known to be gone does not count: the project would come back with old words, and nothing would say so. A file that names another project than ours in `meta.project` is another's, whatever its number is.
+  that is older than one known to be gone does not count: the project would come back with old words, and nothing would say so.
+- **A file that names another project than ours in `meta.project` is another's,** whatever its number is. If that row cannot be read, the last point that can be read
+  says the ID. One thing comes before the ID: a file that has an edit of ours, with the same session and time, is ours. A session has a random ID, so that cannot happen
+  by accident, while the ID of a project whose file could not be read at all is made up anew. Nothing is taken from a file of another project, it gets a name
+  that says so, and it is never replaced by our second copy.
 - A copy whose point cannot be read counts for its own document.
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.
   Both are told to whoever resumes, and stay in `found` until the app has shown them.

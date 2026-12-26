@@ -254,12 +254,12 @@ impl Folder {
     /// The same for one that somebody has put there while another was used. The `-wal` file beside it need not
     /// be its own.
     pub(super) fn set_other_aside(&self, number: u32, has_own_wal: bool) -> io::Result<PathBuf> {
-        self.rename_aside(number, self.free_name(number, OTHER), has_own_wal)
+        self.rename_aside(number, self.name_other_aside(number), has_own_wal)
     }
 
     /// What was set aside turns out to be of another history. If its `-wal` file is not its own, that stays alone.
     pub(super) fn is_other_after_all(&self, aside: &SetAside, has_own_wal: bool) -> io::Result<()> {
-        let to = self.free_name(aside.number, OTHER);
+        let to = self.name_other_aside(aside.number);
         self.rename_with(&aside.path, to, has_own_wal).map(|_| ())
     }
 
@@ -299,6 +299,11 @@ impl Folder {
     /// A free name for a history that is set aside now.
     pub(super) fn name_aside(&self, number: u32) -> PathBuf {
         self.free_name(number, "-")
+    }
+
+    /// The same for one of somebody else.
+    pub(super) fn name_other_aside(&self, number: u32) -> PathBuf {
+        self.free_name(number, OTHER)
     }
 
     fn free_name(&self, number: u32, before: &str) -> PathBuf {

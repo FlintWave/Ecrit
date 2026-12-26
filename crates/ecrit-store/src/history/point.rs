@@ -11,7 +11,7 @@ use super::database::{Database, damaged_row, forgive_damage};
 use super::findings::LostCopies;
 use super::folder::Reach;
 use super::format::{Listed, Overview, Unreadable, pack_copy, pack_point, unpack_copy};
-use super::numbers::Numbers;
+use super::numbers::{HIGHEST, Numbers};
 use super::rows::{Copy, Kept, PointRow, number_out, number_to_find};
 use super::stretch::Stretch;
 
@@ -193,6 +193,22 @@ impl Database {
         let after = number_out(row.after)?;
         self.run("DELETE FROM points WHERE after_id = ?1", [after])?;
         self.insert_point(row)
+    }
+
+    /// The ID of the project, by what the file says of itself or else by a point in it. `None` if nobody knows.
+    pub(super) fn known_project(&self) -> Option<String> {
+        let said = self.project().ok().filter(|project| !project.is_empty());
+        said.or_else(|| {
+            let mut next = HIGHEST;
+            for _ in 0..POINTS {
+                let (after, row) = self.point_until(next).ok()??;
+                if let Some(Ok(overview)) = row.map(|row| row.overview()) {
+                    return Some(overview.part.to_string());
+                }
+                next = after.checked_sub(1)?;
+            }
+            None
+        })
     }
 
     /// The last point up to an edit, and the version of every document that it lists and that has a copy. Those need no
