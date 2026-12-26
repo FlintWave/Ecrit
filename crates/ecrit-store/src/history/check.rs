@@ -3,7 +3,7 @@
 //! that are missing. SQLite does not notice a changed byte, and its own check looks only at the structure.
 
 use super::Fault;
-use super::database::{Database, about, damaged, damaged_row};
+use super::database::{Database, damaged, damaged_row};
 use super::format::{Row, Unreadable};
 use super::numbers::Numbers;
 use super::rows::{Copy, FileRow, Kept, Meta, Pack, PointRow, Sitting};
@@ -95,7 +95,7 @@ impl Database {
     fn look_for_point(&self, copy: &Copy) -> Result<(), Fault> {
         let is_there = self.has_point(copy.after)?
             || self.takes_over()?.is_some()
-            || self.numbers_in(about::LOST_COPIES)?.holds(copy.after);
+            || self.lost_copies().points.holds(copy.after);
         is_there.then_some(()).ok_or_else(damaged_row::<PointRow>)
     }
 

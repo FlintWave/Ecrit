@@ -1007,7 +1007,9 @@ fn a_full_copy_that_is_lost_is_told_and_its_file_stays() {
     let (mut history, findings) = history.repair().unwrap();
     assert!(is_empty(&history));
     assert!(findings.damaged.is_some() && findings.lost.is_empty());
-    assert_eq!(findings.lost_copies.runs(), [(0, 0)]);
+    let copies = &findings.lost_copies.copies;
+    assert_eq!(copies[&life.story.drafts[0]].runs(), [(0, 0)]);
+    assert_eq!(findings.lost_copies.count(), 1);
     let kept = set_aside(&life.folder);
     assert_eq!(kept.len(), 1);
     // It is not told again when there is trouble later.
@@ -1077,6 +1079,7 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
     history.close().unwrap();
     std::fs::remove_file(life.folder.second_copy()).unwrap();
     let conn = rusqlite::Connection::open(life.folder.history(1)).unwrap();
+    let mut copies = 0;
     for change in [
         "UPDATE packs SET data = zeroblob(9)
          WHERE first_id = (SELECT first_id FROM packs ORDER BY last_id - first_id DESC LIMIT 1)",
@@ -1085,7 +1088,8 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
         "UPDATE copies SET at_ms = 1
          WHERE after_id = (SELECT min(after_id) FROM copies WHERE after_id > 0)",
     ] {
-        assert!(conn.execute(change, []).unwrap() > 0, "{change}");
+        copies = conn.execute(change, []).unwrap();
+        assert!(copies > 0, "{change}");
     }
     drop(conn);
     let mut history = life.begins_again(life.story.len()).unwrap();
@@ -1107,7 +1111,8 @@ fn a_kill_between_two_steps_of_taking_over_hides_nothing() {
         "{found:?}"
     );
     assert_eq!(found.lost_files.runs(), [(3, 3)]);
-    assert_eq!(found.lost_copies.count(), 1);
+    assert_eq!(found.lost_copies.count(), copies as u64);
+    assert_eq!(found.lost_copies.copies.len(), copies);
     assert!(found.damaged.is_some());
     for (n, (scratch, before)) in left.iter().enumerate() {
         let folder = Folder::new(scratch.path());
@@ -1319,7 +1324,8 @@ fn a_repair_that_is_killed_is_told_all_the_same() {
         let (mut history, findings) = History::open(&folder).unwrap().unwrap();
         assert!(findings.damaged.is_some(), "killed at step {step}");
         assert_eq!(findings.lost.runs(), [(101, 200)], "killed at step {step}");
-        assert_eq!(findings.lost_copies.runs(), [(300, 300)]);
+        assert_eq!(findings.lost_copies.points.runs(), [(300, 300)]);
+        assert_eq!(findings.lost_copies.count(), 1);
         assert_eq!(history.database().lost(), &findings.lost);
         let rows = history.database().all_rows().unwrap();
         let numbers: Vec<u64> = rows.iter().map(|row| row.id).collect();

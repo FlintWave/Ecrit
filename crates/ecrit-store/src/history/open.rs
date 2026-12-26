@@ -507,7 +507,6 @@ impl History {
                 Ok(Some(found)) => findings.add(found),
                 Ok(None) => return,
                 Err(fault) => {
-                    self.database.roll_back();
                     findings.unfinished = Some(fault);
                     return;
                 }

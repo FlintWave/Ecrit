@@ -215,10 +215,7 @@ impl History {
         // is the best there is. Damage can be repaired first.
         let is_told = match recalled.bad {
             Some(bad) => database.lost().holds(bad.id),
-            None => {
-                let lost = database.numbers_in(about::LOST_COPIES)?;
-                !recalled.is_older() || lost.holds_any(0, until)
-            }
+            None => !recalled.is_older() || database.lost_copies().holds_any(0, until),
         };
         if !is_told {
             let what = "The project cannot be read as it was at that time.";
@@ -384,19 +381,19 @@ impl History {
         let files = self.files_without_words(until, forget)?;
         let lost = self.database.lost().after(until);
         let lost_files = self.database.numbers_in(about::LOST_FILES)?;
-        let lost_copies = self.database.numbers_in(about::LOST_COPIES)?;
+        let lost_copies = self.database.lost_copies().after(until);
         let found = self.database.found()?;
         let is_older = erasure.first.as_ref().is_some_and(|first| first.is_older);
         self.folder
             .about_to(|| Step::Commit(erasure.to.path().to_owned()))?;
         erasure.to.at_once(|to| {
-            points.iter().try_for_each(|point| to.insert(point))?;
+            points.iter().try_for_each(|point| to.insert_point(point))?;
             copies.iter().try_for_each(|copy| to.insert(copy))?;
             to.set_sessions(&sessions)?;
             files.iter().try_for_each(|row| to.insert(row))?;
             to.add_lost(&lost)?;
             to.add_numbers(about::LOST_FILES, &lost_files)?;
-            to.add_numbers(about::LOST_COPIES, &lost_copies.after(until))?;
+            to.add_lost_copies(&lost_copies)?;
             if is_older {
                 // The copy that a later point lists may be one that is lost, from before the erased part.
                 to.note_missing_copies(until, &|| true)?;

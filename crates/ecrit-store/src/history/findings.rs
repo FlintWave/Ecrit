@@ -2,7 +2,7 @@
 //! What came to light about a history. The file remembers it until the app has shown it to the writer, so an
 //! app that is killed in between tells it the next time.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ecrit_core::PartId;
@@ -31,9 +31,8 @@ pub struct Findings {
     pub lost: Numbers,
     /// The rows about script files that are gone.
     pub lost_files: Numbers,
-    /// The edits after which there was a point, or a full copy of a document, that is gone. The document can still be
-    /// read if there is an earlier copy and the edits since. If not, nothing leads to it any more.
-    pub lost_copies: Numbers,
+    /// The points and full copies that are gone.
+    pub lost_copies: LostCopies,
     /// The parts of the project that are older than they were in the end, because edits in them are lost, and those
     /// of which nothing is left. The project went on without what is missing.
     pub older: BTreeSet<PartId>,
@@ -48,6 +47,147 @@ pub struct Findings {
     /// Not all could be taken over from the file that was set aside, for this reason. It is tried again at
     /// the next opening, and by [`History::take_over_some`](super::open::History::take_over_some).
     pub unfinished: Option<Fault>,
+}
+
+/// The points and full copies of documents that are gone, by the edits after which they were. The project can still be read
+/// if there is an earlier point and the edits since. If not, nothing leads to it any more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LostCopies {
+    pub points: Numbers,
+    /// Those of them where the history began anew. Every document had a copy there.
+    pub starts: Numbers,
+    /// The copies of each document. If nobody knows when one was made, it is the point that lists it.
+    pub copies: BTreeMap<PartId, Numbers>,
+    /// Copies of which nobody knows the document.
+    pub unknown: Numbers,
+}
+
+impl LostCopies {
+    /// Adds the copy of a document that was made after an edit.
+    pub(super) fn add_copy(&mut self, part: Option<PartId>, after: u64) {
+        let copies = match part {
+            Some(part) => self.copies.entry(part).or_default(),
+            None => &mut self.unknown,
+        };
+        copies.add(after, after);
+    }
+
+    pub fn add_all(&mut self, others: &Self) {
+        self.points.add_all(&others.points);
+        self.starts.add_all(&others.starts);
+        self.unknown.add_all(&others.unknown);
+        for (part, copies) in &others.copies {
+            self.copies.entry(*part).or_default().add_all(copies);
+        }
+    }
+
+    /// The same with a change of each list. Of a document that has none left, nothing stays.
+    fn each(&self, change: impl Fn(Option<PartId>, &Numbers) -> Numbers) -> Self {
+        let copies = self.copies.iter();
+        let copies = copies.map(|(part, copies)| (*part, change(Some(*part), copies)));
+        Self {
+            points: change(None, &self.points),
+            starts: change(None, &self.starts),
+            copies: copies.filter(|(_, copies)| !copies.is_empty()).collect(),
+            unknown: change(None, &self.unknown),
+        }
+    }
+
+    /// Those that are in here and not in the others.
+    pub fn without(&self, others: &Self) -> Self {
+        let left = self.each(|part, copies| {
+            let known = part.and_then(|part| others.copies.get(&part));
+            known.map_or_else(|| copies.clone(), |known| copies.without(known))
+        });
+        Self {
+            points: self.points.without(&others.points),
+            starts: self.starts.without(&others.starts),
+            unknown: self.unknown.without(&others.unknown),
+            ..left
+        }
+    }
+
+    /// Those that were made after a later edit than this one.
+    pub(super) fn after(&self, number: u64) -> Self {
+        self.each(|_, copies| copies.after(number))
+    }
+
+    /// Whether a copy of a document is gone, or may be, that was made after one of these edits.
+    pub(super) fn may_hold(&self, part: PartId, first: u64, last: u64) -> bool {
+        let copies = self.copies.get(&part);
+        copies.is_some_and(|copies| copies.holds_any(first, last))
+            || self.unknown.holds_any(first, last)
+    }
+
+    /// Whether anything is gone that was made after one of these edits.
+    pub fn holds_any(&self, first: u64, last: u64) -> bool {
+        let copies = self.copies.values();
+        let mut all = copies.chain([&self.points, &self.unknown]);
+        all.any(|numbers| numbers.holds_any(first, last))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0 && self.starts.is_empty()
+    }
+
+    pub fn count(&self) -> u64 {
+        let copies: u64 = self.copies.values().map(Numbers::count).sum();
+        self.points.count() + copies + self.unknown.count()
+    }
+
+    pub(super) fn to_text(&self) -> String {
+        // There is nothing in it that could not be written.
+        serde_json::to_string(&WrittenCopies::of(self)).unwrap_or_default()
+    }
+
+    pub(super) fn from_text(text: &str) -> Option<Self> {
+        // A list would do as well for the reader of JSON.
+        let text = text.starts_with('{').then_some(text)?;
+        serde_json::from_str::<WrittenCopies>(text).ok()?.read()
+    }
+}
+
+/// Lost copies as they stand in the file. What is not there is not known to be lost.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct WrittenCopies {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    points: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    starts: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    copies: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    unknown: String,
+}
+
+impl WrittenCopies {
+    fn of(lost: &LostCopies) -> Self {
+        let copies = lost.copies.iter();
+        Self {
+            points: lost.points.to_string(),
+            starts: lost.starts.to_string(),
+            copies: copies
+                .map(|(part, copies)| (part.to_string(), copies.to_string()))
+                .collect(),
+            unknown: lost.unknown.to_string(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn read(self) -> Option<LostCopies> {
+        let copies = self.copies.into_iter();
+        let copies = copies.map(|(part, copies)| Some((part.parse().ok()?, copies.parse().ok()?)));
+        Some(LostCopies {
+            points: self.points.parse().ok()?,
+            starts: self.starts.parse().ok()?,
+            copies: copies.collect::<Option<_>>()?,
+            unknown: self.unknown.parse().ok()?,
+        })
+    }
 }
 
 /// What became of erasing that was interrupted.
@@ -70,8 +210,8 @@ struct Written {
     lost: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     lost_files: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    lost_copies: String,
+    #[serde(skip_serializing_if = "WrittenCopies::is_empty")]
+    lost_copies: WrittenCopies,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     older: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -150,7 +290,7 @@ impl Findings {
             damaged: damaged.map(|what| what.chars().take(LETTERS).collect()),
             lost: self.lost.to_string(),
             lost_files: self.lost_files.to_string(),
-            lost_copies: self.lost_copies.to_string(),
+            lost_copies: WrittenCopies::of(&self.lost_copies),
             older: self.older.iter().map(PartId::to_string).collect(),
             missing: self.missing.iter().map(PartId::to_string).collect(),
             is_end_unknown: self.is_mark_lost,
@@ -173,7 +313,7 @@ impl Findings {
             damaged: damaged.map(|what| what.chars().take(LETTERS).collect()),
             lost: written.lost.parse().ok()?,
             lost_files: written.lost_files.parse().ok()?,
-            lost_copies: written.lost_copies.parse().ok()?,
+            lost_copies: written.lost_copies.read()?,
             older: parts(written.older)?,
             missing: parts(written.missing)?,
             is_mark_lost: written.is_end_unknown,
@@ -228,7 +368,12 @@ mod tests {
     fn what_is_written_comes_back() {
         let all = Findings {
             lost_files: "4-4".parse().unwrap(),
-            lost_copies: "0-0 7-7".parse().unwrap(),
+            lost_copies: LostCopies {
+                points: "0-0 7-7".parse().unwrap(),
+                starts: "0-0".parse().unwrap(),
+                copies: [(PartId::from_u128(3), "0-0 7-7".parse().unwrap())].into(),
+                unknown: "9-9".parse().unwrap(),
+            },
             older: [PartId::from_u128(3), PartId::from_u128(5)].into(),
             missing: [PartId::from_u128(4)].into(),
             is_mark_lost: true,
@@ -245,6 +390,8 @@ mod tests {
             "",
             "[]",
             r#"{"lost":"5-1"}"#,
+            r#"{"lost_copies":"5-5"}"#,
+            r#"{"lost_copies":{"copies":{"draft":"5-5"}}}"#,
             r#"{"erasing":"maybe"}"#,
             wrong_part,
         ] {
@@ -253,6 +400,33 @@ mod tests {
         let long = found(&"é".repeat(LETTERS + 1), "");
         let read = Findings::from_text(&long.to_text()).unwrap();
         assert_eq!(read.damaged, Some("é".repeat(LETTERS)));
+    }
+
+    #[test]
+    fn a_lost_copy_is_of_one_document() {
+        let [one, two] = [1, 2].map(PartId::from_u128);
+        let mut lost = LostCopies::default();
+        assert!(lost.is_empty() && !lost.holds_any(0, u64::MAX));
+        lost.add_copy(Some(one), 5);
+        lost.points.add(8, 8);
+        assert!(lost.may_hold(one, 5, 5) && !lost.may_hold(one, 6, 9));
+        assert!(!lost.may_hold(two, 0, 9));
+        assert!(lost.holds_any(8, 8) && lost.holds_any(5, 5) && !lost.holds_any(6, 7));
+        let known = lost.clone();
+        lost.add_copy(None, 6);
+        assert!(lost.may_hold(two, 6, 6) && lost.may_hold(one, 6, 9));
+        lost.add_copy(Some(two), 5);
+        assert_eq!((lost.count(), known.count()), (4, 2));
+        let new = lost.without(&known);
+        assert_eq!(new.copies.keys().collect::<Vec<_>>(), [&two]);
+        assert!(new.points.is_empty() && new.unknown.holds(6));
+        assert_eq!(known.without(&lost), LostCopies::default());
+        let later = lost.after(5);
+        assert!(later.copies.is_empty() && later.unknown.holds(6) && later.points.holds(8));
+        let mut all = known.clone();
+        all.add_all(&new);
+        assert_eq!(all, lost);
+        assert_eq!(LostCopies::from_text(&all.to_text()), Some(all));
     }
 
     /// Something can come to light between showing the findings and saying so.

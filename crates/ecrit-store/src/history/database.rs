@@ -2,7 +2,9 @@
 //! One history file. All of this is used by one thread at a time, and none of it by the thread that the
 //! writer types on.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -17,6 +19,7 @@ use rusqlite::{
 };
 
 use super::Fault;
+use super::findings::LostCopies;
 use super::folder::{Reach, are_plain, wal_of};
 use super::format::{
     FORMAT, Row, Stored, Unreadable, pack, unpack_copy, unpack_frame, unpack_rest,
@@ -148,6 +151,10 @@ pub struct Database {
     next_file: u64,
     /// The edits that are missing for good.
     lost: Numbers,
+    /// The points and full copies that are.
+    lost_copies: Arc<LostCopies>,
+    /// Where the history last began anew: the number of that point, or 0, and up to which edit that is known.
+    begins: Cell<(u64, u64)>,
     /// The last known frame of each document, and the row in which it is written.
     frames: HashMap<PartId, (Frame, u64)>,
     /// The tables of a damaged file that are not to be found.
@@ -203,6 +210,7 @@ impl Database {
             let lost = lost.parse();
             database.lost = lost.map_err(|_| damaged("The list of lost edits is damaged."))?;
         }
+        database.lost_copies = Arc::new(database.read_lost_copies()?);
         // The newest of everything is read with its checksum. What follows is built on it.
         let last = [
             database.last::<Row>("id")?.map(|row| row.id),
@@ -261,6 +269,8 @@ impl Database {
             last_file: 0,
             next_file: 1,
             lost: Numbers::default(),
+            lost_copies: Arc::default(),
+            begins: Cell::default(),
             frames: HashMap::new(),
             gone: vec![],
         }
@@ -379,14 +389,7 @@ impl Database {
         Ok(())
     }
 
-    /// Undoes what a panic has left half done.
-    pub(super) fn roll_back(&mut self) {
-        if !self.is_alone() {
-            let _ = self.conn().execute_batch("ROLLBACK");
-        }
-    }
-
-    /// Does several writes as one: all of them are there afterwards, or none.
+    /// Does several writes as one: all of them are there afterwards, or none. That goes for a panic too.
     pub fn at_once<T>(
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T, Fault>,
@@ -397,19 +400,25 @@ impl Database {
         }
         self.conn().execute_batch("BEGIN IMMEDIATE")?;
         let (newest, lost) = (self.newest, self.lost.clone());
+        let lost_copies = Arc::clone(&self.lost_copies);
         let files = (self.last_file, self.next_file);
-        let done = work(self).and_then(|done| {
-            self.conn().execute_batch("COMMIT")?;
-            Ok(done)
+        let done = catch_unwind(AssertUnwindSafe(|| work(self)));
+        let done = done.map(|done| {
+            done.and_then(|done| {
+                self.conn().execute_batch("COMMIT")?;
+                Ok(done)
+            })
         });
-        if done.is_err() {
+        if !matches!(done, Ok(Ok(_))) {
             // After some faults SQLite has rolled back by itself, and then this only says so.
             let _ = self.conn().execute_batch("ROLLBACK");
             (self.newest, self.lost) = (newest, lost);
+            self.lost_copies = lost_copies;
             (self.last_file, self.next_file) = files;
+            self.begins.take();
             self.frames.clear();
         }
-        done
+        done.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
     /// What the file says about itself.
@@ -517,8 +526,74 @@ impl Database {
         Ok(())
     }
 
+    /// The points and full copies that are missing for good.
+    pub(super) fn lost_copies(&self) -> &LostCopies {
+        &self.lost_copies
+    }
+
+    /// The same as the file says it now.
+    pub(super) fn read_lost_copies(&self) -> Result<LostCopies, Fault> {
+        let lost = self.meta(about::LOST_COPIES)?;
+        let lost = lost.map(|text| LostCopies::from_text(&text));
+        let lost = lost.map(|lost| lost.ok_or_else(|| damaged(SENSELESS)));
+        Ok(lost.transpose()?.unwrap_or_default())
+    }
+
+    /// Writes down that points or full copies are missing for good.
+    pub(super) fn add_lost_copies(&mut self, new: &LostCopies) -> Result<(), Fault> {
+        if new.without(&self.lost_copies).is_empty() {
+            return Ok(());
+        }
+        let mut all = LostCopies::clone(&self.lost_copies);
+        all.add_all(new);
+        self.set_meta(about::LOST_COPIES, &all.to_text())?;
+        self.lost_copies = Arc::new(all);
+        Ok(())
+    }
+
+    /// The last point up to an edit where the history begins anew, or 0. What is before it says nothing about what comes
+    /// after it. That goes for a point that is damaged or known to be gone too, because its number is all that is needed.
+    pub(super) fn begins(&self, to: u64) -> Result<u64, Fault> {
+        let starts = &self.lost_copies.starts;
+        let gone = starts.last_in_both(starts, to).unwrap_or(0);
+        Ok(self.last_that_starts(to)?.max(gone))
+    }
+
+    fn last_that_starts(&self, to: u64) -> Result<u64, Fault> {
+        let (known, known_to) = self.begins.get();
+        if (known..=known_to).contains(&to) {
+            return Ok(known);
+        }
+        // There can be many points. Nearly always this is asked for the last one, or for one after the other.
+        let (known, after) = if to > known_to {
+            (known, known_to)
+        } else {
+            (0, 0)
+        };
+        let query = "SELECT after_id FROM points
+                     WHERE after_id BETWEEN ?1 AND ?2 AND starts <> 0 ORDER BY after_id DESC LIMIT 1";
+        let mut query = self.prepare(query)?;
+        let found = query.query_row([number_to_find(after), number_to_find(to)], |row| {
+            row.get::<_, i64>(0)
+        });
+        let found = found
+            .optional()?
+            .map(|found| u64::try_from(found).unwrap_or(0));
+        let begins = found.unwrap_or(known).min(to);
+        self.begins.set((begins, to));
+        Ok(begins)
+    }
+
     pub(super) fn insert<T: Kept>(&self, row: &T) -> Result<(), Fault> {
         row.insert(self.conn())
+    }
+
+    /// As [`Database::insert`], for a point.
+    pub(super) fn insert_point(&self, point: &PointRow) -> Result<(), Fault> {
+        if point.after <= self.begins.get().1 {
+            self.begins.take();
+        }
+        self.insert(point)
     }
 
     /// Writes a record. When this returns, a crash of the app does not lose it any more, and after the next flush a

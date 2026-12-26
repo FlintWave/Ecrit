@@ -13,9 +13,11 @@ are ignored.
 2. Open it with any SQLite. In `points`, find the row with the highest `after_id` that is not above the edit you want. Its `data`,
    unpacked with `zstd -d`, has the fields of the project itself and a list of all documents with their versions at that point.
 3. For each of them, find the row in `copies` with its `part` and the highest `after_id` that is not above that of the point. Its
-   `version` has to be the one in the list, and if the point has 1 in `starts`, its `after_id` has to be that of the point. Its `data`,
-   unpacked in the same way, is the document at that point. If a copy is missing or damaged, take an earlier point, and compare what
-   comes of it with the list of the later one: a document that is at another version there is not what it was.
+   `version` has to be the one in the list. Its `data`, unpacked in the same way, is the document at that point. Two things have to hold.
+   No point with 1 in `starts` may lie between the copy and the point: the history began anew there, and what was before it can have the same
+   version and other words. And `lost_copies` in `meta` must not say that a later copy of this document is gone. If a copy is missing or
+   damaged, take an earlier point back to the last one with 1 in `starts`, and compare what comes of it with the list of the later
+   one: a document that is at another version there is not what it was.
 4. Apply the edits with higher numbers in the order of their numbers, each to the part that it names. They are in `records`, and older
    ones in `packs`. The `base` of each has to be the version that this part has reached so far. If it is not, an edit of this part is
    missing before it, and all later ones of the same part are to be left out as well. The other parts are not touched by that. An edit
@@ -184,16 +186,17 @@ portions, and ends when nobody waits for it any more.
 | `first` | Only after erasing: the number of the first edit that has to be there. Those before it were erased. In a history from which nothing was ever erased, it is 1 |
 | `lost` | Only when edits are missing for good: the first and last numbers of every gap, as in `12-15 700-700`. Any other number that is missing from the first edit on means damage. A number in here can still have a row: what is left of an edit of several parts of which other records are gone. That is no whole edit, but it still counts for the part it changes |
 | `lost_files` | The same for rows in `files` |
-| `lost_copies` | The same for points and full copies: the numbers of the edits after which there was one that is gone. If nobody knows when a copy was made, it is the number of the point that lists it. The project is still there if an earlier point and the edits since are |
+| `lost_copies` | The same for points and full copies, as a JSON object (see below). The numbers are those of the edits after which there was one that is gone. If nobody knows when a copy was made, it is the number of the point that lists it. The project is still there if an earlier point and the edits since are |
 | `keeps` | Only after trouble: the numbers of the files that stay although everything has been taken over from them, written as in `lost`. Something in them could not be read, or something is missing and one of them may have it. They go when the history is erased. `0` means that the second copy of that time stays too. If taking over fails twice because of what is in the files, what it failed on is left out, and all of them stay |
 | `found` | What has come to light about the history and was not shown to the writer yet, as a JSON object |
 
 An object in `found` with everything that can be in it. What was not found is left out:
 
-`{"damaged":"A row is damaged.","lost":"12-15 700-700","lost_files":"4-4","lost_copies":"0-0 7-7","older":["00000000000000000000000000000003","00000000000000000000000000000005"],"missing":["00000000000000000000000000000004"],"is_end_unknown":true,"erasing":"not_done"}`
+`{"damaged":"A row is damaged.","lost":"12-15 700-700","lost_files":"4-4","lost_copies":{"points":"0-0 7-7","starts":"0-0","copies":{"00000000000000000000000000000003":"0-0 7-7"},"unknown":"9-9"},"older":["00000000000000000000000000000003","00000000000000000000000000000005"],"missing":["00000000000000000000000000000004"],"is_end_unknown":true,"erasing":"not_done"}`
 
 `damaged` says what was wrong, in at most 500 characters. `lost`, `lost_files` and `lost_copies` are the part of the keys above that is
-new. `older` are the parts that are known to be older than they were, and `missing` those of which nothing could be read. `is_end_unknown` means that `flushed` was missing or damaged, so nobody knows whether something is missing at the end. `erasing`
+new. In `lost_copies`, `points` are points, `starts` are those of them where the history began anew, `copies` are the full copies of each
+document, and `unknown` are copies of which nobody knows the document. `older` are the parts that are known to be older than they were, and `missing` those of which nothing could be read. `is_end_unknown` means that `flushed` was missing or damaged, so nobody knows whether something is missing at the end. `erasing`
 says what became of erasing that was interrupted: `finished` or `not_done`.
 
 ## `sessions`: when the project was open

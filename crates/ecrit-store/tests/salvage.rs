@@ -14,6 +14,7 @@ use ecrit_core::{
     Command, Document, DocumentKind, FieldChange, Fields, Origin, ParaId, ParaKind, Paragraph,
     PartId, Place, Project, Session,
 };
+use ecrit_store::history::Fault;
 use ecrit_store::history::format::Stored;
 use ecrit_store::history::open::{History, Recalled};
 use ecrit_store::history::point::Point;
@@ -420,7 +421,13 @@ fn every_part_comes_back_as_far_as_it_can_be_had() {
             if let What::Record(id) = what {
                 assert!(findings.lost.holds(*id), "{what:?} of {:?}", ruin.harms);
             } else if let Some(mut told) = told {
-                let is_told = told.any(|after| findings.lost_copies.holds(after));
+                let lost = &findings.lost_copies;
+                let is_told = told.any(|after| match what {
+                    What::Copy(part, _) => {
+                        lost.copies.get(part).is_some_and(|lost| lost.holds(after))
+                    }
+                    _ => lost.points.holds(after),
+                });
                 assert!(is_told, "{what:?} of {:?}", ruin.harms);
             } else {
                 unknown += 1;
@@ -786,7 +793,8 @@ fn forked() -> Fork {
     }
 }
 
-/// Of the second time only the edits after it can be read. They do not go on from the first one.
+/// Of the second time only the edits after it can be read. The draft does not go on from the first one. The others may, but
+/// nobody knows that, so they are named too.
 #[test]
 fn what_fits_only_by_accident_is_left_out() {
     let fork = forked();
@@ -821,7 +829,8 @@ fn what_fits_only_by_accident_is_left_out() {
     let project = recalled.past.project();
     assert_eq!(project.document(*draft), fork.old[5].document(*draft));
     assert_eq!(project.document(*plan), fork.new[3].document(*plan));
-    assert_eq!((recalled.older, recalled.missing), (vec![*draft], vec![]));
+    let all: Vec<PartId> = project.documents().map(Document::part).collect();
+    assert_eq!((recalled.older, recalled.missing), (all, vec![]));
 }
 
 /// Where the history begins anew nothing from before is what it was, whatever its version. Without the copy that was
@@ -859,6 +868,167 @@ fn a_draft_at_a_new_beginning_is_never_taken_from_before_it() {
             assert_eq!(check(&mut history), Ok(()));
         }
     }
+}
+
+impl Fork {
+    /// Writes edits and these points, and closes the history. Then these changes are made, each of so many rows. `?1` in
+    /// them is the draft.
+    fn opens_after(&self, edits: usize, points: &[&Point], changes: &[(&str, usize)]) -> History {
+        let mut history = self.life.begin();
+        let database = history.database_mut();
+        for stored in &self.records[..edits] {
+            database.append(stored).unwrap();
+        }
+        points.iter().for_each(|point| database.put(point).unwrap());
+        let path = database.path().to_owned();
+        history.close().unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        for (change, rows) in changes {
+            let done = conn.execute(change, [self.draft.to_string()]);
+            assert_eq!(done, Ok(*rows), "{change}");
+        }
+        drop(conn);
+        self.life.opens().0
+    }
+}
+
+/// Behind a new beginning a draft comes to the version again that it had once before. When its later copies are gone, the
+/// words from before are not what a later point lists.
+#[test]
+fn a_draft_is_never_taken_from_before_the_last_new_beginning() {
+    for change in [
+        "DELETE FROM copies WHERE after_id >= 5 AND part = ?1",
+        "UPDATE copies SET at_ms = 9 WHERE after_id >= 5 AND part = ?1",
+    ] {
+        let fork = forked();
+        let (draft, old, new) = (fork.draft, &fork.old, &fork.new);
+        assert_eq!(new[1].version_of(draft), old[4].version_of(draft));
+        let points = [
+            Point::of(&old[4], draft, 4, 0, None).unwrap(),
+            Point::of(&new[0], draft, 5, 0, None).unwrap(),
+            Point::of(&new[1], draft, 6, 0, Some(&new[0].versions())).unwrap(),
+        ];
+        let points: Vec<&Point> = points.iter().collect();
+        let mut history = fork.opens_after(6, &points, &[(change, 2)]);
+        for n in 0..3 {
+            let recalled = history.recall(None, 10).unwrap().unwrap();
+            let named = (recalled.older, recalled.missing);
+            assert_eq!(named, (vec![draft], vec![]), "{change}, repaired {n} times");
+            history = history.repair().unwrap().0;
+            assert_eq!(check(&mut history), Ok(()));
+        }
+    }
+}
+
+/// The same where the point itself cannot be read. Its copies say what everything was, whatever the versions are, and
+/// what has no copy there is named.
+#[test]
+fn a_new_beginning_that_cannot_be_read_is_one_all_the_same() {
+    let spoils = (
+        "UPDATE points SET at_ms = 9 WHERE after_id = 5 AND ?1 = ?1",
+        1,
+    );
+    let of_draft = "DELETE FROM copies WHERE after_id = 5 AND part = ?1";
+    let of_others = "DELETE FROM copies WHERE after_id = 5 AND part <> ?1";
+    let others = forked().new[2].documents().count() - 1;
+    for gone in [vec![], vec![(of_draft, 1)], vec![(of_others, others)]] {
+        let fork = forked();
+        let (draft, plan, old, new) = (fork.draft, fork.plan, &fork.old, &fork.new);
+        assert_eq!(new[2].version_of(draft), old[5].version_of(draft));
+        let itself = new[2].part();
+        let points = [
+            Point::of(&old[4], draft, 4, 0, None).unwrap(),
+            Point::of(&new[2], draft, 5, 0, None).unwrap(),
+        ];
+        let points: Vec<&Point> = points.iter().collect();
+        let changes = [vec![spoils], gone.clone()].concat();
+        let history = fork.opens_after(5, &points, &changes);
+        let recalled = history.recall(None, 10).unwrap().unwrap();
+        let project = recalled.past.project();
+        for own in new[2].documents() {
+            let is_draft = own.part() == draft;
+            let has_copy = gone
+                .iter()
+                .all(|(change, _)| (*change == of_draft) != is_draft);
+            let is_named = recalled.older.contains(&own.part());
+            assert_eq!(is_named, !has_copy, "{gone:?}: {:?}", recalled.older);
+            let read = project.document(own.part());
+            assert!(
+                is_named || read == Some(own),
+                "{gone:?}: {read:?} is not {own:?}"
+            );
+        }
+        assert!(project.document(plan).is_some() && recalled.missing.is_empty());
+        // Nobody knows its fields.
+        assert!(recalled.older.contains(&itself), "{gone:?}");
+    }
+}
+
+/// That a copy is lost is known of one document. When that of another one from the same point vanishes later, it is news.
+#[test]
+fn a_copy_that_is_lost_does_not_hide_that_another_one_is() {
+    let fork = forked();
+    let (draft, old) = (fork.draft, &fork.old);
+    let points = [
+        Point::of(&old[0], draft, 0, 0, None).unwrap(),
+        Point::of(&old[3], draft, 3, 0, None).unwrap(),
+    ];
+    let points: Vec<&Point> = points.iter().collect();
+    let spoils = "UPDATE copies SET at_ms = 9 WHERE after_id = 3 AND part = ?1";
+    let history = fork.opens_after(4, &points, &[(spoils, 1)]);
+    let (mut history, found) = history.repair().unwrap();
+    let lost = &found.lost_copies;
+    assert!(
+        lost.count() == 1 && lost.copies[&draft].holds(3),
+        "{found:?}"
+    );
+    assert_eq!(check(&mut history), Ok(()));
+    let path = history.database().path().to_owned();
+    history.close().unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let change = "DELETE FROM copies WHERE part = ?1 AND after_id = 3";
+    assert_eq!(conn.execute(change, [fork.plan.to_string()]), Ok(1));
+    drop(conn);
+    let (mut history, _) = History::open(&fork.life.folder).unwrap().unwrap();
+    let checked = check(&mut history);
+    assert!(matches!(checked, Err(Fault::Damaged(_))), "{checked:?}");
+}
+
+/// A draft of which nothing was left was named when the history went on without it. That is said once.
+#[test]
+fn a_draft_that_is_known_to_be_gone_is_not_named_again() {
+    let fork = forked();
+    let (draft, plan, old) = (fork.draft, fork.plan, &fork.old);
+    let other = drafts_of(&old[0])
+        .into_iter()
+        .find(|part| *part != draft)
+        .unwrap();
+    let without = |project: &Project| {
+        let documents = project
+            .documents()
+            .filter(|own| own.part() != other)
+            .cloned();
+        let fields = project.fields().clone();
+        Project::restore(
+            project.part(),
+            project.version(),
+            fields,
+            documents.collect(),
+        )
+        .unwrap()
+    };
+    let points = [
+        // The other draft was open when the project was opened.
+        Point::of(&old[0], other, 0, 0, None).unwrap(),
+        Point::of(&without(&old[2]), draft, 2, 0, None).unwrap(),
+    ];
+    let points: Vec<&Point> = points.iter().collect();
+    let spoils =
+        format!("UPDATE copies SET at_ms = 9 WHERE after_id = 2 AND part = '{plan}' AND ?1 = ?1");
+    let history = fork.opens_after(3, &points, &[(&spoils, 1)]);
+    let recalled = history.recall(None, 10).unwrap().unwrap();
+    assert!(recalled.past.project().document(other).is_none());
+    assert_eq!((recalled.older, recalled.missing), (vec![plan], vec![]));
 }
 
 /// Where something was put right the steps begin anew, and in a very large project that can only be done so often. The

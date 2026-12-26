@@ -189,7 +189,10 @@ everything can be read, or from nothing, and goes over all that can be read afte
   read, the document stays as it is, and is named.
 - At a point that `starts` only the copies count that were made there. A document from before it can have the same version and other words. So a document whose copy
   is missing there is named as older, even though it may be the same. For the same reason a copy counts for a later point only if it was made at the last point
-  that `starts` or after it.
+  that `starts` or after it. That holds for reading a history that is whole as well as for one that is damaged.
+- If the point that `starts` cannot be read itself, its number is enough to say so. All documents without a copy there are named, because nothing says what they were.
+  The same is so when a copy without its point has other words than the edits led to, and no edit is missing that would explain it.
+- What a point that can be read does not list was not there. It is neither missing nor older, and a draft that was open before is not the open one any more.
 - What is found is written in the same transaction as the point that makes it permanent. Otherwise nobody would hear of it if the app is killed between the two.
 - What nobody can understand while repairing, such as a point of a later format, is passed over and stays in the old file. A repair that fails at the same place
   again does not begin another file: it stops, keeps all files, and says so.
@@ -200,7 +203,9 @@ everything can be read, or from nothing, and goes over all that can be read afte
 - **Numbers that somebody has made up** never stop the reading. A query for a number that no row can have finds nothing. A line in `flushed` that is more than 2^40
   ahead counts as damaged. When the highest number is used up, everything is read, the next edit is refused, and the program says that nothing is kept.
 - The same goes for the second copy: one that cannot be made because of what is in the file begins a new file once, and after that waits longer and longer.
-- A note about a lost copy says which part it was of. A file that names another project than ours in `meta.project` is another's, whatever its number is.
+- **A note about a lost copy says which document it was of,** or that nobody knows it, and a note about a lost point says whether the history began anew there. Before,
+  it was only a number. So when the copy of one document was known to be gone, nobody heard of it when that of another one from the same point went later. A copy
+  that is older than one known to be gone does not count: the project would come back with old words, and nothing would say so. A file that names another project than ours in `meta.project` is another's, whatever its number is.
 - A copy whose point cannot be read counts for its own document.
 - What comes of it is the project with every part as late as it can be had, and two lists: parts that are older than they were, and parts of which nothing is left.
   Both are told to whoever resumes, and stay in `found` until the app has shown them.

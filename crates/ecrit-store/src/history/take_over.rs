@@ -12,7 +12,7 @@ use ecrit_core::Project;
 
 use super::Fault;
 use super::database::{Database, about};
-use super::findings::{Findings, OTHERS, SPOILED};
+use super::findings::{Findings, LostCopies, OTHERS, SPOILED};
 use super::folder::{Folder, Listing, Reach, SetAside, Step, is_plain};
 use super::format::{Row, Stored, Unreadable};
 use super::numbers::{HIGHEST, Numbers};
@@ -92,7 +92,7 @@ const A_WHILE: Duration = Duration::from_millis(100);
 struct Known {
     lost: Numbers,
     lost_files: Numbers,
-    lost_copies: Numbers,
+    lost_copies: LostCopies,
     keeps: Numbers,
 }
 
@@ -502,7 +502,7 @@ impl TakingOver {
                     let known = |key| remains.numbers_in(key);
                     found.lost.add_all(&known(about::LOST)?);
                     found.lost_files.add_all(&known(about::LOST_FILES)?);
-                    found.lost_copies.add_all(&known(about::LOST_COPIES)?);
+                    found.lost_copies.add_all(&remains.lost_copies()?);
                 }
                 untold => {
                     found.add(untold?);
@@ -522,11 +522,11 @@ impl TakingOver {
             for (key, known) in [
                 (about::LOST, &mut known.lost),
                 (about::LOST_FILES, &mut known.lost_files),
-                (about::LOST_COPIES, &mut known.lost_copies),
                 (about::KEEPS, &mut known.keeps),
             ] {
                 known.add_all(&remains.numbers_in(key)?);
             }
+            known.lost_copies.add_all(&remains.lost_copies()?);
             // That was another second copy.
             known.keeps = known.keeps.without(&second_copy());
             let is_whole = from.walk_rest::<Meta>(0, u64::MAX, |_, _| {})?;
@@ -558,7 +558,7 @@ impl TakingOver {
             to.set_meta(about::FIRST, &self.first.to_string())?;
         }
         to.add_lost(&self.known.lost)?;
-        to.add_numbers(about::LOST_COPIES, &self.known.lost_copies)?;
+        to.add_lost_copies(&self.known.lost_copies)?;
         self.take_files(to, found)
     }
 
@@ -633,7 +633,7 @@ impl TakingOver {
                 let point = point.filter(is_overview);
                 remains.notes(point.is_some());
                 match point {
-                    Some(point) if !to.has_point(after)? => to.insert(&point)?,
+                    Some(point) if !to.has_point(after)? => to.insert_point(&point)?,
                     Some(_) => {}
                     None => unreadable.push((after, None)),
                 }
@@ -641,18 +641,21 @@ impl TakingOver {
         }
         // Another file may have had it.
         for (after, copied) in unreadable {
-            let is_here = match copied {
-                Some(Some(part)) => to.has_copy(&part, after)?,
-                Some(None) => false,
-                None => to.has_point(after)?,
-            };
-            if !is_here {
-                found.lost_copies.add(after, after);
+            let lost = &mut found.lost_copies;
+            match copied {
+                Some(Some(part)) if to.has_copy(&part, after)? => {}
+                Some(part) => lost.add_copy(part.and_then(|part| part.parse().ok()), after),
+                None if to.has_point(after)? => {}
+                None => {
+                    lost.points.add(after, after);
+                    if self.remains.iter().any(|remains| remains.began_anew(after)) {
+                        lost.starts.add(after, after);
+                    }
+                }
             }
         }
-        let known = to.numbers_in(about::LOST_COPIES)?;
-        found.lost_copies = found.lost_copies.without(&known);
-        to.add_numbers(about::LOST_COPIES, &found.lost_copies)
+        found.lost_copies = found.lost_copies.without(to.lost_copies());
+        to.add_lost_copies(&found.lost_copies)
     }
 
     /// Takes the edits of a range, and finds out which are nowhere. Takes note of whether there were any.
@@ -838,6 +841,23 @@ impl Remains {
             }
             numbers => numbers,
         }
+    }
+
+    /// The same for points and full copies.
+    fn lost_copies(&self) -> Result<LostCopies, Fault> {
+        match self.database.read_lost_copies() {
+            Err(Fault::Damaged(_)) => {
+                self.notes(false);
+                Ok(LostCopies::default())
+            }
+            lost => lost,
+        }
+    }
+
+    /// Whether the history began anew at a point that cannot be read. What it says of that may be wrong too, and then more is
+    /// told than is gone.
+    fn began_anew(&self, after: u64) -> bool {
+        self.database.begins(after) == Ok(after)
     }
 
     /// Looks at the edits from which nothing is taken: those before the first, where only damaged ones can be,
@@ -1074,7 +1094,6 @@ impl History {
     /// When the edits are here already, that was all.
     pub(super) fn pass_over(&mut self, most: u64) -> Result<Findings, Fault> {
         self.taking_over = None;
-        self.database.roll_back();
         let Some(before) = self.database.takes_over()? else {
             return Ok(Findings::default());
         };
@@ -1281,15 +1300,17 @@ fn torn_beside(database: &Database, (first, last): (u64, u64)) -> Result<Numbers
 }
 
 /// The points of which it has to be found out whether the edits before them lead to them: where a history began anew
-/// because of the trouble, behind every gap, and where the one before is lost or has lost a copy.
+/// because of the trouble, behind every gap, and where one before them is lost or has lost a copy.
 fn doubtful_points(database: &Database) -> Result<Vec<u64>, Fault> {
     let lost = database.lost();
-    let lost_copies = database.numbers_in(about::LOST_COPIES)?;
+    let lost_copies = database.lost_copies();
     let mut doubtful = vec![];
     let mut before = None;
     for (after, starts) in database.points()? {
         let is_doubtful = match before.replace(after) {
-            Some(older) => starts || lost.holds_any(older + 1, after) || lost_copies.holds(older),
+            Some(older) => {
+                starts || lost.holds_any(older + 1, after) || lost_copies.holds_any(older, after)
+            }
             None => !starts,
         };
         if is_doubtful {
