@@ -71,6 +71,7 @@ _Move = QTextCursor.MoveOperation
 _Selection = QInputMethodEvent.AttributeType.Selection
 
 _Event = QEvent.Type
+_READING = _Flag.TextSelectableByMouse | _Flag.TextSelectableByKeyboard
 
 _KEEP = QTextCursor.MoveMode.KeepAnchor
 _LEFT = Qt.MouseButton.LeftButton
@@ -172,6 +173,7 @@ class ScriptPage(QTextEdit):
         self._composing_over: tuple[Place, Place] | None = None
         """The selection that a composition will replace once it is finished."""
         self._showing = False
+        self._is_held = False
         self._grabbed_at: QPoint | None = None
         """The mouse went down on the selection here, and may be about to drag it."""
         self._dragged: _Dragged | None = None
@@ -228,6 +230,7 @@ class ScriptPage(QTextEdit):
             else:
                 self._drop_composing()
         self._part = part
+        self._is_held = False
         self._outside = self._grabbed_at = self._pressed_at = None
         self._undos_waiting = 0
         self._fit_column()  # A page that was never shown has not heard of its size yet.
@@ -241,6 +244,21 @@ class ScriptPage(QTextEdit):
         self._describe()
         if refusal := self._failure(part):
             self._refused(refusal)
+
+    def hold(self) -> None:
+        """Finishes what is being written, and takes no more edits until `let_go`. The words can
+        still be read and copied."""
+        if self._begin():
+            self._is_held = True
+            self.setTextInteractionFlags(_READING)
+            self._describe()
+
+    def let_go(self) -> None:
+        """The writer goes on after `hold`."""
+        if self._is_held:
+            self._is_held = False
+            self.setTextInteractionFlags(_Flag.TextEditorInteraction)
+            self._describe()
 
     def _failure(self, part: LivePart) -> CoreRefusal | None:
         """Why a core no longer works, if so. It is asked for an edit that changes nothing. A core
@@ -420,9 +438,7 @@ class ScriptPage(QTextEdit):
         if refusal.reason == "stopped":
             log.error("The script core stopped: %s", refusal.__cause__)
             self._drop_composing()
-            self.setTextInteractionFlags(
-                _Flag.TextSelectableByMouse | _Flag.TextSelectableByKeyboard
-            )
+            self.setTextInteractionFlags(_READING)
             self._describe()
             self.stopped.emit()
             return
@@ -487,7 +503,9 @@ class ScriptPage(QTextEdit):
 
     def _describe(self) -> None:
         self._kind = self.kind
-        if self._part is not None and self.isReadOnly():
+        if self._is_held:
+            self.setAccessibleDescription("Typing is off for a moment.")
+        elif self._part is not None and self.isReadOnly():
             self.setAccessibleDescription("Typing has stopped. The words can still be copied.")
         else:
             # Orca says nothing about a new description that is much like the last one.
